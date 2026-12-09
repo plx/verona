@@ -1,4 +1,6 @@
+# Pinned so local builds, git hooks and CI all use the same compiler and
+# lints. Dependabot opens PRs to bump it.
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

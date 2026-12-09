@@ -9,11 +9,17 @@ Verona is a Cargo workspace. Crates live under `crates/`:
 
 ## Development
 
-Rust comes from rustup; `rust-toolchain.toml` selects the stable toolchain with
-`rustfmt` and `clippy`. The other tools are listed in `mise.toml`:
+Rust comes from rustup. `rust-toolchain.toml` pins the exact compiler version,
+with `rustfmt` and `clippy`, so local builds, the git hooks and CI all agree.
+Dependabot opens PRs to bump it.
+
+The git hooks need [hk](https://hk.jdx.dev) plus the linters it runs. CI uses
+hk 2.16.0; install the same version locally:
 
 ```sh
-mise install   # hk, just, actionlint, typos
+cargo install hk --version 2.16.0 --locked   # or: brew install hk
+cargo install just typos-cli --locked
+go install github.com/rhysd/actionlint/cmd/actionlint@latest   # or: brew install actionlint
 just hooks     # install the hk pre-commit and pre-push hooks
 ```
 

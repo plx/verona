@@ -1,8 +1,0 @@
-# Developer tools for this repo. Run `mise install` to get them, then
-# `just hooks` to install the git hooks. Rust itself comes from rustup via
-# rust-toolchain.toml.
-[tools]
-hk = "2"
-just = "1"
-actionlint = "1"
-typos = "1"

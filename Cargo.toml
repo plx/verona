@@ -9,9 +9,6 @@ rust-version = "1.85"
 repository = "https://github.com/plx/verona"
 publish = false
 
-[workspace.dependencies]
-verona-core = { path = "crates/verona-core" }
-
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
