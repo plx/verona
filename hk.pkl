@@ -1,0 +1,57 @@
+// hk git hook configuration. See https://hk.jdx.dev
+//
+// Install the hooks with `just hooks` (or `hk install`).
+// Run all checks by hand with `just lint`, or `hk check --all`.
+amends "hk:/Config.pkl"
+import "hk:/Builtins.pkl"
+
+local rust_inputs = List("**/*.rs", "**/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "clippy.toml")
+
+// Both Rust steps run once for the whole workspace, rather than once per
+// crate as the cargo builtins do.
+local fmt: Step = new {
+  glob = List("**/*.rs", "rustfmt.toml")
+  check = "cargo fmt --all -- --check"
+  fix = "cargo fmt --all"
+}
+
+local clippy: Step = new {
+  glob = rust_inputs
+  check = "cargo clippy --workspace --all-targets --quiet -- -D warnings"
+  // Apply clippy's automatic fixes, then fail on anything it could not fix.
+  fix = "cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged --quiet && cargo clippy --workspace --all-targets --quiet -- -D warnings"
+}
+
+// Top-level steps define the check, fix and pre-commit hooks. pre-commit
+// fixes staged files in place and stashes unstaged work while it runs.
+steps {
+  // Hygiene
+  ["trailing-whitespace"] = Builtins.trailing_whitespace
+  ["newlines"] = Builtins.newlines
+  ["mixed-line-ending"] = Builtins.mixed_line_ending
+  ["merge-conflict"] = Builtins.check_merge_conflict
+  ["large-files"] = Builtins.check_added_large_files
+  ["typos"] = Builtins.typos
+  ["actionlint"] = Builtins.actionlint
+
+  // Rust. Formatting runs first; clippy waits for it so it sees formatted code.
+  ["cargo-fmt"] = fmt
+  ["cargo-clippy"] = (clippy) {
+    depends = List("cargo-fmt")
+  }
+}
+
+hooks {
+  // Heavier checks that run before code leaves the machine.
+  ["pre-push"] {
+    steps {
+      ["cargo-fmt"] = fmt
+      ["cargo-clippy"] = clippy
+      ["cargo-test"] {
+        glob = rust_inputs
+        check = "cargo test --workspace --quiet"
+        exclusive = true
+      }
+    }
+  }
+}

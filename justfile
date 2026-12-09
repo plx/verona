@@ -1,0 +1,65 @@
+# Verona convenience commands. Run `just` to list them.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# List available recipes.
+default:
+    @just --list
+
+# Build every crate in the workspace.
+build *args:
+    cargo build --workspace --all-targets {{ args }}
+
+# Type-check the workspace without producing binaries.
+check *args:
+    cargo check --workspace --all-targets {{ args }}
+
+# Run the test suite.
+test *args:
+    cargo test --workspace {{ args }}
+
+# Run clippy with warnings treated as errors.
+clippy *args:
+    cargo clippy --workspace --all-targets {{ args }} -- -D warnings
+
+# Apply clippy's automatic fixes.
+clippy-fix:
+    cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged
+
+# Format all Rust code.
+fmt:
+    cargo fmt --all
+
+# Check formatting without changing files.
+fmt-check:
+    cargo fmt --all -- --check
+
+# Build the docs, failing on any rustdoc warning.
+doc *args:
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps {{ args }}
+
+# Build and open the docs in a browser.
+doc-open:
+    cargo doc --workspace --no-deps --open
+
+# Run everything CI runs: fmt, clippy, tests and docs.
+ci: fmt-check clippy test doc
+
+# Format code, apply clippy fixes, then run the full CI suite.
+ready: fmt clippy-fix ci
+
+# Install the hk git hooks into this clone.
+hooks:
+    hk install
+
+# Run every hk check against all files (what the hooks enforce).
+lint:
+    hk check --all
+
+# Run every hk fixer against all files.
+lint-fix:
+    hk fix --all
+
+# Remove build artifacts.
+clean:
+    cargo clean
