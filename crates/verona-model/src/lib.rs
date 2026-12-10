@@ -24,6 +24,7 @@ pub mod policy_api;
 pub mod pressure;
 pub mod proposal;
 pub mod rebuild;
+pub mod refs;
 pub mod retry;
 pub mod revision;
 pub mod rewind;

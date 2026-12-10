@@ -55,6 +55,12 @@
 //! | [`InvocationId`] | `inv` |
 //! | [`OperationId`] | `opn` |
 //! | [`MessageId`] | `msg` |
+//! | [`NoteId`] | `nte` |
+//! | [`GrantId`] | `grt` |
+//! | [`CommandId`] | `cmd` |
+//! | [`ProtocolGroupId`] | `pgr` |
+//! | [`WorkspaceRefId`] | `wsr` |
+//! | [`ExportId`] | `exp` |
 //!
 //! Ids come from an [`IdGen`]. [`SystemIdGen`] reads the clock;
 //! [`SequentialIdGen`] is deterministic, for tests and replay fixtures.
@@ -292,6 +298,41 @@ define_id!(
     /// A user, client, or cross-session communication.
     MessageId,
     "msg"
+);
+define_id!(
+    /// A note recorded during work or at closure (spec 9.1, 9.5). Added by
+    /// #353.
+    NoteId,
+    "nte"
+);
+define_id!(
+    /// A permission grant, scoped to the session or to one attempt (spec
+    /// 12.1). Added by #353.
+    GrantId,
+    "grt"
+);
+define_id!(
+    /// A command a client submitted. The event envelope carries it so a
+    /// command sent twice is applied once (spec 3.2). Added by #353.
+    CommandId,
+    "cmd"
+);
+define_id!(
+    /// A group of entries the provider protocol requires to stay together,
+    /// such as a tool call and its result (spec 4.1, 4.4). Added by #353.
+    ProtocolGroupId,
+    "pgr"
+);
+define_id!(
+    /// A recorded reference to workspace state (spec 8.7). Added by #353.
+    WorkspaceRefId,
+    "wsr"
+);
+define_id!(
+    /// A durable artifact or defined runtime capability that an outcome
+    /// exports (spec 9.5). Added by #353.
+    ExportId,
+    "exp"
 );
 
 /// A source of fresh ids.
@@ -715,6 +756,12 @@ mod tests {
             $mac!(InvocationId);
             $mac!(OperationId);
             $mac!(MessageId);
+            $mac!(NoteId);
+            $mac!(GrantId);
+            $mac!(CommandId);
+            $mac!(ProtocolGroupId);
+            $mac!(WorkspaceRefId);
+            $mac!(ExportId);
         };
     }
 
