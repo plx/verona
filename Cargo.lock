@@ -3115,6 +3115,7 @@ dependencies = [
  "secrecy",
  "serde",
  "thiserror",
+ "toml",
  "verona-config",
 ]
 
