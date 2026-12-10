@@ -11,6 +11,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Who decides a proposal (spec 7, "Approval modes"). Declared in
+/// [`crate::control`], because the same setting governs tool permissions.
+pub use crate::control::ApprovalMode;
 use crate::id::{AttemptId, GrantId, ObjectRef, OperationId, PolicyId, ProposalId, SignalId};
 use crate::operation::OperationDisposition;
 use crate::refs::{ActorRef, EntryRef, EventRef};
@@ -85,22 +88,6 @@ pub struct Proposal {
     pub informed_by: Option<InformedBy>,
     /// The event that recorded the proposal.
     pub defined_by: EventRef,
-}
-
-/// Who decides a proposal (spec 7, "Approval modes").
-///
-/// These are the same three modes that govern tool permissions. The mode
-/// can be set separately for each kind of decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApprovalMode {
-    /// The user, with standing approvals for patterns already allowed.
-    Manual,
-    /// A host rule that accepts every proposal.
-    AcceptAll,
-    /// A reviewing model, which accepts what it can judge and escalates the
-    /// rest to the user.
-    Auto,
 }
 
 /// The decision on a proposal (spec 7).
