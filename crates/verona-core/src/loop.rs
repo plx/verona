@@ -73,7 +73,7 @@ use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, Provide
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
 use verona_store::objects::ObjectStore;
-use verona_tools::context::ToolContext;
+use verona_tools::context::{EnvironmentHandle, ToolContext};
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
 
@@ -145,6 +145,9 @@ pub struct LoopSetup {
     /// The epoch's preamble. A session with no epoch starts its first with
     /// this preamble.
     pub preamble: RequestPreamble,
+    /// The execution environment every tool call gets, through its
+    /// [`ToolContext`]. Tools that touch files or run commands read it.
+    pub environment: Option<EnvironmentHandle>,
     /// How the loop runs.
     pub config: LoopConfig,
 }
@@ -620,6 +623,11 @@ impl AgentLoop {
     }
 
     /// Commits `invocation.failed` with a record of why.
+    ///
+    /// When the provider started a response before the failure, the
+    /// provider received the request, so `invocation.dispatched` with the
+    /// acknowledgment is committed first, in the same append (spec 13.1,
+    /// 13.3). The failure does not erase that evidence.
     fn record_failure(
         &mut self,
         invocation_id: InvocationId,
@@ -627,10 +635,33 @@ impl AgentLoop {
         partial: Option<DecodedResponse>,
         intent: EventRef,
     ) -> Result<(), LoopError> {
-        let error_ref = self.session.put_json(&FailureRecord::of(reason, partial))?;
+        let record = FailureRecord::of(reason, partial);
+        let started = record
+            .partial
+            .as_ref()
+            .is_some_and(|partial| partial.started);
+        let error_ref = self.session.put_json(&record)?;
         let attribution = self.attribution(invocation_id, None)?;
+        let mut drafts = Vec::new();
+        let mut cause = intent;
+        if started {
+            let acknowledged = self.session.next_id();
+            drafts.push(
+                EventDraft::new(
+                    acknowledged,
+                    ActorRef::Harness,
+                    Payload::InvocationDispatched(InvocationProgressed {
+                        invocation_id,
+                        progress: InvocationProgress::Acknowledged,
+                    }),
+                )
+                .caused_by(cause)
+                .attributed(attribution.clone()),
+            );
+            cause = self.session.event_ref(acknowledged);
+        }
         let failed = self.session.next_id();
-        self.session.commit(vec![
+        drafts.push(
             EventDraft::new(
                 failed,
                 ActorRef::Harness,
@@ -639,9 +670,10 @@ impl AgentLoop {
                     progress: InvocationProgress::Failed { error_ref },
                 }),
             )
-            .caused_by(intent)
-            .attributed(attribution.clone()),
-        ])?;
+            .caused_by(cause)
+            .attributed(attribution),
+        );
+        self.session.commit(drafts)?;
         Ok(())
     }
 
@@ -775,7 +807,10 @@ impl AgentLoop {
             .attributed(attribution.clone()),
         ])?;
 
-        let context = ToolContext::new(operation_id.to_string());
+        let mut context = ToolContext::new(operation_id.to_string());
+        if let Some(environment) = &self.setup.environment {
+            context = context.with_environment(environment.clone());
+        }
         let result = self
             .setup
             .tools
@@ -892,7 +927,8 @@ mod tests {
     use super::*;
     use crate::session::SessionEnv;
 
-    /// Reads a file that always says hello.
+    /// Reads a file that always says hello, in the environment the loop
+    /// supplies.
     struct Read;
 
     #[async_trait]
@@ -913,7 +949,8 @@ mod tests {
             ToolMeta::conservative()
         }
 
-        async fn call(&self, _ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+            assert_eq!(ctx.environment_as::<String>()?, "/workspace");
             let path = args["path"]
                 .as_str()
                 .ok_or_else(|| ToolError::invalid_arguments("`path` is required"))?;
@@ -1010,6 +1047,7 @@ mod tests {
                 credentials: Credentials::None,
                 tools: Arc::new(tools),
                 preamble,
+                environment: Some(EnvironmentHandle::new(String::from("/workspace"))),
                 config: LoopConfig::new(ModelConfig::new("scripted-model"))
                     .with_max_iterations(NonZeroUsize::new(max_iterations).expect("nonzero")),
             };
@@ -1318,6 +1356,10 @@ mod tests {
         let record = h.state().invocations.get(invocation).expect("invocation");
         assert_eq!(record.status, DispatchStatus::Failed);
         assert!(record.error_ref.is_some());
+        assert!(
+            !record.model_received(),
+            "nothing shows the request arrived"
+        );
         assert_eq!(h.live().len(), entries, "the context did not change");
         assert_eq!(h.agent.state(), LoopState::Idle);
 
@@ -1325,6 +1367,30 @@ mod tests {
         h.provider.push(Turn::new().text("Recovered."));
         let outcome = h.agent.run().await.expect("run again");
         assert_eq!(outcome.stop, LoopStop::EndTurn);
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_fails_after_it_started_keeps_the_acknowledgment() {
+        let mut h = Harness::new(
+            Script::new().turn(
+                Turn::new()
+                    .text("Partial answer")
+                    .interrupt_after(2, ProviderError::Network(ErrorDetail::new("reset"))),
+            ),
+            10,
+        );
+        let error = h.agent.run().await.expect_err("the stream broke");
+        let LoopError::Invocation { invocation, .. } = error else {
+            panic!("not an invocation failure: {error}");
+        };
+        let record = h.state().invocations.get(invocation).expect("invocation");
+        assert_eq!(record.status, DispatchStatus::Failed);
+        assert!(record.model_received(), "the response had started");
+        let kinds = h.kinds();
+        assert_eq!(
+            kinds[kinds.len() - 2..],
+            ["invocation.dispatched", "invocation.failed"]
+        );
     }
 
     #[tokio::test]
@@ -1380,6 +1446,7 @@ mod tests {
                 credentials: Credentials::None,
                 tools: Arc::new(ToolRegistry::new()),
                 preamble: RequestPreamble::default(),
+                environment: None,
                 config: LoopConfig::new(ModelConfig::new("scripted-model")),
             },
         )
