@@ -329,6 +329,26 @@ fn a_fold_cuts_inside_the_attempt_it_runs_in() {
     ));
 }
 
+/// Spec 8.6: a fold in the middle cannot reach past an open marker by
+/// copying it into the tail.
+#[test]
+fn a_fold_never_copies_an_open_marker_back() {
+    let mut s = Session::new();
+    let p = s.work(1)[0];
+    let x = s.work(1)[0];
+    s.enter("task");
+    s.work(1);
+    let mut command = command_for(&s, p, Some(x));
+    command.decision = s.accept(ProposalKind::Fold, None);
+    assert!(matches!(
+        fold(&s.state, command, &Rules, &s.ids),
+        Err(TransitionError::Malformed {
+            reason: "must cut inside the attempt it runs in",
+            ..
+        })
+    ));
+}
+
 /// Spec 7, 8.6: a fold is a `fold` proposal, records its trigger, and
 /// creates a retroactive scope.
 #[test]

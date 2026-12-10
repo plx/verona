@@ -269,9 +269,14 @@ pub(crate) fn check(
     }
 
     // Spec 8.6: the cut falls inside the attempt the fold runs in, so no
-    // open marker leaves.
+    // open marker leaves. Judge the retained path, not the produced one: a
+    // copied marker in the tail must not stand in for the one the cut
+    // removed.
     let before = cut.from().stack()?;
-    if cut.stack().attempt_ids() != before.attempt_ids() {
+    let retained = cut.basis().stack()?;
+    if retained.attempt_ids() != before.attempt_ids()
+        || cut.stack().attempt_ids() != before.attempt_ids()
+    {
         return Err(malformed(op, "must cut inside the attempt it runs in"));
     }
     let runs_in = run_in(cut);
