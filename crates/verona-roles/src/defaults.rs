@@ -1,1 +1,398 @@
-//! Stub owned by #77: Built-in roles and provider preferences as data.
+//! Built-in roles, provider preferences and provider priority, shipped as
+//! data.
+//!
+//! Owned by #77: Built-in roles and provider preferences as data.
+//!
+//! Nothing about roles is hard-coded. The defaults live in
+//! `defaults/roles.toml`, which is compiled into the crate and read as an
+//! ordinary configuration layer: the built-in [`Layer::Default`] under the
+//! user, project and local files. Hand [`builtin_table`] to
+//! [`Loader::defaults`] and the defaults merge with everything else through
+//! the same path as user configuration, so any key they set can be
+//! overridden by writing it in a higher layer.
+//!
+//! The file uses the configuration shape the config sections expect:
+//!
+//! - `[roles.<role>]` is a [`RoleDef`](crate::role::RoleDef).
+//! - `[providers.<provider>]` is a
+//!   [`ProviderPreferences`](crate::prefs::ProviderPreferences).
+//! - `[providers.priority]` is the
+//!   [`ProviderPriority`](crate::prefs::ProviderPriority), so `priority` is
+//!   not a provider name.
+//!
+//! The built-in roles are `main`, `child`, `compaction`, `utility`,
+//! `summarizer`, `title` and `classifier`. Every model the preferences name
+//! is in the bundled catalog snapshot (`verona_catalog::snapshot::bundled`),
+//! is not deprecated, and meets its role's requirements, which this module's
+//! tests check.
+//!
+//! [`Layer::Default`]: verona_config::layer::Layer::Default
+//! [`Loader::defaults`]: verona_config::load::Loader::defaults
+
+use toml::Table;
+
+/// The built-in roles file, as TOML text.
+pub const BUILTIN_TOML: &str = include_str!("../defaults/roles.toml");
+
+/// The roles every Verona install defines, in the order the built-in file
+/// lists them.
+pub const BUILTIN_ROLES: &[&str] = &[
+    "main",
+    "child",
+    "compaction",
+    "utility",
+    "summarizer",
+    "title",
+    "classifier",
+];
+
+/// The key inside the `providers` section that holds the provider priority
+/// order rather than a provider's preferences.
+pub const PRIORITY_KEY: &str = "priority";
+
+/// Parses the built-in roles file into a configuration table, ready for
+/// [`Loader::defaults`](verona_config::load::Loader::defaults).
+///
+/// The table holds the `roles` and `providers` sections.
+///
+/// # Errors
+///
+/// Returns an error only if the bundled file is not valid TOML, which the
+/// crate's tests rule out.
+pub fn builtin_table() -> Result<Table, toml::de::Error> {
+    toml::from_str(BUILTIN_TOML)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use toml::Value;
+    use verona_catalog::model::{Catalog, Modality, ModelKind};
+    use verona_config::layer::Layer;
+    use verona_config::load::{Config, Loader};
+
+    use super::*;
+    use crate::prefs::{Effort, ModelId, ProviderId, ProviderPreferences, ProviderPriority};
+    use crate::resolve::{ModelInfo, Resolver, ResolverInput};
+    use crate::role::{RoleDef, RoleId, RoleKind};
+
+    /// Reads the resolver's input from merged configuration, in the shape
+    /// the module docs describe.
+    fn resolver_input(config: &Config) -> ResolverInput {
+        let roles: BTreeMap<RoleId, RoleDef> = config
+            .section("roles")
+            .expect("roles section deserializes")
+            .unwrap_or_default();
+        let mut providers: Table = config
+            .section("providers")
+            .expect("providers section is a table")
+            .unwrap_or_default();
+        let priority = providers
+            .remove(PRIORITY_KEY)
+            .map_or_else(ProviderPriority::default, |value| {
+                value.try_into().expect("priority deserializes")
+            });
+        let providers: BTreeMap<_, ProviderPreferences> = Value::Table(providers)
+            .try_into()
+            .expect("provider preferences deserialize");
+        ResolverInput {
+            roles,
+            providers,
+            priority,
+            overrides: BTreeMap::new(),
+        }
+    }
+
+    fn load(loader: &Loader) -> ResolverInput {
+        resolver_input(&loader.load().expect("config loads"))
+    }
+
+    fn builtin_input() -> ResolverInput {
+        load(&Loader::new().defaults(builtin_table().expect("built-in file parses")))
+    }
+
+    /// The bundled catalog in the shape the resolver reads.
+    fn catalog_table(catalog: &Catalog) -> BTreeMap<(ProviderId, ModelId), ModelInfo> {
+        catalog
+            .models()
+            .map(|model| {
+                let info = ModelInfo {
+                    kind: match model.kind {
+                        ModelKind::Llm => RoleKind::Llm,
+                        ModelKind::Decision => RoleKind::Decision,
+                    },
+                    tools: model.features.tools,
+                    vision: model.modalities.accepts(&Modality::Image),
+                    reasoning: model.features.reasoning,
+                    context_window: Some(model.context_window),
+                };
+                (
+                    (
+                        ProviderId::new(model.provider.as_str()),
+                        ModelId::new(model.id.as_str()),
+                    ),
+                    info,
+                )
+            })
+            .collect()
+    }
+
+    fn bundled_catalog() -> Catalog {
+        verona_catalog::snapshot::bundled().expect("bundled catalog loads")
+    }
+
+    fn providers(ids: &[&str]) -> BTreeSet<ProviderId> {
+        ids.iter().copied().map(ProviderId::from).collect()
+    }
+
+    #[test]
+    fn builtin_data_loads_through_the_config_loader() {
+        let config = Loader::new()
+            .defaults(builtin_table().expect("parses"))
+            .load()
+            .expect("loads");
+        assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+        let main = verona_config::layer::KeyPath::parse("roles.main.description").expect("key");
+        assert_eq!(
+            config
+                .provenance(&main)
+                .map(verona_config::load::Provenance::layer),
+            Some(Layer::Default)
+        );
+
+        let input = resolver_input(&config);
+        let names: BTreeSet<&str> = input.roles.keys().map(RoleId::as_str).collect();
+        assert_eq!(names, BUILTIN_ROLES.iter().copied().collect());
+        assert_eq!(
+            input.priority.global,
+            [ProviderId::from("anthropic"), ProviderId::from("openai")]
+        );
+        assert!(input.overrides.is_empty());
+    }
+
+    #[test]
+    fn every_role_is_described_and_falls_back_to_a_defined_role() {
+        let input = builtin_input();
+        for (id, role) in &input.roles {
+            assert!(!role.description.is_empty(), "{id} has no description");
+            assert!(
+                role.description.ends_with('.'),
+                "{id}: {}",
+                role.description
+            );
+            assert_eq!(role.kind, RoleKind::Llm, "{id}");
+            match &role.fallback {
+                Some(fallback) => {
+                    assert!(input.roles.contains_key(fallback), "{id} -> {fallback}");
+                }
+                None => assert_eq!(id.as_str(), "main", "only main has no fallback"),
+            }
+        }
+        // Every chain ends at `main` without a cycle.
+        for id in input.roles.keys() {
+            let mut seen = BTreeSet::new();
+            let mut current = id;
+            while let Some(next) = &input.roles[current].fallback {
+                assert!(seen.insert(current), "cycle through {id}");
+                current = next;
+            }
+            assert_eq!(current.as_str(), "main", "{id}");
+        }
+    }
+
+    #[test]
+    fn every_preference_names_a_current_catalog_model_that_meets_its_role() {
+        let catalog = bundled_catalog();
+        let input = builtin_input();
+        assert!(!input.providers.is_empty());
+        for (provider, prefs) in &input.providers {
+            assert!(
+                prefs.default.is_none(),
+                "{provider} sets a default preference, which would bypass every fallback"
+            );
+            for (role_id, pref) in &prefs.roles {
+                let role = input
+                    .roles
+                    .get(role_id)
+                    .unwrap_or_else(|| panic!("{provider} prefers an undefined role {role_id}"));
+                let model = catalog
+                    .get(provider.as_str(), pref.model.as_str())
+                    .unwrap_or_else(|| {
+                        panic!("{provider}/{} is not in the bundled catalog", pref.model)
+                    });
+                assert_eq!(
+                    model.id.as_str(),
+                    pref.model.as_str(),
+                    "{provider}/{} is an alias; name the model by its id",
+                    pref.model
+                );
+                assert!(
+                    !model.is_deprecated(),
+                    "{provider}/{} is deprecated",
+                    model.id
+                );
+                let info = catalog_table(&catalog)[&(provider.clone(), pref.model.clone())];
+                let unmet = info.unmet(role.kind, &role.requirements);
+                assert!(
+                    unmet.is_empty(),
+                    "{provider}/{} for {role_id}: {unmet:?}",
+                    model.id
+                );
+                if pref.effort.is_some() {
+                    assert!(
+                        model.features.reasoning,
+                        "{provider}/{} has no effort",
+                        model.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_prioritized_provider_serves_every_role_directly() {
+        let input = builtin_input();
+        let role_ids: BTreeSet<&RoleId> = input.roles.keys().collect();
+        let (global, _) = input.priority.for_role(&RoleId::from("main"));
+        for provider in global {
+            let prefs = input
+                .providers
+                .get(provider)
+                .unwrap_or_else(|| panic!("{provider} is prioritized but has no preferences"));
+            let served: BTreeSet<&RoleId> = prefs.roles.keys().collect();
+            assert_eq!(served, role_ids, "{provider}");
+        }
+        // Every provider with preferences is in the priority order.
+        for provider in input.providers.keys() {
+            assert!(global.contains(provider), "{provider} is never tried");
+        }
+    }
+
+    #[test]
+    fn every_role_resolves_with_any_one_provider_available() {
+        let catalog = catalog_table(&bundled_catalog());
+        let input = builtin_input();
+        for provider in &input.priority.global {
+            let available = providers(&[provider.as_str()]);
+            let resolver = Resolver::new(&input, &available, &catalog);
+            for role in input.roles.keys() {
+                let resolution = resolver
+                    .resolve(role)
+                    .unwrap_or_else(|err| panic!("{role} on {provider}: {err}"));
+                assert_eq!(&resolution.provider, provider);
+                assert_eq!(&resolution.served_by, role);
+            }
+        }
+    }
+
+    #[test]
+    fn main_prefers_the_first_provider_and_utility_roles_use_smaller_models() {
+        let bundled = bundled_catalog();
+        let catalog = catalog_table(&bundled);
+        let input = builtin_input();
+        let available = providers(&["anthropic", "openai"]);
+        let resolver = Resolver::new(&input, &available, &catalog);
+
+        let main = resolver.resolve(&RoleId::from("main")).expect("main");
+        assert_eq!(main.provider, ProviderId::from("anthropic"));
+
+        let price = |provider: &ProviderId, model: &ModelId| {
+            bundled
+                .get(provider.as_str(), model.as_str())
+                .and_then(|m| m.pricing)
+                .map(|p| p.output)
+                .expect("priced")
+        };
+        for provider in &input.priority.global {
+            let prefs = &input.providers[provider];
+            let main_price = price(provider, &prefs.roles[&RoleId::from("main")].model);
+            for role in ["utility", "summarizer", "title", "classifier"] {
+                let model = &prefs.roles[&RoleId::from(role)].model;
+                assert!(
+                    price(provider, model) < main_price,
+                    "{provider}: {role} uses {model}, no cheaper than main"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn falls_back_to_the_next_provider_without_credentials() {
+        let catalog = catalog_table(&bundled_catalog());
+        let input = builtin_input();
+        let available = providers(&["openai"]);
+        let resolution = Resolver::new(&input, &available, &catalog)
+            .resolve(&RoleId::from("title"))
+            .expect("title");
+        assert_eq!(resolution.provider, ProviderId::from("openai"));
+        assert_eq!(resolution.model, ModelId::from("gpt-6-luna"));
+    }
+
+    #[test]
+    fn higher_layers_override_the_builtin_data() {
+        let dir = std::env::temp_dir().join(format!(
+            "verona-roles-defaults-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let user = dir.join("config.toml");
+        std::fs::write(
+            &user,
+            r#"
+            [roles.title]
+            description = "Writes a title."
+            fallback = "main"
+
+            [roles.reviewer]
+            description = "Reviews a diff."
+            fallback = "main"
+
+            [providers.priority]
+            global = ["openai", "anthropic"]
+
+            [providers.anthropic.roles.title]
+            model = "claude-sonnet-5-5"
+            "#,
+        )
+        .expect("write user config");
+
+        let input = load(
+            &Loader::new()
+                .defaults(builtin_table().expect("parses"))
+                .user_file(&user),
+        );
+        std::fs::remove_dir_all(&dir).expect("clean up");
+
+        let title = &input.roles[&RoleId::from("title")];
+        assert_eq!(title.description, "Writes a title.");
+        assert_eq!(title.fallback, Some(RoleId::from("main")));
+        assert!(input.roles.contains_key(&RoleId::from("reviewer")));
+        assert!(input.roles.contains_key(&RoleId::from("classifier")));
+        assert_eq!(
+            input.priority.global,
+            [ProviderId::from("openai"), ProviderId::from("anthropic")]
+        );
+        let anthropic = &input.providers[&ProviderId::from("anthropic")];
+        let title = &anthropic.roles[&RoleId::from("title")];
+        assert_eq!(title.model, ModelId::from("claude-sonnet-5-5"));
+        // Tables merge key by key, so the built-in effort is kept.
+        assert_eq!(title.effort, Some(Effort::Low));
+        // Untouched preferences keep their built-in values.
+        assert_eq!(
+            anthropic.roles[&RoleId::from("main")].model,
+            ModelId::from("claude-opus-5-5")
+        );
+
+        // A user role no provider lists is served through its fallback.
+        let catalog = catalog_table(&bundled_catalog());
+        let available = providers(&["anthropic", "openai"]);
+        let reviewer = Resolver::new(&input, &available, &catalog)
+            .resolve(&RoleId::from("reviewer"))
+            .expect("reviewer");
+        assert_eq!(reviewer.served_by, RoleId::from("main"));
+        assert_eq!(reviewer.provider, ProviderId::from("openai"));
+        assert_eq!(reviewer.model, ModelId::from("gpt-6.2-astra"));
+    }
+}
