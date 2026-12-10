@@ -1,0 +1,315 @@
+//! End-to-end tests for the layered loader (#68): files on disk, the
+//! environment and flags, merged with provenance.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use toml::Value;
+use verona_config::layer::{KeyPath, Layer, Location, Origin};
+use verona_config::load::{ConfigError, Loader, WarningKind, local_file, project_file};
+use verona_config::schema::Section;
+
+/// A fresh directory under Cargo's per-target temporary directory.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("verona-config-loader")
+        .join(name);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("clear scratch dir");
+    }
+    fs::create_dir_all(dir.join(".verona")).expect("create scratch dir");
+    dir
+}
+
+fn write(path: &Path, text: &str) {
+    fs::write(path, text).expect("write config file");
+}
+
+fn key(text: &str) -> KeyPath {
+    KeyPath::parse(text).expect("valid key")
+}
+
+/// One key per layer boundary: each layer overrides the one below it for
+/// `roles.main.<layer>`, so the winner of each key shows the precedence.
+fn all_layers(dir: &Path) -> Loader {
+    let user = dir.join("user.toml");
+    write(
+        &user,
+        r#"
+[roles.main]
+user = "user"
+project = "user"
+local = "user"
+env = "user"
+flags = "user"
+tags = ["user-a", "user-b"]
+"#,
+    );
+    write(
+        &project_file(dir),
+        r#"
+[roles.main]
+project = "project"
+local = "project"
+env = "project"
+flags = "project"
+tags = ["project"]
+"#,
+    );
+    write(
+        &local_file(dir),
+        r#"
+[roles.main]
+local = "local"
+env = "local"
+flags = "local"
+"#,
+    );
+    let defaults = toml::toml! {
+        [roles.main]
+        default = "default"
+        user = "default"
+        project = "default"
+        local = "default"
+        env = "default"
+        flags = "default"
+    };
+    Loader::new()
+        .defaults(defaults)
+        .user_file(user)
+        .project_root(dir)
+        .env([
+            ("VERONA_ROLES__MAIN__ENV", "env"),
+            ("VERONA_ROLES__MAIN__FLAGS", "env"),
+            ("HOME", "/ignored"),
+        ])
+        .flag("roles.main.flags=flags")
+}
+
+#[test]
+fn every_layer_overrides_the_one_below() {
+    let dir = scratch("every-layer");
+    let config = all_layers(&dir).load().expect("loads");
+
+    for (name, layer) in [
+        ("default", Layer::Default),
+        ("user", Layer::User),
+        ("project", Layer::Project),
+        ("local", Layer::Local),
+        ("env", Layer::Env),
+        ("flags", Layer::Flags),
+    ] {
+        let key = key(&format!("roles.main.{name}"));
+        assert_eq!(config.get(&key), Some(&Value::from(name)), "{key}");
+        assert_eq!(
+            config
+                .provenance(&key)
+                .map(verona_config::load::Provenance::layer),
+            Some(layer),
+            "{key}"
+        );
+    }
+    // Arrays replace rather than concatenate.
+    assert_eq!(
+        config.get(&key("roles.main.tags")),
+        Some(&Value::Array(vec![Value::from("project")]))
+    );
+    assert_eq!(config.layers().len(), 6);
+    assert!(config.warnings().is_empty(), "{:?}", config.warnings());
+}
+
+#[test]
+fn missing_files_are_absent_layers() {
+    let dir = scratch("missing");
+    let config = Loader::new()
+        .user_file(dir.join("nope.toml"))
+        .project_root(&dir)
+        .load()
+        .expect("loads");
+    assert!(config.values().is_empty());
+    let layers: Vec<Layer> = config
+        .layers()
+        .iter()
+        .map(verona_config::layer::LayerData::layer)
+        .collect();
+    assert_eq!(layers, [Layer::Default, Layer::Env, Layer::Flags]);
+}
+
+#[test]
+fn provenance_names_the_file_line_and_overridden_layers() {
+    let dir = scratch("provenance");
+    let config = all_layers(&dir).load().expect("loads");
+
+    let local = config.provenance(&key("roles.main.local")).expect("set");
+    assert_eq!(
+        local.effective.origin,
+        Origin::File {
+            path: local_file(&dir),
+            location: Some(Location { line: 3, column: 1 }),
+        }
+    );
+    let overridden: Vec<Layer> = local.overridden.iter().map(|s| s.layer).collect();
+    assert_eq!(overridden, [Layer::Default, Layer::User, Layer::Project]);
+
+    let env = config.provenance(&key("roles.main.env")).expect("set");
+    assert_eq!(
+        env.effective.origin,
+        Origin::Env {
+            var: "VERONA_ROLES__MAIN__ENV".into()
+        }
+    );
+    let flags = config.provenance(&key("roles.main.flags")).expect("set");
+    assert_eq!(
+        flags.effective.origin,
+        Origin::Flag {
+            text: "roles.main.flags=flags".into()
+        }
+    );
+    assert_eq!(
+        config
+            .provenance(&key("roles.main.default"))
+            .map(verona_config::load::Provenance::origin),
+        Some(&Origin::Builtin)
+    );
+
+    // Every leaf has provenance, and tables have none of their own.
+    assert_eq!(config.provenance_under(&KeyPath::root()).count(), 7);
+    assert!(config.provenance(&key("roles.main")).is_none());
+}
+
+#[test]
+fn unknown_keys_warn_and_do_not_fail() {
+    let dir = scratch("unknown");
+    write(&project_file(&dir), "[roles]\n\n[mystery]\nanswer = 42\n");
+    let config = Loader::new()
+        .project_root(&dir)
+        .env([("VERONA_SURPRISE", "1")])
+        .load()
+        .expect("unknown keys do not fail");
+
+    let unknown: Vec<String> = config
+        .warnings()
+        .iter()
+        .map(|w| match &w.kind {
+            WarningKind::UnknownKey { key } => key.to_string(),
+            WarningKind::IgnoredEnvVar { var, .. } => var.clone(),
+        })
+        .collect();
+    assert_eq!(unknown, ["mystery", "surprise"]);
+
+    let message = config.warnings()[0].to_string();
+    let expected = format!("{}:3:2", project_file(&dir).display());
+    assert!(message.contains(&expected), "{message}");
+    assert!(
+        message.contains("unknown configuration key `mystery`"),
+        "{message}"
+    );
+
+    // The value is kept.
+    assert_eq!(config.get(&key("mystery.answer")), Some(&Value::from(42)));
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Permissions {
+    default_mode: String,
+    max_turns: u32,
+}
+
+impl Section for Permissions {
+    const NAME: &'static str = "permissions";
+}
+
+#[test]
+fn sections_are_typed_by_name() {
+    let dir = scratch("typed");
+    write(
+        &project_file(&dir),
+        "[permissions]\ndefault_mode = \"ask\"\nmax_turns = 3\n",
+    );
+    let config = Loader::new()
+        .project_root(&dir)
+        .flag("permissions.max_turns=5")
+        .load()
+        .expect("loads");
+
+    let expected = Permissions {
+        default_mode: "ask".into(),
+        max_turns: 5,
+    };
+    assert_eq!(
+        config.section::<Permissions>("permissions").expect("valid"),
+        Some(expected)
+    );
+    assert!(
+        config
+            .section::<Permissions>("roles")
+            .expect("absent")
+            .is_none()
+    );
+
+    let top = config.top_level().expect("valid");
+    assert_eq!(top.permissions.get("max_turns"), Some(&Value::from(5)));
+    assert!(top.roles.is_empty());
+}
+
+#[test]
+fn section_errors_name_the_file_line_and_key() {
+    let dir = scratch("invalid");
+    write(
+        &project_file(&dir),
+        "[permissions]\ndefault_mode = \"ask\"\nmax_turns = \"many\"\n",
+    );
+    let config = Loader::new().project_root(&dir).load().expect("loads");
+
+    let err = config
+        .get_section::<Permissions>()
+        .expect_err("max_turns is not a number");
+    let ConfigError::Invalid {
+        key: at_key, at, ..
+    } = &err
+    else {
+        panic!("unexpected error {err:?}");
+    };
+    assert_eq!(at_key, &key("permissions.max_turns"));
+    assert_eq!(
+        at.as_ref().map(|s| &s.origin),
+        Some(&Origin::File {
+            path: project_file(&dir),
+            location: Some(Location { line: 3, column: 1 }),
+        })
+    );
+    let message = err.to_string();
+    assert!(
+        message.starts_with(&format!("{}:3:1", project_file(&dir).display())),
+        "{message}"
+    );
+}
+
+#[test]
+fn parse_errors_name_the_file_and_line() {
+    let dir = scratch("parse");
+    write(&local_file(&dir), "[roles]\nmain = \n");
+    let err = Loader::new()
+        .project_root(&dir)
+        .load()
+        .expect_err("invalid TOML");
+    let ConfigError::Parse { path, location, .. } = &err else {
+        panic!("unexpected error {err:?}");
+    };
+    assert_eq!(path, &local_file(&dir));
+    assert_eq!(location.line, 2);
+}
+
+#[test]
+fn bad_flags_fail() {
+    let err = Loader::new()
+        .flag("missing-equals")
+        .load()
+        .expect_err("invalid flag");
+    assert!(
+        matches!(err, ConfigError::InvalidOverride { .. }),
+        "{err:?}"
+    );
+}
