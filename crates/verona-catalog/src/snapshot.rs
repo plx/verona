@@ -1,1 +1,364 @@
-//! Stub owned by #55: Model catalog types and bundled snapshot.
+//! The models.dev loader and the bundled catalog snapshot.
+//!
+//! [`from_models_dev_str`] reads the JSON that `https://models.dev/api.json`
+//! serves: an object of providers, each with a `models` object keyed by model
+//! id. Fields the loader does not use are ignored, so new models.dev fields
+//! do not break loading.
+//!
+//! The loader also reads four Verona fields that models.dev does not have, so
+//! that an override file in the same shape can set them: `aliases` (a list of
+//! names), `kind` (`"llm"` or `"decision"`), `caching` (a bool), and
+//! `deprecation_date`.
+//!
+//! [`bundled`] loads a trimmed copy of models.dev that is compiled into the
+//! crate. It holds the Anthropic and OpenAI language models, with only the
+//! fields the loader reads, as fetched on [`SNAPSHOT_DATE`].
+//!
+//! Owned by #55: Model catalog types and bundled snapshot.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::model::{
+    Catalog, CatalogError, Features, Modalities, Modality, Model, ModelId, ModelKind, ModelStatus,
+    Pricing, ProviderId,
+};
+
+/// The day the bundled snapshot was fetched, as `YYYY-MM-DD`.
+pub const SNAPSHOT_DATE: &str = "2026-12-10";
+
+/// Where the bundled snapshot was fetched from.
+pub const SNAPSHOT_SOURCE: &str = "https://models.dev/api.json";
+
+/// The bundled snapshot, in the models.dev shape.
+pub const SNAPSHOT_JSON: &str = include_str!("../data/models-dev.json");
+
+/// Loads the bundled snapshot.
+///
+/// # Errors
+///
+/// Returns an error only if the bundled data is broken, which the crate's
+/// tests rule out.
+pub fn bundled() -> Result<Catalog, CatalogError> {
+    from_models_dev_str(SNAPSHOT_JSON, Some(SNAPSHOT_DATE))
+}
+
+/// Loads a catalog from JSON in the models.dev shape.
+///
+/// # Errors
+///
+/// Returns [`CatalogError::Json`] for invalid JSON, and otherwise the errors
+/// of [`from_models_dev_value`].
+pub fn from_models_dev_str(
+    json: &str,
+    snapshot_date: Option<&str>,
+) -> Result<Catalog, CatalogError> {
+    from_models_dev_value(serde_json::from_str(json)?, snapshot_date)
+}
+
+/// Loads a catalog from a parsed JSON value in the models.dev shape.
+///
+/// A provider's id is its `id` field, or its key when the field is missing,
+/// and the same holds for a model. A model's name defaults to its id.
+///
+/// Entries whose models.dev `type` is set to anything but `chat`, such as
+/// embedding, image or speech models, are skipped unless they set a Verona
+/// `kind`: they are neither language models nor decision models.
+///
+/// # Errors
+///
+/// Returns [`CatalogError::Shape`] when the value is not an object of
+/// providers, [`CatalogError::InvalidModel`] when a model entry lacks its
+/// limits or has a field of the wrong type, and the errors of
+/// [`Catalog::new`].
+pub fn from_models_dev_value(
+    value: Value,
+    snapshot_date: Option<&str>,
+) -> Result<Catalog, CatalogError> {
+    let Value::Object(providers) = value else {
+        return Err(CatalogError::Shape(
+            "the top level must be an object of providers".to_owned(),
+        ));
+    };
+    let mut models = Vec::new();
+    for (provider_key, provider_value) in providers {
+        let raw: RawProvider = serde_json::from_value(provider_value)
+            .map_err(|err| CatalogError::Shape(format!("provider {provider_key}: {err}")))?;
+        let provider = ProviderId::new(raw.id.unwrap_or_else(|| provider_key.clone()));
+        for (model_key, model_value) in raw.models {
+            let raw_model: RawModel = serde_json::from_value(model_value).map_err(|source| {
+                CatalogError::InvalidModel {
+                    provider: provider_key.clone(),
+                    model: model_key.clone(),
+                    source,
+                }
+            })?;
+            if let Some(model) = raw_model.into_model(&provider, model_key) {
+                models.push(model);
+            }
+        }
+    }
+    Catalog::new(snapshot_date.map(str::to_owned), models)
+}
+
+#[derive(Deserialize)]
+struct RawProvider {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    models: BTreeMap<String, Value>,
+}
+
+#[derive(Deserialize)]
+struct RawModel {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default, rename = "type")]
+    model_type: Option<String>,
+    #[serde(default)]
+    kind: Option<ModelKind>,
+    #[serde(default)]
+    aliases: Vec<String>,
+    #[serde(default)]
+    reasoning: bool,
+    #[serde(default)]
+    tool_call: bool,
+    #[serde(default)]
+    structured_output: bool,
+    #[serde(default)]
+    caching: Option<bool>,
+    #[serde(default)]
+    knowledge: Option<String>,
+    #[serde(default)]
+    release_date: Option<String>,
+    #[serde(default)]
+    deprecation_date: Option<String>,
+    #[serde(default)]
+    status: Option<ModelStatus>,
+    #[serde(default)]
+    modalities: Option<RawModalities>,
+    limit: RawLimit,
+    #[serde(default)]
+    cost: Option<Pricing>,
+}
+
+#[derive(Deserialize)]
+struct RawModalities {
+    #[serde(default)]
+    input: Vec<Modality>,
+    #[serde(default)]
+    output: Vec<Modality>,
+}
+
+#[derive(Deserialize)]
+struct RawLimit {
+    context: u64,
+    #[serde(default)]
+    input: Option<u64>,
+    output: u64,
+}
+
+impl RawModel {
+    fn into_model(self, provider: &ProviderId, key: String) -> Option<Model> {
+        let kind = match (self.kind, self.model_type.as_deref()) {
+            (Some(kind), _) => kind,
+            (None, None | Some("chat")) => ModelKind::Llm,
+            (None, Some(_)) => return None,
+        };
+        let id = self.id.unwrap_or(key);
+        let caching = self
+            .caching
+            .unwrap_or_else(|| self.cost.is_some_and(|cost| cost.cache_read.is_some()));
+        Some(Model {
+            provider: provider.clone(),
+            name: self.name.unwrap_or_else(|| id.clone()),
+            id: ModelId::new(id),
+            aliases: self.aliases,
+            kind,
+            context_window: self.limit.context,
+            input_limit: self.limit.input,
+            output_limit: self.limit.output,
+            pricing: self.cost,
+            modalities: self
+                .modalities
+                .map_or_else(Modalities::text, |raw| Modalities {
+                    input: raw.input,
+                    output: raw.output,
+                }),
+            features: Features {
+                tools: self.tool_call,
+                reasoning: self.reasoning,
+                caching,
+                structured_output: self.structured_output,
+            },
+            knowledge_cutoff: self.knowledge,
+            release_date: self.release_date,
+            deprecation_date: self.deprecation_date,
+            status: self.status.unwrap_or_default(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_snapshot_parses_with_its_date() {
+        let catalog = bundled().unwrap();
+        assert_eq!(catalog.snapshot_date(), Some(SNAPSHOT_DATE));
+        assert!(catalog.len() > 40, "only {} models", catalog.len());
+        assert_eq!(
+            catalog
+                .providers()
+                .map(ProviderId::as_str)
+                .collect::<Vec<_>>(),
+            ["anthropic", "openai"]
+        );
+        for model in catalog.models() {
+            assert!(model.context_window > 0, "{}", model.id);
+            assert!(model.output_limit > 0, "{}", model.id);
+            assert!(model.output_limit <= model.context_window, "{}", model.id);
+            assert_eq!(model.kind, ModelKind::Llm, "{}", model.id);
+            assert!(model.pricing.is_some(), "{}", model.id);
+        }
+    }
+
+    #[test]
+    fn bundled_snapshot_has_current_anthropic_models() {
+        let catalog = bundled().unwrap();
+        for id in [
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+        ] {
+            let model = catalog
+                .get("anthropic", id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert!(model.features.tools && model.features.reasoning && model.features.caching);
+            assert!(!model.is_deprecated(), "{id}");
+        }
+        let opus = catalog.get("anthropic", "claude-opus-5-5").unwrap();
+        assert_eq!(opus.name, "Claude Opus 5.5");
+        assert_eq!(opus.context_window, 1_000_000);
+        assert_eq!(opus.output_limit, 128_000);
+        assert!(opus.modalities.accepts(&Modality::Pdf));
+        assert_eq!(
+            opus.pricing,
+            Some(Pricing {
+                input: 4.0,
+                output: 20.0,
+                cache_read: Some(0.2),
+                cache_write: Some(5.0),
+            })
+        );
+        assert_eq!(opus.release_date.as_deref(), Some("2026-09-22"));
+    }
+
+    #[test]
+    fn bundled_snapshot_has_current_openai_models() {
+        let catalog = bundled().unwrap();
+        for id in [
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+            "gpt-6-luna",
+        ] {
+            let model = catalog
+                .get("openai", id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert!(model.features.tools && model.features.reasoning, "{id}");
+            assert!(!model.is_deprecated(), "{id}");
+        }
+        let sol = catalog.get("openai", "gpt-6.2-sol").unwrap();
+        assert_eq!(sol.input_limit, Some(922_000));
+        assert!(catalog.get("openai", "gpt-4o").unwrap().is_deprecated());
+        assert!(catalog.get("openai", "text-embedding-3-small").is_none());
+    }
+
+    #[test]
+    fn unknown_fields_do_not_fail_the_load() {
+        let json = r#"{
+            "acme": {
+                "id": "acme",
+                "brand_new_provider_field": {"anything": [1, 2, 3]},
+                "models": {
+                    "rocket-1": {
+                        "id": "rocket-1",
+                        "limit": {"context": 1000, "output": 100, "future_limit": 5},
+                        "cost": {"input": 1, "output": 2, "tiers": [{"input": 3}]},
+                        "experimental": {"modes": {"fast": {}}},
+                        "reasoning_options": [{"type": "toggle"}],
+                        "modalities": {"input": ["text", "hologram"], "output": ["text"]},
+                        "status": "sunsetting",
+                        "a_field_from_2030": true
+                    }
+                }
+            }
+        }"#;
+        let catalog = from_models_dev_str(json, None).unwrap();
+        let model = catalog.get("acme", "rocket-1").unwrap();
+        assert_eq!(model.name, "rocket-1");
+        assert_eq!(model.context_window, 1000);
+        assert!(
+            model
+                .modalities
+                .accepts(&Modality::Other("hologram".to_owned()))
+        );
+        assert_eq!(model.status, ModelStatus::Other("sunsetting".to_owned()));
+        assert!(!model.features.caching);
+        assert_eq!(catalog.snapshot_date(), None);
+    }
+
+    #[test]
+    fn keys_stand_in_for_missing_ids() {
+        let json = r#"{"acme": {"models": {"rocket-1": {"limit": {"context": 10, "output": 5}}}}}"#;
+        let catalog = from_models_dev_str(json, None).unwrap();
+        let model = catalog.get("acme", "rocket-1").unwrap();
+        assert_eq!(model.provider.as_str(), "acme");
+        assert_eq!(model.modalities, Modalities::text());
+        assert_eq!(model.pricing, None);
+    }
+
+    #[test]
+    fn non_language_models_are_skipped_unless_given_a_kind() {
+        let json = r#"{"acme": {"models": {
+            "chat-1": {"type": "chat", "limit": {"context": 10, "output": 5}},
+            "embed-1": {"type": "embedding", "limit": {"context": 10, "output": 5}},
+            "judge-1": {"type": "reranking", "kind": "decision", "limit": {"context": 10, "output": 5}}
+        }}}"#;
+        let catalog = from_models_dev_str(json, None).unwrap();
+        assert_eq!(catalog.get("acme", "chat-1").unwrap().kind, ModelKind::Llm);
+        assert!(catalog.get("acme", "embed-1").is_none());
+        assert_eq!(
+            catalog.get("acme", "judge-1").unwrap().kind,
+            ModelKind::Decision
+        );
+    }
+
+    #[test]
+    fn bad_shapes_are_errors() {
+        assert!(matches!(
+            from_models_dev_str("[]", None),
+            Err(CatalogError::Shape(_))
+        ));
+        assert!(matches!(
+            from_models_dev_str("{", None),
+            Err(CatalogError::Json(_))
+        ));
+        assert!(matches!(
+            from_models_dev_str(r#"{"acme": {"models": []}}"#, None),
+            Err(CatalogError::Shape(_))
+        ));
+        let missing_limit = r#"{"acme": {"models": {"m": {"name": "M"}}}}"#;
+        assert!(matches!(
+            from_models_dev_str(missing_limit, None),
+            Err(CatalogError::InvalidModel { ref provider, ref model, .. }) if provider == "acme" && model == "m"
+        ));
+    }
+}
