@@ -223,6 +223,7 @@ pub(crate) fn proposal_of<'a>(
             .context
             .proposal(*proposal_id)
             .map(|record| &record.proposal),
+        LifecycleDecision::Signal { .. } => None,
     }
 }
 

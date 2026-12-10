@@ -67,10 +67,11 @@
 //!
 //! # Not yet here
 //!
-//! Unwind, continue fresh, a finish `through` an outer attempt, and rebuilds
-//! belong to later work. The reducer refuses a
+//! Continue fresh and rebuilds belong to later work. The reducer refuses a
 //! transition for those operations with [`TransitionError::Unsupported`]
-//! until their rules are added.
+//! until their rules are added. An unwind and a finish `through` an outer
+//! attempt, which close several levels at once, are built and checked by
+//! [`crate::unwind`] (#102).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,17 +82,18 @@ use crate::cut::{CutError, LegalCut, ProtocolRules};
 use crate::entry::{Anchor, ContextEntry, EntryBase, EntryBody, Retention};
 use crate::id::{
     AttemptId, CheckpointId, EntryId, EpochId, IdGen, ObjectRef, OperationId, OutcomeId,
-    ProjectionId, ProposalId, RevisionId, ScopeId, SessionId,
+    ProjectionId, ProposalId, RevisionId, ScopeId, SessionId, SignalId,
 };
 use crate::operation::{OperationDisposition, OperationDispositionKind, OperationOwner};
 use crate::outcome::{ContractResult, Outcome};
 use crate::policy::TransitionCost;
-use crate::proposal::{Decision, Proposal, ProposalKind, ProposalSurface, Verdict};
+use crate::proposal::{Decision, Proposal, ProposalKind, ProposalSurface, UnwindStep, Verdict};
 use crate::refs::{EntryRef, EventRef};
 use crate::revision::{ContextRevision, RevisionShapeError, Trigger};
 use crate::scope::{AttemptClosure, ClosureDisposition, Execution, Scope, ScopeAttempt};
 use crate::state::SessionState;
 use crate::tree::{AttemptStack, EntryTree, Path, StackError, TreeError};
+use crate::unwind::UnwindError;
 
 /// The three classes of transition (spec 5.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -188,6 +190,7 @@ impl TransitionOperation {
                 | Self::LoadCapability
                 | Self::Enter
                 | Self::Finish
+                | Self::Unwind
                 | Self::Succeed
                 | Self::Retry
                 | Self::Rewind
@@ -213,6 +216,13 @@ pub enum LifecycleDecision {
     Recorded {
         /// The proposal the transition carries out.
         proposal_id: ProposalId,
+    },
+    /// A raise, recorded earlier as `signal.raised`, and its resolution,
+    /// recorded as `signal.resolved`, which plays the part of the verdict
+    /// (spec 7, 8.3). Only an unwind carries one out.
+    Signal {
+        /// The signal the unwind carries out.
+        signal_id: SignalId,
     },
 }
 
@@ -259,6 +269,11 @@ pub struct ContextTransition {
     /// caller; the validator does not judge it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<TransitionCost>,
+    /// The host's step for each attempt closed when several levels close at
+    /// once, from the top of the stack outward (spec 8.3). Empty for every
+    /// other transition.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unwind_steps: Vec<UnwindStep>,
 }
 
 impl ContextTransition {
@@ -348,6 +363,17 @@ pub fn derive_context<R: ProtocolRules + ?Sized>(
     draft: TransitionDraft,
     rules: &R,
 ) -> Result<ContextTransition, TransitionError> {
+    derive_with_steps(state, draft, Vec::new(), rules)
+}
+
+/// [`derive_context`], with the unwind steps of a transition that closes
+/// several levels at once (spec 8.3).
+pub(crate) fn derive_with_steps<R: ProtocolRules + ?Sized>(
+    state: &SessionState,
+    draft: TransitionDraft,
+    unwind_steps: Vec<UnwindStep>,
+    rules: &R,
+) -> Result<ContextTransition, TransitionError> {
     if draft.expected_head != state.head_revision_id {
         return Err(TransitionError::StaleHead {
             expected: draft.expected_head,
@@ -380,6 +406,7 @@ pub fn derive_context<R: ProtocolRules + ?Sized>(
         trigger: draft.trigger,
         checkpoint: None,
         cost: None,
+        unwind_steps,
     };
     check(state, &transition, rules)?;
     Ok(transition)
@@ -995,6 +1022,9 @@ pub(crate) fn apply_transition(
                 record.committed_by = Some(at);
             }
         }
+        Some(LifecycleDecision::Signal { signal_id }) => {
+            state.signals.mark_carried_out(*signal_id, at);
+        }
         None => {}
     }
     state
@@ -1084,7 +1114,14 @@ fn check<R: ProtocolRules + ?Sized>(
         TransitionClass::Rebuild => return Err(TransitionError::Unsupported(operation)),
     };
 
-    check_operation(state, transition, &before)?;
+    // A transition that closes several levels at once has the shape rules
+    // of spec 8.3; `check_operation` covers the rest.
+    if crate::unwind::closes_several_levels(transition) {
+        crate::unwind::check_collapse(state, transition, &before)?;
+    } else {
+        crate::unwind::check_no_steps(transition)?;
+        check_operation(state, transition, &before)?;
+    }
     if let Plan::Cut(cut) = &plan {
         match operation {
             TransitionOperation::Retry => crate::retry::check(state, transition, cut)?,
@@ -1475,7 +1512,7 @@ fn decision_proposal_surface(
             .context
             .proposal(*proposal_id)
             .map(|record| record.proposal.surface),
-        None => None,
+        Some(LifecycleDecision::Signal { .. }) | None => None,
     }
 }
 
@@ -1503,6 +1540,13 @@ fn check_decision(
                 return Err(TransitionError::DuplicateProposal(proposal.id));
             }
             (&**proposal, &**verdict)
+        }
+        // The signal and its resolution are checked with the unwind itself.
+        LifecycleDecision::Signal { .. } => {
+            if transition.operation != TransitionOperation::Unwind {
+                return Err(UnwindError::SignalOutsideUnwind.into());
+            }
+            return Ok(());
         }
         LifecycleDecision::Recorded { proposal_id } => {
             let record = state
@@ -1760,6 +1804,9 @@ pub enum TransitionError {
         /// The attempt the transition closes.
         closed: AttemptId,
     },
+    /// A signal, its resolution, or an unwind was refused (spec 8.3).
+    #[error(transparent)]
+    Unwind(#[from] UnwindError),
 }
 
 impl From<StackError> for TransitionError {
@@ -2347,6 +2394,7 @@ mod tests {
             opened: Vec::new(),
             closed: draft.closed,
             outcomes: draft.outcomes,
+            unwind_steps: Vec::new(),
             decision: None,
             trigger: None,
             checkpoint: None,

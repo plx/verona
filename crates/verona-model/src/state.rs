@@ -43,6 +43,7 @@ use crate::refs::{EventRef, Timestamp};
 use crate::scope::{Scope, ScopeAttempt};
 use crate::session::{SessionContinuedFrom, SessionProjectAssigned, SessionSealed};
 use crate::transition::ContextState;
+use crate::unwind::SignalIndex;
 
 /// A materialized session (spec 12).
 ///
@@ -103,6 +104,9 @@ pub struct SessionState {
     pub context: ContextState,
     /// The policies the session selected (spec 17), once one is selected.
     pub policies: Option<PolicySet>,
+    /// Signals raised, their resolutions, and the unwinds that carried them
+    /// out (spec 8.3). Filled by `signal.*` events and unwinds (#102).
+    pub signals: SignalIndex,
 }
 
 /// What the `session.*` events say about the session itself (spec 3.8).

@@ -1237,12 +1237,22 @@ impl<'a> Lowering<'a> {
     /// Record a breakpoint that had no block to sit on.
     fn drop_unplaced(&mut self, source: &SourceRef, breakpoint: Option<CacheBreakpoint>) {
         if breakpoint.is_some() {
-            self.omit(
+            self.drop_breakpoint(
                 source,
-                None,
-                "cache breakpoint dropped: no block of this element that can carry one was sent",
+                "no block of this element that can carry one was sent",
             );
         }
+    }
+
+    /// Record a requested cache breakpoint that is not sent.
+    fn drop_breakpoint(&mut self, source: &SourceRef, reason: impl Into<String>) {
+        self.record(
+            source,
+            None,
+            Change::CacheBreakpointDropped {
+                reason: reason.into(),
+            },
+        );
     }
 
     /// Put `cache_control` on the queued slots, within the per-request limit
@@ -1266,7 +1276,7 @@ impl<'a> Lowering<'a> {
                 marks.drain(1..=marks.len() - limit).collect()
             };
             for mark in dropped {
-                self.omit(mark.source, None, drop_reason(reserved, limit));
+                self.drop_breakpoint(mark.source, drop_reason(reserved, limit));
             }
         }
         let mut seen_default = false;
@@ -1328,9 +1338,7 @@ fn drop_reason(reserved: usize, limit: usize) -> String {
         1 => "only the first was kept".to_owned(),
         n => format!("the first and the latest {} were kept", n - 1),
     };
-    format!(
-        "cache breakpoint dropped: the API allows {MAX_CACHE_BREAKPOINTS} per request{taken}, so {kept}"
-    )
+    format!("the API allows {MAX_CACHE_BREAKPOINTS} per request{taken}, so {kept}")
 }
 
 /// How many `cache_control` fields content sent verbatim already carries:
@@ -2506,9 +2514,9 @@ mod tests {
             changes.as_slice(),
             [
                 ("sys-empty", None, Change::Omitted { .. }),
-                ("sys-empty", None, Change::Omitted { .. }),
+                ("sys-empty", None, Change::CacheBreakpointDropped { .. }),
                 ("e2", Some(0), Change::OmittedBound),
-                ("e2", None, Change::Omitted { .. }),
+                ("e2", None, Change::CacheBreakpointDropped { .. }),
             ]
         ));
         assert!(!body(&lowered).to_string().contains("cache_control"));
