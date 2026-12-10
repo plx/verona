@@ -1,1 +1,950 @@
-//! Stub owned by #82: Glob and list tools.
+//! The glob tool: find files by path pattern without drowning the context.
+//!
+//! Owned by #82: Glob and list tools.
+//!
+//! [`GlobTool`] walks a directory with the shared ignore rules
+//! ([`IgnoreOptions`]) and matches each file's path, relative to that
+//! directory, against a glob pattern compiled with `globset`. It returns at
+//! most a capped number of paths, relative to the workspace root, in a
+//! stated order:
+//!
+//! - [`GlobSort::Path`], the default, sorts by path component by component,
+//!   the order a sorted directory walk visits files in. It is deterministic,
+//!   so repeated calls give the same answer.
+//! - [`GlobSort::Modified`] puts the most recently modified files first,
+//!   breaking ties by path.
+//!
+//! When more files match than the cap allows, the result ends with a notice
+//! that says how many matched and how to see the rest.
+//!
+//! The helpers shared with the list tool ([`crate::list`]) live here too:
+//! getting the environment from the call context, resolving the directory to
+//! walk, running the walk off the async runtime, and reporting paths relative
+//! to the workspace root.
+
+use std::cmp::Reverse;
+use std::fmt::Write as _;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+use globset::{GlobBuilder, GlobMatcher};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use verona_exec::env::{EnvError, Environment, EnvironmentKind, FileKind};
+use verona_tools::context::{CancellationToken, ToolContext};
+use verona_tools::meta::ToolMeta;
+use verona_tools::result::{ToolError, ToolResult};
+use verona_tools::tool::Tool;
+
+use crate::ignore::IgnoreOptions;
+
+/// The order glob results are reported in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlobSort {
+    /// By path, component by component, as a sorted directory walk visits
+    /// files.
+    #[default]
+    Path,
+    /// Most recently modified first, ties broken by path.
+    Modified,
+}
+
+impl GlobSort {
+    /// The argument value that selects this order.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Modified => "modified",
+        }
+    }
+
+    /// How this order is described to the model.
+    const fn description(self) -> &'static str {
+        match self {
+            Self::Path => "sorted by path",
+            Self::Modified => "most recently modified first",
+        }
+    }
+}
+
+/// Settings for [`GlobTool`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlobConfig {
+    /// The ignore rules applied unless a call sets `include_ignored`.
+    pub ignore: IgnoreOptions,
+    /// How many paths a call returns when it does not set `limit`.
+    pub default_limit: usize,
+    /// The most paths a call may ask for. Larger requests are lowered to it.
+    pub max_limit: usize,
+    /// The most directory entries one call visits. A walk that reaches it
+    /// stops, and the result says it may be incomplete.
+    pub max_scanned: usize,
+}
+
+impl Default for GlobConfig {
+    fn default() -> Self {
+        Self {
+            ignore: IgnoreOptions::default(),
+            default_limit: 100,
+            max_limit: 1000,
+            max_scanned: 200_000,
+        }
+    }
+}
+
+/// Finds files whose paths match a glob pattern.
+///
+/// The call context must carry an `Arc<dyn Environment>` for a local
+/// environment, because the walk reads the local file system directly to
+/// apply ignore rules as it goes.
+#[derive(Clone, Debug, Default)]
+pub struct GlobTool {
+    config: GlobConfig,
+}
+
+impl GlobTool {
+    /// A glob tool with the default settings.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A glob tool with these settings.
+    #[must_use]
+    pub const fn with_config(config: GlobConfig) -> Self {
+        Self { config }
+    }
+
+    /// The tool's settings.
+    #[must_use]
+    pub const fn config(&self) -> &GlobConfig {
+        &self.config
+    }
+}
+
+/// The arguments of one glob call.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GlobArgs {
+    pattern: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    sort: GlobSort,
+    #[serde(default)]
+    include_ignored: bool,
+}
+
+const GLOB_DESCRIPTION: &str = "\
+Finds files whose paths match a glob pattern, such as `**/*.rs` or `src/**/test_*.py`.
+
+The pattern is matched against each file's path relative to `path` (default: the workspace root). \
+`*` and `?` match within one path segment, `**` matches any number of directories, `{a,b}` matches \
+either alternative, and `[abc]` matches one character from a set. So `*.rs` finds Rust files directly \
+in `path`, and `**/*.rs` finds them at any depth.
+
+Files excluded by .gitignore or .ignore files, and hidden files, are skipped unless \
+`include_ignored` is true. Files excluded by the agent ignore file are always skipped.
+
+Returns matching file paths relative to the workspace root, sorted by path, or most recently \
+modified first with `sort: \"modified\"`. At most `limit` paths are returned; when more match, the \
+result says how many. Use the grep tool to search file contents and the list tool to explore \
+directories.";
+
+#[async_trait]
+impl Tool for GlobTool {
+    fn name(&self) -> &'static str {
+        "glob"
+    }
+
+    fn description(&self) -> &'static str {
+        GLOB_DESCRIPTION
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "pattern": {
+                    "type": "string",
+                    "description": "The glob pattern, relative to `path`, such as `**/*.rs`.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "The directory to search, absolute or relative to the workspace root. Defaults to the workspace root.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": self.config.max_limit,
+                    "description": format!(
+                        "The most paths to return. Defaults to {}.",
+                        self.config.default_limit
+                    ),
+                },
+                "sort": {
+                    "type": "string",
+                    "enum": ["path", "modified"],
+                    "description": "`path` (the default) sorts by path; `modified` puts the most recently modified files first.",
+                },
+                "include_ignored": {
+                    "type": "boolean",
+                    "description": "Also search hidden files and files excluded by .gitignore or .ignore files. Defaults to false.",
+                },
+            },
+            "required": ["pattern"],
+            "additionalProperties": false,
+        })
+    }
+
+    fn output_schema(&self) -> Option<Value> {
+        Some(json!({
+            "type": "object",
+            "properties": {
+                "paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "The matching paths returned, relative to the workspace root, in the stated order.",
+                },
+                "total": {
+                    "type": "integer",
+                    "description": "How many files matched, including those not returned.",
+                },
+                "truncated": {
+                    "type": "boolean",
+                    "description": "Whether some matching paths were left out.",
+                },
+                "incomplete": {
+                    "type": "boolean",
+                    "description": "Whether the walk stopped early, so `total` is a lower bound.",
+                },
+                "sort": {"type": "string", "enum": ["path", "modified"]},
+            },
+            "required": ["paths", "total", "truncated", "incomplete", "sort"],
+        }))
+    }
+
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        let args: GlobArgs = parse_args(args)?;
+        let pattern = normalize_pattern(&args.pattern)?;
+        let matcher = GlobBuilder::new(&pattern)
+            .literal_separator(true)
+            .backslash_escape(true)
+            .empty_alternates(true)
+            .build()
+            .map_err(|err| {
+                ToolError::invalid_arguments(format!("`pattern` is not a valid glob: {err}"))
+            })?
+            .compile_matcher();
+        let limit = limit_arg(args.limit, self.config.default_limit, self.config.max_limit)?;
+
+        let env = environment(ctx)?;
+        let path_arg = args.path.as_deref().unwrap_or(".");
+        let dir = resolve_dir(env.as_ref(), path_arg).await?;
+        let root = env.roots().primary().to_path_buf();
+        ctx.check_cancelled()?;
+
+        let scan = GlobScan {
+            dir: dir.clone(),
+            matcher,
+            ignore: walk_options(&self.config.ignore, args.include_ignored),
+            max_depth: pattern_depth(&pattern),
+            sort: args.sort,
+            limit,
+            max_scanned: self.config.max_scanned,
+        };
+        let cancel = ctx.cancellation().clone();
+        let found = run_blocking(move || scan.run(&cancel)).await?;
+
+        let paths: Vec<String> = found
+            .paths
+            .iter()
+            .map(|path| display_path(&root, path))
+            .collect();
+        let shown_dir = display_path(&root, &dir);
+        let truncated = found.total > paths.len();
+
+        let mut text = String::new();
+        if paths.is_empty() {
+            let _ = write!(text, "No files match `{pattern}` in `{shown_dir}`.");
+            if !args.include_ignored {
+                text.push_str(
+                    " Hidden and ignored files were skipped; set `include_ignored` to search them too.",
+                );
+            }
+        } else {
+            text.push_str(&paths.join("\n"));
+        }
+        if truncated {
+            let _ = write!(
+                text,
+                "\n\n[Showing {} of {} matching files, {}. Narrow the pattern or the path to see the rest.]",
+                paths.len(),
+                found.total,
+                args.sort.description(),
+            );
+        }
+        if found.incomplete {
+            let _ = write!(
+                text,
+                "\n\n[Stopped after visiting {} entries, so other files may match. Narrow the pattern or the path.]",
+                self.config.max_scanned,
+            );
+        }
+        if let Some(notice) = walk_errors_notice(found.errors, found.first_error.as_deref()) {
+            let _ = write!(text, "\n\n{notice}");
+        }
+
+        Ok(ToolResult::text(text).with_structured(json!({
+            "paths": paths,
+            "total": found.total,
+            "truncated": truncated,
+            "incomplete": found.incomplete,
+            "sort": args.sort.as_str(),
+        })))
+    }
+}
+
+/// Removes a leading `./` from a pattern and refuses patterns that cannot
+/// match a path below the search directory.
+fn normalize_pattern(pattern: &str) -> Result<String, ToolError> {
+    let mut pattern = pattern.trim();
+    while let Some(rest) = pattern.strip_prefix("./") {
+        pattern = rest;
+    }
+    if pattern.is_empty() {
+        return Err(ToolError::invalid_arguments("`pattern` must not be empty"));
+    }
+    if pattern.starts_with('/') || Path::new(pattern).is_absolute() {
+        return Err(ToolError::invalid_arguments(
+            "`pattern` must be relative to `path`; put the directory to search in `path`",
+        ));
+    }
+    if pattern.split('/').any(|segment| segment == "..") {
+        return Err(ToolError::invalid_arguments(
+            "`pattern` must not contain `..`; put the directory to search in `path`",
+        ));
+    }
+    Ok(pattern.to_owned())
+}
+
+/// The deepest a walk must go to find every match of `pattern`, or `None`
+/// when `**` lets it match at any depth.
+///
+/// Without `**`, every path segment of a match comes from a segment of the
+/// pattern, so a match is at most as deep as the pattern has segments.
+/// Counting every `/`, including those inside `{a,b}` alternatives, gives an
+/// upper bound.
+fn pattern_depth(pattern: &str) -> Option<usize> {
+    if pattern.contains("**") {
+        None
+    } else {
+        Some(pattern.matches('/').count() + 1)
+    }
+}
+
+/// One glob walk, ready to run on a blocking thread.
+struct GlobScan {
+    dir: PathBuf,
+    matcher: GlobMatcher,
+    ignore: IgnoreOptions,
+    max_depth: Option<usize>,
+    sort: GlobSort,
+    limit: usize,
+    max_scanned: usize,
+}
+
+/// What a glob walk found.
+#[derive(Debug, Default)]
+struct GlobFound {
+    /// The paths kept, in the requested order, at most the limit.
+    paths: Vec<PathBuf>,
+    /// How many files matched.
+    total: usize,
+    /// Whether the walk stopped at the scan limit.
+    incomplete: bool,
+    /// How many errors the walk met.
+    errors: usize,
+    /// The first error's message.
+    first_error: Option<String>,
+}
+
+impl GlobScan {
+    fn run(self, cancel: &CancellationToken) -> Result<GlobFound, ToolError> {
+        let mut builder = self.ignore.walk_builder(&self.dir);
+        builder
+            .follow_links(false)
+            .max_depth(self.max_depth)
+            .sort_by_file_name(Ord::cmp);
+
+        let mut found = GlobFound::default();
+        // Matches with their modification times, for `GlobSort::Modified`.
+        let mut by_time: Vec<(Option<SystemTime>, PathBuf)> = Vec::new();
+        let mut scanned = 0_usize;
+        for entry in builder.build() {
+            if cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    found.errors += 1;
+                    found.first_error.get_or_insert_with(|| err.to_string());
+                    continue;
+                }
+            };
+            if entry.depth() == 0 {
+                continue;
+            }
+            scanned += 1;
+            if scanned > self.max_scanned {
+                found.incomplete = true;
+                break;
+            }
+            if entry.file_type().is_none_or(|kind| kind.is_dir()) {
+                continue;
+            }
+            let Ok(relative) = entry.path().strip_prefix(&self.dir) else {
+                continue;
+            };
+            if !self.matcher.is_match(slash_path(relative)) {
+                continue;
+            }
+            found.total += 1;
+            match self.sort {
+                GlobSort::Path => {
+                    if found.paths.len() < self.limit {
+                        found.paths.push(entry.into_path());
+                    }
+                }
+                GlobSort::Modified => {
+                    let modified = entry.metadata().ok().and_then(|meta| meta.modified().ok());
+                    by_time.push((modified, entry.into_path()));
+                    if by_time.len() >= self.limit.saturating_mul(2).max(64) {
+                        keep_newest(&mut by_time, self.limit);
+                    }
+                }
+            }
+        }
+        if self.sort == GlobSort::Modified {
+            keep_newest(&mut by_time, self.limit);
+            found.paths = by_time.into_iter().map(|(_, path)| path).collect();
+        }
+        Ok(found)
+    }
+}
+
+/// Sorts newest first, ties by path, and keeps the first `limit`. A missing
+/// time sorts as the oldest.
+fn keep_newest(entries: &mut Vec<(Option<SystemTime>, PathBuf)>, limit: usize) {
+    entries.sort_by(|(a_time, a_path), (b_time, b_path)| {
+        Reverse(a_time)
+            .cmp(&Reverse(b_time))
+            .then_with(|| a_path.cmp(b_path))
+    });
+    entries.truncate(limit);
+}
+
+// Helpers shared with the list tool.
+
+/// Parses a call's arguments into `T`, explaining a mismatch to the model.
+pub(crate) fn parse_args<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, ToolError> {
+    serde_json::from_value(args).map_err(|err| ToolError::invalid_arguments(err.to_string()))
+}
+
+/// Applies a call's `limit` argument: the default when absent, lowered to
+/// the maximum when larger, and an error when zero.
+pub(crate) fn limit_arg(
+    requested: Option<usize>,
+    default: usize,
+    max: usize,
+) -> Result<usize, ToolError> {
+    match requested {
+        Some(0) => Err(ToolError::invalid_arguments("`limit` must be at least 1")),
+        Some(limit) => Ok(limit.min(max)),
+        None => Ok(default.min(max)),
+    }
+}
+
+/// The call's execution environment, which must be local.
+pub(crate) fn environment(ctx: &ToolContext) -> Result<Arc<dyn Environment>, ToolError> {
+    let env = ctx.environment_as::<Arc<dyn Environment>>()?;
+    match env.kind() {
+        EnvironmentKind::Local => Ok(Arc::clone(env)),
+        other => Err(ToolError::failed(format!(
+            "This tool walks the local file system, and the current environment is {other}."
+        ))),
+    }
+}
+
+/// Resolves the directory a call walks, checking that it is within the
+/// environment's roots and is a directory.
+pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<PathBuf, ToolError> {
+    let fail = |err: EnvError| match err {
+        EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
+            ToolError::permission_denied(format!("`{path}` is outside the workspace ({err})."))
+        }
+        EnvError::NotFound { .. } => ToolError::failed(format!("`{path}` does not exist.")),
+        EnvError::InvalidPath { reason, .. } => {
+            ToolError::invalid_arguments(format!("`path` is invalid: {reason}"))
+        }
+        other => ToolError::failed(format!("Cannot open `{path}`: {other}.")),
+    };
+    let resolved = env.resolve(Path::new(path)).map_err(fail)?;
+    let metadata = env.metadata(&resolved).await.map_err(fail)?;
+    if metadata.kind == FileKind::Dir {
+        Ok(resolved)
+    } else {
+        Err(ToolError::failed(format!(
+            "`{path}` is a file, not a directory."
+        )))
+    }
+}
+
+/// The ignore rules for one call: the configured ones, or with
+/// `include_ignored`, only the agent ignore file and the version-control
+/// filter.
+pub(crate) fn walk_options(base: &IgnoreOptions, include_ignored: bool) -> IgnoreOptions {
+    if include_ignored {
+        IgnoreOptions {
+            git_ignore: false,
+            git_global: false,
+            dot_ignore: false,
+            skip_hidden: false,
+            ..base.clone()
+        }
+    } else {
+        base.clone()
+    }
+}
+
+/// Runs a walk on a blocking thread, so it does not stall the runtime.
+pub(crate) async fn run_blocking<T, F>(walk: F) -> Result<T, ToolError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, ToolError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(walk)
+        .await
+        .map_err(|err| ToolError::failed(format!("The directory walk failed: {err}")))?
+}
+
+/// A path for the model: relative to the workspace root with `/`
+/// separators, `.` for the root itself, or absolute when the path is in
+/// another root.
+pub(crate) fn display_path(root: &Path, path: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
+        Ok(relative) => slash_path(relative),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// A relative path joined with `/`, whatever the platform's separator.
+pub(crate) fn slash_path(relative: &Path) -> String {
+    let mut out = String::new();
+    for component in relative.components() {
+        if let Component::Normal(name) = component {
+            if !out.is_empty() {
+                out.push('/');
+            }
+            out.push_str(&name.to_string_lossy());
+        }
+    }
+    out
+}
+
+/// A notice about errors met during a walk, or `None` when there were none.
+pub(crate) fn walk_errors_notice(errors: usize, first: Option<&str>) -> Option<String> {
+    let first = first?;
+    let what = if errors == 1 {
+        "1 problem".to_owned()
+    } else {
+        format!("{errors} problems")
+    };
+    Some(format!(
+        "[Met {what} while walking, such as unreadable directories or invalid ignore rules. First: {first}]"
+    ))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use verona_exec::local::LocalEnvironment;
+    use verona_tools::context::EnvironmentHandle;
+
+    use super::*;
+
+    /// A temporary directory, removed on drop.
+    pub(crate) struct TempDir(pub(crate) PathBuf);
+
+    impl TempDir {
+        pub(crate) fn new() -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let name = format!(
+                "verona-glob-test-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            );
+            let path = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        pub(crate) fn write(&self, relative: &str, contents: &str) {
+            let path = self.0.join(relative);
+            fs::create_dir_all(path.parent().expect("has parent")).expect("create parent");
+            fs::write(path, contents).expect("write file");
+        }
+
+        pub(crate) fn mkdir(&self, relative: &str) {
+            fs::create_dir_all(self.0.join(relative)).expect("create dir");
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Ignore options that do not depend on the machine's Git configuration.
+    pub(crate) fn hermetic() -> IgnoreOptions {
+        IgnoreOptions {
+            git_global: false,
+            ..IgnoreOptions::default()
+        }
+    }
+
+    /// A context whose environment is rooted at `root`.
+    pub(crate) fn context(root: &Path) -> ToolContext {
+        let env: Arc<dyn Environment> =
+            Arc::new(LocalEnvironment::new(root).expect("local environment"));
+        ToolContext::new("op").with_environment(EnvironmentHandle::new(env))
+    }
+
+    /// A repository with ignored, hidden, agent-ignored and nested files.
+    fn sample_repo() -> TempDir {
+        let dir = TempDir::new();
+        dir.mkdir(".git");
+        dir.write(".gitignore", "target/\n*.log\n");
+        dir.write(".veronaignore", "secrets/\n");
+        dir.write(".hidden.rs", "\n");
+        dir.write("build.rs", "\n");
+        dir.write("debug.log", "\n");
+        dir.write("README.md", "\n");
+        dir.write("src/lib.rs", "\n");
+        dir.write("src/main.rs", "\n");
+        dir.write("src/a/deep.rs", "\n");
+        dir.write("src/a-b.rs", "\n");
+        dir.write("src/notes.txt", "\n");
+        dir.write("target/debug/out.rs", "\n");
+        dir.write("secrets/key.rs", "\n");
+        dir.write(".github/workflows/ci.yml", "\n");
+        dir
+    }
+
+    fn tool() -> GlobTool {
+        GlobTool::with_config(GlobConfig {
+            ignore: hermetic(),
+            ..GlobConfig::default()
+        })
+    }
+
+    async fn glob(root: &Path, args: Value) -> ToolResult {
+        match tool().call(&context(root), args).await {
+            Ok(result) => result,
+            Err(err) => err.into_result(),
+        }
+    }
+
+    fn paths(result: &ToolResult) -> Vec<String> {
+        let structured = result.structured.as_ref().expect("structured result");
+        serde_json::from_value(structured["paths"].clone()).expect("paths")
+    }
+
+    #[tokio::test]
+    async fn recursive_pattern_respects_ignore_rules_and_sorts_by_path() {
+        let repo = sample_repo();
+        let result = glob(&repo.0, json!({"pattern": "**/*.rs"})).await;
+        assert!(!result.is_error, "{}", result.joined_text());
+        // `src/a/deep.rs` comes before `src/a-b.rs`: paths sort component
+        // by component, not as plain strings.
+        let expected = [
+            "build.rs",
+            "src/a/deep.rs",
+            "src/a-b.rs",
+            "src/lib.rs",
+            "src/main.rs",
+        ];
+        assert_eq!(paths(&result), expected);
+        assert_eq!(result.joined_text(), expected.join("\n"));
+        let structured = result.structured.expect("structured");
+        assert_eq!(structured["total"], 5);
+        assert_eq!(structured["truncated"], false);
+        assert_eq!(structured["sort"], "path");
+    }
+
+    #[tokio::test]
+    async fn star_stays_within_one_segment() {
+        let repo = sample_repo();
+        let result = glob(&repo.0, json!({"pattern": "*.rs"})).await;
+        assert_eq!(paths(&result), ["build.rs"]);
+        let result = glob(&repo.0, json!({"pattern": "src/*.rs"})).await;
+        assert_eq!(paths(&result), ["src/a-b.rs", "src/lib.rs", "src/main.rs"]);
+        let result = glob(&repo.0, json!({"pattern": "./src/{lib,main}.rs"})).await;
+        assert_eq!(paths(&result), ["src/lib.rs", "src/main.rs"]);
+    }
+
+    #[tokio::test]
+    async fn include_ignored_shows_hidden_and_gitignored_but_not_agent_ignored() {
+        let repo = sample_repo();
+        let result = glob(
+            &repo.0,
+            json!({"pattern": "**/*.rs", "include_ignored": true}),
+        )
+        .await;
+        assert_eq!(
+            paths(&result),
+            [
+                ".hidden.rs",
+                "build.rs",
+                "src/a/deep.rs",
+                "src/a-b.rs",
+                "src/lib.rs",
+                "src/main.rs",
+                "target/debug/out.rs",
+            ]
+        );
+        let result = glob(
+            &repo.0,
+            json!({"pattern": ".github/**", "include_ignored": true}),
+        )
+        .await;
+        assert_eq!(paths(&result), [".github/workflows/ci.yml"]);
+    }
+
+    #[tokio::test]
+    async fn path_scopes_the_search_and_results_stay_workspace_relative() {
+        let repo = sample_repo();
+        let result = glob(&repo.0, json!({"pattern": "*.rs", "path": "src"})).await;
+        assert_eq!(paths(&result), ["src/a-b.rs", "src/lib.rs", "src/main.rs"]);
+        let absolute = repo.0.join("src/a");
+        let result = glob(
+            &repo.0,
+            json!({"pattern": "**", "path": absolute.to_str().expect("utf-8")}),
+        )
+        .await;
+        assert_eq!(paths(&result), ["src/a/deep.rs"]);
+    }
+
+    #[tokio::test]
+    async fn results_are_capped_with_a_notice() {
+        let repo = sample_repo();
+        let result = glob(&repo.0, json!({"pattern": "**/*.rs", "limit": 2})).await;
+        assert!(!result.is_error);
+        assert_eq!(paths(&result), ["build.rs", "src/a/deep.rs"]);
+        let text = result.joined_text();
+        assert!(
+            text.ends_with(
+                "[Showing 2 of 5 matching files, sorted by path. Narrow the pattern or the path to see the rest.]"
+            ),
+            "{text}"
+        );
+        let structured = result.structured.expect("structured");
+        assert_eq!(structured["total"], 5);
+        assert_eq!(structured["truncated"], true);
+
+        // A limit above the maximum is lowered to it.
+        let small = GlobTool::with_config(GlobConfig {
+            ignore: hermetic(),
+            max_limit: 1,
+            ..GlobConfig::default()
+        });
+        let result = small
+            .call(
+                &context(&repo.0),
+                json!({"pattern": "**/*.rs", "limit": 50}),
+            )
+            .await
+            .expect("runs");
+        assert_eq!(paths(&result), ["build.rs"]);
+    }
+
+    #[tokio::test]
+    async fn scan_limit_stops_the_walk_with_a_notice() {
+        let repo = sample_repo();
+        let tool = GlobTool::with_config(GlobConfig {
+            ignore: hermetic(),
+            max_scanned: 3,
+            ..GlobConfig::default()
+        });
+        let result = tool
+            .call(&context(&repo.0), json!({"pattern": "**"}))
+            .await
+            .expect("runs");
+        let structured = result.structured.as_ref().expect("structured");
+        assert_eq!(structured["incomplete"], true);
+        assert!(
+            result
+                .joined_text()
+                .contains("[Stopped after visiting 3 entries"),
+            "{}",
+            result.joined_text()
+        );
+    }
+
+    #[tokio::test]
+    async fn modified_sort_puts_newest_first() {
+        let dir = TempDir::new();
+        let base = SystemTime::now() - Duration::from_secs(1000);
+        for (index, name) in ["b.txt", "a.txt", "c.txt", "d.txt"].iter().enumerate() {
+            dir.write(name, "x");
+            let file = fs::File::options()
+                .write(true)
+                .open(dir.0.join(name))
+                .expect("open");
+            let offset = [30, 10, 20, 20][index];
+            file.set_modified(base + Duration::from_secs(offset))
+                .expect("set mtime");
+        }
+        let result = glob(&dir.0, json!({"pattern": "*.txt", "sort": "modified"})).await;
+        // c and d share a time, so the path breaks the tie.
+        assert_eq!(paths(&result), ["b.txt", "c.txt", "d.txt", "a.txt"]);
+        let result = glob(
+            &dir.0,
+            json!({"pattern": "*.txt", "sort": "modified", "limit": 2}),
+        )
+        .await;
+        assert_eq!(paths(&result), ["b.txt", "c.txt"]);
+        assert!(
+            result
+                .joined_text()
+                .contains("[Showing 2 of 4 matching files, most recently modified first.")
+        );
+    }
+
+    #[tokio::test]
+    async fn no_matches_explains_what_was_skipped() {
+        let repo = sample_repo();
+        let result = glob(&repo.0, json!({"pattern": "**/*.log"})).await;
+        assert!(!result.is_error);
+        assert_eq!(paths(&result), Vec::<String>::new());
+        assert_eq!(
+            result.joined_text(),
+            "No files match `**/*.log` in `.`. Hidden and ignored files were skipped; set `include_ignored` to search them too."
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_arguments_and_paths_are_errors() {
+        let repo = sample_repo();
+        let cases = [
+            (json!({}), "Invalid arguments: missing field `pattern`"),
+            (
+                json!({"pattern": ""}),
+                "Invalid arguments: `pattern` must not be empty",
+            ),
+            (
+                json!({"pattern": "a/{b"}),
+                "Invalid arguments: `pattern` is not a valid glob",
+            ),
+            (
+                json!({"pattern": "/etc/*"}),
+                "Invalid arguments: `pattern` must be relative",
+            ),
+            (
+                json!({"pattern": "../*"}),
+                "Invalid arguments: `pattern` must not contain `..`",
+            ),
+            (
+                json!({"pattern": "*", "limit": 0}),
+                "Invalid arguments: `limit` must be at least 1",
+            ),
+            (
+                json!({"pattern": "*", "bogus": 1}),
+                "Invalid arguments: unknown field `bogus`",
+            ),
+            (
+                json!({"pattern": "*", "path": "missing"}),
+                "`missing` does not exist.",
+            ),
+            (
+                json!({"pattern": "*", "path": "README.md"}),
+                "`README.md` is a file, not a directory.",
+            ),
+            (
+                json!({"pattern": "*", "path": "/"}),
+                "Permission denied: `/` is outside the workspace",
+            ),
+        ];
+        for (args, expected) in cases {
+            let result = glob(&repo.0, args.clone()).await;
+            assert!(result.is_error, "{args}");
+            assert!(
+                result.joined_text().starts_with(expected),
+                "{args}: {}",
+                result.joined_text()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn needs_an_environment_and_honors_cancellation() {
+        let result = tool()
+            .call(&ToolContext::new("op"), json!({"pattern": "*"}))
+            .await;
+        assert!(matches!(result, Err(ToolError::Failed { .. })));
+
+        let repo = sample_repo();
+        let ctx = context(&repo.0);
+        ctx.cancellation().cancel();
+        let result = tool().call(&ctx, json!({"pattern": "**"})).await;
+        assert_eq!(result, Err(ToolError::Cancelled));
+    }
+
+    #[test]
+    fn pattern_depth_bounds_the_walk() {
+        assert_eq!(pattern_depth("*.rs"), Some(1));
+        assert_eq!(pattern_depth("src/*.rs"), Some(2));
+        assert_eq!(pattern_depth("{a,b/c}/*.rs"), Some(3));
+        assert_eq!(pattern_depth("src/**/*.rs"), None);
+    }
+
+    #[test]
+    fn display_paths_are_workspace_relative() {
+        let root = Path::new("/work");
+        assert_eq!(display_path(root, Path::new("/work")), ".");
+        assert_eq!(
+            display_path(root, Path::new("/work/src/lib.rs")),
+            "src/lib.rs"
+        );
+        assert_eq!(display_path(root, Path::new("/other/x")), "/other/x");
+    }
+
+    #[test]
+    fn definition_is_read_only_and_schema_matches_config() {
+        let definition = tool().definition();
+        assert_eq!(definition.name, "glob");
+        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(
+            definition.input_schema["properties"]["limit"]["maximum"],
+            1000
+        );
+        assert!(definition.output_schema.is_some());
+    }
+}
