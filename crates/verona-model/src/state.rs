@@ -42,6 +42,7 @@ use crate::policy::PolicySet;
 use crate::refs::{EventRef, Timestamp};
 use crate::scope::{Scope, ScopeAttempt};
 use crate::session::{SessionContinuedFrom, SessionProjectAssigned, SessionSealed};
+use crate::transition::ContextState;
 
 /// A materialized session (spec 12).
 ///
@@ -94,6 +95,10 @@ pub struct SessionState {
     pub scopes: ScopeIndex,
     /// Attempts, by id. Filled by scope lifecycle events.
     pub attempts: AttemptIndex,
+    /// The entry tree, the live path, committed revisions, closures,
+    /// outcomes, and proposals (spec 4, 5, 7). Filled by epochs, proposals,
+    /// and context transitions (#97).
+    pub context: ContextState,
     /// The policies the session selected (spec 17), once one is selected.
     pub policies: Option<PolicySet>,
 }
