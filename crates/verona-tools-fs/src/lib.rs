@@ -1,0 +1,15 @@
+//! Read, edit, write, glob, list, grep.
+//!
+//! Part of the Verona coding-agent harness. See `AGENTS.md` at the repository
+//! root for the dependency-direction rule this crate follows.
+
+pub mod detect;
+pub mod edit;
+pub mod glob;
+pub mod grep;
+pub mod ignore;
+pub mod list;
+pub mod read;
+pub mod state;
+pub mod text;
+pub mod write;

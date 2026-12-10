@@ -1,17 +1,18 @@
-//! Headless core engine for the Verona coding-agent harness.
+//! The engine: loop, scheduler, scope tools, API.
 //!
-//! This crate is a placeholder. The domain model is still being designed, so
-//! nothing here should be treated as a stable API yet.
+//! Part of the Verona coding-agent harness. See `AGENTS.md` at the repository
+//! root for the dependency-direction rule this crate follows.
 
-/// The version of this crate, as recorded in `Cargo.toml`.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[cfg(test)]
-mod tests {
-    use super::VERSION;
-
-    #[test]
-    fn version_is_set() {
-        assert_ne!(VERSION, "");
-    }
-}
+pub mod api;
+pub mod checks;
+pub mod controls;
+pub mod decisions;
+pub mod interrupt;
+pub mod r#loop;
+pub mod prepare;
+pub mod retry;
+pub mod roles;
+pub mod scheduler;
+pub mod scope_tools;
+pub mod session;
+pub mod stream;

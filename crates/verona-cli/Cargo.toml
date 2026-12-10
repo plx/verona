@@ -1,0 +1,25 @@
+[package]
+name = "verona-cli"
+description = "The `verona` binary: run, inspect, doctor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "verona"
+path = "src/main.rs"
+
+[dependencies]
+verona-core = { workspace = true }
+verona-config = { workspace = true }
+verona-telemetry = { workspace = true }
+verona-protocol = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
