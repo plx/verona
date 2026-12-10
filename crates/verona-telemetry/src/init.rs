@@ -165,12 +165,25 @@ pub trait Redact: fmt::Debug + Send + Sync {
 
 /// A [`Redact`] hook that replaces known secret values with [`REDACTED`].
 ///
+/// Each secret is matched as written and in the escaped forms the formatters
+/// produce: JSON string escaping and Rust `Debug` escaping, so a secret with
+/// a quote, backslash, or control character is still caught.
+///
 /// Secrets can be added after the subscriber is installed, for example once
 /// credentials are resolved. Values shorter than [`SecretList::MIN_LEN`] are
 /// ignored, since replacing them would mangle ordinary text.
 #[derive(Debug, Default)]
 pub struct SecretList {
-    secrets: RwLock<Vec<String>>,
+    inner: RwLock<Secrets>,
+}
+
+#[derive(Debug, Default)]
+struct Secrets {
+    /// The secrets as added.
+    values: Vec<String>,
+    /// Every form to replace, longest first, so a secret that contains
+    /// another is replaced whole.
+    patterns: Vec<String>,
 }
 
 impl SecretList {
@@ -190,22 +203,29 @@ impl SecretList {
         if secret.len() < Self::MIN_LEN {
             return false;
         }
-        let mut secrets = self.secrets.write().unwrap_or_else(PoisonError::into_inner);
-        if secrets.contains(&secret) {
+        let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        if inner.values.contains(&secret) {
             return false;
         }
-        secrets.push(secret);
-        // Longest first, so a secret that contains another is replaced whole.
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        let debug = format!("{secret:?}");
+        let debug = debug[1..debug.len() - 1].to_owned();
+        for pattern in [json_escape(&secret), debug, secret.clone()] {
+            if !inner.patterns.contains(&pattern) {
+                inner.patterns.push(pattern);
+            }
+        }
+        inner.patterns.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        inner.values.push(secret);
         true
     }
 
     /// The number of secrets in the list.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.secrets
+        self.inner
             .read()
             .unwrap_or_else(PoisonError::into_inner)
+            .values
             .len()
     }
 
@@ -218,15 +238,38 @@ impl SecretList {
 
 impl Redact for SecretList {
     fn redact<'a>(&self, line: &'a str) -> Cow<'a, str> {
-        let secrets = self.secrets.read().unwrap_or_else(PoisonError::into_inner);
+        let inner = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         let mut out = Cow::Borrowed(line);
-        for secret in secrets.iter() {
-            if out.contains(secret.as_str()) {
-                out = Cow::Owned(out.replace(secret.as_str(), REDACTED));
+        for pattern in &inner.patterns {
+            if out.contains(pattern.as_str()) {
+                out = Cow::Owned(out.replace(pattern.as_str(), REDACTED));
             }
         }
         out
     }
+}
+
+/// Escapes `s` the way a JSON string writer does (as `serde_json` does for
+/// the JSON format): quotes, backslashes, and control characters.
+fn json_escape(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Logging configuration, normally filled in from flags and config files.
@@ -443,7 +486,9 @@ pub fn record_content(kind: &str, content: &str) {
 /// use verona_telemetry::init::ContentSummary;
 /// assert_eq!(ContentSummary("two\nlines").to_string(), "<9 bytes, 2 lines>");
 /// ```
-#[derive(Clone, Copy, Debug)]
+///
+/// `Debug` prints the same summary, so `?ContentSummary(..)` is safe too.
+#[derive(Clone, Copy)]
 pub struct ContentSummary<'a>(pub &'a str);
 
 impl fmt::Display for ContentSummary<'_> {
@@ -452,6 +497,12 @@ impl fmt::Display for ContentSummary<'_> {
         let lines = self.0.lines().count();
         let line_word = if lines == 1 { "line" } else { "lines" };
         write!(f, "<{bytes} bytes, {lines} {line_word}>")
+    }
+}
+
+impl fmt::Debug for ContentSummary<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 
@@ -778,6 +829,11 @@ pub(crate) mod tests {
         assert!(out.contains("prompt=<8 bytes, 2 lines>"), "{out}");
         assert!(!out.contains("abc"), "{out}");
         assert_eq!(ContentSummary("x").to_string(), "<1 bytes, 1 line>");
+        let out = capture(&LogConfig::default(), None, || {
+            tracing::info!(prompt = ?ContentSummary("private prompt"), "debug form");
+        });
+        assert!(out.contains("prompt=<14 bytes, 1 line>"), "{out}");
+        assert!(!out.contains("private"), "{out}");
     }
 
     #[test]
@@ -802,6 +858,32 @@ pub(crate) mod tests {
             assert!(!out.contains("0123456789"), "{format:?}: {out}");
             assert!(out.contains(REDACTED), "{format:?}: {out}");
         }
+    }
+
+    #[test]
+    fn escaped_secrets_are_redacted_in_every_format() {
+        let secret = "ab\"c\\d\nef\u{1}gh";
+        let secrets = Arc::new(SecretList::new());
+        assert!(secrets.add(secret));
+        for format in [LogFormat::Human, LogFormat::Json] {
+            let config = LogConfig {
+                stderr: Some(format),
+                redactor: Some(secrets.clone()),
+                ..LogConfig::default()
+            };
+            let out = capture(&config, None, || {
+                tracing::info!(as_str = secret, as_display = %secret, "escaped");
+            });
+            assert!(out.contains("escaped"), "{out}");
+            assert!(!out.contains("gh"), "{format:?}: {out}");
+            assert!(!out.contains("ab"), "{format:?}: {out}");
+            assert_eq!(out.matches(REDACTED).count(), 2, "{format:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn json_escape_matches_json_strings() {
+        assert_eq!(json_escape("a\"b\\c\n\t\u{1}"), r#"a\"b\\c\n\t\u0001"#);
     }
 
     #[test]
