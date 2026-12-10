@@ -1,1 +1,605 @@
-//! Stub owned by #63: File access layer: encodings, binary detection, ignore rules, read tracking.
+//! Ignore rules for the file tools.
+//!
+//! Owned by #63 (file access layer: encodings, binary detection, ignore
+//! rules, read tracking).
+//!
+//! [`IgnoreOptions`] says which rules apply: `.gitignore` (with
+//! `.git/info/exclude` and Git's global excludes file), `.ignore`, and an
+//! agent-specific ignore file, [`DEFAULT_AGENT_IGNORE_FILE`] unless
+//! configured otherwise. All three use gitignore syntax and apply to the
+//! directory they are in and everything below it. A deeper file wins over a
+//! shallower one, and within a directory the agent file wins over `.ignore`,
+//! which wins over `.gitignore`.
+//!
+//! The options build both halves of the same policy, so the tools agree:
+//!
+//! - [`IgnoreOptions::walk_builder`] returns a configured
+//!   [`WalkBuilder`] for tools that walk a tree, such
+//!   as glob, list and grep.
+//! - [`IgnoreOptions::matcher`] returns an [`IgnoreMatcher`] that checks one
+//!   path at a time, for tools that are handed a path, such as read and edit.
+//!   It reports [`IgnoreStatus::AgentIgnored`] separately, because the agent
+//!   ignore file is a request to keep the agent away from a file altogether,
+//!   while `.gitignore` only keeps a file out of searches.
+
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+
+use ::ignore::{IncrementalIgnore, WalkBuilder};
+
+/// The default name of the agent-specific ignore file.
+pub const DEFAULT_AGENT_IGNORE_FILE: &str = ".veronaignore";
+
+/// Version-control metadata directories, which the tools never look inside
+/// when [`IgnoreOptions::skip_vcs_dirs`] is set.
+pub const VCS_DIRS: &[&str] = &[".git", ".hg", ".jj", ".svn"];
+
+/// Which ignore rules the file tools honor.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, one per kind of rule, as in the ignore crate's WalkBuilder"
+)]
+pub struct IgnoreOptions {
+    /// Honor `.gitignore` files and `.git/info/exclude`.
+    pub git_ignore: bool,
+    /// Also honor Git's global excludes file (`core.excludesFile`). Only
+    /// applies when [`git_ignore`](Self::git_ignore) is set.
+    pub git_global: bool,
+    /// Honor `.ignore` files.
+    pub dot_ignore: bool,
+    /// The file name of the agent-specific ignore file, or `None` for no
+    /// such file.
+    pub agent_ignore_file: Option<String>,
+    /// Apply Git's rules only inside a Git repository, as Git and ripgrep
+    /// do. This keeps a stray `.gitignore` in a parent directory, such as
+    /// the home directory, from hiding files in unrelated projects. The other
+    /// ignore files apply everywhere.
+    pub require_git: bool,
+    /// Honor ignore files in the parent directories of the root, as Git does
+    /// for a root below the top of a repository.
+    pub parents: bool,
+    /// Skip hidden files and directories, whose names start with a dot.
+    pub skip_hidden: bool,
+    /// Skip version-control metadata directories ([`VCS_DIRS`]), even when
+    /// hidden files are included.
+    pub skip_vcs_dirs: bool,
+}
+
+impl Default for IgnoreOptions {
+    fn default() -> Self {
+        Self {
+            git_ignore: true,
+            git_global: true,
+            dot_ignore: true,
+            agent_ignore_file: Some(DEFAULT_AGENT_IGNORE_FILE.to_owned()),
+            require_git: true,
+            parents: true,
+            skip_hidden: true,
+            skip_vcs_dirs: true,
+        }
+    }
+}
+
+impl IgnoreOptions {
+    /// A walker over `root` that skips everything these options ignore.
+    ///
+    /// The walker is otherwise left at its defaults, so callers can add
+    /// sorting, depth limits, overrides or file types. It skips
+    /// version-control directories with a
+    /// [`filter_entry`](WalkBuilder::filter_entry) predicate; a caller that
+    /// sets its own predicate replaces that one and should call
+    /// [`is_vcs_dir_name`] itself.
+    #[must_use]
+    pub fn walk_builder(&self, root: impl AsRef<Path>) -> WalkBuilder {
+        let mut builder = self.builder(root.as_ref());
+        if self.skip_vcs_dirs {
+            builder.filter_entry(|entry| !is_vcs_dir_name(entry.file_name()));
+        }
+        builder
+    }
+
+    /// A matcher for checking single paths under `root` against these
+    /// options.
+    ///
+    /// `root` should be absolute. The matcher loads ignore files lazily and
+    /// caches them, so build a new one to see changes to ignore files.
+    #[must_use]
+    pub fn matcher(&self, root: impl Into<PathBuf>) -> IgnoreMatcher {
+        let root = root.into();
+        let all = first_matcher(&self.builder(&root));
+        let agent = self.agent_ignore_file.as_ref().map(|name| {
+            let mut builder = WalkBuilder::new(&root);
+            builder
+                .standard_filters(false)
+                .parents(self.parents)
+                .add_custom_ignore_filename(name);
+            first_matcher(&builder)
+        });
+        IgnoreMatcher {
+            root,
+            all,
+            agent,
+            skip_vcs_dirs: self.skip_vcs_dirs,
+            errors: Vec::new(),
+        }
+    }
+
+    /// A walk builder with every rule in these options except the
+    /// version-control filter, which matchers apply themselves.
+    fn builder(&self, root: &Path) -> WalkBuilder {
+        let mut builder = WalkBuilder::new(root);
+        builder
+            .standard_filters(false)
+            .hidden(self.skip_hidden)
+            .parents(self.parents)
+            .ignore(self.dot_ignore)
+            .git_ignore(self.git_ignore)
+            .git_exclude(self.git_ignore)
+            .git_global(self.git_ignore && self.git_global)
+            .require_git(self.require_git);
+        if let Some(name) = &self.agent_ignore_file {
+            builder.add_custom_ignore_filename(name);
+        }
+        builder
+    }
+}
+
+/// Builds the matcher for a builder's single root.
+fn first_matcher(builder: &WalkBuilder) -> IncrementalIgnore {
+    builder
+        .build_matchers()
+        .into_iter()
+        .next()
+        .expect("a walk builder made with one root builds one matcher")
+}
+
+/// Whether `name` is a version-control metadata directory name
+/// ([`VCS_DIRS`]).
+#[must_use]
+pub fn is_vcs_dir_name(name: &OsStr) -> bool {
+    VCS_DIRS.iter().any(|vcs| name == OsStr::new(vcs))
+}
+
+/// The outcome of checking one path with an [`IgnoreMatcher`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IgnoreStatus {
+    /// No rule excludes the path.
+    Included,
+    /// A `.gitignore` or `.ignore` rule, hidden-file filtering, or the
+    /// version-control filter excludes the path. Searches and listings skip
+    /// it, but a tool may still read it when asked for it by name.
+    Ignored,
+    /// The agent ignore file excludes the path. Tools should neither read
+    /// nor change it.
+    AgentIgnored,
+    /// The path is not under the matcher's root, so its rules do not apply.
+    /// Whether the path may be touched at all is for path protection to
+    /// decide.
+    OutsideRoot,
+}
+
+impl IgnoreStatus {
+    /// Whether a walk over the root would skip the path. Paths outside the
+    /// root are not skipped by this matcher.
+    #[must_use]
+    pub const fn is_ignored(self) -> bool {
+        matches!(self, Self::Ignored | Self::AgentIgnored)
+    }
+}
+
+/// Checks single paths against the ignore rules under one root, giving the
+/// same answers as a walk from [`IgnoreOptions::walk_builder`].
+#[derive(Debug)]
+pub struct IgnoreMatcher {
+    root: PathBuf,
+    /// Every rule, as a walk applies them.
+    all: IncrementalIgnore,
+    /// Only the agent ignore files, without hidden-file filtering.
+    agent: Option<IncrementalIgnore>,
+    skip_vcs_dirs: bool,
+    errors: Vec<::ignore::Error>,
+}
+
+impl IgnoreMatcher {
+    /// The root that relative paths are resolved against.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Checks `path`, which may be absolute or relative to the root, and is
+    /// a directory when `is_dir` is set.
+    ///
+    /// The path is normalized lexically: `.` and `..` are resolved without
+    /// following symbolic links, the way ignore rules see paths. A path is
+    /// ignored when it or any directory above it, up to the root, is
+    /// ignored. The root itself is always included.
+    pub fn check(&mut self, path: impl AsRef<Path>, is_dir: bool) -> IgnoreStatus {
+        let path = path.as_ref();
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.root.join(path)
+        };
+        let Some(relative) = self.all.normalize(&absolute) else {
+            return IgnoreStatus::OutsideRoot;
+        };
+        if relative.as_os_str().is_empty() {
+            return IgnoreStatus::Included;
+        }
+        if let Some(agent) = &mut self.agent {
+            let (matched, error) = agent.matched_with_errors(&relative, is_dir);
+            self.errors.extend(error);
+            if matched.is_ignore() {
+                return IgnoreStatus::AgentIgnored;
+            }
+        }
+        if self.skip_vcs_dirs
+            && relative.components().any(
+                |component| matches!(component, Component::Normal(name) if is_vcs_dir_name(name)),
+            )
+        {
+            return IgnoreStatus::Ignored;
+        }
+        let (matched, error) = self.all.matched_with_errors(&relative, is_dir);
+        self.errors.extend(error);
+        if matched.is_ignore() {
+            IgnoreStatus::Ignored
+        } else {
+            IgnoreStatus::Included
+        }
+    }
+
+    /// Takes the errors met while loading ignore files so far, such as an
+    /// unreadable file or an invalid pattern. Valid rules still apply when a
+    /// file has some invalid ones.
+    pub fn take_errors(&mut self) -> Vec<::ignore::Error> {
+        std::mem::take(&mut self.errors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// A temporary directory, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let name = format!(
+                "verona-ignore-test-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            );
+            let path = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        fn write(&self, relative: &str, contents: &str) {
+            let path = self.0.join(relative);
+            fs::create_dir_all(path.parent().expect("has parent")).expect("create parent");
+            fs::write(path, contents).expect("write file");
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Options that do not depend on the machine's Git configuration.
+    fn hermetic() -> IgnoreOptions {
+        IgnoreOptions {
+            git_global: false,
+            ..IgnoreOptions::default()
+        }
+    }
+
+    /// A repository exercising every kind of rule.
+    fn sample_repo() -> TempDir {
+        let dir = TempDir::new();
+        fs::create_dir_all(dir.0.join(".git/info")).expect("create .git");
+        dir.write(".git/HEAD", "ref: refs/heads/main\n");
+        dir.write(".git/info/exclude", "*.excluded\n");
+        dir.write(".gitignore", "target/\n*.log\n!keep.log\n/root-only.txt\n");
+        dir.write(".ignore", "scratch/\n");
+        dir.write(".veronaignore", "secrets/\n.env\n*.pem\n");
+        dir.write(".env", "TOKEN=1\n");
+        dir.write(".github/workflows/ci.yml", "on: push\n");
+        dir.write("README.md", "# hi\n");
+        dir.write("root-only.txt", "x\n");
+        dir.write("app.log", "log\n");
+        dir.write("keep.log", "kept\n");
+        dir.write("notes.excluded", "x\n");
+        dir.write("target/debug/app", "bin\n");
+        dir.write("scratch/tmp.txt", "x\n");
+        dir.write("secrets/key.txt", "x\n");
+        dir.write("src/main.rs", "fn main() {}\n");
+        dir.write("src/root-only.txt", "x\n");
+        dir.write("src/server.pem", "x\n");
+        dir.write("src/gen/.gitignore", "*.rs\n!keep.rs\n");
+        dir.write("src/gen/out.rs", "x\n");
+        dir.write("src/gen/keep.rs", "x\n");
+        dir.write("src/gen/.ignore", "!out.rs\n");
+        dir
+    }
+
+    fn status(matcher: &mut IgnoreMatcher, path: &str) -> IgnoreStatus {
+        matcher.check(path, false)
+    }
+
+    #[test]
+    fn gitignore_rules() {
+        let repo = sample_repo();
+        let mut matcher = hermetic().matcher(&repo.0);
+        assert_eq!(status(&mut matcher, "README.md"), IgnoreStatus::Included);
+        assert_eq!(status(&mut matcher, "src/main.rs"), IgnoreStatus::Included);
+        assert_eq!(status(&mut matcher, "app.log"), IgnoreStatus::Ignored);
+        // A negated pattern re-includes a file.
+        assert_eq!(status(&mut matcher, "keep.log"), IgnoreStatus::Included);
+        // Everything under an ignored directory is ignored.
+        assert_eq!(
+            status(&mut matcher, "target/debug/app"),
+            IgnoreStatus::Ignored
+        );
+        assert_eq!(matcher.check("target", true), IgnoreStatus::Ignored);
+        // An anchored pattern only matches at its own level.
+        assert_eq!(status(&mut matcher, "root-only.txt"), IgnoreStatus::Ignored);
+        assert_eq!(
+            status(&mut matcher, "src/root-only.txt"),
+            IgnoreStatus::Included
+        );
+        // `.git/info/exclude` is honored.
+        assert_eq!(
+            status(&mut matcher, "notes.excluded"),
+            IgnoreStatus::Ignored
+        );
+        // A nested `.gitignore` adds rules for its directory.
+        assert_eq!(
+            status(&mut matcher, "src/gen/keep.rs"),
+            IgnoreStatus::Included
+        );
+        assert!(matcher.take_errors().is_empty());
+    }
+
+    #[test]
+    fn dot_ignore_rules() {
+        let repo = sample_repo();
+        let mut matcher = hermetic().matcher(&repo.0);
+        assert_eq!(
+            status(&mut matcher, "scratch/tmp.txt"),
+            IgnoreStatus::Ignored
+        );
+        // `.ignore` beats `.gitignore` in the same directory.
+        assert_eq!(
+            status(&mut matcher, "src/gen/out.rs"),
+            IgnoreStatus::Included
+        );
+
+        let options = IgnoreOptions {
+            dot_ignore: false,
+            ..hermetic()
+        };
+        let mut matcher = options.matcher(&repo.0);
+        assert_eq!(
+            status(&mut matcher, "scratch/tmp.txt"),
+            IgnoreStatus::Included
+        );
+        assert_eq!(
+            status(&mut matcher, "src/gen/out.rs"),
+            IgnoreStatus::Ignored
+        );
+    }
+
+    #[test]
+    fn agent_ignore_rules() {
+        let repo = sample_repo();
+        let mut matcher = hermetic().matcher(&repo.0);
+        assert_eq!(
+            status(&mut matcher, "secrets/key.txt"),
+            IgnoreStatus::AgentIgnored
+        );
+        assert_eq!(
+            status(&mut matcher, "src/server.pem"),
+            IgnoreStatus::AgentIgnored
+        );
+        // Agent rules win over hidden-file filtering.
+        assert_eq!(status(&mut matcher, ".env"), IgnoreStatus::AgentIgnored);
+        assert!(status(&mut matcher, ".env").is_ignored());
+
+        // The file name is configurable.
+        repo.write(".agentignore", "README.md\n");
+        let options = IgnoreOptions {
+            agent_ignore_file: Some(".agentignore".to_owned()),
+            ..hermetic()
+        };
+        let mut matcher = options.matcher(&repo.0);
+        assert_eq!(
+            status(&mut matcher, "README.md"),
+            IgnoreStatus::AgentIgnored
+        );
+        assert_eq!(
+            status(&mut matcher, "secrets/key.txt"),
+            IgnoreStatus::Included
+        );
+
+        // And can be turned off.
+        let options = IgnoreOptions {
+            agent_ignore_file: None,
+            ..hermetic()
+        };
+        let mut matcher = options.matcher(&repo.0);
+        assert_eq!(
+            status(&mut matcher, "secrets/key.txt"),
+            IgnoreStatus::Included
+        );
+    }
+
+    #[test]
+    fn hidden_and_vcs_paths() {
+        let repo = sample_repo();
+        let mut matcher = hermetic().matcher(&repo.0);
+        assert_eq!(
+            status(&mut matcher, ".github/workflows/ci.yml"),
+            IgnoreStatus::Ignored
+        );
+        assert_eq!(status(&mut matcher, ".git/HEAD"), IgnoreStatus::Ignored);
+
+        let options = IgnoreOptions {
+            skip_hidden: false,
+            ..hermetic()
+        };
+        let mut matcher = options.matcher(&repo.0);
+        assert_eq!(
+            status(&mut matcher, ".github/workflows/ci.yml"),
+            IgnoreStatus::Included
+        );
+        assert_eq!(status(&mut matcher, ".git/HEAD"), IgnoreStatus::Ignored);
+        assert_eq!(matcher.check(".git", true), IgnoreStatus::Ignored);
+
+        let options = IgnoreOptions {
+            skip_hidden: false,
+            skip_vcs_dirs: false,
+            ..hermetic()
+        };
+        let mut matcher = options.matcher(&repo.0);
+        assert_eq!(status(&mut matcher, ".git/HEAD"), IgnoreStatus::Included);
+    }
+
+    #[test]
+    fn gitignore_needs_a_repository_by_default() {
+        let dir = TempDir::new();
+        dir.write(".gitignore", "*.log\n");
+        dir.write(".ignore", "*.tmp\n");
+        let mut matcher = hermetic().matcher(&dir.0);
+        assert_eq!(status(&mut matcher, "a.log"), IgnoreStatus::Included);
+        assert_eq!(status(&mut matcher, "a.tmp"), IgnoreStatus::Ignored);
+
+        let options = IgnoreOptions {
+            require_git: false,
+            ..hermetic()
+        };
+        let mut matcher = options.matcher(&dir.0);
+        assert_eq!(status(&mut matcher, "a.log"), IgnoreStatus::Ignored);
+    }
+
+    #[test]
+    fn rules_from_parent_directories_apply() {
+        let repo = sample_repo();
+        let root = repo.0.join("src");
+        let mut matcher = hermetic().matcher(&root);
+        assert_eq!(
+            status(&mut matcher, "server.pem"),
+            IgnoreStatus::AgentIgnored
+        );
+        assert_eq!(status(&mut matcher, "debug.log"), IgnoreStatus::Ignored);
+
+        let options = IgnoreOptions {
+            parents: false,
+            ..hermetic()
+        };
+        let mut matcher = options.matcher(&root);
+        assert_eq!(status(&mut matcher, "server.pem"), IgnoreStatus::Included);
+    }
+
+    #[test]
+    fn path_forms() {
+        let repo = sample_repo();
+        let mut matcher = hermetic().matcher(&repo.0);
+        assert_eq!(matcher.root(), repo.0);
+        let absolute = repo.0.join("app.log");
+        assert_eq!(matcher.check(&absolute, false), IgnoreStatus::Ignored);
+        assert_eq!(
+            status(&mut matcher, "./src/../app.log"),
+            IgnoreStatus::Ignored
+        );
+        assert_eq!(matcher.check("", true), IgnoreStatus::Included);
+        assert_eq!(
+            status(&mut matcher, "../elsewhere.txt"),
+            IgnoreStatus::OutsideRoot
+        );
+        assert_eq!(
+            matcher.check("/definitely/not/here", false),
+            IgnoreStatus::OutsideRoot
+        );
+        assert!(!IgnoreStatus::OutsideRoot.is_ignored());
+    }
+
+    #[test]
+    fn invalid_patterns_are_reported() {
+        let dir = TempDir::new();
+        dir.write(".ignore", "{a,b\nok.txt\n");
+        let mut matcher = hermetic().matcher(&dir.0);
+        assert_eq!(status(&mut matcher, "ok.txt"), IgnoreStatus::Ignored);
+        let errors = matcher.take_errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(matcher.take_errors().is_empty());
+    }
+
+    /// Every file and directory under `root`, relative to it, found without
+    /// any ignore rules.
+    fn all_paths(root: &Path) -> Vec<(PathBuf, bool)> {
+        let mut found = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(&dir).expect("read dir") {
+                let path = entry.expect("dir entry").path();
+                let is_dir = path.is_dir();
+                found.push((
+                    path.strip_prefix(root).expect("under root").to_path_buf(),
+                    is_dir,
+                ));
+                if is_dir {
+                    pending.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn matcher_agrees_with_walker() {
+        let repo = sample_repo();
+        for skip_hidden in [true, false] {
+            for skip_vcs_dirs in [true, false] {
+                let options = IgnoreOptions {
+                    skip_hidden,
+                    skip_vcs_dirs,
+                    ..hermetic()
+                };
+                let walked: BTreeSet<PathBuf> = options
+                    .walk_builder(&repo.0)
+                    .build()
+                    .map(|entry| {
+                        let entry = entry.expect("walk entry");
+                        entry
+                            .path()
+                            .strip_prefix(&repo.0)
+                            .expect("under root")
+                            .to_path_buf()
+                    })
+                    .collect();
+                let mut matcher = options.matcher(&repo.0);
+                for (path, is_dir) in all_paths(&repo.0) {
+                    let status = matcher.check(&path, is_dir);
+                    assert_eq!(
+                        walked.contains(&path),
+                        !status.is_ignored(),
+                        "{} with {options:?}: matcher says {status:?}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+}

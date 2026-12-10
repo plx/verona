@@ -3360,6 +3360,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "atomic-write-file",
+ "blake3",
  "chardetng",
  "encoding_rs",
  "globset",
