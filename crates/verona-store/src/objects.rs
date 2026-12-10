@@ -119,7 +119,8 @@ impl<'de> Deserialize<'de> for Digest {
 ///
 /// A valid media type has a non-empty type and subtype separated by `/`,
 /// optionally followed by parameters, and contains only printable ASCII and
-/// spaces. The value is kept as given; it is not normalized.
+/// spaces, and is at most [`MediaType::MAX_LEN`] bytes long. The value is
+/// kept as given; it is not normalized.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MediaType(Cow<'static, str>);
 
@@ -131,13 +132,17 @@ impl MediaType {
     /// `text/plain; charset=utf-8`.
     pub const TEXT_UTF8: Self = Self(Cow::Borrowed("text/plain; charset=utf-8"));
 
+    /// The longest media type accepted, in bytes.
+    pub const MAX_LEN: usize = 1024;
+
     /// Validates and wraps a media type.
     ///
     /// # Errors
     ///
     /// Returns [`InvalidMediaType`] if `value` is not of the form
     /// `type/subtype` with optional parameters, or contains characters other
-    /// than printable ASCII and spaces.
+    /// than printable ASCII and spaces, or is longer than
+    /// [`MediaType::MAX_LEN`] bytes.
     pub fn new(value: impl Into<String>) -> Result<Self, InvalidMediaType> {
         let value = value.into();
         let essence = value.split(';').next().unwrap_or_default().trim();
@@ -145,7 +150,7 @@ impl MediaType {
         let valid_essence = essence
             .split_once('/')
             .is_some_and(|(ty, sub)| is_token(ty) && is_token(sub));
-        if valid_chars && valid_essence {
+        if value.len() <= Self::MAX_LEN && valid_chars && valid_essence {
             Ok(Self(Cow::Owned(value)))
         } else {
             Err(InvalidMediaType { value })
@@ -522,9 +527,11 @@ impl FsObjectStore {
         let mut header_len = 0u64;
         let mut read_line = |reader: &mut BufReader<File>| -> Result<String, ObjectError> {
             let mut line = Vec::new();
-            // A header line is short; cap the read so a damaged file cannot
-            // make us buffer the whole payload looking for a newline.
-            let n = reader.by_ref().take(1024).read_until(b'\n', &mut line)?;
+            // Header lines are bounded by the media type limit; cap the read
+            // so a damaged file cannot make us buffer the whole payload
+            // looking for a newline.
+            let limit = u64::try_from(MediaType::MAX_LEN + 1).unwrap_or(u64::MAX);
+            let n = reader.by_ref().take(limit).read_until(b'\n', &mut line)?;
             header_len += u64::try_from(n).unwrap_or(u64::MAX);
             if line.pop() != Some(b'\n') {
                 return Err(malformed("unterminated header line"));
@@ -728,6 +735,11 @@ mod tests {
         assert!(MediaType::new("/plain").is_err());
         assert!(MediaType::new("text/plain\nx").is_err());
         assert!(MediaType::new("").is_err());
+        let longest = format!("text/plain; x={}", "a".repeat(MediaType::MAX_LEN - 14));
+        assert_eq!(longest.len(), MediaType::MAX_LEN);
+        assert!(MediaType::new(longest).is_ok());
+        let too_long = format!("text/plain; x={}", "a".repeat(MediaType::MAX_LEN));
+        assert!(MediaType::new(too_long).is_err());
         assert_eq!(MediaType::JSON.as_str(), "application/json");
         assert!(MediaType::new(MediaType::TEXT_UTF8.as_str()).is_ok());
     }
@@ -745,6 +757,23 @@ mod tests {
             assert_eq!(object.bytes, b"hello");
             assert_eq!(object.meta, put.meta);
             assert_eq!(store.meta(&put.meta.digest).unwrap(), put.meta);
+        });
+    }
+
+    #[test]
+    fn longest_media_type_round_trips() {
+        let media_type = MediaType::new(format!(
+            "text/plain; x={}",
+            "a".repeat(MediaType::MAX_LEN - 14)
+        ))
+        .unwrap();
+        each_store(|store| {
+            let put = store.put(&media_type, b"long header").unwrap();
+            assert_eq!(
+                store.get(&put.meta.digest).unwrap().meta.media_type,
+                media_type
+            );
+            assert!(!store.put(&media_type, b"long header").unwrap().created);
         });
     }
 
