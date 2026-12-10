@@ -38,7 +38,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
-use crate::ignore::IgnoreOptions;
+use crate::ignore::{IgnoreOptions, IgnoreStatus};
 
 /// The order glob results are reported in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -251,13 +251,15 @@ impl Tool for GlobTool {
         let env = environment(ctx)?;
         let path_arg = args.path.as_deref().unwrap_or(".");
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
+        let ignore = walk_options(&self.config.ignore, args.include_ignored);
+        refuse_agent_ignored(env.as_ref(), &dir, path_arg, &ignore).await?;
         let root = env.roots().primary().to_path_buf();
         ctx.check_cancelled()?;
 
         let scan = GlobScan {
             dir: dir.clone(),
             matcher,
-            ignore: walk_options(&self.config.ignore, args.include_ignored),
+            ignore,
             max_depth: pattern_depth(&pattern),
             sort: args.sort,
             limit,
@@ -508,6 +510,43 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
         Err(ToolError::failed(format!(
             "`{path}` is a file, not a directory."
         )))
+    }
+}
+
+/// Refuses a search directory that the agent ignore file excludes.
+///
+/// A walk applies ignore rules only below its starting directory, so naming
+/// an ignored directory would otherwise list its contents. That is fine for
+/// `.gitignore` rules, which only keep files out of searches, but the agent
+/// ignore file asks to keep the agent away altogether. The directory is
+/// checked against the rules of the environment root that contains it.
+pub(crate) async fn refuse_agent_ignored(
+    env: &dyn Environment,
+    dir: &Path,
+    path: &str,
+    options: &IgnoreOptions,
+) -> Result<(), ToolError> {
+    if options.agent_ignore_file.is_none() {
+        return Ok(());
+    }
+    let Some(root) = env
+        .roots()
+        .iter()
+        .filter(|root| dir.starts_with(root))
+        .max_by_key(|root| root.components().count())
+        .map(Path::to_path_buf)
+    else {
+        return Ok(());
+    };
+    let dir = dir.to_path_buf();
+    let options = options.clone();
+    let status = run_blocking(move || Ok(options.matcher(root).check(&dir, true))).await?;
+    if status == IgnoreStatus::AgentIgnored {
+        Err(ToolError::permission_denied(format!(
+            "`{path}` is excluded by the agent ignore file."
+        )))
+    } else {
+        Ok(())
     }
 }
 

@@ -28,8 +28,8 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::glob::{
-    display_path, environment, limit_arg, parse_args, resolve_dir, run_blocking,
-    walk_errors_notice, walk_options,
+    display_path, environment, limit_arg, parse_args, refuse_agent_ignored, resolve_dir,
+    run_blocking, walk_errors_notice, walk_options,
 };
 use crate::ignore::IgnoreOptions;
 
@@ -222,12 +222,14 @@ impl Tool for ListTool {
         let env = environment(ctx)?;
         let path_arg = args.path.as_deref().unwrap_or(".");
         let dir = resolve_dir(env.as_ref(), path_arg).await?;
+        let ignore = walk_options(&self.config.ignore, args.include_ignored);
+        refuse_agent_ignored(env.as_ref(), &dir, path_arg, &ignore).await?;
         let root = env.roots().primary().to_path_buf();
         ctx.check_cancelled()?;
 
         let scan = ListScan {
             dir: dir.clone(),
-            ignore: walk_options(&self.config.ignore, args.include_ignored),
+            ignore,
             depth,
             max_scanned: self.config.max_scanned,
         };
