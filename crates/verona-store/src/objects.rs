@@ -447,9 +447,11 @@ const FILE_MAGIC: &str = "verona-object 1";
 ///
 /// An object with digest `abcd…` lives at `<root>/ab/cd…`. Each file holds a
 /// short header (a version line and the media type line) followed by the
-/// payload bytes. Writes go to `<root>/tmp/` first and are synced and renamed
-/// into place, so a crash leaves either the whole object or none of it, plus
-/// at worst a stray temporary file.
+/// payload bytes. Writes go to `<root>/tmp/` first, are synced, and are then
+/// linked into place without replacing an existing file, so a crash leaves
+/// either the whole object or none of it, plus at worst a stray temporary
+/// file. The shard directory and the root are synced too, so the object's
+/// directory entries are durable when `put` returns.
 #[derive(Debug)]
 pub struct FsObjectStore {
     root: PathBuf,
@@ -458,13 +460,21 @@ pub struct FsObjectStore {
 impl FsObjectStore {
     /// Opens a store rooted at `root`, creating the directory if needed.
     ///
+    /// A newly created root is synced into its parent directory, so objects
+    /// written to it stay reachable after a crash.
+    ///
     /// # Errors
     ///
     /// Returns an I/O error if the root or its temporary directory cannot be
-    /// created.
+    /// created or synced.
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
+        let created = !root.try_exists()?;
         fs::create_dir_all(root.join("tmp"))?;
+        if created && let Some(parent) = root.parent().filter(|p| !p.as_os_str().is_empty()) {
+            sync_dir(parent)?;
+        }
+        sync_dir(&root)?;
         Ok(Self { root })
     }
 
@@ -534,7 +544,9 @@ impl FsObjectStore {
         Ok((meta, reader))
     }
 
-    fn write_new(&self, meta: &ObjectMeta, bytes: &[u8]) -> io::Result<()> {
+    /// Writes a new object file. Returns `false`, leaving the existing file
+    /// alone, if another writer published the same digest first.
+    fn write_new(&self, meta: &ObjectMeta, bytes: &[u8]) -> io::Result<bool> {
         let final_path = self.object_path(&meta.digest);
         let shard = final_path
             .parent()
@@ -552,14 +564,22 @@ impl FsObjectStore {
             file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
-            // If another writer stored the same bytes meanwhile, this replaces
-            // their file with an identical one, which is harmless.
-            fs::rename(&temp_path, &final_path)?;
-            sync_dir(shard)
+            // A hard link publishes the file atomically and, unlike a rename,
+            // fails instead of replacing a file another writer published
+            // first. That writer's metadata wins.
+            let created = match fs::hard_link(&temp_path, &final_path) {
+                Ok(()) => true,
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => false,
+                Err(err) => return Err(err),
+            };
+            // Sync the shard for the object's entry, and the root for the
+            // shard's entry, which may be new. Another writer may have just
+            // created the shard, so the root is synced every time.
+            sync_dir(shard)?;
+            sync_dir(&self.root)?;
+            Ok(created)
         })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp_path);
-        }
+        let _ = fs::remove_file(&temp_path);
         result
     }
 }
@@ -595,11 +615,17 @@ impl ObjectStore for FsObjectStore {
             media_type: media_type.clone(),
             size: len_u64(bytes),
         };
-        self.write_new(&meta, bytes)?;
-        Ok(PutOutcome {
-            meta,
-            created: true,
-        })
+        if self.write_new(&meta, bytes)? {
+            Ok(PutOutcome {
+                meta,
+                created: true,
+            })
+        } else {
+            Ok(PutOutcome {
+                meta: self.meta(&digest)?,
+                created: false,
+            })
+        }
     }
 
     fn get(&self, digest: &Digest) -> Result<Object, ObjectError> {
@@ -917,6 +943,32 @@ mod tests {
         let object = reopened.get(&digest).unwrap();
         assert_eq!(object.bytes, b"{\"a\":1}");
         assert_eq!(object.meta.media_type, MediaType::JSON);
+    }
+
+    #[test]
+    fn racing_puts_agree_on_the_first_metadata() {
+        for _ in 0..20 {
+            let dir = TempDir::new();
+            let store = Arc::new(FsObjectStore::open(&dir.0).unwrap());
+            let barrier = Arc::new(std::sync::Barrier::new(8));
+            let handles: Vec<_> = (0..8)
+                .map(|i| {
+                    let store = Arc::clone(&store);
+                    let barrier = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        let media_type =
+                            MediaType::new(format!("application/x-writer-{i}")).unwrap();
+                        barrier.wait();
+                        store.put(&media_type, b"contested").unwrap()
+                    })
+                })
+                .collect();
+            let outcomes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            assert_eq!(outcomes.iter().filter(|o| o.created).count(), 1);
+            let stored = store.meta(&Digest::of(b"contested")).unwrap();
+            assert!(outcomes.iter().all(|o| o.meta == stored));
+            assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
+        }
     }
 
     #[test]
