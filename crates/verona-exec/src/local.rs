@@ -100,10 +100,25 @@ impl LocalEnvironment {
     async fn confine(&self, resolved: &Path) -> EnvResult<PathBuf> {
         let mut existing = resolved.to_path_buf();
         let mut missing: Vec<OsString> = Vec::new();
+        let mut link_hops = 0;
         let real = loop {
             match tokio::fs::canonicalize(&existing).await {
                 Ok(real) => break real,
                 Err(err) if err.kind() == ErrorKind::NotFound => {
+                    // A dangling link is not a missing entry: follow it, so
+                    // a write creates the file it points to.
+                    if let Some(next) = dangling_link_target(&existing).await {
+                        link_hops += 1;
+                        if link_hops > MAX_LINK_HOPS {
+                            return Err(EnvError::Io {
+                                operation: "resolve",
+                                path: resolved.to_path_buf(),
+                                source: std::io::Error::other("too many levels of symbolic links"),
+                            });
+                        }
+                        existing = next;
+                        continue;
+                    }
                     match (existing.file_name(), existing.parent()) {
                         (Some(name), Some(parent)) => {
                             missing.push(name.to_os_string());
@@ -125,6 +140,22 @@ impl LocalEnvironment {
             })
         }
     }
+}
+
+/// How many dangling links [`LocalEnvironment::confine`] follows before
+/// giving up, matching Linux's limit.
+const MAX_LINK_HOPS: usize = 40;
+
+/// If `path` is a symbolic link, returns where it points, made absolute
+/// against the link's real parent directory.
+async fn dangling_link_target(path: &Path) -> Option<PathBuf> {
+    let meta = tokio::fs::symlink_metadata(path).await.ok()?;
+    if !meta.file_type().is_symlink() {
+        return None;
+    }
+    let link = tokio::fs::read_link(path).await.ok()?;
+    let parent = tokio::fs::canonicalize(path.parent()?).await.ok()?;
+    Some(normalize_lexically(&parent.join(link)))
 }
 
 /// Makes a root absolute and normalized, then canonicalizes it.
@@ -218,7 +249,7 @@ impl Environment for LocalEnvironment {
             Err(err) => return Err(fail("write", err)),
         };
 
-        let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
+        let (Some(parent), Some(_)) = (real.parent(), real.file_name()) else {
             return Err(EnvError::IsADirectory {
                 path: resolved.clone(),
             });
@@ -227,14 +258,13 @@ impl Environment for LocalEnvironment {
             .await
             .map_err(|err| fail("create parent directories for", err))?;
 
-        let mut temp_name = OsString::from(".");
-        temp_name.push(name);
-        temp_name.push(format!(
-            ".{}.{}.verona-tmp",
+        // The name does not include the target's, so a target name near the
+        // file system's length limit still has room for its temporary file.
+        let temp = parent.join(format!(
+            ".verona-tmp.{}.{}",
             std::process::id(),
             TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let temp = parent.join(temp_name);
 
         let written = write_then_rename(&temp, &real, contents, permissions).await;
         if written.is_err() {
@@ -315,11 +345,16 @@ async fn write_then_rename(
     contents: &[u8],
     permissions: Option<Permissions>,
 ) -> std::io::Result<()> {
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(temp)
-        .await?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if permissions.is_some() {
+        // Replacing an existing file: keep the new contents private until its
+        // permissions are copied over, so a file that was private never sits
+        // readable under the umask's default mode.
+        options.mode(0o600);
+    }
+    let mut file = options.open(temp).await?;
     file.write_all(contents).await?;
     if let Some(permissions) = permissions {
         file.set_permissions(permissions).await?;
@@ -432,6 +467,16 @@ mod tests {
 
         // No temporary files are left behind.
         assert_eq!(file_names(&tmp.path().join("a/b")), ["c.txt"]);
+    }
+
+    #[tokio::test]
+    async fn names_near_the_length_limit_can_be_written() {
+        let tmp = TempDir::new();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+        let name = "n".repeat(250);
+        env.write_atomic(Path::new(&name), b"x").await.unwrap();
+        env.write_atomic(Path::new(&name), b"y").await.unwrap();
+        assert_eq!(env.read(Path::new(&name)).await.unwrap(), b"y");
     }
 
     #[tokio::test]
@@ -602,10 +647,21 @@ mod tests {
         );
         assert!(!outside.join("new.txt").exists());
 
-        // The link itself is still listed.
+        // A dangling link that points outside is refused, not replaced.
+        std::os::unix::fs::symlink(outside.join("new.txt"), work.join("dangling")).unwrap();
+        assert!(escapes(env.write_atomic(Path::new("dangling"), b"x").await));
+        assert!(!outside.join("new.txt").exists());
+        assert!(
+            std::fs::symlink_metadata(work.join("dangling"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        // The links themselves are still listed.
         let entries = env.read_dir(Path::new(".")).await.unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].kind, FileKind::Symlink);
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry.kind == FileKind::Symlink));
     }
 
     #[cfg(unix)]
@@ -637,7 +693,21 @@ mod tests {
                 .is_symlink()
         );
 
+        // A dangling link is followed too: the write creates its target.
         assert!(!env.exists(Path::new("dangling.txt")).await.unwrap());
+        env.write_atomic(Path::new("dangling.txt"), b"made")
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(tmp.path().join("nowhere.txt")).unwrap(),
+            b"made"
+        );
+        assert!(
+            std::fs::symlink_metadata(tmp.path().join("dangling.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[cfg(unix)]
