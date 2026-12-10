@@ -97,6 +97,11 @@ impl Protection {
 /// that should apply anywhere starts with `**/`, such as `**/.git/**`. An
 /// absolute pattern such as `/etc/**` applies to that location only. `*`
 /// and `?` do not match `/`; `**` matches any number of directories.
+///
+/// A pattern ending in `/**` also protects the directory itself, so that
+/// the directory cannot be renamed or deleted as a whole. A check covers the
+/// path it is given: a tool that changes a directory tree recursively must
+/// check what the tree contains.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProtectedPath {
     /// The glob pattern.
@@ -363,13 +368,29 @@ impl PathPolicyBuilder {
                     source,
                 })
         };
-        let protected_set = build_set(self.protected.iter().map(|p| compile(&p.pattern)))?;
+        // A pattern for a directory's contents (`dir/**`) also covers the
+        // directory itself, so it cannot be renamed or deleted wholesale.
+        let mut protected_index = Vec::new();
+        let mut protected_globs = Vec::new();
+        for (index, protected) in self.protected.iter().enumerate() {
+            protected_index.push(index);
+            protected_globs.push(compile(&protected.pattern));
+            if let Some(dir) = protected.pattern.strip_suffix("/**")
+                && !dir.is_empty()
+                && !dir.ends_with("**")
+            {
+                protected_index.push(index);
+                protected_globs.push(compile(dir));
+            }
+        }
+        let protected_set = build_set(protected_globs.into_iter())?;
         let exempt_set = build_set(self.exempt.iter().map(|p| compile(p)))?;
 
         Ok(PathPolicy {
             workspace,
             allowed,
             protected: self.protected,
+            protected_index,
             protected_set,
             exempt_set,
         })
@@ -397,6 +418,8 @@ pub struct PathPolicy {
     workspace: PathBuf,
     allowed: Vec<AllowedRoot>,
     protected: Vec<ProtectedPath>,
+    /// Maps each glob in `protected_set` to its entry in `protected`.
+    protected_index: Vec<usize>,
     protected_set: GlobSet,
     exempt_set: GlobSet,
 }
@@ -473,7 +496,7 @@ impl PathPolicy {
                 .protected_set
                 .matches(&canonical)
                 .into_iter()
-                .map(|index| &self.protected[index])
+                .map(|glob| &self.protected[self.protected_index[glob]])
                 .find(|p| p.protection.refuses(access));
             if let Some(protected) = refused {
                 return Err(PathViolation::Protected {
@@ -517,6 +540,11 @@ fn resolve_hops(
             path: original.to_path_buf(),
         });
     }
+    // Rebuilding from components drops `.` and trailing separators. Both
+    // make the OS follow a final symlink, which would hide a dangling link
+    // from the `symlink_metadata` probe below.
+    let normalized: PathBuf = path.components().collect();
+    let path = normalized.as_path();
     let unresolvable = |at: &Path, source| PathViolation::Unresolvable {
         path: at.to_path_buf(),
         source,
@@ -717,6 +745,13 @@ mod tests {
             let err = policy.check(Path::new(".env"), access).expect_err(".env");
             assert!(matches!(err, PathViolation::Protected { .. }));
         }
+        // A protected directory cannot be renamed or deleted as a whole.
+        fs::create_dir_all(ws.join(".ssh")).expect("mkdir");
+        let err = policy
+            .check(Path::new(".ssh"), Access::Write)
+            .expect_err(".ssh dir");
+        assert!(matches!(err, PathViolation::Protected { .. }));
+
         let err = policy
             .check(Path::new("certs/server.pem"), Access::Write)
             .expect_err("new pem");
@@ -838,10 +873,16 @@ mod tests {
             symlink("src/later.rs", ws.join("relative")).expect("symlink");
             let policy = policy(&ws);
 
-            let err = policy
-                .check(Path::new("dangling"), Access::Write)
-                .expect_err("dangling escape");
-            assert!(matches!(err, PathViolation::OutsideWorkspace { .. }));
+            // A trailing separator or `.` must not hide the link.
+            for target in ["dangling", "dangling/", "dangling/.", "./dangling"] {
+                let err = policy
+                    .check(Path::new(target), Access::Write)
+                    .expect_err(target);
+                assert!(
+                    matches!(err, PathViolation::OutsideWorkspace { .. }),
+                    "{target}: {err}"
+                );
+            }
 
             let ok = policy
                 .check(Path::new("relative"), Access::Write)
