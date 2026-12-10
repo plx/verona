@@ -1,1 +1,660 @@
-//! Stub owned by #68: Layered configuration loader.
+//! Loading and merging configuration layers, with provenance. Owned by #68
+//! (Layered configuration loader).
+//!
+//! # Layers
+//!
+//! From lowest to highest precedence (see [`Layer`]):
+//!
+//! 1. built-in defaults,
+//! 2. the user file,
+//! 3. the project file, `.verona/config.toml`,
+//! 4. the local file, `.verona/config.local.toml`,
+//! 5. `VERONA_*` environment variables,
+//! 6. command-line overrides.
+//!
+//! A missing file is an absent layer, not an error.
+//!
+//! # Merge rules
+//!
+//! Layers are merged in order onto an empty table:
+//!
+//! - When both sides hold a table, the tables merge key by key, recursively.
+//! - Anything else replaces: a higher layer's scalar, array or table
+//!   replaces the lower value whole. Arrays are not concatenated, and a table
+//!   replaces a scalar (and the other way round) without error.
+//!
+//! # Provenance
+//!
+//! Every leaf of the merged configuration (a scalar, an array, or an empty
+//! table) has a [`Provenance`]: the [`Source`] that set it, with its file and
+//! line, and the sources it overrode. Tables have no provenance of their
+//! own; [`Config::provenance_under`] lists their leaves.
+//!
+//! # Validation
+//!
+//! Loading fails with the file and line on invalid TOML, and when a known
+//! section is not a table. Unknown top-level keys only warn
+//! ([`Config::warnings`]) and stay in [`Config::values`]. A section's
+//! contents are checked when its owner reads it with [`Config::section`],
+//! whose errors also name the file and line of the offending key.
+//!
+//! Per the spec, the session receives configuration as recorded events; this
+//! module only loads and merges. [`Config::layers`] keeps each layer's own
+//! values for recording.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::de::DeserializeOwned;
+use toml::{Table, Value};
+
+use crate::layer::{KeyPath, Layer, LayerData, Origin, Source, key_at_offset};
+use crate::schema::{Schema, Section, TopLevel};
+
+/// The directory under a project root that holds Verona's project files.
+pub const PROJECT_DIR: &str = ".verona";
+
+/// The project configuration file's name, inside [`PROJECT_DIR`].
+pub const PROJECT_FILE: &str = "config.toml";
+
+/// The local configuration file's name, inside [`PROJECT_DIR`].
+pub const LOCAL_FILE: &str = "config.local.toml";
+
+/// The project file for a project root: `<root>/.verona/config.toml`.
+#[must_use]
+pub fn project_file(root: &Path) -> PathBuf {
+    root.join(PROJECT_DIR).join(PROJECT_FILE)
+}
+
+/// The local file for a project root: `<root>/.verona/config.local.toml`.
+#[must_use]
+pub fn local_file(root: &Path) -> PathBuf {
+    root.join(PROJECT_DIR).join(LOCAL_FILE)
+}
+
+/// Why configuration could not be loaded or read.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// A file exists but could not be read.
+    #[error("could not read {}: {source}", path.display())]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// The underlying error.
+        source: io::Error,
+    },
+    /// A file is not valid TOML.
+    #[error("{}:{location}: {message}", path.display())]
+    Parse {
+        /// The file.
+        path: PathBuf,
+        /// Where the parser stopped.
+        location: crate::layer::Location,
+        /// The parser's message.
+        message: String,
+    },
+    /// A command-line override is malformed.
+    #[error("invalid override `{text}`: {message}")]
+    InvalidOverride {
+        /// The override as given.
+        text: String,
+        /// What is wrong with it.
+        message: String,
+    },
+    /// Text that should be a dotted key is not one.
+    #[error("invalid key `{text}`: {message}")]
+    InvalidKey {
+        /// The text.
+        text: String,
+        /// What is wrong with it.
+        message: String,
+    },
+    /// A value has the wrong shape for its key.
+    #[error("{}key `{key}`: {message}", at.as_ref().map(|at| format!("{at}: ")).unwrap_or_default())]
+    Invalid {
+        /// The key whose value is wrong.
+        key: KeyPath,
+        /// Where the value was set, when it is known.
+        at: Option<Source>,
+        /// What is wrong with it.
+        message: String,
+    },
+}
+
+/// A problem that does not stop configuration loading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    /// What the problem is.
+    pub kind: WarningKind,
+    /// Where it was found.
+    pub source: Source,
+}
+
+/// The kinds of [`Warning`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WarningKind {
+    /// A top-level key that no known section claims. Its value is kept.
+    UnknownKey {
+        /// The key.
+        key: KeyPath,
+    },
+    /// A `VERONA_*` variable that could not be mapped to a key.
+    IgnoredEnvVar {
+        /// The variable's name.
+        var: String,
+        /// Why it was ignored.
+        reason: String,
+    },
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.kind {
+            WarningKind::UnknownKey { key } => {
+                write!(f, "{}: unknown configuration key `{key}`", self.source)
+            }
+            WarningKind::IgnoredEnvVar { var, reason } => {
+                write!(f, "ignored environment variable {var}: {reason}")
+            }
+        }
+    }
+}
+
+/// Where a merged value came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Provenance {
+    /// The source of the value in effect.
+    pub effective: Source,
+    /// Sources that set the same key in lower layers, lowest first, whose
+    /// values were overridden.
+    pub overridden: Vec<Source>,
+}
+
+/// Merges `overlay` onto `base` by the module's merge rules: tables merge
+/// recursively and everything else, arrays included, replaces.
+pub fn merge(base: &mut Table, overlay: &Table) {
+    for (key, value) in overlay {
+        match (base.get_mut(key), value) {
+            (Some(Value::Table(base)), Value::Table(overlay)) => merge(base, overlay),
+            _ => {
+                base.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+/// Builds a [`Config`]: reads the files, the environment and the overrides,
+/// merges them, and checks the result.
+///
+/// ```
+/// use verona_config::load::Loader;
+///
+/// let config = Loader::new()
+///     .defaults(toml::toml! { [permissions] default_mode = "ask" })
+///     .flag("permissions.default_mode=auto")
+///     .load()?;
+/// assert_eq!(
+///     config.get(&"permissions.default_mode".parse()?),
+///     Some(&toml::Value::from("auto")),
+/// );
+/// # Ok::<(), verona_config::load::ConfigError>(())
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct Loader {
+    schema: Schema,
+    defaults: Table,
+    user_file: Option<PathBuf>,
+    project_root: Option<PathBuf>,
+    env: Vec<(String, String)>,
+    flags: Vec<String>,
+}
+
+impl Loader {
+    /// A loader with the built-in schema and no layers.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Uses `schema` to decide which top-level keys are known.
+    #[must_use]
+    pub fn schema(mut self, schema: Schema) -> Self {
+        self.schema = schema;
+        self
+    }
+
+    /// Adds built-in defaults, merged onto any given before.
+    #[must_use]
+    pub fn defaults(mut self, defaults: Table) -> Self {
+        if self.defaults.is_empty() {
+            self.defaults = defaults;
+        } else {
+            merge(&mut self.defaults, &defaults);
+        }
+        self
+    }
+
+    /// Reads the user layer from `path`, if the file exists.
+    #[must_use]
+    pub fn user_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.user_file = Some(path.into());
+        self
+    }
+
+    /// Reads the project and local layers from `<root>/.verona/`, if the
+    /// files exist.
+    #[must_use]
+    pub fn project_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.project_root = Some(root.into());
+        self
+    }
+
+    /// Adds environment variables, as `(name, value)` pairs. Only
+    /// `VERONA_*` names are used.
+    #[must_use]
+    pub fn env<I, K, V>(mut self, vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        self.env
+            .extend(vars.into_iter().map(|(k, v)| (k.into(), v.into())));
+        self
+    }
+
+    /// Adds this process's environment. Variables whose name or value is not
+    /// Unicode are skipped.
+    #[must_use]
+    pub fn process_env(self) -> Self {
+        let vars = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+        self.env(vars)
+    }
+
+    /// Adds one command-line override, `key.path=value`.
+    #[must_use]
+    pub fn flag(mut self, text: impl Into<String>) -> Self {
+        self.flags.push(text.into());
+        self
+    }
+
+    /// Adds command-line overrides, applied in order.
+    #[must_use]
+    pub fn flags<I, S>(mut self, texts: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.flags.extend(texts.into_iter().map(Into::into));
+        self
+    }
+
+    /// Reads every layer, merges them and checks the result.
+    ///
+    /// # Errors
+    ///
+    /// Any error from reading a layer (see [`LayerData`]), or
+    /// [`ConfigError::Invalid`] when a known section is not a table.
+    pub fn load(&self) -> Result<Config, ConfigError> {
+        let mut layers = vec![LayerData::defaults(self.defaults.clone())];
+        if let Some(path) = &self.user_file {
+            layers.extend(LayerData::read_file(Layer::User, path)?);
+        }
+        if let Some(root) = &self.project_root {
+            layers.extend(LayerData::read_file(Layer::Project, project_file(root))?);
+            layers.extend(LayerData::read_file(Layer::Local, local_file(root))?);
+        }
+        layers.push(LayerData::from_env(self.env.iter().cloned()));
+        layers.push(LayerData::from_flags(&self.flags)?);
+        Config::from_layers(self.schema.clone(), layers)
+    }
+}
+
+/// Merged configuration, with the provenance of every value.
+#[derive(Debug, Clone)]
+pub struct Config {
+    schema: Schema,
+    layers: Vec<LayerData>,
+    values: Table,
+    provenance: BTreeMap<KeyPath, Provenance>,
+    warnings: Vec<Warning>,
+}
+
+impl Config {
+    /// Merges layers that were read already. Layers are applied in [`Layer`]
+    /// order; layers of the same kind keep the order given.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] when a section the schema knows is not a
+    /// table.
+    pub fn from_layers(schema: Schema, mut layers: Vec<LayerData>) -> Result<Self, ConfigError> {
+        layers.sort_by_key(LayerData::layer);
+        let mut values = Table::new();
+        let mut provenance = BTreeMap::new();
+        let mut warnings = Vec::new();
+
+        for layer in &layers {
+            warnings.extend(layer.warnings().iter().cloned());
+            for key in layer.values().keys() {
+                if !schema.is_known(key) {
+                    let key = KeyPath::new([key.as_str()]);
+                    warnings.push(Warning {
+                        source: layer.source_of(&key),
+                        kind: WarningKind::UnknownKey { key },
+                    });
+                }
+            }
+            merge_layer(
+                &mut values,
+                layer.values(),
+                &KeyPath::root(),
+                layer,
+                &mut provenance,
+            );
+        }
+
+        let config = Self {
+            schema,
+            layers,
+            values,
+            provenance,
+            warnings,
+        };
+        for spec in config.schema.sections() {
+            let key = KeyPath::new([spec.name]);
+            if let Some(value) = config.values.get(spec.name)
+                && !value.is_table()
+            {
+                return Err(ConfigError::Invalid {
+                    at: config.locate(&key),
+                    message: format!("expected a table, found {}", value.type_str()),
+                    key,
+                });
+            }
+        }
+        Ok(config)
+    }
+
+    /// The merged values.
+    #[must_use]
+    pub fn values(&self) -> &Table {
+        &self.values
+    }
+
+    /// The merged value at `key`.
+    #[must_use]
+    pub fn get(&self, key: &KeyPath) -> Option<&Value> {
+        key.lookup(&self.values)
+    }
+
+    /// The schema the configuration was checked against.
+    #[must_use]
+    pub fn schema(&self) -> &Schema {
+        &self.schema
+    }
+
+    /// The layers that were present, lowest first, each with its own values.
+    #[must_use]
+    pub fn layers(&self) -> &[LayerData] {
+        &self.layers
+    }
+
+    /// Problems that did not stop loading, such as unknown keys.
+    #[must_use]
+    pub fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
+
+    /// Where the leaf value at `key` came from. `None` for tables and for
+    /// keys that are not set.
+    #[must_use]
+    pub fn provenance(&self, key: &KeyPath) -> Option<&Provenance> {
+        self.provenance.get(key)
+    }
+
+    /// The provenance of every leaf at or under `prefix`, in key order. With
+    /// the root path, this is every leaf in the configuration.
+    pub fn provenance_under<'a>(
+        &'a self,
+        prefix: &'a KeyPath,
+    ) -> impl Iterator<Item = (&'a KeyPath, &'a Provenance)> + 'a {
+        self.provenance
+            .range(prefix.clone()..)
+            .take_while(move |(key, _)| key.starts_with(prefix))
+    }
+
+    /// The source of the value at `key`: for a leaf, the layer in effect; for
+    /// a table, the highest layer that wrote it.
+    #[must_use]
+    pub fn locate(&self, key: &KeyPath) -> Option<Source> {
+        if let Some(provenance) = self.provenance.get(key) {
+            return Some(provenance.effective.clone());
+        }
+        self.layers
+            .iter()
+            .rev()
+            .find(|layer| key.lookup(layer.values()).is_some())
+            .map(|layer| layer.source_of(key))
+    }
+
+    /// Reads the section `name` as `T`. Returns `None` when no layer sets the
+    /// section.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] when the section does not deserialize as
+    /// `T`, naming the innermost key at fault and the file and line that set
+    /// it.
+    pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, ConfigError> {
+        let key = KeyPath::new([name]);
+        match self.values.get(name) {
+            None => Ok(None),
+            Some(Value::Table(table)) => self.deserialize_at(&key, table).map(Some),
+            Some(other) => Err(ConfigError::Invalid {
+                at: self.locate(&key),
+                message: format!("expected a table, found {}", other.type_str()),
+                key,
+            }),
+        }
+    }
+
+    /// Reads the section that `S` names. See [`Config::section`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Config::section`].
+    pub fn get_section<S: Section>(&self) -> Result<Option<S>, ConfigError> {
+        self.section(S::NAME)
+    }
+
+    /// The typed top level. Keys outside the built-in sections are left out.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Invalid`] when a built-in section is not a table.
+    pub fn top_level(&self) -> Result<TopLevel, ConfigError> {
+        self.deserialize_at(&KeyPath::root(), &self.values)
+    }
+
+    /// Deserializes `table`, found at `prefix`, as `T`. On failure, renders
+    /// the table as TOML and deserializes that instead, to recover the span
+    /// of the fault and so the key and its source.
+    fn deserialize_at<T: DeserializeOwned>(
+        &self,
+        prefix: &KeyPath,
+        table: &Table,
+    ) -> Result<T, ConfigError> {
+        let err = match T::deserialize(Value::Table(table.clone())) {
+            Ok(value) => return Ok(value),
+            Err(err) => err,
+        };
+        let mut key = prefix.clone();
+        let mut message = err.message().to_owned();
+        if let Ok(text) = toml::to_string(table)
+            && let Err(spanned) = toml::from_str::<T>(&text)
+        {
+            spanned.message().clone_into(&mut message);
+            if let Some(relative) = spanned
+                .span()
+                .and_then(|span| key_at_offset(&text, span.start))
+            {
+                key = prefix.join(&relative);
+            }
+        }
+        Err(ConfigError::Invalid {
+            at: self.locate(&key),
+            key,
+            message,
+        })
+    }
+}
+
+/// Merges one layer's table into `dst`, updating provenance. See the
+/// module docs for the rules.
+fn merge_layer(
+    dst: &mut Table,
+    src: &Table,
+    prefix: &KeyPath,
+    layer: &LayerData,
+    provenance: &mut BTreeMap<KeyPath, Provenance>,
+) {
+    for (name, value) in src {
+        let key = prefix.child(name);
+        if let (Some(Value::Table(dst)), Value::Table(src)) = (dst.get_mut(name), value)
+            && !(dst.is_empty() && src.is_empty())
+        {
+            // An empty table was a leaf; once it gains children it is not.
+            provenance.remove(&key);
+            merge_layer(dst, src, &key, layer, provenance);
+            continue;
+        }
+        // Replacement: drop the provenance of the old value and everything
+        // under it, keeping the history of an overridden leaf.
+        let mut overridden = Vec::new();
+        if let Some(old) = provenance.remove(&key) {
+            overridden = old.overridden;
+            overridden.push(old.effective);
+        }
+        provenance.retain(|path, _| !path.starts_with(&key));
+        dst.insert(name.clone(), value.clone());
+        record_leaves(value, key, layer, overridden, provenance);
+    }
+}
+
+/// Records `layer` as the source of every leaf in `value`, which was set at
+/// `key`.
+fn record_leaves(
+    value: &Value,
+    key: KeyPath,
+    layer: &LayerData,
+    overridden: Vec<Source>,
+    provenance: &mut BTreeMap<KeyPath, Provenance>,
+) {
+    match value {
+        Value::Table(table) if !table.is_empty() => {
+            for (name, inner) in table {
+                record_leaves(inner, key.child(name), layer, Vec::new(), provenance);
+            }
+        }
+        _ => {
+            let effective = layer.source_of(&key);
+            provenance.insert(
+                key,
+                Provenance {
+                    effective,
+                    overridden,
+                },
+            );
+        }
+    }
+}
+
+impl Provenance {
+    /// The origin of the value in effect.
+    #[must_use]
+    pub fn origin(&self) -> &Origin {
+        &self.effective.origin
+    }
+
+    /// The layer of the value in effect.
+    #[must_use]
+    pub fn layer(&self) -> Layer {
+        self.effective.layer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(text: &str) -> Table {
+        toml::from_str(text).expect("test TOML parses")
+    }
+
+    fn key(text: &str) -> KeyPath {
+        KeyPath::parse(text).expect("valid key")
+    }
+
+    #[test]
+    fn tables_merge_and_arrays_replace() {
+        let mut base = table("a.x = 1\na.y = [1, 2]\nb = 1");
+        merge(&mut base, &table("a.y = [3]\na.z = true\nb.c = 2"));
+        assert_eq!(base, table("a.x = 1\na.y = [3]\na.z = true\nb.c = 2"));
+    }
+
+    #[test]
+    fn replaced_values_keep_their_history() {
+        let user = LayerData::from_toml(
+            Layer::User,
+            "u.toml",
+            "[roles]\nmain = \"a\"\nold = { x = 1 }",
+        )
+        .expect("ok");
+        let project =
+            LayerData::from_toml(Layer::Project, "p.toml", "[roles]\nmain = \"b\"\nold = 2")
+                .expect("ok");
+        let config = Config::from_layers(Schema::builtin(), vec![project, user]).expect("loads");
+
+        let main = config.provenance(&key("roles.main")).expect("set");
+        assert_eq!(main.layer(), Layer::Project);
+        assert_eq!(main.overridden.len(), 1);
+        assert_eq!(main.overridden[0].layer, Layer::User);
+
+        // `roles.old.x` was replaced along with its table.
+        assert!(config.provenance(&key("roles.old.x")).is_none());
+        assert_eq!(
+            config.provenance(&key("roles.old")).map(Provenance::layer),
+            Some(Layer::Project)
+        );
+        assert_eq!(config.provenance_under(&key("roles")).count(), 2);
+    }
+
+    #[test]
+    fn an_empty_table_stops_being_a_leaf_when_filled() {
+        let user = LayerData::from_toml(Layer::User, "u.toml", "[permissions]\n").expect("ok");
+        let project = LayerData::from_toml(Layer::Project, "p.toml", "permissions.max_turns = 3\n")
+            .expect("ok");
+        let config = Config::from_layers(Schema::builtin(), vec![user, project]).expect("loads");
+        let leaves: Vec<String> = config
+            .provenance_under(&KeyPath::root())
+            .map(|(key, _)| key.to_string())
+            .collect();
+        assert_eq!(leaves, ["permissions.max_turns"]);
+        assert_eq!(
+            config.locate(&key("permissions")).map(|s| s.layer),
+            Some(Layer::Project)
+        );
+    }
+
+    #[test]
+    fn a_known_section_must_be_a_table() {
+        let layer =
+            LayerData::from_toml(Layer::Project, "p.toml", "x = 1\nroles = 5\n").expect("ok");
+        let err = Config::from_layers(Schema::builtin(), vec![layer]).expect_err("invalid");
+        assert!(err.to_string().starts_with("p.toml:2:1"), "{err}");
+    }
+}
