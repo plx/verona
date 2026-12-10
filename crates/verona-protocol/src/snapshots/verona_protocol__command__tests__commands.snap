@@ -1,0 +1,92 @@
+---
+source: crates/verona-protocol/src/command.rs
+expression: samples()
+---
+[
+  {
+    "id": "cmd-1",
+    "command": {
+      "type": "start_session",
+      "cwd": "/work/repo",
+      "controls": [
+        {
+          "kind": "role",
+          "role": "main"
+        },
+        {
+          "kind": "model_override",
+          "role": "main",
+          "provider": "anthropic",
+          "model": "claude-opus-5-5",
+          "effort": "xhigh"
+        },
+        {
+          "kind": "permission_mode",
+          "mode": "plan"
+        }
+      ]
+    }
+  },
+  {
+    "id": "cmd-2",
+    "command": {
+      "type": "resume_session",
+      "session": "ses_00000000000070008000000000000000"
+    }
+  },
+  {
+    "id": "cmd-3",
+    "command": {
+      "type": "send_message",
+      "session": "ses_00000000000070008000000000000000",
+      "content": [
+        {
+          "kind": "text",
+          "text": "What is in this screenshot?"
+        },
+        {
+          "kind": "image",
+          "media_type": "image/png",
+          "data": "iVBORw0KGgo="
+        }
+      ]
+    }
+  },
+  {
+    "id": "cmd-4",
+    "command": {
+      "type": "interrupt",
+      "session": "ses_00000000000070008000000000000000"
+    }
+  },
+  {
+    "id": "cmd-5",
+    "command": {
+      "type": "answer_approval",
+      "session": "ses_00000000000070008000000000000000",
+      "approval": "toolu_01",
+      "answer": {
+        "kind": "allow_and_remember",
+        "scope": "session"
+      }
+    }
+  },
+  {
+    "id": "cmd-6",
+    "command": {
+      "type": "set_control",
+      "session": "ses_00000000000070008000000000000000",
+      "control": {
+        "kind": "clear_model_override",
+        "role": "main"
+      }
+    }
+  },
+  {
+    "id": "cmd-7",
+    "command": {
+      "type": "shutdown",
+      "session": "ses_00000000000070008000000000000000"
+    }
+  }
+]

@@ -1,0 +1,326 @@
+---
+source: crates/verona-protocol/src/event.rs
+expression: samples(&ids)
+---
+[
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 1,
+    "id": "evt_00000000000670008000000000000006",
+    "recorded_at_ms": 1765000000001,
+    "command": "cmd-1",
+    "event": {
+      "type": "session_started"
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 2,
+    "id": "evt_00000000000770008000000000000007",
+    "recorded_at_ms": 1765000000002,
+    "event": {
+      "type": "control_changed",
+      "control": {
+        "kind": "permission_mode",
+        "mode": "accept-edits"
+      }
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 3,
+    "id": "evt_00000000000970008000000000000009",
+    "recorded_at_ms": 1765000000003,
+    "event": {
+      "type": "message_received",
+      "message": "msg_00000000000870008000000000000008",
+      "content": [
+        {
+          "kind": "text",
+          "text": "Run the tests."
+        }
+      ]
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 4,
+    "id": "evt_00000000000a7000800000000000000a",
+    "recorded_at_ms": 1765000000004,
+    "event": {
+      "type": "scope_entered",
+      "scope": "scp_00000000000370008000000000000003",
+      "attempt": "att_00000000000470008000000000000004",
+      "parent_attempt": "att_00000000000570008000000000000005",
+      "goal": "Make the test suite pass."
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 5,
+    "id": "evt_00000000000b7000800000000000000b",
+    "recorded_at_ms": 1765000000005,
+    "event": {
+      "type": "invocation_started",
+      "invocation": "inv_00000000000170008000000000000001",
+      "attempt": "att_00000000000470008000000000000004",
+      "role": "main",
+      "provider": "anthropic",
+      "model": "claude-opus-5-5",
+      "effort": "high"
+    }
+  },
+  {
+    "delivery": "ephemeral",
+    "session": "ses_00000000000070008000000000000000",
+    "event": {
+      "type": "reasoning_delta",
+      "invocation": "inv_00000000000170008000000000000001",
+      "index": 0,
+      "text": "The user wants"
+    }
+  },
+  {
+    "delivery": "ephemeral",
+    "session": "ses_00000000000070008000000000000000",
+    "event": {
+      "type": "text_delta",
+      "invocation": "inv_00000000000170008000000000000001",
+      "index": 1,
+      "text": "Running"
+    }
+  },
+  {
+    "delivery": "ephemeral",
+    "session": "ses_00000000000070008000000000000000",
+    "event": {
+      "type": "usage_updated",
+      "invocation": "inv_00000000000170008000000000000001",
+      "usage": {
+        "input_tokens": 12,
+        "cache_read_tokens": 4000
+      }
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 6,
+    "id": "evt_00000000000c7000800000000000000c",
+    "recorded_at_ms": 1765000000006,
+    "event": {
+      "type": "invocation_finished",
+      "invocation": "inv_00000000000170008000000000000001",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "tool_use"
+        }
+      },
+      "output": [
+        {
+          "kind": "reasoning",
+          "text": "The user wants the tests run."
+        },
+        {
+          "kind": "text",
+          "text": "Running the tests."
+        },
+        {
+          "kind": "tool_call",
+          "call": "toolu_01",
+          "tool": "Bash",
+          "arguments": {
+            "command": "cargo test"
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 12,
+        "output_tokens": 85,
+        "cache_read_tokens": 4000,
+        "cache_write_tokens": 150,
+        "reasoning_tokens": 40
+      }
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 7,
+    "id": "evt_00000000000d7000800000000000000d",
+    "recorded_at_ms": 1765000000007,
+    "event": {
+      "type": "tool_call_started",
+      "operation": "opn_00000000000270008000000000000002",
+      "invocation": "inv_00000000000170008000000000000001",
+      "call": "toolu_01",
+      "tool": "Bash",
+      "arguments": {
+        "command": "cargo test"
+      }
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 8,
+    "id": "evt_00000000000e7000800000000000000e",
+    "recorded_at_ms": 1765000000008,
+    "event": {
+      "type": "approval_requested",
+      "approval": "toolu_01",
+      "operation": "opn_00000000000270008000000000000002",
+      "tool": "Bash",
+      "summary": "cargo test",
+      "reason": {
+        "kind": "not_read_only"
+      },
+      "explanation": "ask: no rule matched and `Bash` is not read-only",
+      "suggested_rule": "allow Bash(command \"cargo test\")"
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 9,
+    "id": "evt_00000000000f7000800000000000000f",
+    "recorded_at_ms": 1765000000009,
+    "event": {
+      "type": "approval_resolved",
+      "approval": "toolu_01",
+      "answer": {
+        "kind": "allow_and_remember",
+        "scope": "project"
+      },
+      "source": {
+        "kind": "person"
+      },
+      "remembered": {
+        "scope": "project",
+        "rule": "allow Bash(command \"cargo test\")"
+      }
+    }
+  },
+  {
+    "delivery": "ephemeral",
+    "session": "ses_00000000000070008000000000000000",
+    "event": {
+      "type": "tool_call_progress",
+      "operation": "opn_00000000000270008000000000000002",
+      "progress": 3.0,
+      "total": 10.0,
+      "message": "3 of 10 crates"
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 10,
+    "id": "evt_00000000001070008000000000000010",
+    "recorded_at_ms": 1765000000010,
+    "event": {
+      "type": "tool_call_finished",
+      "operation": "opn_00000000000270008000000000000002",
+      "status": {
+        "kind": "succeeded"
+      },
+      "result": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "test result: ok. 12 passed"
+          }
+        ],
+        "rendering": {
+          "kind": "markdown",
+          "text": "**12 passed**"
+        }
+      }
+    }
+  },
+  {
+    "delivery": "ephemeral",
+    "session": "ses_00000000000070008000000000000000",
+    "event": {
+      "type": "notice",
+      "level": "info",
+      "text": "Rate limited; retrying in 5 seconds."
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 11,
+    "id": "evt_00000000001270008000000000000012",
+    "recorded_at_ms": 1765000000011,
+    "event": {
+      "type": "scope_closed",
+      "scope": "scp_00000000000370008000000000000003",
+      "attempt": "att_00000000000470008000000000000004",
+      "disposition": "completed",
+      "outcome": "out_00000000001170008000000000000011",
+      "headline": "All 12 tests pass."
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 12,
+    "id": "evt_00000000001370008000000000000013",
+    "recorded_at_ms": 1765000000012,
+    "event": {
+      "type": "notice",
+      "level": "warning",
+      "text": "Project instructions changed."
+    }
+  },
+  {
+    "delivery": "ephemeral",
+    "session": "ses_00000000000070008000000000000000",
+    "event": {
+      "type": "error",
+      "error": {
+        "kind": "storage",
+        "message": "the journal is read-only"
+      }
+    }
+  },
+  {
+    "delivery": "rejected",
+    "command": "cmd-9",
+    "session": "ses_00000000000070008000000000000000",
+    "error": {
+      "kind": "unknown_approval",
+      "message": "no pending approval `x`"
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 14,
+    "id": "evt_00000000001470008000000000000014",
+    "recorded_at_ms": 1765000000014,
+    "event": {
+      "type": "session_resumed"
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
+    "seq": 15,
+    "id": "evt_00000000001570008000000000000015",
+    "recorded_at_ms": 1765000000015,
+    "event": {
+      "type": "session_ended",
+      "reason": {
+        "kind": "shutdown"
+      }
+    }
+  }
+]

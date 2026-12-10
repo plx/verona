@@ -3209,6 +3209,8 @@ dependencies = [
 name = "verona-protocol"
 version = "0.1.0"
 dependencies = [
+ "insta",
+ "jsonschema",
  "schemars",
  "serde",
  "serde_json",

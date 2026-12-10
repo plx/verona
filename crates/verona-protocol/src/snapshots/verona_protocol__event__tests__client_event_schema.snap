@@ -1,0 +1,2024 @@
+---
+source: crates/verona-protocol/src/event.rs
+expression: event_schema()
+---
+{
+  "$defs": {
+    "ApprovalAnswer": {
+      "description": "A person's answer to an approval request. Tagged by `kind`.",
+      "oneOf": [
+        {
+          "description": "Run this call, and ask again next time.",
+          "properties": {
+            "kind": {
+              "const": "allow_once",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Run this call, and keep the request's suggested rule so the next\nidentical call runs without asking. With no suggested rule, this is\nthe same as allowing once.",
+          "properties": {
+            "kind": {
+              "const": "allow_and_remember",
+              "type": "string"
+            },
+            "scope": {
+              "$ref": "#/$defs/RememberScope",
+              "description": "Where to keep the rule."
+            }
+          },
+          "required": [
+            "kind",
+            "scope"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Refuse this call.",
+          "properties": {
+            "kind": {
+              "const": "deny",
+              "type": "string"
+            },
+            "message": {
+              "description": "What to tell the model, if anything.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ApprovalId": {
+      "description": "Identifies one approval request. The answer names the same id.",
+      "type": "string"
+    },
+    "ApprovalReason": {
+      "description": "Why the harness asked for approval.",
+      "oneOf": [
+        {
+          "description": "An ask rule matched the call.",
+          "properties": {
+            "kind": {
+              "const": "rule",
+              "type": "string"
+            },
+            "layer": {
+              "$ref": "#/$defs/RuleLayer",
+              "description": "The configuration layer the rule came from."
+            },
+            "rule": {
+              "description": "The rule, in rule syntax.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "rule",
+            "layer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No rule matched, and the tool is not read-only.",
+          "properties": {
+            "kind": {
+              "const": "not_read_only",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ApprovalRequest": {
+      "description": "The question a client puts to a person about one tool call.",
+      "properties": {
+        "approval": {
+          "$ref": "#/$defs/ApprovalId",
+          "description": "The request's id. The answer names it."
+        },
+        "explanation": {
+          "description": "The harness's explanation, such as\n``ask: no rule matched and `Bash` is not read-only``.",
+          "type": "string"
+        },
+        "operation": {
+          "$ref": "#/$defs/OperationId",
+          "description": "The operation the call runs as."
+        },
+        "reason": {
+          "$ref": "#/$defs/ApprovalReason",
+          "description": "Why the harness asked."
+        },
+        "suggested_rule": {
+          "description": "The allow rule that remembering the approval would add, in rule\nsyntax, such as `allow Bash(command \"cargo test\")`. When absent, no\nrule could cover exactly this call, so a client should offer only\nallowing once and denying.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "description": "What the call does, in brief: its command line, the paths it touches,\nor its arguments as compact JSON.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The tool's full name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approval",
+        "operation",
+        "tool",
+        "summary",
+        "reason",
+        "explanation"
+      ],
+      "type": "object"
+    },
+    "ApprovalResolution": {
+      "description": "The settled answer to an approval request.",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/ApprovalAnswer",
+          "description": "The answer that applies. A fallback denial carries a message saying\nwhy no one answered."
+        },
+        "approval": {
+          "$ref": "#/$defs/ApprovalId",
+          "description": "The request's id."
+        },
+        "remembered": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RememberedRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The rule added because the person chose to remember, if any."
+        },
+        "source": {
+          "$ref": "#/$defs/ApprovalSource",
+          "description": "Who answered."
+        }
+      },
+      "required": [
+        "approval",
+        "answer",
+        "source"
+      ],
+      "type": "object"
+    },
+    "ApprovalSource": {
+      "description": "Who settled an approval request.",
+      "oneOf": [
+        {
+          "description": "A person answered through a client.",
+          "properties": {
+            "kind": {
+              "const": "person",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No client can answer approvals, so the configured fallback applied.",
+          "properties": {
+            "kind": {
+              "const": "headless",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No one answered in time, so the configured fallback applied.",
+          "properties": {
+            "after_ms": {
+              "description": "The timeout that passed, in milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "timed_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "after_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The client could not ask anyone, so the configured fallback applied.",
+          "properties": {
+            "kind": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "reason": {
+              "description": "The client's reason.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AttemptId": {
+      "description": "A `AttemptId`: `att_` followed by 32 lowercase hex digits.",
+      "pattern": "^att_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "CommandId": {
+      "description": "A client-chosen id for one command, unique among that client's\ncommands. Any string will do; a UUID is a good choice.",
+      "type": "string"
+    },
+    "Control": {
+      "description": "A session control: a setting a person can change while the session runs.\nTagged by `kind`.",
+      "oneOf": [
+        {
+          "description": "The role the session's main loop runs as, such as `main`.",
+          "properties": {
+            "kind": {
+              "const": "role",
+              "type": "string"
+            },
+            "role": {
+              "description": "The role's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "role"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Pin a role to a provider and model for the rest of the session,\noverriding preferences.",
+          "properties": {
+            "effort": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Effort"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The reasoning effort, replacing any from preferences."
+            },
+            "kind": {
+              "const": "model_override",
+              "type": "string"
+            },
+            "model": {
+              "description": "The model, as the provider names it.",
+              "type": "string"
+            },
+            "provider": {
+              "description": "The provider, such as `anthropic`.",
+              "type": "string"
+            },
+            "role": {
+              "description": "The role to pin, such as `main` or `summarizer`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "role",
+            "provider",
+            "model"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Remove a role's model override, so preferences choose again.",
+          "properties": {
+            "kind": {
+              "const": "clear_model_override",
+              "type": "string"
+            },
+            "role": {
+              "description": "The role.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "role"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "How permissive the session is for tool calls no rule settles.",
+          "properties": {
+            "kind": {
+              "const": "permission_mode",
+              "type": "string"
+            },
+            "mode": {
+              "$ref": "#/$defs/PermissionMode",
+              "description": "The mode."
+            }
+          },
+          "required": [
+            "kind",
+            "mode"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Disposition": {
+      "description": "How a scope attempt ended (spec 6.1). This describes execution and\ncontrol flow, not whether the goal's answer was good news.",
+      "oneOf": [
+        {
+          "const": "completed",
+          "description": "It finished normally.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It failed.",
+          "type": "string"
+        },
+        {
+          "const": "abandoned",
+          "description": "It was given up.",
+          "type": "string"
+        },
+        {
+          "const": "unwound",
+          "description": "An unwind passed through it on the way to a receiving attempt.",
+          "type": "string"
+        },
+        {
+          "const": "superseded",
+          "description": "A successor scope with a revised goal replaced it.",
+          "type": "string"
+        },
+        {
+          "const": "continued",
+          "description": "A successor attempt carries its work forward.",
+          "type": "string"
+        }
+      ]
+    },
+    "Durable": {
+      "description": "A recorded fact, as a client sees it. Tagged by `type`.",
+      "oneOf": [
+        {
+          "description": "The session was created. Its starting configuration follows as\nseparate events, such as [`Durable::ControlChanged`] (spec 3.1).",
+          "properties": {
+            "type": {
+              "const": "session_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The session was resumed from its journal. Anything that changed\nsince it last ran follows as separate events, such as notices.",
+          "properties": {
+            "type": {
+              "const": "session_resumed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The session stopped running. Resuming it later records\n[`Durable::SessionResumed`].",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/EndReason",
+              "description": "Why it stopped."
+            },
+            "type": {
+              "const": "session_ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A user message was durably received. Whether and when the model sees\nit are separate facts (spec 12.3).",
+          "properties": {
+            "content": {
+              "description": "The message, in order.",
+              "items": {
+                "$ref": "#/$defs/InputPart"
+              },
+              "type": "array"
+            },
+            "message": {
+              "$ref": "#/$defs/MessageId",
+              "description": "The message's id."
+            },
+            "type": {
+              "const": "message_received",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A session control took effect, from a client command or the\nsession's starting configuration.",
+          "properties": {
+            "control": {
+              "$ref": "#/$defs/Control",
+              "description": "The control and its new value."
+            },
+            "type": {
+              "const": "control_changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "control"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The harness sent a request to a model.",
+          "properties": {
+            "attempt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AttemptId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The scope attempt the invocation works for, if any."
+            },
+            "effort": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Effort"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The reasoning effort asked of the model, if any."
+            },
+            "invocation": {
+              "$ref": "#/$defs/InvocationId",
+              "description": "The invocation's id. Deltas and the finished event name it."
+            },
+            "model": {
+              "description": "The model, as the provider names it.",
+              "type": "string"
+            },
+            "provider": {
+              "description": "The provider, such as `anthropic`.",
+              "type": "string"
+            },
+            "role": {
+              "description": "The role the model serves, such as `main`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "invocation_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "invocation",
+            "role",
+            "provider",
+            "model"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A model request ended. `output` holds everything the model produced,\ncoalesced: after an interruption or a failure, what arrived before it.",
+          "properties": {
+            "invocation": {
+              "$ref": "#/$defs/InvocationId",
+              "description": "The invocation's id."
+            },
+            "outcome": {
+              "$ref": "#/$defs/InvocationOutcome",
+              "description": "How it ended."
+            },
+            "output": {
+              "description": "The output parts, indexed as the deltas were.",
+              "items": {
+                "$ref": "#/$defs/OutputPart"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "invocation_finished",
+              "type": "string"
+            },
+            "usage": {
+              "$ref": "#/$defs/Usage",
+              "default": {},
+              "description": "The invocation's token counts."
+            }
+          },
+          "required": [
+            "type",
+            "invocation",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The harness took up a tool call: it will check permissions, perhaps\nask for approval, and run it.",
+          "properties": {
+            "arguments": {
+              "description": "The arguments the model gave, as JSON matching the tool's input\nschema."
+            },
+            "call": {
+              "$ref": "#/$defs/ToolCallId",
+              "description": "The provider's id for the call."
+            },
+            "invocation": {
+              "$ref": "#/$defs/InvocationId",
+              "description": "The invocation whose output made the call."
+            },
+            "operation": {
+              "$ref": "#/$defs/OperationId",
+              "description": "The operation that tracks the call."
+            },
+            "tool": {
+              "description": "The tool's full name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_call_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "operation",
+            "invocation",
+            "call",
+            "tool",
+            "arguments"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A tool call ended, with what the model was told and what a client\nshould show.",
+          "properties": {
+            "operation": {
+              "$ref": "#/$defs/OperationId",
+              "description": "The operation that tracked the call."
+            },
+            "result": {
+              "$ref": "#/$defs/ToolOutput",
+              "description": "The result."
+            },
+            "status": {
+              "$ref": "#/$defs/ToolCallStatus",
+              "description": "How it ended."
+            },
+            "type": {
+              "const": "tool_call_finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "operation",
+            "status",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ApprovalRequest",
+          "description": "A tool call needs a person's approval. Answer it with an\n`answer_approval` command.",
+          "properties": {
+            "type": {
+              "const": "approval_requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ApprovalResolution",
+          "description": "An approval request was settled.",
+          "properties": {
+            "type": {
+              "const": "approval_resolved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A scope attempt opened: a goal the agent is now working on.",
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId",
+              "description": "The attempt: this execution of the goal."
+            },
+            "goal": {
+              "description": "The goal's text.",
+              "type": "string"
+            },
+            "parent_attempt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AttemptId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The attempt this one runs inside, if any."
+            },
+            "retry_of": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AttemptId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The earlier attempt of the same scope this one retries, if any."
+            },
+            "scope": {
+              "$ref": "#/$defs/ScopeId",
+              "description": "The scope: the goal."
+            },
+            "type": {
+              "const": "scope_entered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "scope",
+            "attempt",
+            "goal"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A scope attempt closed. When a transition closes several attempts at\nonce, each closure is its own journal event and its own client event.",
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId",
+              "description": "The attempt that closed."
+            },
+            "disposition": {
+              "$ref": "#/$defs/Disposition",
+              "description": "How it ended."
+            },
+            "headline": {
+              "description": "A one-line summary of the outcome, if any.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutcomeId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The outcome it produced, if any."
+            },
+            "scope": {
+              "$ref": "#/$defs/ScopeId",
+              "description": "The attempt's scope."
+            },
+            "type": {
+              "const": "scope_closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "scope",
+            "attempt",
+            "disposition"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Notice",
+          "description": "A notice the harness recorded, such as \"project instructions changed\nsince this session last ran\".",
+          "properties": {
+            "type": {
+              "const": "notice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DurableEvent": {
+      "description": "A durable event: one recorded journal event, as a client sees it.\n\nThe envelope fields follow the journal's (spec 3.2): the session, the\nsequence number, the event id, when it was recorded, and the client\ncommand that caused it.",
+      "properties": {
+        "command": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The client command that caused the event, when one did. A client\nmatches its commands to their effects through it."
+        },
+        "event": {
+          "$ref": "#/$defs/Durable",
+          "description": "What happened."
+        },
+        "id": {
+          "$ref": "#/$defs/EventId",
+          "description": "The id of the journal event this shows."
+        },
+        "recorded_at_ms": {
+          "description": "When the harness recorded the event, in milliseconds since the Unix\nepoch. Display only: order comes from `seq`.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "seq": {
+          "$ref": "#/$defs/Seq",
+          "description": "The sequence number of the journal event this shows. Resume after it."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session the event belongs to."
+        }
+      },
+      "required": [
+        "session",
+        "seq",
+        "id",
+        "recorded_at_ms",
+        "event"
+      ],
+      "type": "object"
+    },
+    "Effort": {
+      "description": "How much reasoning effort to ask of a model. A provider adapter maps each\nlevel to the nearest one its API supports.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No extended reasoning.",
+          "type": "string"
+        },
+        {
+          "const": "minimal",
+          "description": "The least reasoning a model offers while still reasoning.",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "Low effort: fast and cheap.",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "Medium effort.",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "High effort.",
+          "type": "string"
+        },
+        {
+          "const": "xhigh",
+          "description": "Extra-high effort for long-horizon work.",
+          "type": "string"
+        },
+        {
+          "const": "max",
+          "description": "The most effort a model offers.",
+          "type": "string"
+        }
+      ]
+    },
+    "EndReason": {
+      "description": "Why a session stopped running.",
+      "oneOf": [
+        {
+          "description": "A client asked it to shut down.",
+          "properties": {
+            "kind": {
+              "const": "shutdown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It could not go on.",
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/ErrorInfo",
+              "description": "What went wrong."
+            },
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Ephemeral": {
+      "description": "A live-only update, as a client sees it. Tagged by `type`.",
+      "oneOf": [
+        {
+          "description": "More text for an output part.",
+          "properties": {
+            "index": {
+              "description": "The output part the text extends: its index in the finished\nevent's `output`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "invocation": {
+              "$ref": "#/$defs/InvocationId",
+              "description": "The invocation producing it."
+            },
+            "text": {
+              "description": "The new text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "text_delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "invocation",
+            "index",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "More reasoning text for an output part.",
+          "properties": {
+            "index": {
+              "description": "The output part the text extends: its index in the finished\nevent's `output`.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "invocation": {
+              "$ref": "#/$defs/InvocationId",
+              "description": "The invocation producing it."
+            },
+            "text": {
+              "description": "The new text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "reasoning_delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "invocation",
+            "index",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A running tool reported progress. The fields follow MCP progress\nnotifications.",
+          "properties": {
+            "message": {
+              "description": "A short message, if any.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "operation": {
+              "$ref": "#/$defs/OperationId",
+              "description": "The operation running the call."
+            },
+            "progress": {
+              "description": "How much is done. It increases with each update.",
+              "format": "double",
+              "type": "number"
+            },
+            "total": {
+              "description": "The total amount, if known.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "tool_call_progress",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "operation",
+            "progress"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Token counts for a running invocation so far. The finished event\ncarries the final counts.",
+          "properties": {
+            "invocation": {
+              "$ref": "#/$defs/InvocationId",
+              "description": "The invocation."
+            },
+            "type": {
+              "const": "usage_updated",
+              "type": "string"
+            },
+            "usage": {
+              "$ref": "#/$defs/Usage",
+              "description": "Its counts so far."
+            }
+          },
+          "required": [
+            "type",
+            "invocation",
+            "usage"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/Notice",
+          "description": "A notice that is not recorded, such as \"rate limited, retrying in 5\nseconds\".",
+          "properties": {
+            "type": {
+              "const": "notice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Something in the session failed that no durable event records and\nno command caused. A command's failure is a [`Rejection`] instead.",
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/ErrorInfo",
+              "description": "What went wrong."
+            },
+            "type": {
+              "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EphemeralEvent": {
+      "description": "An ephemeral event: a live-only update.",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/Ephemeral",
+          "description": "What happened."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session the event belongs to."
+        }
+      },
+      "required": [
+        "session",
+        "event"
+      ],
+      "type": "object"
+    },
+    "ErrorInfo": {
+      "description": "What went wrong.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ErrorKind",
+          "description": "The kind of failure."
+        },
+        "message": {
+          "description": "A human-readable message.",
+          "type": "string"
+        },
+        "request_id": {
+          "description": "The provider's request id, for a provider failure that has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ErrorKind": {
+      "description": "The kind of a failure.",
+      "oneOf": [
+        {
+          "const": "invalid_command",
+          "description": "A command was malformed or not valid in the session's state.",
+          "type": "string"
+        },
+        {
+          "const": "unknown_session",
+          "description": "A command named a session the engine does not know.",
+          "type": "string"
+        },
+        {
+          "const": "unknown_approval",
+          "description": "A command answered an approval request that is not pending.",
+          "type": "string"
+        },
+        {
+          "const": "auth",
+          "description": "The provider rejected the credentials.",
+          "type": "string"
+        },
+        {
+          "const": "rate_limited",
+          "description": "The provider is limiting this account's requests.",
+          "type": "string"
+        },
+        {
+          "const": "overloaded",
+          "description": "The provider is temporarily over capacity.",
+          "type": "string"
+        },
+        {
+          "const": "invalid_request",
+          "description": "The provider rejected the request as malformed.",
+          "type": "string"
+        },
+        {
+          "const": "context_too_long",
+          "description": "The request is longer than the model's context window.",
+          "type": "string"
+        },
+        {
+          "const": "network",
+          "description": "The connection to the provider failed or timed out.",
+          "type": "string"
+        },
+        {
+          "const": "provider",
+          "description": "The provider failed on its side.",
+          "type": "string"
+        },
+        {
+          "const": "storage",
+          "description": "Reading or writing the session's store failed.",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "A failure inside the harness.",
+          "type": "string"
+        }
+      ]
+    },
+    "EventId": {
+      "description": "A `EventId`: `evt_` followed by 32 lowercase hex digits.",
+      "pattern": "^evt_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "FileDiff": {
+      "description": "The change to one file, as a unified diff.",
+      "properties": {
+        "path": {
+          "description": "The file's path as the tool reported it.",
+          "type": "string"
+        },
+        "unified": {
+          "description": "The change in unified diff format.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "unified"
+      ],
+      "type": "object"
+    },
+    "InputPart": {
+      "description": "One part of a message from the person.",
+      "oneOf": [
+        {
+          "description": "Text.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An image.",
+          "properties": {
+            "data": {
+              "description": "The image bytes, base64-encoded.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "image",
+              "type": "string"
+            },
+            "media_type": {
+              "description": "The IANA media type, such as `image/png`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "media_type",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InvocationId": {
+      "description": "A `InvocationId`: `inv_` followed by 32 lowercase hex digits.",
+      "pattern": "^inv_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "InvocationOutcome": {
+      "description": "How a model request ended.",
+      "oneOf": [
+        {
+          "description": "The model finished its response.",
+          "properties": {
+            "kind": {
+              "const": "completed",
+              "type": "string"
+            },
+            "stop": {
+              "$ref": "#/$defs/StopReason",
+              "description": "Why the model stopped."
+            }
+          },
+          "required": [
+            "kind",
+            "stop"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A client interrupted it. The output is what arrived before that.",
+          "properties": {
+            "kind": {
+              "const": "interrupted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It failed. The output is what arrived before that.",
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/ErrorInfo",
+              "description": "What went wrong."
+            },
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "MessageId": {
+      "description": "A `MessageId`: `msg_` followed by 32 lowercase hex digits.",
+      "pattern": "^msg_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "Notice": {
+      "description": "A notice for the person.",
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/NoticeLevel",
+          "description": "How prominent it is."
+        },
+        "text": {
+          "description": "The text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "text"
+      ],
+      "type": "object"
+    },
+    "NoticeLevel": {
+      "description": "How prominent a notice is.",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "For information.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "Something the person should look at.",
+          "type": "string"
+        }
+      ]
+    },
+    "OperationId": {
+      "description": "A `OperationId`: `opn_` followed by 32 lowercase hex digits.",
+      "pattern": "^opn_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "OutcomeId": {
+      "description": "A `OutcomeId`: `out_` followed by 32 lowercase hex digits.",
+      "pattern": "^out_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "OutputPart": {
+      "description": "One part of a model's output, complete.\n\nThe parts are in output order, and the deltas' `index` counts them.",
+      "oneOf": [
+        {
+          "description": "Text for the person.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The model's reasoning, or the provider's summary of it.",
+          "properties": {
+            "kind": {
+              "const": "reasoning",
+              "type": "string"
+            },
+            "redacted": {
+              "description": "Whether the provider withheld some or all of the reasoning.",
+              "type": "boolean"
+            },
+            "text": {
+              "description": "The readable text. Empty when the provider sent only redacted or\nencrypted reasoning.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A tool call. [`Durable::ToolCallStarted`] follows with its operation.",
+          "properties": {
+            "arguments": {
+              "description": "The arguments, as JSON matching the tool's input schema."
+            },
+            "call": {
+              "$ref": "#/$defs/ToolCallId",
+              "description": "The provider's id for the call."
+            },
+            "kind": {
+              "const": "tool_call",
+              "type": "string"
+            },
+            "tool": {
+              "description": "The tool's full name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "call",
+            "tool",
+            "arguments"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Output this protocol does not describe yet, such as a call to a tool\nthe provider runs. It keeps the indices of later parts aligned.",
+          "properties": {
+            "block_type": {
+              "description": "The canonical content block type, such as `server_tool_call`.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "other",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "block_type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PermissionMode": {
+      "description": "How permissive a session is for tool calls that no rule settles.\n\nModes are spelled as in configuration: `default`, `accept-edits`, `plan`\nand `bypass`.",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "Read-only tools run, and anything else asks unless a rule allows it.",
+          "type": "string"
+        },
+        {
+          "const": "accept-edits",
+          "description": "Like `default`, and file edits inside the workspace run without\nasking.",
+          "type": "string"
+        },
+        {
+          "const": "plan",
+          "description": "Read-only planning: a tool that is not read-only is denied.",
+          "type": "string"
+        },
+        {
+          "const": "bypass",
+          "description": "Everything runs unless a deny or ask rule covers it.",
+          "type": "string"
+        }
+      ]
+    },
+    "Rejection": {
+      "description": "A command the engine did not carry out, and why.\n\nA rejected command changed nothing and recorded nothing. A command that\ncreates a session, such as a `start_session` with a working directory\nthat does not exist, is rejected before any session exists, so the\nrejection names no session.",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/CommandId",
+          "description": "The command."
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorInfo",
+          "description": "Why the engine rejected it."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session the command named, if it named one."
+        }
+      },
+      "required": [
+        "command",
+        "error"
+      ],
+      "type": "object"
+    },
+    "RememberScope": {
+      "description": "Where a remembered approval rule is kept.\n\nScopes are spelled as in configuration: `session`, `project`,\n`shared-project` and `user`.",
+      "oneOf": [
+        {
+          "const": "session",
+          "description": "For the rest of this session.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "For this project, for this person only: in their personal settings\nfor the project, which every worktree of it shares and which are\nnever committed.",
+          "type": "string"
+        },
+        {
+          "const": "shared-project",
+          "description": "For everyone who works on this project: in the project's shared\nconfiguration, which is usually committed.",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "For every project of this person.",
+          "type": "string"
+        }
+      ]
+    },
+    "RememberedRule": {
+      "description": "A rule added because a person chose to remember an approval.",
+      "properties": {
+        "rule": {
+          "description": "The allow rule, in rule syntax.",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/RememberScope",
+          "description": "Where the rule is kept."
+        }
+      },
+      "required": [
+        "scope",
+        "rule"
+      ],
+      "type": "object"
+    },
+    "Rendering": {
+      "description": "A client-facing rendering of a tool result.",
+      "oneOf": [
+        {
+          "description": "Plain text.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Markdown.",
+          "properties": {
+            "kind": {
+              "const": "markdown",
+              "type": "string"
+            },
+            "text": {
+              "description": "The Markdown source.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Changes to one or more files.",
+          "properties": {
+            "files": {
+              "description": "One entry per changed file, in the order the tool made them.",
+              "items": {
+                "$ref": "#/$defs/FileDiff"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "diff",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "files"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RuleLayer": {
+      "description": "The configuration layer a permission rule came from, spelled as in\nconfiguration.",
+      "oneOf": [
+        {
+          "const": "managed",
+          "description": "Policy set by an administrator.",
+          "type": "string"
+        },
+        {
+          "const": "flags",
+          "description": "Rules given on the command line for one run.",
+          "type": "string"
+        },
+        {
+          "const": "session",
+          "description": "Rules remembered from approvals in this session.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "The project's local, uncommitted configuration, for one checkout.",
+          "type": "string"
+        },
+        {
+          "const": "personal",
+          "description": "The person's own configuration for this project, kept outside it and\nshared by every worktree of it.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "The project's shared configuration.",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "The user's own configuration.",
+          "type": "string"
+        },
+        {
+          "const": "builtin",
+          "description": "Rules Verona ships with.",
+          "type": "string"
+        }
+      ]
+    },
+    "ScopeId": {
+      "description": "A `ScopeId`: `scp_` followed by 32 lowercase hex digits.",
+      "pattern": "^scp_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "Seq": {
+      "description": "A session sequence number: the order in which the harness committed the session's events. The first event is 1.",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "SessionId": {
+      "description": "A `SessionId`: `ses_` followed by 32 lowercase hex digits.",
+      "pattern": "^ses_[0-9a-f]{32}$",
+      "type": "string"
+    },
+    "StopReason": {
+      "description": "Why a model stopped.",
+      "oneOf": [
+        {
+          "description": "The model finished its turn.",
+          "properties": {
+            "kind": {
+              "const": "end_turn",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The model wants tool results before it continues.",
+          "properties": {
+            "kind": {
+              "const": "tool_use",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The output limit was reached.",
+          "properties": {
+            "kind": {
+              "const": "max_output_tokens",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The model generated a stop sequence.",
+          "properties": {
+            "kind": {
+              "const": "stop_sequence",
+              "type": "string"
+            },
+            "sequence": {
+              "description": "The sequence, when the provider reports it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The provider paused a long turn, and the harness will continue it.",
+          "properties": {
+            "kind": {
+              "const": "pause",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The model declined to continue.",
+          "properties": {
+            "kind": {
+              "const": "refusal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A content filter stopped the response.",
+          "properties": {
+            "kind": {
+              "const": "content_filter",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The response filled the model's context window.",
+          "properties": {
+            "kind": {
+              "const": "context_window_exceeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A reason this protocol does not name, as the provider spelled it.",
+          "properties": {
+            "kind": {
+              "const": "other",
+              "type": "string"
+            },
+            "name": {
+              "description": "The provider's name for the reason.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolCallId": {
+      "description": "The provider's id for one tool call, such as `toolu_01A…`. The model\nuses it to match a result to its call.",
+      "type": "string"
+    },
+    "ToolCallStatus": {
+      "description": "How a tool call ended.",
+      "oneOf": [
+        {
+          "description": "The tool ran and succeeded.",
+          "properties": {
+            "kind": {
+              "const": "succeeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The tool ran, or tried to, and failed. The result explains why to the\nmodel.",
+          "properties": {
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Permissions or a person refused the call, so it did not run.",
+          "properties": {
+            "kind": {
+              "const": "denied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The call was cancelled, for example by an interrupt.",
+          "properties": {
+            "kind": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolContent": {
+      "description": "One block of the model-facing content of a tool result.",
+      "oneOf": [
+        {
+          "description": "Plain text.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An image.",
+          "properties": {
+            "data": {
+              "description": "The image bytes, base64-encoded.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "image",
+              "type": "string"
+            },
+            "media_type": {
+              "description": "The IANA media type, such as `image/png`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "media_type",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolOutput": {
+      "description": "What a tool call returned: the content the model saw, and what a client\nshould show.",
+      "properties": {
+        "content": {
+          "description": "The model-facing content, in order.",
+          "items": {
+            "$ref": "#/$defs/ToolContent"
+          },
+          "type": "array"
+        },
+        "rendering": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rendering"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A rendering for the client only, such as a diff. The model never sees\nit."
+        },
+        "structured": {
+          "description": "A machine-readable value, matching the tool's output schema when it\ndeclares one."
+        }
+      },
+      "type": "object"
+    },
+    "Usage": {
+      "description": "Token counts for one invocation.\n\nA count is absent when the provider did not report it, which is not the\nsame as zero.",
+      "properties": {
+        "cache_read_tokens": {
+          "description": "Input tokens read from the prompt cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cache_write_tokens": {
+          "description": "Input tokens written to the prompt cache.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "input_tokens": {
+          "description": "Input tokens processed without the cache: neither read from it nor\nwritten to it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output_tokens": {
+          "description": "Generated tokens, reasoning included.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reasoning_tokens": {
+          "description": "The part of `output_tokens` spent on reasoning, when reported.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One event a client receives: durable, ephemeral, or a rejected command.\n\nSerialized with a `delivery` field of `\"durable\"`, `\"ephemeral\"` or\n`\"rejected\"`.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/DurableEvent",
+      "description": "A recorded fact. Replayed when a client catches up.",
+      "properties": {
+        "delivery": {
+          "const": "durable",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delivery"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/EphemeralEvent",
+      "description": "A live-only update. Never replayed.",
+      "properties": {
+        "delivery": {
+          "const": "ephemeral",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delivery"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/Rejection",
+      "description": "A command the engine did not carry out. Sent to the client that\nsubmitted it, and never replayed.",
+      "properties": {
+        "delivery": {
+          "const": "rejected",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delivery"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "ClientEvent"
+}

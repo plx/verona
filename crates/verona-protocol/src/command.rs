@@ -1,1 +1,568 @@
-//! Stub owned by #96: Client event model.
+//! The commands a client sends. Owned by #96: Client event model.
+//!
+//! A [`ClientCommand`] pairs a [`Command`] with a client-chosen
+//! [`CommandId`]. The engine deduplicates a command submitted twice under the
+//! same id (spec 3.2), and names the id on the durable events the command
+//! causes, or on a [`Rejection`](crate::event::Rejection) if it does not carry
+//! the command out, so a client can match its commands to their effects.
+//!
+//! Commands that change the session are recorded as events before they take
+//! effect (spec 3.1): a [`Command::SetControl`] shows up as a
+//! [`Durable::ControlChanged`](crate::event::Durable::ControlChanged), a
+//! [`Command::SendMessage`] as a
+//! [`Durable::MessageReceived`](crate::event::Durable::MessageReceived).
+//!
+//! ```
+//! use serde_json::json;
+//! use verona_model::id::{IdGen, SequentialIdGen, SessionId};
+//! use verona_protocol::command::{ClientCommand, Command, Control, PermissionMode};
+//!
+//! let session: SessionId = SequentialIdGen::new().next_id();
+//! let command = ClientCommand::new(
+//!     "cmd-7",
+//!     Command::SetControl {
+//!         session,
+//!         control: Control::PermissionMode { mode: PermissionMode::AcceptEdits },
+//!     },
+//! );
+//! assert_eq!(
+//!     serde_json::to_value(&command)?,
+//!     json!({
+//!         "id": "cmd-7",
+//!         "command": {
+//!             "type": "set_control",
+//!             "session": session.to_string(),
+//!             "control": { "kind": "permission_mode", "mode": "accept-edits" },
+//!         },
+//!     })
+//! );
+//! # Ok::<(), serde_json::Error>(())
+//! ```
+
+use std::path::PathBuf;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use verona_model::id::SessionId;
+
+use crate::event::model_schema::SessionIdSchema;
+use crate::event::{ApprovalId, string_id};
+
+string_id!(
+    /// A client-chosen id for one command, unique among that client's
+    /// commands. Any string will do; a UUID is a good choice.
+    CommandId
+);
+
+/// One command from a client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClientCommand {
+    /// The command's id. Submitting the same id again does nothing more.
+    pub id: CommandId,
+    /// What to do.
+    pub command: Command,
+}
+
+impl ClientCommand {
+    /// A command with the given id.
+    #[must_use]
+    pub fn new(id: impl Into<CommandId>, command: Command) -> Self {
+        Self {
+            id: id.into(),
+            command,
+        }
+    }
+}
+
+/// What a client asks the engine to do. Tagged by `type`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Command {
+    /// Create a session and start it. The engine answers with a
+    /// `session_started` event that names this command, then a
+    /// `control_changed` event for each starting control.
+    StartSession {
+        /// The working directory. The engine's own when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<PathBuf>,
+        /// Controls to set before the first message, in order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        controls: Vec<Control>,
+    },
+    /// Resume a session from its journal. The engine answers with a
+    /// `session_resumed` event.
+    ResumeSession {
+        /// The session.
+        #[schemars(with = "SessionIdSchema")]
+        session: SessionId,
+    },
+    /// Send the person's message. A message sent while the agent is working
+    /// is received at once and reaches the model at the next opportunity.
+    SendMessage {
+        /// The session.
+        #[schemars(with = "SessionIdSchema")]
+        session: SessionId,
+        /// The message, in order.
+        content: Vec<InputPart>,
+    },
+    /// Stop the current model request and cancel running tool calls. The
+    /// session stays open and waits for the next message.
+    Interrupt {
+        /// The session.
+        #[schemars(with = "SessionIdSchema")]
+        session: SessionId,
+    },
+    /// Answer a pending approval request.
+    AnswerApproval {
+        /// The session.
+        #[schemars(with = "SessionIdSchema")]
+        session: SessionId,
+        /// The request being answered.
+        approval: ApprovalId,
+        /// The answer.
+        answer: ApprovalAnswer,
+    },
+    /// Change a session control.
+    SetControl {
+        /// The session.
+        #[schemars(with = "SessionIdSchema")]
+        session: SessionId,
+        /// The control and its new value.
+        control: Control,
+    },
+    /// Stop a session, or with no session, stop every session and the
+    /// engine. Each session that stops records a `session_ended` event.
+    Shutdown {
+        /// The session to stop. Every session when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<SessionIdSchema>")]
+        session: Option<SessionId>,
+    },
+}
+
+impl Command {
+    /// The `type` tag this command serializes with, such as `"send_message"`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::StartSession { .. } => "start_session",
+            Self::ResumeSession { .. } => "resume_session",
+            Self::SendMessage { .. } => "send_message",
+            Self::Interrupt { .. } => "interrupt",
+            Self::AnswerApproval { .. } => "answer_approval",
+            Self::SetControl { .. } => "set_control",
+            Self::Shutdown { .. } => "shutdown",
+        }
+    }
+
+    /// The session the command is for. `None` for a command that creates a
+    /// session or acts on all of them.
+    #[must_use]
+    pub const fn session(&self) -> Option<SessionId> {
+        match self {
+            Self::StartSession { .. } => None,
+            Self::Shutdown { session } => *session,
+            Self::ResumeSession { session }
+            | Self::SendMessage { session, .. }
+            | Self::Interrupt { session }
+            | Self::AnswerApproval { session, .. }
+            | Self::SetControl { session, .. } => Some(*session),
+        }
+    }
+}
+
+/// One part of a message from the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum InputPart {
+    /// Text.
+    Text {
+        /// The text.
+        text: String,
+    },
+    /// An image.
+    Image {
+        /// The IANA media type, such as `image/png`.
+        media_type: String,
+        /// The image bytes, base64-encoded.
+        data: String,
+    },
+}
+
+impl InputPart {
+    /// A text part.
+    #[must_use]
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text { text: text.into() }
+    }
+}
+
+/// A session control: a setting a person can change while the session runs.
+/// Tagged by `kind`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Control {
+    /// The role the session's main loop runs as, such as `main`.
+    Role {
+        /// The role's name.
+        role: String,
+    },
+    /// Pin a role to a provider and model for the rest of the session,
+    /// overriding preferences.
+    ModelOverride {
+        /// The role to pin, such as `main` or `summarizer`.
+        role: String,
+        /// The provider, such as `anthropic`.
+        provider: String,
+        /// The model, as the provider names it.
+        model: String,
+        /// The reasoning effort, replacing any from preferences.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Effort>,
+    },
+    /// Remove a role's model override, so preferences choose again.
+    ClearModelOverride {
+        /// The role.
+        role: String,
+    },
+    /// How permissive the session is for tool calls no rule settles.
+    PermissionMode {
+        /// The mode.
+        mode: PermissionMode,
+    },
+}
+
+/// How much reasoning effort to ask of a model. A provider adapter maps each
+/// level to the nearest one its API supports.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    /// No extended reasoning.
+    None,
+    /// The least reasoning a model offers while still reasoning.
+    Minimal,
+    /// Low effort: fast and cheap.
+    Low,
+    /// Medium effort.
+    Medium,
+    /// High effort.
+    High,
+    /// Extra-high effort for long-horizon work.
+    Xhigh,
+    /// The most effort a model offers.
+    Max,
+}
+
+/// How permissive a session is for tool calls that no rule settles.
+///
+/// Modes are spelled as in configuration: `default`, `accept-edits`, `plan`
+/// and `bypass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionMode {
+    /// Read-only tools run, and anything else asks unless a rule allows it.
+    #[default]
+    Default,
+    /// Like `default`, and file edits inside the workspace run without
+    /// asking.
+    AcceptEdits,
+    /// Read-only planning: a tool that is not read-only is denied.
+    Plan,
+    /// Everything runs unless a deny or ask rule covers it.
+    Bypass,
+}
+
+/// A person's answer to an approval request. Tagged by `kind`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ApprovalAnswer {
+    /// Run this call, and ask again next time.
+    AllowOnce,
+    /// Run this call, and keep the request's suggested rule so the next
+    /// identical call runs without asking. With no suggested rule, this is
+    /// the same as allowing once.
+    AllowAndRemember {
+        /// Where to keep the rule.
+        scope: RememberScope,
+    },
+    /// Refuse this call.
+    Deny {
+        /// What to tell the model, if anything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+}
+
+/// Where a remembered approval rule is kept.
+///
+/// Scopes are spelled as in configuration: `session`, `project`,
+/// `shared-project` and `user`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum RememberScope {
+    /// For the rest of this session.
+    Session,
+    /// For this project, for this person only: in their personal settings
+    /// for the project, which every worktree of it shares and which are
+    /// never committed.
+    Project,
+    /// For everyone who works on this project: in the project's shared
+    /// configuration, which is usually committed.
+    SharedProject,
+    /// For every project of this person.
+    User,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::{Value, json};
+    use verona_model::id::{IdGen, ScopeId, SequentialIdGen};
+
+    use super::*;
+    use crate::event::testing::{assert_valid_and_round_trips, schema_tags};
+
+    /// One sample of every command, plus the nested variants.
+    fn samples() -> Vec<ClientCommand> {
+        let session: SessionId = SequentialIdGen::new().next_id();
+        vec![
+            ClientCommand::new(
+                "cmd-1",
+                Command::StartSession {
+                    cwd: Some(PathBuf::from("/work/repo")),
+                    controls: vec![
+                        Control::Role {
+                            role: "main".into(),
+                        },
+                        Control::ModelOverride {
+                            role: "main".into(),
+                            provider: "anthropic".into(),
+                            model: "claude-opus-5-5".into(),
+                            effort: Some(Effort::Xhigh),
+                        },
+                        Control::PermissionMode {
+                            mode: PermissionMode::Plan,
+                        },
+                    ],
+                },
+            ),
+            ClientCommand::new("cmd-2", Command::ResumeSession { session }),
+            ClientCommand::new(
+                "cmd-3",
+                Command::SendMessage {
+                    session,
+                    content: vec![
+                        InputPart::text("What is in this screenshot?"),
+                        InputPart::Image {
+                            media_type: "image/png".into(),
+                            data: "iVBORw0KGgo=".into(),
+                        },
+                    ],
+                },
+            ),
+            ClientCommand::new("cmd-4", Command::Interrupt { session }),
+            ClientCommand::new(
+                "cmd-5",
+                Command::AnswerApproval {
+                    session,
+                    approval: ApprovalId::new("toolu_01"),
+                    answer: ApprovalAnswer::AllowAndRemember {
+                        scope: RememberScope::Session,
+                    },
+                },
+            ),
+            ClientCommand::new(
+                "cmd-6",
+                Command::SetControl {
+                    session,
+                    control: Control::ClearModelOverride {
+                        role: "main".into(),
+                    },
+                },
+            ),
+            ClientCommand::new(
+                "cmd-7",
+                Command::Shutdown {
+                    session: Some(session),
+                },
+            ),
+        ]
+    }
+
+    /// Commands that cover the nested variants the main samples leave out.
+    fn more_samples() -> Vec<ClientCommand> {
+        let session: SessionId = SequentialIdGen::new().next_id();
+        let answer = |id: &str, answer| {
+            ClientCommand::new(
+                id,
+                Command::AnswerApproval {
+                    session,
+                    approval: ApprovalId::new("toolu_02"),
+                    answer,
+                },
+            )
+        };
+        let mut commands = vec![
+            ClientCommand::new(
+                "cmd-20",
+                Command::StartSession {
+                    cwd: None,
+                    controls: Vec::new(),
+                },
+            ),
+            ClientCommand::new("cmd-21", Command::Shutdown { session: None }),
+            answer("cmd-22", ApprovalAnswer::AllowOnce),
+            answer(
+                "cmd-25",
+                ApprovalAnswer::AllowAndRemember {
+                    scope: RememberScope::SharedProject,
+                },
+            ),
+            answer("cmd-23", ApprovalAnswer::Deny { message: None }),
+            answer(
+                "cmd-24",
+                ApprovalAnswer::Deny {
+                    message: Some("Use the test runner instead.".into()),
+                },
+            ),
+        ];
+        for (n, mode) in [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Bypass,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            commands.push(ClientCommand::new(
+                format!("cmd-3{n}"),
+                Command::SetControl {
+                    session,
+                    control: Control::PermissionMode { mode },
+                },
+            ));
+        }
+        commands
+    }
+
+    fn command_schema() -> Value {
+        serde_json::to_value(schemars::schema_for!(ClientCommand)).expect("schema serializes")
+    }
+
+    #[test]
+    fn commands_serialize_as_snapshotted() {
+        insta::assert_json_snapshot!("commands", samples());
+    }
+
+    #[test]
+    fn json_schema_export_is_snapshotted() {
+        insta::assert_json_snapshot!("client_command_schema", command_schema());
+    }
+
+    #[test]
+    fn every_sample_matches_the_schema_and_round_trips() {
+        let schema = command_schema();
+        assert_valid_and_round_trips(&schema, &samples());
+        assert_valid_and_round_trips(&schema, &more_samples());
+    }
+
+    #[test]
+    fn samples_cover_every_command_type() {
+        let seen: BTreeSet<String> = samples()
+            .iter()
+            .map(|command| command.command.kind().to_owned())
+            .collect();
+        assert_eq!(seen, schema_tags(&command_schema(), "Command", "type"));
+    }
+
+    #[test]
+    fn kind_matches_the_serialized_type_tag() {
+        for command in samples().into_iter().chain(more_samples()) {
+            let json = serde_json::to_value(&command).expect("serializes");
+            assert_eq!(json["command"]["type"], command.command.kind(), "{json}");
+        }
+    }
+
+    #[test]
+    fn session_names_the_target_session() {
+        let session: SessionId = SequentialIdGen::new().next_id();
+        for command in samples().into_iter().chain(more_samples()) {
+            let expected = match &command.command {
+                Command::StartSession { .. } | Command::Shutdown { session: None } => None,
+                _ => Some(session),
+            };
+            assert_eq!(command.command.session(), expected, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn permission_modes_are_spelled_as_in_configuration() {
+        let names: Vec<Value> = [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Plan,
+            PermissionMode::Bypass,
+        ]
+        .iter()
+        .map(|mode| serde_json::to_value(mode).expect("serializes"))
+        .collect();
+        assert_eq!(
+            names,
+            vec![
+                json!("default"),
+                json!("accept-edits"),
+                json!("plan"),
+                json!("bypass")
+            ]
+        );
+        assert_eq!(PermissionMode::default(), PermissionMode::Default);
+    }
+
+    #[test]
+    fn remember_scopes_are_spelled_as_in_configuration() {
+        let names: Vec<Value> = [
+            RememberScope::Session,
+            RememberScope::Project,
+            RememberScope::SharedProject,
+            RememberScope::User,
+        ]
+        .iter()
+        .map(|scope| serde_json::to_value(scope).expect("serializes"))
+        .collect();
+        assert_eq!(
+            names,
+            vec![
+                json!("session"),
+                json!("project"),
+                json!("shared-project"),
+                json!("user")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_session_id_of_the_wrong_kind_is_rejected() {
+        let scope: ScopeId = SequentialIdGen::new().next_id();
+        let json = json!({
+            "id": "cmd-1",
+            "command": {"type": "interrupt", "session": scope.to_string()},
+        });
+        assert!(serde_json::from_value::<ClientCommand>(json.clone()).is_err());
+        assert!(!jsonschema::is_valid(&command_schema(), &json));
+    }
+
+    #[test]
+    fn an_unknown_command_type_is_rejected() {
+        let json = json!({"id": "cmd-1", "command": {"type": "reboot"}});
+        assert!(serde_json::from_value::<ClientCommand>(json.clone()).is_err());
+        assert!(!jsonschema::is_valid(&command_schema(), &json));
+    }
+}
