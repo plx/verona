@@ -870,6 +870,7 @@ mod tests {
     use verona_tools::meta::ConcurrencyClass;
 
     use super::*;
+    use crate::read::ReadTool;
     use crate::state::ReadRange;
     use crate::write::WriteTool;
     use crate::write::testing::Workspace;
@@ -1250,6 +1251,49 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ws.get("a.txt"), b"bye\nthere\n");
+    }
+
+    #[tokio::test]
+    async fn the_read_tool_unlocks_edits_and_writes() {
+        let ws = Workspace::new();
+        ws.put("src/lib.rs", "fn one() {}\nfn two() {}\nfn three() {}\n");
+        let read = ReadTool::new(Arc::clone(&ws.files));
+        let write = WriteTool::new(Arc::clone(&ws.files));
+
+        // A ranged read through the real read tool allows an edit, but not
+        // a whole-file write.
+        read.call(
+            &ws.ctx,
+            json!({"path": "src/lib.rs", "offset": 2, "limit": 1}),
+        )
+        .await
+        .unwrap();
+        edit(
+            &ws,
+            json!({"path": "./src/lib.rs", "old_string": "fn two() {}", "new_string": "fn two() -> u8 { 2 }"}),
+        )
+        .await
+        .unwrap();
+        let error = write
+            .call(&ws.ctx, json!({"path": "src/lib.rs", "content": "x\n"}))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("Only part of src/lib.rs has been read"),
+            "{error}"
+        );
+
+        // A full read allows it.
+        read.call(&ws.ctx, json!({"path": "src/lib.rs"}))
+            .await
+            .unwrap();
+        write
+            .call(&ws.ctx, json!({"path": "src/lib.rs", "content": "x\n"}))
+            .await
+            .unwrap();
+        assert_eq!(ws.get("src/lib.rs"), b"x\n");
     }
 
     #[tokio::test]
