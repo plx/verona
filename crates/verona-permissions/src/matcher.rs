@@ -476,7 +476,7 @@ impl Matcher {
         }
     }
 
-    fn resolve(&self, path: &str) -> PathBuf {
+    pub(crate) fn resolve(&self, path: &str) -> PathBuf {
         let path = Path::new(path);
         match &self.bases.workspace {
             Some(workspace) if path.is_relative() => normalize(&workspace.join(path)),
