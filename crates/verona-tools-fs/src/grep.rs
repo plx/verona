@@ -1558,7 +1558,8 @@ mod tests {
         let mut bom = vec![0xFF, 0xFE];
         bom.extend_from_slice(&utf16);
         dir.write("wide-bom.txt", &bom);
-        dir.write("latin1.txt", b"caf\xe9 needle\n");
+        let (latin1, _, _) = encoding_rs::WINDOWS_1252.encode("café needle\n");
+        dir.write("latin1.txt", latin1);
 
         let out = text(
             &tool(),
