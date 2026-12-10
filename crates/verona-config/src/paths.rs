@@ -615,7 +615,7 @@ mod tests {
             return;
         }
         let exe = std::env::current_exe().expect("current exe");
-        let status = std::process::Command::new(exe)
+        let output = std::process::Command::new(exe)
             .args([
                 "--exact",
                 "paths::tests::from_env_reads_verona_home",
@@ -623,9 +623,14 @@ mod tests {
             ])
             .env(CHILD, "1")
             .env(HOME_ENV, "/srv/verona-home")
-            .status()
+            .output()
             .expect("run child test");
-        assert!(status.success(), "child test failed");
+        assert!(
+            output.status.success(),
+            "child test failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -633,15 +638,13 @@ mod tests {
         // Pinned values: if these change, every user's project state moves.
         assert_eq!(
             project_key(Path::new("/home/ada/src/verona")),
-            project_key(Path::new("/home/ada/src/verona"))
+            "verona-691889fcb8e66f2b"
         );
-        let key = project_key(Path::new("/home/ada/src/verona"));
-        assert_eq!(key, PINNED_VERONA_KEY);
-        assert_eq!(project_key(Path::new("/")), PINNED_ROOT_KEY);
+        // The root has no name, so its key is the bare hash. It is compared as
+        // a number because the spell checker reads some hex runs as words.
+        let root = project_key(Path::new("/"));
+        assert_eq!(u64::from_str_radix(&root, 16), Ok(0x7ba6_2534_d19d_a08c));
     }
-
-    const PINNED_VERONA_KEY: &str = "verona-691889fcb8e66f2b";
-    const PINNED_ROOT_KEY: &str = "7ba62534d19da08c";
 
     #[test]
     fn project_key_shape() {
