@@ -42,7 +42,7 @@ use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::detect::FileLimits;
-use crate::state::FileStateTracker;
+use crate::state::{FileStateTracker, StaleFile, WriteCheck};
 use crate::text::{self, DecodeError, LineEnding, convert_line_endings, normalize_line_endings};
 use crate::write::{self, Target, plural, unified_diff};
 
@@ -786,9 +786,17 @@ async fn edit_file(
             )
         }));
     };
-    files
-        .check_write(&target.path, Some(&existing.snapshot))
-        .map_err(|error| write::stale_error(&target, &error))?;
+    let seen = match files.check_write(&target.path, Some(&existing.snapshot)) {
+        Ok(WriteCheck::Unchanged(record)) => record.range,
+        // Only a missing file counts as new, and this one exists.
+        Ok(WriteCheck::NewFile) => {
+            let error = StaleFile::NotRead {
+                path: target.path.clone(),
+            };
+            return Err(write::stale_error(&target, &error));
+        }
+        Err(error) => return Err(write::stale_error(&target, &error)),
+    };
 
     let decoded = text::decode(&existing.bytes).map_err(|error| {
         ToolError::failed(match error {
@@ -823,7 +831,7 @@ async fn edit_file(
     }
 
     ctx.check_cancelled()?;
-    write::commit(env, files, &target, &bytes).await?;
+    write::commit(env, files, &target, &bytes, seen).await?;
     let diff = unified_diff(
         &target.display,
         Some(&decoded.normalized()),
@@ -863,6 +871,7 @@ mod tests {
 
     use super::*;
     use crate::state::ReadRange;
+    use crate::write::WriteTool;
     use crate::write::testing::Workspace;
 
     fn apply(text: &str, ending: LineEnding, edits: &[Edit]) -> Result<Applied, EditFailure> {
@@ -1256,6 +1265,29 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ws.get("a.txt"), b"1\ntwo\n3\n");
+
+        // The edit does not count as reading the rest of the file, so a
+        // whole-file write is still refused.
+        let error = WriteTool::new(Arc::clone(&ws.files))
+            .call(&ws.ctx, json!({"path": "a.txt", "content": "x\n"}))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with("Only part of a.txt has been read"),
+            "{error}"
+        );
+        assert_eq!(ws.get("a.txt"), b"1\ntwo\n3\n");
+
+        // Further edits still go through without a new read.
+        edit(
+            &ws,
+            json!({"path": "a.txt", "old_string": "3", "new_string": "three"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws.get("a.txt"), b"1\ntwo\nthree\n");
     }
 
     #[tokio::test]
@@ -1272,6 +1304,13 @@ mod tests {
             .unwrap();
         }
         assert_eq!(ws.get("a.txt"), b"C\n");
+
+        // After a full read, an edit leaves the whole file known.
+        WriteTool::new(Arc::clone(&ws.files))
+            .call(&ws.ctx, json!({"path": "a.txt", "content": "D\n"}))
+            .await
+            .unwrap();
+        assert_eq!(ws.get("a.txt"), b"D\n");
     }
 
     #[tokio::test]

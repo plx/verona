@@ -13,7 +13,8 @@
 //!   a read of the whole file; an exact-match edit only needs some read,
 //!   since its `old_string` proves what it replaces. After a successful write
 //!   the tool records it, so the agent can keep changing the file without
-//!   reading it again.
+//!   reading it again. An edit after a partial read is recorded as partial,
+//!   so it does not stand in for a full read before a whole-file write.
 //! - **Same file, same key.** The tracker is keyed by the path
 //!   [`Environment::resolve`] returns: absolute and lexically normalized,
 //!   whatever spelling the model used.
@@ -44,7 +45,7 @@ use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::detect::FileLimits;
-use crate::state::{FileSnapshot, FileStateTracker, StaleFile, WriteCheck};
+use crate::state::{FileSnapshot, FileStateTracker, ReadRange, StaleFile, WriteCheck};
 use crate::text::{self, normalize_line_endings};
 
 /// How long [`unified_diff`] may spend finding a minimal diff before it
@@ -228,7 +229,7 @@ impl Tool for WriteTool {
         }
 
         ctx.check_cancelled()?;
-        commit(env, &self.files, &target, &bytes).await?;
+        commit(env, &self.files, &target, &bytes, ReadRange::Full).await?;
 
         let summary = if created {
             format!("Created {} ({}).", target.display, plural(lines, "line"))
@@ -363,11 +364,18 @@ pub(crate) async fn load(
 
 /// Writes `bytes` to `target` atomically and records the write, so the
 /// agent can change the file again without reading it.
+///
+/// `seen` is how much of the new contents the agent knows. After replacing
+/// a whole file, or editing one it had read whole, that is
+/// [`ReadRange::Full`]. An edit after a partial read leaves the agent's view
+/// partial, so the record stays partial and a later whole-file write still
+/// needs a full read.
 pub(crate) async fn commit(
     env: &dyn Environment,
     files: &FileStateTracker,
     target: &Target,
     bytes: &[u8],
+    seen: ReadRange,
 ) -> Result<(), ToolError> {
     env.write_atomic(&target.path, bytes)
         .await
@@ -379,7 +387,12 @@ pub(crate) async fn commit(
         .await
         .ok()
         .and_then(|metadata| metadata.modified);
-    files.record_write(&target.path, FileSnapshot::new(bytes, modified));
+    let snapshot = FileSnapshot::new(bytes, modified);
+    if seen.is_full() {
+        files.record_write(&target.path, snapshot);
+    } else {
+        files.record_read(&target.path, snapshot, seen);
+    }
     Ok(())
 }
 
