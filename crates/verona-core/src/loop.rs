@@ -1,1 +1,1390 @@
-//! Stub owned by #105: Loop state machine.
+//! The agent loop on the journal: one head and one active invocation per
+//! session (spec 13, 14.1).
+//!
+//! Owned by #105: Loop state machine.
+//!
+//! [`AgentLoop::run`] drives one session from its current context until the
+//! model ends its turn. Each step moves the loop through its [`LoopState`]s:
+//!
+//! 1. **Preparing.** Select the live path, lower it, and freeze the input
+//!    ([`crate::prepare`]). Commit `invocation.prepared` and, before anything
+//!    is sent, `invocation.dispatched` with the intent to dispatch
+//!    (spec 13.1).
+//! 2. **Streaming.** Send the lowered request and rebuild the response from
+//!    the provider's events.
+//! 3. **Committing.** Store the response and commit `invocation.completed`
+//!    with it. In the same append, a transition adds the model's output as
+//!    one content entry, attached to its invocation: the entry's source is
+//!    the invocation, and the transition expects the revision the input was
+//!    prepared from (spec 14.3). A failed stream commits `invocation.failed`
+//!    instead, and the loop stops with the error.
+//! 4. **Running operations.** Each tool call in the output becomes an
+//!    operation (spec 12.2): `operation.requested` and `operation.started`,
+//!    then the tool runs, then `operation.completed` or `operation.failed`
+//!    together with a transition that appends the result entry. The call's
+//!    entry and its results share a protocol group, so no later cut can
+//!    divide them (spec 4.4). Tools run one at a time, in the order the
+//!    model called them.
+//!
+//! Then the loop prepares the next invocation. It stops when the model ends
+//! its turn, when the model stops for another reason, or when the iteration
+//! guard is reached ([`LoopConfig::max_iterations`]). Whatever stops it, it
+//! returns to [`LoopState::Idle`].
+//!
+//! # Every change is a journal event
+//!
+//! The loop holds no state of its own that a replay would lose. Everything
+//! it does is an event committed through [`Session::commit`]: applied by the
+//! reducer and appended with an expected-head check. When another writer has
+//! moved the journal's head, the commit fails and the loop returns
+//! [`LoopError::Session`] with [`SessionError::HeadMoved`]. It does not retry
+//! or reread on its own: [`LoopError::is_head_conflict`] tells the caller,
+//! who can [`Session::catch_up`] and run again.
+//!
+//! # Not yet here
+//!
+//! Streaming deltas to clients (#110), permission checks and parallel tool
+//! scheduling (#111), retry and fallback (#112), the scope tools (#113),
+//! interrupts and cancellation, and the fit check (#98) are later work. A
+//! scope result in the context cannot be lowered until the scope tools say
+//! how its entering call is answered, so [`StoreMaterializer`] refuses one.
+
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use futures::StreamExt;
+use serde::Serialize;
+use verona_content::block::{
+    ContentBlock, ImageBlock, MediaSource, ToolCallBlock, ToolResultBlock,
+};
+use verona_content::item::Item;
+use verona_context::cache::CachePlan;
+use verona_model::apply::Payload;
+use verona_model::entry::{ContextEntry, EntryBody};
+use verona_model::event::Attribution;
+use verona_model::id::{AttemptId, InvocationId, ObjectRef, OperationId, ProtocolGroupId};
+use verona_model::invocation::{
+    DispatchStatus, InvocationInput, InvocationProgress, InvocationProgressed,
+};
+use verona_model::operation::{OperationRecord, OperationSettled, OperationStarted};
+use verona_model::refs::{ActorRef, EventRef, SourceRef};
+use verona_model::transition::{Append, NewEntry, TransitionError, append};
+use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
+use verona_provider::error::{EventSequenceError, ProviderError};
+use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
+use verona_store::objects::ObjectStore;
+use verona_tools::context::ToolContext;
+use verona_tools::registry::ToolRegistry;
+use verona_tools::result::{ToolContent, ToolResult};
+
+use crate::prepare::{
+    CachePlacement, Materialize, MaterializeError, ModelConfig, PrepareError, PrepareInput,
+    PreparedInvocation, RequestPreamble, ResultLowering, ScopeResultRef, load_item, prepare,
+};
+use crate::session::{EventDraft, Session, SessionError};
+
+/// Where the loop is (#105).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LoopState {
+    /// Not running. Waiting for input or for [`AgentLoop::run`].
+    #[default]
+    Idle,
+    /// Selecting the context, lowering it, and freezing the input.
+    Preparing,
+    /// Waiting on the model's response.
+    Streaming,
+    /// Running the operations the model asked for.
+    RunningOperations,
+    /// Recording the model's output, or its failure.
+    Committing,
+}
+
+/// The default iteration guard: how many invocations one run may make.
+pub const DEFAULT_MAX_ITERATIONS: NonZeroUsize = match NonZeroUsize::new(50) {
+    Some(max) => max,
+    None => NonZeroUsize::MIN,
+};
+
+/// How the loop runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoopConfig {
+    /// The request parameters for every invocation.
+    pub model: ModelConfig,
+    /// The iteration guard: the most invocations one [`AgentLoop::run`]
+    /// makes before it stops.
+    pub max_iterations: NonZeroUsize,
+}
+
+impl LoopConfig {
+    /// A configuration for `model` with the default iteration guard.
+    #[must_use]
+    pub const fn new(model: ModelConfig) -> Self {
+        Self {
+            model,
+            max_iterations: DEFAULT_MAX_ITERATIONS,
+        }
+    }
+
+    /// The same configuration with another iteration guard.
+    #[must_use]
+    pub const fn with_max_iterations(mut self, max_iterations: NonZeroUsize) -> Self {
+        self.max_iterations = max_iterations;
+        self
+    }
+}
+
+/// What the loop runs against, besides the session.
+#[derive(Clone)]
+pub struct LoopSetup {
+    /// The provider adapter that lowers and sends requests.
+    pub adapter: Arc<dyn ProviderAdapter>,
+    /// The credentials for every request. Never recorded (spec 3.6).
+    pub credentials: Credentials,
+    /// The tools the model can call.
+    pub tools: Arc<ToolRegistry>,
+    /// The epoch's preamble. A session with no epoch starts its first with
+    /// this preamble.
+    pub preamble: RequestPreamble,
+    /// How the loop runs.
+    pub config: LoopConfig,
+}
+
+impl std::fmt::Debug for LoopSetup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoopSetup")
+            .field("adapter", &self.adapter)
+            .field("tools", &self.tools)
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a run stopped without an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoopStop {
+    /// The model ended its turn.
+    EndTurn,
+    /// The model stopped for another reason, such as its output limit or a
+    /// refusal, and made no tool call.
+    Stopped(StopReason),
+    /// The iteration guard was reached. The context is still valid: every
+    /// tool call made has its result.
+    IterationLimit,
+}
+
+/// What one [`AgentLoop::run`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutcome {
+    /// Why it stopped.
+    pub stop: LoopStop,
+    /// The invocations it made, in order.
+    pub invocations: Vec<InvocationId>,
+    /// The operations it ran, in order.
+    pub operations: Vec<OperationId>,
+}
+
+/// Why a run stopped with an error. The loop is idle again.
+#[derive(Debug, thiserror::Error)]
+pub enum LoopError {
+    /// The session has no epoch.
+    #[error("the session has no epoch")]
+    NoEpoch,
+    /// The context has no revision yet, so there is nothing to send.
+    #[error("the context is empty")]
+    EmptyContext,
+    /// The session has no control revision to prepare under (spec 12.1):
+    /// no control has changed and `session.created` was never applied.
+    #[error("the session has no control revision")]
+    NoControlRevision,
+    /// Another invocation of the session is still active. A session has at
+    /// most one (spec 14.1). An invocation left active by a crash needs
+    /// reconciliation first.
+    #[error("invocation {0} is still active")]
+    InvocationActive(InvocationId),
+    /// A commit failed. [`SessionError::HeadMoved`] is an expected-head
+    /// conflict.
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    /// The invocation could not be prepared. Nothing was sent.
+    #[error("the invocation could not be prepared: {0}")]
+    Prepare(#[from] PrepareError),
+    /// A context transition was refused, such as an output whose input was
+    /// prepared from a revision that is no longer selected (spec 14.3).
+    #[error("the transition was refused: {0}")]
+    Transition(#[from] TransitionError),
+    /// The model's response failed. It was recorded as `invocation.failed`.
+    #[error("invocation {invocation} failed: {reason}")]
+    Invocation {
+        /// The invocation.
+        invocation: InvocationId,
+        /// Why it failed.
+        reason: InvocationFailure,
+    },
+}
+
+impl LoopError {
+    /// Whether the error is an expected-head conflict: another writer moved
+    /// the journal's head, and nothing this run tried to commit was
+    /// appended.
+    #[must_use]
+    pub const fn is_head_conflict(&self) -> bool {
+        matches!(self, Self::Session(error) if error.is_head_conflict())
+    }
+}
+
+/// Why a model response could not be accepted.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum InvocationFailure {
+    /// The provider reported an error.
+    #[error("{0}")]
+    Provider(ProviderError),
+    /// The provider's events broke the stream contract.
+    #[error("the response stream broke its contract: {0}")]
+    Sequence(EventSequenceError),
+    /// The stream ended before the response was complete.
+    #[error("the response ended before it was complete")]
+    Incomplete,
+}
+
+/// The object an `invocation.failed` event's `error_ref` names.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FailureRecord {
+    /// The failure, as text.
+    pub message: String,
+    /// What was decoded before the failure, if anything was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial: Option<DecodedResponse>,
+}
+
+impl FailureRecord {
+    fn of(failure: &InvocationFailure, partial: Option<DecodedResponse>) -> Self {
+        let partial = match failure {
+            InvocationFailure::Provider(ProviderError::StreamInterrupted { decoded, .. }) => {
+                Some((**decoded).clone())
+            }
+            InvocationFailure::Provider(_)
+            | InvocationFailure::Sequence(_)
+            | InvocationFailure::Incomplete => partial,
+        };
+        Self {
+            message: failure.to_string(),
+            partial,
+        }
+    }
+}
+
+/// Reads content entries from the object store, where the engine stores
+/// them as the JSON of an [`Item`].
+///
+/// Scope results are refused until the scope tools (#113) say how each
+/// result answers its entering call (spec 13.2).
+#[derive(Clone, Copy)]
+pub struct StoreMaterializer<'a> {
+    store: &'a dyn ObjectStore,
+}
+
+impl std::fmt::Debug for StoreMaterializer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoreMaterializer").finish_non_exhaustive()
+    }
+}
+
+impl<'a> StoreMaterializer<'a> {
+    /// A materializer over `store`.
+    #[must_use]
+    pub const fn new(store: &'a dyn ObjectStore) -> Self {
+        Self { store }
+    }
+}
+
+impl Materialize for StoreMaterializer<'_> {
+    fn content(
+        &self,
+        _entry: &ContextEntry,
+        content_ref: &ObjectRef,
+    ) -> Result<Item, MaterializeError> {
+        load_item(self.store, content_ref)
+    }
+
+    fn scope_result(
+        &self,
+        _entry: &ContextEntry,
+        result: ScopeResultRef,
+    ) -> Result<ResultLowering, MaterializeError> {
+        Err(MaterializeError(format!(
+            "the result of attempt {} cannot be lowered until the scope tools (#113) place it",
+            result.represented_attempt_id
+        )))
+    }
+}
+
+/// A failed stream: why, and what was decoded before the failure.
+struct StreamFailure {
+    reason: InvocationFailure,
+    partial: Option<DecodedResponse>,
+}
+
+impl StreamFailure {
+    fn new(reason: InvocationFailure, partial: Option<DecodedResponse>) -> Box<Self> {
+        Box::new(Self { reason, partial })
+    }
+}
+
+/// The model output a run accepted into the context.
+struct Accepted {
+    /// The tool calls it made, in order.
+    calls: Vec<ToolCallBlock>,
+    /// The protocol group its entry and the calls' results share.
+    group: Option<ProtocolGroupId>,
+    /// The last event that accepted it.
+    at: EventRef,
+}
+
+/// The agent loop for one session (#105).
+#[derive(Debug)]
+pub struct AgentLoop {
+    session: Session,
+    setup: LoopSetup,
+    state: LoopState,
+    cache_plan: Option<CachePlan>,
+}
+
+impl AgentLoop {
+    /// Starts a loop on `session`. A session with no epoch starts its first
+    /// epoch with the setup's preamble.
+    ///
+    /// # Errors
+    ///
+    /// When the epoch cannot be started.
+    pub fn start(mut session: Session, setup: LoopSetup) -> Result<Self, LoopError> {
+        if session.epoch().is_none() {
+            session.start_epoch(&setup.preamble)?;
+        }
+        Ok(Self {
+            session,
+            setup,
+            state: LoopState::Idle,
+            cache_plan: None,
+        })
+    }
+
+    /// Where the loop is.
+    #[must_use]
+    pub const fn state(&self) -> LoopState {
+        self.state
+    }
+
+    /// The session.
+    #[must_use]
+    pub const fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// The session, to commit or catch up outside a run.
+    pub const fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    /// Ends the loop and returns its session.
+    #[must_use]
+    pub fn into_session(self) -> Session {
+        self.session
+    }
+
+    /// Receives a user message into the context. See
+    /// [`Session::receive_user_message`].
+    ///
+    /// # Errors
+    ///
+    /// When the message cannot be committed.
+    pub fn submit(&mut self, item: &Item) -> Result<verona_model::id::MessageId, LoopError> {
+        Ok(self.session.receive_user_message(item)?)
+    }
+
+    /// Runs the loop from the current context until the model ends its turn,
+    /// stops for another reason, or reaches the iteration guard.
+    ///
+    /// # Errors
+    ///
+    /// A [`LoopError`] when an invocation cannot be prepared, the model's
+    /// response fails, or a commit fails. What was committed before the
+    /// error stays committed. A commit that fails while operations run can
+    /// leave a tool call in the context without its result, and its
+    /// operation outstanding; the next invocation cannot be prepared until
+    /// that is reconciled, which is crash recovery's work (#257).
+    pub async fn run(&mut self) -> Result<RunOutcome, LoopError> {
+        let mut invocations = Vec::new();
+        let mut operations = Vec::new();
+        let stop = self.iterate(&mut invocations, &mut operations).await;
+        self.enter(LoopState::Idle);
+        Ok(RunOutcome {
+            stop: stop?,
+            invocations,
+            operations,
+        })
+    }
+
+    async fn iterate(
+        &mut self,
+        invocations: &mut Vec<InvocationId>,
+        operations: &mut Vec<OperationId>,
+    ) -> Result<LoopStop, LoopError> {
+        for _ in 0..self.setup.config.max_iterations.get() {
+            self.enter(LoopState::Preparing);
+            let prepared = self.prepare()?;
+            let invocation_id = prepared.input.invocation_id;
+            let intent = self.record_prepared(&prepared)?;
+            invocations.push(invocation_id);
+
+            self.enter(LoopState::Streaming);
+            let streamed = self.stream(prepared.lowered).await;
+
+            self.enter(LoopState::Committing);
+            let response = match streamed {
+                Ok(response) => response,
+                Err(failure) => {
+                    let StreamFailure { reason, partial } = *failure;
+                    self.record_failure(invocation_id, &reason, partial, intent)?;
+                    return Err(LoopError::Invocation {
+                        invocation: invocation_id,
+                        reason,
+                    });
+                }
+            };
+            let accepted = self.accept(&prepared.input, &response, intent)?;
+
+            if !accepted.calls.is_empty() {
+                self.enter(LoopState::RunningOperations);
+                let mut cause = accepted.at;
+                for call in &accepted.calls {
+                    let (operation_id, at) = self
+                        .run_operation(call, invocation_id, accepted.group, cause)
+                        .await?;
+                    operations.push(operation_id);
+                    cause = at;
+                }
+                continue;
+            }
+            match response.stop {
+                Some(StopReason::EndTurn) => return Ok(LoopStop::EndTurn),
+                Some(StopReason::Pause) => {}
+                Some(reason) => return Ok(LoopStop::Stopped(reason)),
+                None => return Ok(LoopStop::Stopped(StopReason::Other("none".into()))),
+            }
+        }
+        Ok(LoopStop::IterationLimit)
+    }
+
+    fn enter(&mut self, state: LoopState) {
+        if self.state != state {
+            tracing::debug!(session = %self.session.id(), from = ?self.state, to = ?state, "loop state");
+            self.state = state;
+        }
+    }
+
+    /// The attempt on top of the live stack, which output and operations
+    /// belong to.
+    fn top_attempt(&self) -> Result<Option<AttemptId>, LoopError> {
+        Ok(self
+            .session
+            .state()
+            .context
+            .stack()?
+            .top()
+            .map(|frame| frame.attempt_id))
+    }
+
+    fn attribution(
+        &self,
+        invocation_id: InvocationId,
+        operation_id: Option<OperationId>,
+    ) -> Result<Attribution, LoopError> {
+        Ok(Attribution {
+            attempt_id: self.top_attempt()?,
+            invocation_id: Some(invocation_id),
+            operation_id,
+            policy_id: None,
+        })
+    }
+
+    /// Prepares an invocation from the live path (#100).
+    fn prepare(&mut self) -> Result<PreparedInvocation, LoopError> {
+        let session = &self.session;
+        let state = session.state();
+        if let Some(active) = state
+            .invocations
+            .records()
+            .find(|record| is_active(record.status))
+        {
+            return Err(LoopError::InvocationActive(active.invocation_id()));
+        }
+        let epoch = session.epoch().ok_or(LoopError::NoEpoch)?;
+        let path = state.context.head().ok_or(LoopError::NoEpoch)?;
+        let context_revision_id = state.head_revision_id.ok_or(LoopError::EmptyContext)?;
+        // Before any control changes, the controls are the defaults the
+        // session was created with.
+        let control = state
+            .controls
+            .revision
+            .or(state.session.created_by)
+            .ok_or(LoopError::NoControlRevision)?;
+        let input = PrepareInput {
+            session_id: session.id(),
+            invocation_id: session.next_id(),
+            context_revision_id,
+            observed_through_seq: session.head(),
+            control_revision_ref: &control,
+            epoch,
+            preamble: &self.setup.preamble,
+            path,
+            config: &self.setup.config.model,
+        };
+        let placement = match &self.cache_plan {
+            Some(previous) => CachePlacement::new().with_previous(previous),
+            None => CachePlacement::new(),
+        };
+        let prepared = prepare(
+            &input,
+            &StoreMaterializer::new(session.store()),
+            &placement,
+            &*self.setup.adapter,
+            session.store(),
+        )?;
+        let plan = placement.into_plan();
+        self.cache_plan = plan;
+        Ok(prepared)
+    }
+
+    /// Commits the frozen input and the intent to dispatch it, before
+    /// anything is sent (spec 13.1). Returns the intent's event.
+    fn record_prepared(&mut self, prepared: &PreparedInvocation) -> Result<EventRef, LoopError> {
+        let invocation_id = prepared.input.invocation_id;
+        let attribution = self.attribution(invocation_id, None)?;
+        let prepared_id = self.session.next_id();
+        let intent_id = self.session.next_id();
+        let refs = self.session.commit(vec![
+            EventDraft::new(prepared_id, ActorRef::Harness, prepared.payload())
+                .attributed(attribution.clone()),
+            EventDraft::new(
+                intent_id,
+                ActorRef::Harness,
+                Payload::InvocationDispatched(InvocationProgressed {
+                    invocation_id,
+                    progress: InvocationProgress::DispatchIntended,
+                }),
+            )
+            .caused_by(self.session.event_ref(prepared_id))
+            .attributed(attribution.clone()),
+        ])?;
+        Ok(refs[1])
+    }
+
+    /// Sends the request and rebuilds the response. On failure, returns why
+    /// and what was decoded before it.
+    async fn stream(&self, lowered: LoweredRequest) -> Result<DecodedResponse, Box<StreamFailure>> {
+        let mut events =
+            self.setup
+                .adapter
+                .stream(lowered, self.setup.credentials.clone(), CancelToken::new());
+        let mut accumulator = ResponseAccumulator::new();
+        while let Some(event) = events.next().await {
+            let decoded = |accumulator: &ResponseAccumulator| {
+                let snapshot = accumulator.snapshot();
+                snapshot.started.then_some(snapshot)
+            };
+            let event = match event {
+                Ok(event) => event,
+                Err(error) => {
+                    return Err(StreamFailure::new(
+                        InvocationFailure::Provider(error),
+                        decoded(&accumulator),
+                    ));
+                }
+            };
+            if let Err(error) = accumulator.apply(&event) {
+                return Err(StreamFailure::new(
+                    InvocationFailure::Sequence(error),
+                    decoded(&accumulator),
+                ));
+            }
+        }
+        let response = accumulator.finish();
+        if response.is_complete() {
+            Ok(response)
+        } else {
+            Err(StreamFailure::new(
+                InvocationFailure::Incomplete,
+                Some(response),
+            ))
+        }
+    }
+
+    /// Commits `invocation.failed` with a record of why.
+    fn record_failure(
+        &mut self,
+        invocation_id: InvocationId,
+        reason: &InvocationFailure,
+        partial: Option<DecodedResponse>,
+        intent: EventRef,
+    ) -> Result<(), LoopError> {
+        let error_ref = self.session.put_json(&FailureRecord::of(reason, partial))?;
+        let attribution = self.attribution(invocation_id, None)?;
+        let failed = self.session.next_id();
+        self.session.commit(vec![
+            EventDraft::new(
+                failed,
+                ActorRef::Harness,
+                Payload::InvocationFailed(InvocationProgressed {
+                    invocation_id,
+                    progress: InvocationProgress::Failed { error_ref },
+                }),
+            )
+            .caused_by(intent)
+            .attributed(attribution.clone()),
+        ])?;
+        Ok(())
+    }
+
+    /// Records the response against its invocation and accepts its output
+    /// into the context (spec 13.1, 14.3).
+    ///
+    /// The output entry is appended only if the revision the input was
+    /// prepared from is still selected. If it is not, the response is still
+    /// recorded, and the refused transition is returned as the error.
+    fn accept(
+        &mut self,
+        input: &InvocationInput,
+        response: &DecodedResponse,
+        intent: EventRef,
+    ) -> Result<Accepted, LoopError> {
+        let invocation_id = input.invocation_id;
+        let attribution = self.attribution(invocation_id, None)?;
+        let output_ref = self.session.put_json(response)?;
+        let completed_id = self.session.next_id();
+        let completed_at = self.session.event_ref(completed_id);
+        let completed = EventDraft::new(
+            completed_id,
+            ActorRef::Harness,
+            Payload::InvocationCompleted(InvocationProgressed {
+                invocation_id,
+                progress: InvocationProgress::OutputReceived { output_ref },
+            }),
+        )
+        .caused_by(intent)
+        .attributed(attribution.clone());
+
+        let calls: Vec<ToolCallBlock> = response
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolCall(call) => Some(call.clone()),
+                _ => None,
+            })
+            .collect();
+        if response.blocks.is_empty() {
+            self.session.commit(vec![completed])?;
+            return Ok(Accepted {
+                calls,
+                group: None,
+                at: completed_at,
+            });
+        }
+
+        let group = (!calls.is_empty()).then(|| self.session.next_id());
+        let content_ref = self
+            .session
+            .put_json(&Item::assistant(response.blocks.clone()))?;
+        let committed = self.session.next_id();
+        let transition = append(
+            self.session.state(),
+            Append {
+                expected_head: Some(input.context_revision_id),
+                revision_id: self.session.next_id(),
+                added: vec![NewEntry::new(
+                    self.session.next_id(),
+                    EntryBody::Content {
+                        content_ref,
+                        source_refs: vec![SourceRef::Invocation { invocation_id }],
+                        origin_attempt_id: attribution.attempt_id,
+                        protocol_group_id: group,
+                    },
+                )],
+                defined_by: self.session.event_ref(committed),
+            },
+        );
+        let transition = match transition {
+            Ok(transition) => transition,
+            Err(error) => {
+                self.session.commit(vec![completed])?;
+                return Err(error.into());
+            }
+        };
+        let refs = self.session.commit(vec![
+            completed,
+            EventDraft::new(
+                committed,
+                ActorRef::Model {
+                    invocation_id: Some(invocation_id),
+                },
+                Payload::ContextTransitionCommitted(Box::new(transition)),
+            )
+            .caused_by(completed_at)
+            .attributed(attribution.clone()),
+        ])?;
+        Ok(Accepted {
+            calls,
+            group,
+            at: refs[1],
+        })
+    }
+
+    /// Runs one tool call as an operation and appends its result (spec
+    /// 12.2). Returns the operation and the event that appended the result.
+    async fn run_operation(
+        &mut self,
+        call: &ToolCallBlock,
+        invocation_id: InvocationId,
+        group: Option<ProtocolGroupId>,
+        cause: EventRef,
+    ) -> Result<(OperationId, EventRef), LoopError> {
+        let operation_id: OperationId = self.session.next_id();
+        let attribution = self.attribution(invocation_id, Some(operation_id))?;
+        let request_ref = self.session.put_json(call)?;
+        let requested = self.session.next_id();
+        let started = self.session.next_id();
+        self.session.commit(vec![
+            EventDraft::new(
+                requested,
+                ActorRef::Harness,
+                Payload::OperationRequested(OperationRecord::requested(
+                    operation_id,
+                    self.session.id(),
+                    attribution.attempt_id,
+                    Some(invocation_id),
+                    request_ref,
+                )),
+            )
+            .caused_by(cause)
+            .attributed(attribution.clone()),
+            EventDraft::new(
+                started,
+                ActorRef::Harness,
+                Payload::OperationStarted(OperationStarted { operation_id }),
+            )
+            .caused_by(self.session.event_ref(requested))
+            .attributed(attribution.clone()),
+        ])?;
+
+        let context = ToolContext::new(operation_id.to_string());
+        let result = self
+            .setup
+            .tools
+            .call(&call.name, &context, call.arguments.clone())
+            .await;
+
+        let result_ref = self.session.put_json(&result)?;
+        let settled = OperationSettled {
+            operation_id,
+            result_ref: Some(result_ref),
+        };
+        let settled_payload = if result.is_error {
+            Payload::OperationFailed(settled)
+        } else {
+            Payload::OperationCompleted(settled)
+        };
+        let mut block = ToolResultBlock::new(call.id.clone(), result_blocks(&result));
+        block.is_error = result.is_error;
+        let content_ref = self.session.put_json(&Item::user(vec![block.into()]))?;
+        let settled_id = self.session.next_id();
+        let committed = self.session.next_id();
+        let transition = append(
+            self.session.state(),
+            Append {
+                expected_head: self.session.state().head_revision_id,
+                revision_id: self.session.next_id(),
+                added: vec![NewEntry::new(
+                    self.session.next_id(),
+                    EntryBody::Content {
+                        content_ref,
+                        source_refs: vec![SourceRef::Operation { operation_id }],
+                        origin_attempt_id: attribution.attempt_id,
+                        protocol_group_id: group,
+                    },
+                )],
+                defined_by: self.session.event_ref(committed),
+            },
+        )?;
+        let refs = self.session.commit(vec![
+            EventDraft::new(settled_id, ActorRef::Harness, settled_payload)
+                .caused_by(self.session.event_ref(started))
+                .attributed(attribution.clone()),
+            EventDraft::new(
+                committed,
+                ActorRef::Harness,
+                Payload::ContextTransitionCommitted(Box::new(transition)),
+            )
+            .caused_by(self.session.event_ref(settled_id))
+            .attributed(attribution.clone()),
+        ])?;
+        Ok((operation_id, refs[1]))
+    }
+}
+
+/// Whether an invocation in this status may still produce output: it was
+/// prepared or dispatched and has neither responded nor failed.
+const fn is_active(status: DispatchStatus) -> bool {
+    matches!(
+        status,
+        DispatchStatus::Prepared
+            | DispatchStatus::DispatchIntended
+            | DispatchStatus::DispatchAttempted
+            | DispatchStatus::Acknowledged
+    )
+}
+
+/// The content blocks a tool result shows the model. A result with no
+/// content but a structured value shows the value as JSON text.
+fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
+    let mut blocks: Vec<ContentBlock> = result
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            ToolContent::Text { text } => Some(ContentBlock::text(text.clone())),
+            ToolContent::Image { media_type, data } => Some(ContentBlock::Image(ImageBlock {
+                source: MediaSource::Base64 {
+                    media_type: media_type.clone(),
+                    data: data.clone(),
+                },
+            })),
+            _ => None,
+        })
+        .collect();
+    if blocks.is_empty()
+        && let Some(structured) = &result.structured
+    {
+        blocks.push(ContentBlock::text(structured.to_string()));
+    }
+    blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use serde_json::{Value, json};
+    use verona_content::item::Role;
+    use verona_model::apply::AnyEvent;
+    use verona_model::id::{Seq, SequentialIdGen, SessionId};
+    use verona_model::operation::OperationState;
+    use verona_model::session::SessionRenamed;
+    use verona_model::state::SessionState;
+    use verona_provider::error::ErrorDetail;
+    use verona_provider::request::{Preamble, SystemBlock, ToolDefinition};
+    use verona_store::journal::SqliteJournal;
+    use verona_store::objects::MemoryObjectStore;
+    use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
+    use verona_tools::meta::ToolMeta;
+    use verona_tools::registry::ToolOrigin;
+    use verona_tools::result::ToolError;
+    use verona_tools::tool::Tool;
+
+    use super::*;
+    use crate::session::SessionEnv;
+
+    /// Reads a file that always says hello.
+    struct Read;
+
+    #[async_trait]
+    impl Tool for Read {
+        fn name(&self) -> &'static str {
+            "read"
+        }
+
+        fn description(&self) -> &'static str {
+            "Read a file."
+        }
+
+        fn input_schema(&self) -> Value {
+            json!({"type": "object", "properties": {"path": {"type": "string"}}})
+        }
+
+        fn meta(&self) -> ToolMeta {
+            ToolMeta::conservative()
+        }
+
+        async fn call(&self, _ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+            let path = args["path"]
+                .as_str()
+                .ok_or_else(|| ToolError::invalid_arguments("`path` is required"))?;
+            Ok(ToolResult::text(format!("{path} says hello")))
+        }
+    }
+
+    /// While it runs, another writer renames the session.
+    #[derive(Default)]
+    struct Meddle {
+        target: Mutex<Option<(SessionEnv, SessionId)>>,
+    }
+
+    #[async_trait]
+    impl Tool for Meddle {
+        fn name(&self) -> &'static str {
+            "meddle"
+        }
+
+        fn description(&self) -> &'static str {
+            "Change the session behind the loop's back."
+        }
+
+        fn input_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        fn meta(&self) -> ToolMeta {
+            ToolMeta::conservative()
+        }
+
+        async fn call(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolResult, ToolError> {
+            let (env, id) = self
+                .target
+                .lock()
+                .expect("lock")
+                .clone()
+                .expect("target set");
+            let mut other = Session::open(env, id).expect("open");
+            let renamed = other.next_id();
+            other
+                .commit(vec![EventDraft::new(
+                    renamed,
+                    ActorRef::User,
+                    Payload::SessionRenamed(SessionRenamed {
+                        title: "Renamed elsewhere".into(),
+                    }),
+                )])
+                .expect("the other writer commits");
+            Ok(ToolResult::text("done"))
+        }
+    }
+
+    struct Harness {
+        env: SessionEnv,
+        provider: Arc<ScriptedProvider>,
+        meddle: Arc<Meddle>,
+        agent: AgentLoop,
+    }
+
+    impl Harness {
+        fn new(script: Script, max_iterations: usize) -> Self {
+            let journal = SqliteJournal::open_in_memory().expect("journal");
+            let env = SessionEnv::new(Arc::new(journal), Arc::new(MemoryObjectStore::new()))
+                .with_ids(Arc::new(SequentialIdGen::new()));
+            let meddle = Arc::new(Meddle::default());
+            let mut tools = ToolRegistry::new();
+            tools
+                .register(ToolOrigin::Builtin, Arc::new(Read))
+                .expect("register read");
+            tools
+                .register(ToolOrigin::Builtin, meddle.clone())
+                .expect("register meddle");
+            let preamble = RequestPreamble(Preamble {
+                system: vec![SystemBlock::new("preamble:system:0", "Be brief.")],
+                tools: tools
+                    .definitions()
+                    .into_iter()
+                    .map(|tool| {
+                        ToolDefinition::function(
+                            format!("preamble:tool:{}", tool.name),
+                            tool.name,
+                            tool.description,
+                            tool.input_schema,
+                        )
+                    })
+                    .collect(),
+            });
+            let provider = Arc::new(ScriptedProvider::new(script));
+            let session = Session::create(env.clone()).expect("create");
+            *meddle.target.lock().expect("lock") = Some((env.clone(), session.id()));
+            let setup = LoopSetup {
+                adapter: provider.clone(),
+                credentials: Credentials::None,
+                tools: Arc::new(tools),
+                preamble,
+                config: LoopConfig::new(ModelConfig::new("scripted-model"))
+                    .with_max_iterations(NonZeroUsize::new(max_iterations).expect("nonzero")),
+            };
+            let mut agent = AgentLoop::start(session, setup).expect("start");
+            agent
+                .submit(&Item::text(Role::User, "What do a.txt and b.txt say?"))
+                .expect("submit");
+            Self {
+                env,
+                provider,
+                meddle,
+                agent,
+            }
+        }
+
+        fn state(&self) -> &SessionState {
+            self.agent.session().state()
+        }
+
+        fn journal_head(&self) -> Seq {
+            self.env
+                .journal
+                .head(&self.agent.session().id().to_string())
+                .expect("head")
+        }
+
+        fn events(&self) -> Vec<AnyEvent> {
+            self.env
+                .journal
+                .read_events(&self.agent.session().id(), Seq::ZERO)
+                .expect("read")
+                .into_iter()
+                .map(|raw| AnyEvent::from_raw(raw).expect("decode"))
+                .collect()
+        }
+
+        fn kinds(&self) -> Vec<String> {
+            self.events()
+                .iter()
+                .map(|event| match event {
+                    AnyEvent::Known(event) => event.kind.to_string(),
+                    AnyEvent::Raw(event) => event.kind.to_string(),
+                })
+                .collect()
+        }
+
+        /// The live path's entries: their first source and their item.
+        fn live(&self) -> Vec<(SourceRef, Option<ProtocolGroupId>, Item)> {
+            self.state()
+                .context
+                .head()
+                .expect("live path")
+                .entries()
+                .into_iter()
+                .map(|entry| match &entry.body {
+                    EntryBody::Content {
+                        content_ref,
+                        source_refs,
+                        protocol_group_id,
+                        ..
+                    } => (
+                        source_refs[0].clone(),
+                        *protocol_group_id,
+                        load_item(&*self.env.store, content_ref).expect("item"),
+                    ),
+                    other => panic!("unexpected entry {other:?}"),
+                })
+                .collect()
+        }
+    }
+
+    fn two_round_trips() -> Script {
+        Script::new()
+            .turn(Turn::new().text("Reading a.txt.").tool_call(
+                "call_1",
+                "read",
+                json!({"path": "a.txt"}),
+            ))
+            .turn(
+                Turn::new()
+                    .expect(Matcher::tool_result("call_1"))
+                    .tool_call("call_2", "read", json!({"path": "b.txt"})),
+            )
+            .turn(
+                Turn::new()
+                    .expect(Matcher::tool_result("call_2"))
+                    .text("Both say hello."),
+            )
+    }
+
+    fn tool_result(item: &Item) -> &ToolResultBlock {
+        match item.content.as_slice() {
+            [ContentBlock::ToolResult(result)] => result,
+            other => panic!("not one tool result: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn two_tool_round_trips_then_a_final_answer() {
+        let mut h = Harness::new(two_round_trips(), 10);
+        let outcome = h.agent.run().await.expect("run");
+
+        assert_eq!(outcome.stop, LoopStop::EndTurn);
+        assert_eq!(outcome.invocations.len(), 3);
+        assert_eq!(outcome.operations.len(), 2);
+        assert_eq!(h.agent.state(), LoopState::Idle);
+        h.provider.assert_finished();
+
+        // Each invocation responded, and its output is recorded.
+        let state = h.state();
+        for id in &outcome.invocations {
+            let record = state.invocations.get(*id).expect("invocation");
+            assert_eq!(record.status, DispatchStatus::Responded);
+            assert!(record.output_ref.is_some());
+        }
+        // Each tool call became an operation of the invocation that made it.
+        for (operation, invocation) in outcome.operations.iter().zip(&outcome.invocations) {
+            let record = state.operations.get(*operation).expect("operation");
+            assert_eq!(record.state, OperationState::Completed);
+            assert_eq!(record.origin_invocation_id, Some(*invocation));
+            assert!(record.result_ref.is_some());
+        }
+
+        // The context: the question, then each output attached to its
+        // invocation, each result to its operation.
+        let live = h.live();
+        let sources: Vec<&SourceRef> = live.iter().map(|(source, ..)| source).collect();
+        let [i1, i2, i3] = outcome.invocations[..] else {
+            panic!("three invocations");
+        };
+        let [o1, o2] = outcome.operations[..] else {
+            panic!("two operations");
+        };
+        assert!(matches!(sources[0], SourceRef::Message { .. }));
+        assert_eq!(
+            sources[1..],
+            [
+                &SourceRef::Invocation { invocation_id: i1 },
+                &SourceRef::Operation { operation_id: o1 },
+                &SourceRef::Invocation { invocation_id: i2 },
+                &SourceRef::Operation { operation_id: o2 },
+                &SourceRef::Invocation { invocation_id: i3 },
+            ]
+        );
+        // A call and its result share a protocol group; the answer has none.
+        assert!(live[1].1.is_some());
+        assert_eq!(live[1].1, live[2].1);
+        assert!(live[3].1.is_some());
+        assert_eq!(live[3].1, live[4].1);
+        assert_ne!(live[1].1, live[3].1);
+        assert_eq!(live[5].1, None);
+
+        let result = tool_result(&live[2].2);
+        assert_eq!(result.call_id, "call_1");
+        assert_eq!(result.content, [ContentBlock::text("a.txt says hello")]);
+        assert!(!result.is_error);
+        assert_eq!(
+            live[5].2,
+            Item::assistant(vec![ContentBlock::text("Both say hello.")])
+        );
+
+        // The last request carried both round trips.
+        let requests = h.provider.canonical_requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2].items.len(), 5);
+
+        // Every step is an event, in order.
+        let round_trip = [
+            "invocation.prepared",
+            "invocation.dispatched",
+            "invocation.completed",
+            "context.transition_committed",
+            "operation.requested",
+            "operation.started",
+            "operation.completed",
+            "context.transition_committed",
+        ];
+        let mut expected = vec![
+            "session.created",
+            "epoch.started",
+            "message.received",
+            "context.transition_committed",
+        ];
+        expected.extend(round_trip);
+        expected.extend(round_trip);
+        expected.extend(&round_trip[..4]);
+        assert_eq!(h.kinds(), expected);
+    }
+
+    #[tokio::test]
+    async fn replaying_the_journal_reproduces_the_live_state() {
+        let mut h = Harness::new(two_round_trips(), 10);
+        h.agent.run().await.expect("run");
+
+        let replayed = SessionState::replay(&h.events()).expect("replay");
+        assert_eq!(&replayed, h.state());
+
+        let reopened = Session::open(h.env.clone(), h.agent.session().id()).expect("open");
+        assert_eq!(reopened.state(), h.state());
+        assert_eq!(reopened.epoch(), h.agent.session().epoch());
+    }
+
+    #[tokio::test]
+    async fn an_expected_head_conflict_before_dispatch_is_surfaced() {
+        let mut h = Harness::new(Script::new().turn(Turn::new().text("Hello.")), 10);
+        let id = h.agent.session().id();
+        let mut other = Session::open(h.env.clone(), id).expect("open");
+        let renamed = other.next_id();
+        other
+            .commit(vec![EventDraft::new(
+                renamed,
+                ActorRef::User,
+                Payload::SessionRenamed(SessionRenamed {
+                    title: "Renamed elsewhere".into(),
+                }),
+            )])
+            .expect("the other writer commits");
+        let head = h.journal_head();
+        let before = h.state().clone();
+
+        let error = h.agent.run().await.expect_err("the head moved");
+        assert!(error.is_head_conflict(), "{error}");
+        assert_eq!(h.agent.state(), LoopState::Idle);
+        assert_eq!(h.state(), &before);
+        assert_eq!(h.journal_head(), head);
+        assert!(
+            h.provider.canonical_requests().is_empty(),
+            "nothing was sent"
+        );
+
+        assert_eq!(h.agent.session_mut().catch_up().expect("catch up"), 1);
+        let outcome = h.agent.run().await.expect("run after catching up");
+        assert_eq!(outcome.stop, LoopStop::EndTurn);
+        assert_eq!(
+            h.state().session.title.as_deref(),
+            Some("Renamed elsewhere")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expected_head_conflict_while_a_tool_runs_is_surfaced() {
+        let mut h = Harness::new(
+            Script::new().turn(Turn::new().tool_call("call_1", "meddle", json!({}))),
+            10,
+        );
+        let error = h.agent.run().await.expect_err("the head moved");
+        assert!(error.is_head_conflict(), "{error}");
+        assert_eq!(h.agent.state(), LoopState::Idle);
+
+        // The operation's start was committed; its result was not, and the
+        // other writer's event is the journal's last.
+        let state = h.state();
+        let operation = state.operations.records().next().expect("operation");
+        assert_eq!(operation.state, OperationState::Running);
+        let events = h.events();
+        assert!(matches!(
+            events.last(),
+            Some(AnyEvent::Known(event)) if matches!(event.data, Payload::SessionRenamed(_))
+        ));
+        assert!(h.journal_head() > h.agent.session().head());
+        assert!(h.meddle.target.lock().expect("lock").is_some());
+    }
+
+    #[tokio::test]
+    async fn the_iteration_guard_stops_a_loop_that_keeps_calling_tools() {
+        let call = |id: &str| Turn::new().tool_call(id, "read", json!({"path": "a.txt"}));
+        let mut h = Harness::new(
+            Script::new()
+                .turn(call("call_1"))
+                .turn(call("call_2"))
+                .turn(call("call_3")),
+            2,
+        );
+        let outcome = h.agent.run().await.expect("run");
+        assert_eq!(outcome.stop, LoopStop::IterationLimit);
+        assert_eq!(outcome.invocations.len(), 2);
+        assert_eq!(outcome.operations.len(), 2);
+        assert_eq!(h.provider.canonical_requests().len(), 2);
+
+        // The context ends with the last call's result, so it stays valid.
+        let live = h.live();
+        let (source, ..) = live.last().expect("entries");
+        assert_eq!(
+            source,
+            &SourceRef::Operation {
+                operation_id: outcome.operations[1]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_provider_failure_is_recorded_against_its_invocation() {
+        let mut h = Harness::new(
+            Script::new().turn(Turn::error(ProviderError::Server(ErrorDetail::new("boom")))),
+            10,
+        );
+        let entries = h.live().len();
+        let error = h.agent.run().await.expect_err("the model failed");
+        let LoopError::Invocation { invocation, reason } = error else {
+            panic!("not an invocation failure: {error}");
+        };
+        assert!(matches!(
+            reason,
+            InvocationFailure::Provider(ProviderError::Server(_))
+        ));
+        let record = h.state().invocations.get(invocation).expect("invocation");
+        assert_eq!(record.status, DispatchStatus::Failed);
+        assert!(record.error_ref.is_some());
+        assert_eq!(h.live().len(), entries, "the context did not change");
+        assert_eq!(h.agent.state(), LoopState::Idle);
+
+        // The failed invocation is not active, so the loop can run again.
+        h.provider.push(Turn::new().text("Recovered."));
+        let outcome = h.agent.run().await.expect("run again");
+        assert_eq!(outcome.stop, LoopStop::EndTurn);
+    }
+
+    #[tokio::test]
+    async fn a_failing_tool_is_a_failed_operation_with_an_error_result() {
+        let mut h = Harness::new(
+            Script::new()
+                .turn(Turn::new().tool_call("call_1", "missing", json!({})))
+                .turn(
+                    Turn::new()
+                        .expect(Matcher::tool_result("call_1"))
+                        .text("That tool is not there."),
+                ),
+            10,
+        );
+        let outcome = h.agent.run().await.expect("run");
+        assert_eq!(outcome.stop, LoopStop::EndTurn);
+        let record = h
+            .state()
+            .operations
+            .get(outcome.operations[0])
+            .expect("operation");
+        assert_eq!(record.state, OperationState::Failed);
+        let live = h.live();
+        let result = tool_result(&live[2].2);
+        assert!(result.is_error);
+    }
+
+    #[tokio::test]
+    async fn another_stop_reason_ends_the_run() {
+        let mut h = Harness::new(
+            Script::new().turn(
+                Turn::new()
+                    .text("Partial")
+                    .stop(StopReason::MaxOutputTokens),
+            ),
+            10,
+        );
+        let outcome = h.agent.run().await.expect("run");
+        assert_eq!(outcome.stop, LoopStop::Stopped(StopReason::MaxOutputTokens));
+        assert_eq!(h.live().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_empty_context_is_refused() {
+        let journal = SqliteJournal::open_in_memory().expect("journal");
+        let env = SessionEnv::new(Arc::new(journal), Arc::new(MemoryObjectStore::new()));
+        let session = Session::create(env).expect("create");
+        let provider = Arc::new(ScriptedProvider::new(Script::new()));
+        let mut agent = AgentLoop::start(
+            session,
+            LoopSetup {
+                adapter: provider,
+                credentials: Credentials::None,
+                tools: Arc::new(ToolRegistry::new()),
+                preamble: RequestPreamble::default(),
+                config: LoopConfig::new(ModelConfig::new("scripted-model")),
+            },
+        )
+        .expect("start");
+        assert!(matches!(agent.run().await, Err(LoopError::EmptyContext)));
+        assert_eq!(agent.state(), LoopState::Idle);
+    }
+}
