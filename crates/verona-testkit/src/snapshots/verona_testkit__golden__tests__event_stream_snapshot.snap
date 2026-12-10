@@ -1,0 +1,81 @@
+---
+source: crates/verona-testkit/src/golden.rs
+description: golden(events)
+---
+[
+  {
+    "event": "response_start",
+    "model": "claude-opus-5-5",
+    "response_id": "msg_01XYZ"
+  },
+  {
+    "block": {
+      "type": "reasoning"
+    },
+    "event": "block_start",
+    "index": 0
+  },
+  {
+    "delta": {
+      "kind": "reasoning",
+      "text": "Check the file first."
+    },
+    "event": "block_delta",
+    "index": 0
+  },
+  {
+    "event": "block_stop",
+    "index": 0
+  },
+  {
+    "block": {
+      "text": "",
+      "type": "text"
+    },
+    "event": "block_start",
+    "index": 1
+  },
+  {
+    "delta": {
+      "kind": "text",
+      "text": "Reading it now."
+    },
+    "event": "block_delta",
+    "index": 1
+  },
+  {
+    "event": "block_stop",
+    "index": 1
+  },
+  {
+    "block": {
+      "arguments": {},
+      "id": "toolu_1",
+      "name": "read",
+      "type": "tool_call"
+    },
+    "event": "block_start",
+    "index": 2
+  },
+  {
+    "delta": {
+      "json": "{\"path\": \"src/lib.rs\", \"limit\": 40}",
+      "kind": "tool_arguments"
+    },
+    "event": "block_delta",
+    "index": 2
+  },
+  {
+    "event": "block_stop",
+    "index": 2
+  },
+  {
+    "event": "usage",
+    "input_tokens": 812,
+    "output_tokens": 37
+  },
+  {
+    "event": "stop",
+    "reason": "tool_use"
+  }
+]
