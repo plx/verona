@@ -79,7 +79,7 @@ use crate::id::{
     AttemptId, EntryId, EpochId, IdGen, ObjectRef, OperationId, OutcomeId, ProjectionId,
     ProposalId, RevisionId, ScopeId, SessionId,
 };
-use crate::operation::OperationDisposition;
+use crate::operation::{OperationDisposition, OperationDispositionKind, OperationOwner};
 use crate::outcome::{ContractResult, Outcome};
 use crate::proposal::{Decision, Proposal, ProposalKind, ProposalSurface, Verdict};
 use crate::refs::{EntryRef, EventRef};
@@ -1062,7 +1062,7 @@ fn check<R: ProtocolRules + ?Sized>(
         TransitionClass::Rebuild => return Err(TransitionError::Unsupported(operation)),
     };
 
-    check_operation(transition, &before)?;
+    check_operation(state, transition, &before)?;
     check_lifecycle(state, session_id, transition, &before, &after)?;
     check_decision(state, transition)?;
     Ok(plan)
@@ -1178,6 +1178,25 @@ fn check_lifecycle(
                 given,
             });
         }
+        // Spec 12.2: retaining or transferring moves the anchor, to an owner
+        // that outlives the closure.
+        for disposition in &closure.operations {
+            let moves = matches!(
+                disposition.disposition,
+                OperationDispositionKind::Retained | OperationDispositionKind::Transferred
+            );
+            let survives = match disposition.new_owner {
+                Some(OperationOwner::Attempt(owner)) => after.is_open(owner),
+                Some(OperationOwner::Session(_)) => true,
+                None => false,
+            };
+            if moves && !survives {
+                return Err(TransitionError::OwnerNotOpen {
+                    attempt: closure.attempt_id,
+                    operation: disposition.operation_id,
+                });
+            }
+        }
         if let Some(outcome_id) = closure.outcome_id
             && !transition
                 .outcomes
@@ -1256,6 +1275,7 @@ fn check_lifecycle(
     reason = "one check per spec rule, in spec order"
 )]
 fn check_operation(
+    state: &SessionState,
     transition: &ContextTransition,
     before: &AttemptStack,
 ) -> Result<(), TransitionError> {
@@ -1298,7 +1318,7 @@ fn check_operation(
                     "must add its opening marker first and no other structure",
                 ));
             }
-            if decision_proposal_surface(transition) == Some(ProposalSurface::ToolCall)
+            if decision_proposal_surface(state, transition) == Some(ProposalSurface::ToolCall)
                 && !matches!(
                     entries.get(1).map(|e| &e.body),
                     Some(EntryBody::Content {
@@ -1396,11 +1416,19 @@ fn check_operation(
     Ok(())
 }
 
-/// The surface of the proposal behind the transition, when it is embedded.
-fn decision_proposal_surface(transition: &ContextTransition) -> Option<ProposalSurface> {
+/// The surface of the proposal behind the transition, whether it is embedded
+/// or was recorded earlier.
+fn decision_proposal_surface(
+    state: &SessionState,
+    transition: &ContextTransition,
+) -> Option<ProposalSurface> {
     match &transition.decision {
         Some(LifecycleDecision::Embedded { proposal, .. }) => Some(proposal.surface),
-        _ => None,
+        Some(LifecycleDecision::Recorded { proposal_id }) => state
+            .context
+            .proposal(*proposal_id)
+            .map(|record| record.proposal.surface),
+        None => None,
     }
 }
 
@@ -1582,6 +1610,18 @@ pub enum TransitionError {
         /// The operations the closure gives dispositions for.
         given: Vec<OperationId>,
     },
+    /// A retained or transferred operation names no owner, or an attempt
+    /// that is not open after the transition, so its anchor would not move
+    /// (spec 12.2).
+    #[error(
+        "operation {operation}, retained or transferred by closing {attempt}, needs an owner that stays open"
+    )]
+    OwnerNotOpen {
+        /// The closing attempt.
+        attempt: AttemptId,
+        /// The operation.
+        operation: OperationId,
+    },
     /// An outcome or result names an outcome the transition does not
     /// record for that attempt.
     #[error("outcome {0} is not recorded for the attempt")]
@@ -1680,7 +1720,7 @@ mod tests {
     use crate::epoch::{Epoch, EpochReason};
     use crate::event::{JournalEvent, SessionEvent};
     use crate::id::{Id, PolicyId, ProtocolGroupId, Seq, SequentialIdGen};
-    use crate::operation::{OperationDispositionKind, OperationOwner, OperationRecord};
+    use crate::operation::OperationRecord;
     use crate::outcome::{Elided, Projection, Rung};
     use crate::refs::{ActorRef, Timestamp};
     use crate::scope::{Declaration, ScopeDraft};
@@ -2535,6 +2575,20 @@ mod tests {
             finish(&s.state, s.finish_command(), &Rules, &s.ids),
             Err(TransitionError::OperationDispositions { .. })
         ));
+        // Retaining or transferring must move the anchor to an owner that
+        // stays open: not nowhere, and not the closing attempt.
+        for new_owner in [None, Some(OperationOwner::Attempt(inner))] {
+            let mut command = s.finish_command();
+            command.operations = vec![OperationDisposition {
+                operation_id: mine_id,
+                disposition: OperationDispositionKind::Retained,
+                new_owner,
+            }];
+            assert!(matches!(
+                finish(&s.state, command, &Rules, &s.ids),
+                Err(TransitionError::OwnerNotOpen { .. })
+            ));
+        }
         let mut command = s.finish_command();
         command.operations = vec![OperationDisposition {
             operation_id: mine_id,
@@ -2570,6 +2624,24 @@ mod tests {
         // Without the acknowledgment the enter is refused.
         let mut bare = s.enter_command("goal");
         bare.decision = s.accept(ProposalKind::Enter, None, ProposalSurface::ToolCall);
+        bare.initial.clear();
+        assert!(matches!(
+            enter(&s.state, bare),
+            Err(TransitionError::Malformed { .. })
+        ));
+
+        // The same holds when the proposal was recorded before the transition.
+        let (proposal, verdict) = s.proposal(
+            ProposalKind::Enter,
+            None,
+            ProposalSurface::ToolCall,
+            Decision::Accept,
+        );
+        let proposal_id = proposal.id;
+        s.commit(Payload::ProposalRecorded(proposal)).unwrap();
+        s.commit(Payload::VerdictRecorded(verdict)).unwrap();
+        let mut bare = s.enter_command("goal");
+        bare.decision = LifecycleDecision::Recorded { proposal_id };
         bare.initial.clear();
         assert!(matches!(
             enter(&s.state, bare),
