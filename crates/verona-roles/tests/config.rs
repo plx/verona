@@ -346,8 +346,8 @@ effort = "extreme"
 #[test]
 fn unknown_role_field_is_an_error() {
     let dir = scratch("role-typo");
-    write(&local_file(&dir), "[roles.main]\nfalback = \"utility\"\n");
+    write(&local_file(&dir), "[roles.main]\nbackup = \"utility\"\n");
     let err = load(&dir).expect_err("unknown field");
-    assert_eq!(err.key(), Some(KeyPath::new(["roles", "main", "falback"])));
+    assert_eq!(err.key(), Some(KeyPath::new(["roles", "main", "backup"])));
     assert_eq!(err.source().map(|at| at.layer), Some(Layer::Local));
 }
