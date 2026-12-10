@@ -944,10 +944,12 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&marker);
-        let script = format!("(sleep 1; touch '{}') & wait", marker.display());
+        // The helper times out after one second, well after it has started
+        // the grandchild, so the kill reaches a settled process group.
+        let script = format!("(sleep 2; touch '{}') & wait", marker.display());
         let settings = ProviderCredentials {
             helper: Some(sh(&script)),
-            helper_timeout_secs: Some(0),
+            helper_timeout_secs: Some(1),
             ..ProviderCredentials::default()
         };
         let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
@@ -955,7 +957,7 @@ mod tests {
             resolver.resolve("anthropic"),
             Err(CredentialError::HelperTimeout { .. })
         ));
-        thread::sleep(Duration::from_millis(1500));
+        thread::sleep(Duration::from_millis(2000));
         assert!(!marker.exists(), "grandchild outlived the timeout");
     }
 
