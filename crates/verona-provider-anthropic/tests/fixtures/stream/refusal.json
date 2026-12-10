@@ -35,28 +35,13 @@
       "output_tokens": 12
     },
     {
-      "event": "passthrough",
-      "provider": "anthropic",
-      "event_type": "message_delta",
-      "data": {
-        "delta": {
-          "stop_details": {
-            "category": "cyber",
-            "explanation": "The request could enable malware development.",
-            "type": "refusal"
-          },
-          "stop_reason": "refusal",
-          "stop_sequence": null
-        },
-        "type": "message_delta",
-        "usage": {
-          "output_tokens": 12
+      "event": "stop",
+      "reason": {
+        "refusal": {
+          "category": "cyber",
+          "explanation": "The request could enable malware development."
         }
       }
-    },
-    {
-      "event": "stop",
-      "reason": "refusal"
     }
   ]
 }

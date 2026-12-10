@@ -20,16 +20,17 @@
 //! | `text` block | [`TextBlock`] |
 //! | `thinking` block | [`ReasoningBlock`], bound to `anthropic` |
 //! | `redacted_thinking` block | [`OpaqueBlock`], bound to `anthropic` |
-//! | `tool_use` block | [`ToolCallBlock`] |
+//! | `tool_use` block | [`ToolCallBlock`], with its `toolset_name` as the toolset |
 //! | `server_tool_use` block | [`ServerToolCallBlock`] |
 //! | any `*_tool_result` block with a `tool_use_id` | [`ServerToolResultBlock`] |
+//! | a block's `caller` | `None` for `direct`, else a [`ToolCaller`] with the calling tool's type and call id |
 //! | `container_upload` and `fallback` blocks | [`OpaqueBlock`] |
 //! | `text_delta`, `citations_delta` | [`Delta::Text`], [`Delta::Citation`] |
 //! | `thinking_delta`, `signature_delta` | [`Delta::Reasoning`], [`Delta::Signature`] |
 //! | `input_json_delta` | [`Delta::ToolArguments`] |
 //! | `content_block_stop` | [`BlockStop`](ProviderEvent::BlockStop) |
 //! | `message_delta` | [`Usage`](ProviderEvent::Usage); the stop reason is kept for `message_stop` |
-//! | `message_stop` | [`Stop`](ProviderEvent::Stop) |
+//! | `message_stop` | [`Stop`](ProviderEvent::Stop), with a refusal's `stop_details` |
 //! | `ping` | nothing |
 //! | `error` | a [`ProviderError`] by the error's `type` |
 //! | any other event, block or delta type | [`Passthrough`](ProviderEvent::Passthrough) |
@@ -37,14 +38,19 @@
 //! Usage keeps the API's meanings: `input_tokens` counts input neither read
 //! from nor written to the cache, `cache_read_input_tokens` and
 //! `cache_creation_input_tokens` become the cache read and write counts, and
-//! `output_tokens_details.thinking_tokens` becomes the reasoning count. The
-//! API reports running totals, which is what [`Usage`] expects.
+//! `output_tokens_details.thinking_tokens` becomes the reasoning count.
+//! `cache_creation` splits the cache writes into the default (five-minute)
+//! and extended (one-hour) lifetimes. Each `server_tool_use` count named
+//! `<tool>_requests` becomes a server-tool request count for `<tool>`, and
+//! `service_tier`, `speed` and `inference_geo` carry over as named. The API
+//! reports running totals, which is what [`Usage`] expects.
 //!
 //! Every stop reason the API documents has a [`StopReason`]: `pause_turn` is
 //! [`Pause`](StopReason::Pause), `refusal` is [`Refusal`](StopReason::Refusal),
 //! and `model_context_window_exceeded` is
 //! [`ContextWindowExceeded`](StopReason::ContextWindowExceeded). A reason the
-//! API adds later arrives as [`StopReason::Other`].
+//! API adds later arrives as [`StopReason::Other`]. A refusal's
+//! `stop_details` fill in its category and explanation.
 //!
 //! # Nothing is lost
 //!
@@ -52,9 +58,9 @@
 //! through verbatim instead of failing. So does every event of an unknown
 //! block, which therefore has no canonical block, and the canonical indices
 //! skip it. An event the decoder maps but that carries more than the
-//! canonical events can hold, such as `stop_details` on a refusal, a
-//! `server_tool_use` count in the usage, or a tool call made by code
-//! execution, yields its canonical events followed by the whole event as a
+//! canonical events can hold, such as the message's `container`, a usage
+//! field the decoder does not know, or a `caller` of an unknown shape,
+//! yields its canonical events followed by the whole event as a
 //! [`Passthrough`](ProviderEvent::Passthrough), or for `message_stop`, the
 //! passthrough and then [`Stop`](ProviderEvent::Stop), since nothing may
 //! follow `Stop`. Fields that are `null` count as absent.
@@ -116,7 +122,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::pin::pin;
 
@@ -128,7 +134,7 @@ use serde_json::{Map, Value};
 use verona_content::block::{
     Citation, CitationRange, CitationTarget, ContentBlock, NativePayload, OpaqueBlock,
     ProviderBinding, RangeUnit, ReasoningBlock, ServerToolCallBlock, ServerToolResultBlock,
-    TextBlock, ToolCallBlock,
+    TextBlock, ToolCallBlock, ToolCaller,
 };
 use verona_provider::adapter::{CancelToken, ProviderStream};
 use verona_provider::error::{ErrorDetail, ProviderError};
@@ -412,7 +418,11 @@ impl StreamDecoder {
         if let Some(usage) = message.usage {
             lossless &= push_usage(usage, events);
         }
-        lossless &= self.take_stop(message.stop_reason, message.stop_sequence);
+        lossless &= self.take_stop(
+            message.stop_reason,
+            message.stop_sequence,
+            message.stop_details,
+        );
         Ok(lossless)
     }
 
@@ -537,7 +547,7 @@ impl StreamDecoder {
         let mut lossless = only_known(&event.extra, &["type"]);
         if let Some(delta) = event.delta {
             lossless &= only_known(&delta.extra, &[]);
-            lossless &= self.take_stop(delta.stop_reason, delta.stop_sequence);
+            lossless &= self.take_stop(delta.stop_reason, delta.stop_sequence, delta.stop_details);
         }
         if let Some(usage) = event.usage {
             lossless &= push_usage(usage, events);
@@ -573,14 +583,19 @@ impl StreamDecoder {
             .is_some_and(|data| only_known(data, &["type"])))
     }
 
-    /// Record a stop reason, if there is one. Returns whether the reason and
-    /// sequence fit a [`StopReason`] without loss.
-    fn take_stop(&mut self, reason: Option<String>, sequence: Option<String>) -> bool {
+    /// Record a stop reason, if there is one. Returns whether the reason,
+    /// sequence and details fit a [`StopReason`] without loss.
+    fn take_stop(
+        &mut self,
+        reason: Option<String>,
+        sequence: Option<String>,
+        details: Option<Value>,
+    ) -> bool {
         let Some(reason) = reason else {
-            return sequence.is_none();
+            return sequence.is_none() && details.is_none();
         };
-        let lossless = sequence.is_none() || reason == "stop_sequence";
-        self.stop = Some(stop_reason(&reason, sequence));
+        let (stop, lossless) = stop(&reason, sequence, details);
+        self.stop = Some(stop);
         lossless
     }
 
@@ -767,20 +782,47 @@ fn push_usage(wire: WireUsage, events: &mut Vec<ProviderEvent>) -> bool {
     lossless
 }
 
-/// The canonical counts in an API usage object, and whether they hold
-/// everything it carried.
+/// The canonical usage for an API usage object, and whether it holds
+/// everything the object carried.
 fn usage(wire: WireUsage) -> (Usage, bool) {
     let mut lossless = only_known(&wire.extra, &[]);
     let reasoning_tokens = wire.output_tokens_details.and_then(|details| {
         lossless &= only_known(&details.extra, &[]);
         details.thinking_tokens
     });
+    let (default_ttl, extended_ttl) = wire.cache_creation.map_or((None, None), |split| {
+        lossless &= only_known(&split.extra, &[]);
+        (
+            split.ephemeral_5m_input_tokens,
+            split.ephemeral_1h_input_tokens,
+        )
+    });
+    let mut server_tool_requests = BTreeMap::new();
+    for (key, value) in wire.server_tool_use.unwrap_or_default() {
+        if value.is_null() {
+            continue;
+        }
+        // Each count is named `<tool>_requests`, such as
+        // `web_search_requests`.
+        match (key.strip_suffix("_requests"), value.as_u64()) {
+            (Some(tool), Some(requests)) if !tool.is_empty() => {
+                server_tool_requests.insert(tool.to_owned(), requests);
+            }
+            _ => lossless = false,
+        }
+    }
     let usage = Usage {
         input_tokens: wire.input_tokens,
         output_tokens: wire.output_tokens,
         cache_read_tokens: wire.cache_read_input_tokens,
         cache_write_tokens: wire.cache_creation_input_tokens,
         reasoning_tokens,
+        cache_write_default_ttl_tokens: default_ttl,
+        cache_write_extended_ttl_tokens: extended_ttl,
+        server_tool_requests,
+        service_tier: wire.service_tier,
+        speed: wire.speed,
+        inference_geo: wire.inference_geo,
     };
     (usage, lossless)
 }
@@ -793,9 +835,64 @@ fn stop_reason(reason: &str, sequence: Option<String>) -> StopReason {
         "max_tokens" => StopReason::MaxOutputTokens,
         "stop_sequence" => StopReason::StopSequence { sequence },
         "pause_turn" => StopReason::Pause,
-        "refusal" => StopReason::Refusal,
+        "refusal" => StopReason::Refusal {
+            category: None,
+            explanation: None,
+        },
         "model_context_window_exceeded" => StopReason::ContextWindowExceeded,
         other => StopReason::Other(other.to_owned()),
+    }
+}
+
+/// The canonical stop for an API stop reason, sequence and `stop_details`,
+/// and whether it holds everything they carried.
+fn stop(reason: &str, sequence: Option<String>, details: Option<Value>) -> (StopReason, bool) {
+    let mut lossless = sequence.is_none() || reason == "stop_sequence";
+    let mut stop = stop_reason(reason, sequence);
+    if let Some(details) = details {
+        let refusal = WireRefusal::deserialize(&details).ok();
+        match (&mut stop, refusal) {
+            (
+                StopReason::Refusal {
+                    category,
+                    explanation,
+                },
+                Some(refusal),
+            ) if refusal.kind == "refusal" => {
+                lossless &= only_known(&refusal.extra, &[]);
+                *category = refusal.category;
+                *explanation = refusal.explanation;
+            }
+            // Details of a kind the decoder does not know, or on a stop
+            // that is not a refusal.
+            _ => lossless = false,
+        }
+    }
+    (stop, lossless)
+}
+
+/// The canonical caller for an API `caller`, and whether it holds
+/// everything the API's caller carried. A direct call has no canonical
+/// caller.
+fn caller(wire: Option<Value>) -> (Option<ToolCaller>, bool) {
+    let Some(wire) = wire else {
+        return (None, true);
+    };
+    let Ok(wire) = WireCaller::deserialize(&wire) else {
+        return (None, false);
+    };
+    let lossless = only_known(&wire.extra, &[]);
+    match (wire.kind.as_str(), wire.tool_id) {
+        ("direct", tool_id) => (None, lossless && tool_id.is_none()),
+        (_, Some(call_id)) => (
+            Some(ToolCaller {
+                tool_type: wire.kind,
+                call_id,
+            }),
+            lossless,
+        ),
+        // A server-tool caller without the call it came from.
+        (_, None) => (None, false),
     }
 }
 
@@ -862,21 +959,33 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
         },
         "tool_use" => {
             let call = WireToolUse::deserialize(raw)?;
+            let (caller, known) = caller(call.caller);
             DecodedBlock {
-                lossless: call.is_lossless(),
-                block: ToolCallBlock::new(call.id, call.name, call.input).into(),
+                lossless: known && only_known(&call.extra, &["type"]),
+                block: ToolCallBlock {
+                    toolset: call.toolset_name,
+                    caller,
+                    ..ToolCallBlock::new(call.id, call.name, call.input)
+                }
+                .into(),
                 accepts: Accepts::Arguments,
             }
         }
         "server_tool_use" => {
             let call = WireToolUse::deserialize(raw)?;
+            let (caller, known) = caller(call.caller);
             DecodedBlock {
-                lossless: call.is_lossless(),
+                // Server tools are not toolset members, so a toolset name
+                // has nowhere to go.
+                lossless: known
+                    && call.toolset_name.is_none()
+                    && only_known(&call.extra, &["type"]),
                 block: ServerToolCallBlock {
                     provider: PROVIDER.to_owned(),
                     id: call.id,
                     name: call.name,
                     input: call.input,
+                    caller,
                 }
                 .into(),
                 accepts: Accepts::Arguments,
@@ -884,13 +993,15 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
         }
         _ if kind.ends_with("_tool_result") && raw.get("tool_use_id").is_some() => {
             let result = WireToolResult::deserialize(raw)?;
+            let (caller, known) = caller(result.caller);
             DecodedBlock {
-                lossless: only_known(&result.extra, &["type"]) && is_direct(result.caller.as_ref()),
+                lossless: known && only_known(&result.extra, &["type"]),
                 block: ServerToolResultBlock {
                     provider: PROVIDER.to_owned(),
                     call_id: result.tool_use_id,
                     result_type: kind.to_owned(),
                     content: result.content,
+                    caller,
                 }
                 .into(),
                 accepts: Accepts::Nothing,
@@ -899,16 +1010,6 @@ fn decode_block(raw: &Value) -> Result<Option<DecodedBlock>, serde_json::Error> 
         _ => return Ok(None),
     };
     Ok(Some(decoded))
-}
-
-/// Whether a block's `caller` is the default: the model called the tool
-/// directly.
-fn is_direct(caller: Option<&Value>) -> bool {
-    caller.is_none_or(|caller| {
-        caller.as_object().is_some_and(|caller| {
-            caller.len() == 1 && caller.get("type").and_then(Value::as_str) == Some("direct")
-        })
-    })
 }
 
 /// The canonical citation for an API citation. The API's citation is kept
@@ -979,6 +1080,7 @@ struct WireMessage {
     content: Vec<Value>,
     stop_reason: Option<String>,
     stop_sequence: Option<String>,
+    stop_details: Option<Value>,
     usage: Option<WireUsage>,
     #[serde(flatten)]
     extra: Extra,
@@ -990,7 +1092,20 @@ struct WireUsage {
     output_tokens: Option<u64>,
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
+    cache_creation: Option<WireCacheCreation>,
     output_tokens_details: Option<WireOutputDetails>,
+    server_tool_use: Option<Map<String, Value>>,
+    service_tier: Option<String>,
+    speed: Option<String>,
+    inference_geo: Option<String>,
+    #[serde(flatten)]
+    extra: Extra,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireCacheCreation {
+    ephemeral_5m_input_tokens: Option<u64>,
+    ephemeral_1h_input_tokens: Option<u64>,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -1037,6 +1152,17 @@ struct WireMessageDelta {
 struct WireStop {
     stop_reason: Option<String>,
     stop_sequence: Option<String>,
+    stop_details: Option<Value>,
+    #[serde(flatten)]
+    extra: Extra,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireRefusal {
+    #[serde(rename = "type")]
+    kind: String,
+    category: Option<String>,
+    explanation: Option<String>,
     #[serde(flatten)]
     extra: Extra,
 }
@@ -1091,14 +1217,20 @@ struct WireToolUse {
     #[serde(default = "empty_object")]
     input: Value,
     caller: Option<Value>,
+    toolset_name: Option<String>,
     #[serde(flatten)]
     extra: Extra,
 }
 
-impl WireToolUse {
-    fn is_lossless(&self) -> bool {
-        only_known(&self.extra, &["type"]) && is_direct(self.caller.as_ref())
-    }
+/// A block's `caller`: `{"type": "direct"}`, or a server tool's type and
+/// call id.
+#[derive(Debug, Deserialize)]
+struct WireCaller {
+    #[serde(rename = "type")]
+    kind: String,
+    tool_id: Option<String>,
+    #[serde(flatten)]
+    extra: Extra,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1294,9 +1426,10 @@ mod tests {
                 message["model"].as_str(),
                 "{name}"
             );
-            let stop = stop_reason(
+            let (stop, _) = stop(
                 message["stop_reason"].as_str().expect("stop reason"),
                 message["stop_sequence"].as_str().map(str::to_owned),
+                Some(message["stop_details"].clone()).filter(|details| !details.is_null()),
             );
             assert_eq!(streamed.stop, Some(stop), "{name}");
             let usage = message.get("usage").map_or_else(Usage::default, |wire| {
@@ -1392,42 +1525,146 @@ mod tests {
         );
     }
 
-    #[test]
-    fn mapped_events_that_carry_more_also_pass_through() {
-        // A tool call made by code execution keeps its caller only verbatim.
-        let body = concat!(
-            "event: message_start\n",
-            r#"data: {"type":"message_start","message":{"id":"msg_1","model":"claude-opus-5-5","content":[]}}"#,
-            "\n\nevent: content_block_start\n",
-            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read","input":{},"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_1"}}}"#,
-            "\n\n",
+    /// The events of a body with one `message_start`, then `events`.
+    fn after_start(events: &str) -> Vec<ProviderEvent> {
+        let body = format!(
+            "event: message_start\n\
+             data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_1\",\"content\":[]}}}}\n\n\
+             {events}"
         );
-        let (events, _) = run_text(body);
-        assert_eq!(
-            events[1],
-            ProviderEvent::BlockStart {
-                index: 0,
-                block: ToolCallBlock::new("toolu_1", "read", json!({})).into(),
-            }
-        );
-        let ProviderEvent::Passthrough(raw) = &events[2] else {
-            panic!("expected a passthrough, got {:?}", events[2]);
-        };
-        assert_eq!(
-            raw.data["content_block"]["caller"]["type"],
-            "code_execution_20260120"
-        );
+        run_text(&body).0
+    }
 
-        // Usage the canonical counts do not cover.
-        let refusal = body_events("refusal");
-        let delta = refusal
+    fn passthroughs(events: &[ProviderEvent]) -> Vec<&RawEvent> {
+        events
             .iter()
-            .find_map(|event| match event {
-                ProviderEvent::Passthrough(raw) => Some(&raw.data),
+            .filter_map(|event| match event {
+                ProviderEvent::Passthrough(raw) => Some(raw),
                 _ => None,
             })
-            .expect("the message_delta passes through");
-        assert_eq!(delta["delta"]["stop_details"]["category"], "cyber");
+            .collect()
+    }
+
+    #[test]
+    fn callers_and_toolsets_are_typed() {
+        let events = after_start(concat!(
+            "event: content_block_start\n",
+            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"screenshot","input":{},"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_1"},"toolset_name":"computer"}}"#,
+            "\n\nevent: content_block_start\n",
+            r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"server_tool_use","id":"srvtoolu_2","name":"web_search","input":{},"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_1"}}}"#,
+            "\n\nevent: content_block_start\n",
+            r#"data: {"type":"content_block_start","index":2,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_2","content":[],"caller":{"type":"code_execution_20260120","tool_id":"srvtoolu_1"}}}"#,
+            "\n\n",
+        ));
+        let caller = ToolCaller {
+            tool_type: "code_execution_20260120".into(),
+            call_id: "srvtoolu_1".into(),
+        };
+        let blocks: Vec<&ContentBlock> = events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::BlockStart { block, .. } => Some(block),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                &ToolCallBlock {
+                    toolset: Some("computer".into()),
+                    caller: Some(caller.clone()),
+                    ..ToolCallBlock::new("toolu_1", "screenshot", json!({}))
+                }
+                .into(),
+                &ServerToolCallBlock {
+                    provider: PROVIDER.into(),
+                    id: "srvtoolu_2".into(),
+                    name: "web_search".into(),
+                    input: json!({}),
+                    caller: Some(caller.clone()),
+                }
+                .into(),
+                &ServerToolResultBlock {
+                    provider: PROVIDER.into(),
+                    call_id: "srvtoolu_2".into(),
+                    result_type: "web_search_tool_result".into(),
+                    content: json!([]),
+                    caller: Some(caller),
+                }
+                .into(),
+            ]
+        );
+        assert!(passthroughs(&events).is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn mapped_events_that_carry_more_also_pass_through() {
+        // Callers and details of shapes the decoder does not know, a toolset
+        // on a server tool, and a usage field it does not map.
+        let events = after_start(concat!(
+            "event: content_block_start\n",
+            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read","input":{},"caller":{"type":"code_execution_20260120"}}}"#,
+            "\n\nevent: content_block_start\n",
+            r#"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_2","name":"read","input":{},"caller":{"type":"direct","via":"x"}}}"#,
+            "\n\nevent: content_block_start\n",
+            r#"data: {"type":"content_block_start","index":2,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{},"toolset_name":"web"}}"#,
+            "\n\nevent: message_delta\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_details":{"type":"refusal","category":"cyber"}},"usage":{"output_tokens":1,"server_tool_use":{"web_search_requests":1,"budget":"low"}}}"#,
+            "\n\n",
+        ));
+        let raws = passthroughs(&events);
+        assert_eq!(raws.len(), 4, "{events:?}");
+        assert_eq!(
+            raws[0].data["content_block"]["caller"]["type"],
+            "code_execution_20260120"
+        );
+        assert_eq!(raws[1].data["content_block"]["caller"]["via"], "x");
+        assert_eq!(raws[2].data["content_block"]["toolset_name"], "web");
+        assert_eq!(raws[3].data["delta"]["stop_details"]["category"], "cyber");
+        // The canonical events still carry what they can.
+        assert!(events.contains(&ProviderEvent::BlockStart {
+            index: 0,
+            block: ToolCallBlock::new("toolu_1", "read", json!({})).into(),
+        }));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::Usage(usage) if usage.server_tool_requests.get("web_search") == Some(&1)
+        )));
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_details() {
+        let events = body_events("refusal");
+        assert!(passthroughs(&events).is_empty(), "{events:?}");
+        assert_eq!(
+            events.last(),
+            Some(&ProviderEvent::Stop {
+                reason: StopReason::Refusal {
+                    category: Some("cyber".into()),
+                    explanation: Some("The request could enable malware development.".into()),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn usage_keeps_billing_details() {
+        let response = accumulate(&body_events("web_search"));
+        assert_eq!(
+            response.usage.server_tool_requests,
+            [("web_search".to_owned(), 1)].into()
+        );
+        let response = accumulate(&body_events("pause_turn"));
+        assert_eq!(
+            response.usage.server_tool_requests,
+            [("web_fetch".to_owned(), 1)].into()
+        );
+        for name in ["web_search", "pause_turn", "document_citations"] {
+            assert!(
+                passthroughs(&body_events(name)).is_empty(),
+                "{name} passed something through"
+            );
+        }
     }
 
     #[test]
@@ -1473,7 +1710,10 @@ mod tests {
                 output_tokens: Some(64),
                 cache_read_tokens: Some(3400),
                 cache_write_tokens: Some(1200),
-                reasoning_tokens: None,
+                cache_write_default_ttl_tokens: Some(1200),
+                cache_write_extended_ttl_tokens: Some(0),
+                service_tier: Some("standard".into()),
+                ..Usage::default()
             }
         );
         assert_eq!(response.usage.total_input_tokens(), 4618);
@@ -1512,7 +1752,14 @@ mod tests {
                 },
             ),
             ("pause_turn", None, StopReason::Pause),
-            ("refusal", None, StopReason::Refusal),
+            (
+                "refusal",
+                None,
+                StopReason::Refusal {
+                    category: None,
+                    explanation: None,
+                },
+            ),
             (
                 "model_context_window_exceeded",
                 None,

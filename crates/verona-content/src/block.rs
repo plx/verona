@@ -353,18 +353,43 @@ pub struct ToolCallBlock {
     /// that text as a JSON string so that nothing is lost, and the harness
     /// reports the problem in the tool result.
     pub arguments: Value,
+    /// The toolset this tool belongs to, when the provider groups tools into
+    /// toolsets, such as Anthropic's `"computer"` toolset. The provider may
+    /// require it on the call's result too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolset: Option<String>,
+    /// The server tool whose code made this call. `None` when the model
+    /// called the tool directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<ToolCaller>,
 }
 
 impl ToolCallBlock {
-    /// A tool call.
+    /// A direct call to a tool outside any toolset.
     #[must_use]
     pub fn new(id: impl Into<String>, name: impl Into<String>, arguments: Value) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
             arguments,
+            toolset: None,
+            caller: None,
         }
     }
+}
+
+/// The provider-run tool that made a tool call from inside its own code, as
+/// in programmatic tool calling, where code execution calls the harness's
+/// tools.
+///
+/// A call the model makes directly has no caller.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ToolCaller {
+    /// The provider's type for the calling tool, such as
+    /// `"code_execution_20260120"`.
+    pub tool_type: String,
+    /// The id of the calling tool's [`ServerToolCallBlock`].
+    pub call_id: String,
 }
 
 /// The harness's answer to a tool call.
@@ -468,6 +493,10 @@ pub struct ServerToolCallBlock {
     pub name: String,
     /// The tool's input, verbatim.
     pub input: Value,
+    /// The server tool whose code made this call. `None` when the model
+    /// called the tool directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<ToolCaller>,
 }
 
 /// The result of a provider-run tool.
@@ -482,6 +511,10 @@ pub struct ServerToolResultBlock {
     pub result_type: String,
     /// The result, verbatim.
     pub content: Value,
+    /// The server tool whose code made the call this answers. `None` when
+    /// the model called the tool directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<ToolCaller>,
 }
 
 /// Provider-native content Verona does not model, kept verbatim.
@@ -584,8 +617,43 @@ mod tests {
         ]
     }
 
-    fn every_block() -> Vec<ContentBlock> {
+    fn caller() -> ToolCaller {
+        ToolCaller {
+            tool_type: "code_execution_20260120".into(),
+            call_id: "srvtoolu_0".into(),
+        }
+    }
+
+    /// Calls made from inside a server tool's code, and a toolset member.
+    fn called_blocks() -> Vec<ContentBlock> {
         vec![
+            ToolCallBlock {
+                toolset: Some("computer".into()),
+                caller: Some(caller()),
+                ..ToolCallBlock::new("call_3", "screenshot", json!({}))
+            }
+            .into(),
+            ServerToolCallBlock {
+                provider: "anthropic".into(),
+                id: "srvtoolu_2".into(),
+                name: "web_search".into(),
+                input: json!({"query": "serde flatten"}),
+                caller: Some(caller()),
+            }
+            .into(),
+            ServerToolResultBlock {
+                provider: "anthropic".into(),
+                call_id: "srvtoolu_2".into(),
+                result_type: "web_search_tool_result".into(),
+                content: json!([]),
+                caller: Some(caller()),
+            }
+            .into(),
+        ]
+    }
+
+    fn every_block() -> Vec<ContentBlock> {
+        let mut blocks = vec![
             ContentBlock::text("plain"),
             TextBlock {
                 text: "cited".into(),
@@ -656,6 +724,7 @@ mod tests {
                 id: "srvtoolu_1".into(),
                 name: "web_search".into(),
                 input: json!({"query": "rust serde"}),
+                caller: None,
             }
             .into(),
             ServerToolResultBlock {
@@ -663,6 +732,7 @@ mod tests {
                 call_id: "srvtoolu_1".into(),
                 result_type: "web_search_tool_result".into(),
                 content: json!([{"type": "web_search_result", "encrypted_content": "Eq..."}]),
+                caller: None,
             }
             .into(),
             OpaqueBlock::new("openai", json!({"type": "compaction", "id": "cmp_1"})).into(),
@@ -672,7 +742,9 @@ mod tests {
                 binding: Some(ProviderBinding::provider("anthropic")),
             }
             .into(),
-        ]
+        ];
+        blocks.extend(called_blocks());
+        blocks
     }
 
     #[test]
@@ -737,6 +809,22 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&block).expect("serialize"),
             json!({"type": "tool_call", "id": "c1", "name": "read", "arguments": {"path": "a"}})
+        );
+        let block = ContentBlock::from(ToolCallBlock {
+            toolset: Some("browser".into()),
+            caller: Some(caller()),
+            ..ToolCallBlock::new("c2", "navigate", json!({}))
+        });
+        assert_eq!(
+            serde_json::to_value(&block).expect("serialize"),
+            json!({
+                "type": "tool_call",
+                "id": "c2",
+                "name": "navigate",
+                "arguments": {},
+                "toolset": "browser",
+                "caller": {"tool_type": "code_execution_20260120", "call_id": "srvtoolu_0"},
+            })
         );
         let block = ContentBlock::from(ReasoningBlock {
             text: "hmm".into(),

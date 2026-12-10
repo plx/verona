@@ -236,6 +236,13 @@ pub struct ToolUseParam {
     pub name: String,
     /// The arguments. Must be a JSON object.
     pub input: Value,
+    /// Who made the call, as the response reported it. Omitted for a direct
+    /// call by the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Caller>,
+    /// The toolset the tool belongs to, for a toolset member call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolset_name: Option<String>,
     /// A cache breakpoint at this block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<CacheControl>,
@@ -252,6 +259,10 @@ pub struct ToolResultParam {
     /// Whether the tool failed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
+    /// The toolset of the call this answers, for a toolset member call. The
+    /// API rejects a member call's result without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolset_name: Option<String>,
     /// A cache breakpoint at this block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<CacheControl>,
@@ -266,9 +277,62 @@ pub struct ServerToolUseParam {
     pub name: String,
     /// The input, as returned.
     pub input: Value,
+    /// Who made the call, as returned. Omitted for a direct call by the
+    /// model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Caller>,
     /// A cache breakpoint at this block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_control: Option<CacheControl>,
+}
+
+/// Who made a tool call: the model directly, or a server tool's code, as in
+/// programmatic tool calling.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caller {
+    /// `"direct"`, or the calling tool's type, such as
+    /// `"code_execution_20260120"`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The calling server tool's call id, such as `srvtoolu_...`. Absent for
+    /// a direct call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
+    /// Any other fields, verbatim.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Caller {
+    /// The `kind` of a call the model made directly.
+    pub const DIRECT: &'static str = "direct";
+
+    /// A call the model made directly.
+    #[must_use]
+    pub fn direct() -> Self {
+        Self {
+            kind: Self::DIRECT.to_owned(),
+            tool_id: None,
+            extra: Map::new(),
+        }
+    }
+
+    /// A call made by the code of the server tool call `tool_id`, whose
+    /// type is `kind`.
+    #[must_use]
+    pub fn server_tool(kind: impl Into<String>, tool_id: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            tool_id: Some(tool_id.into()),
+            extra: Map::new(),
+        }
+    }
+
+    /// Whether the model made the call directly.
+    #[must_use]
+    pub fn is_direct(&self) -> bool {
+        self.kind == Self::DIRECT
+    }
 }
 
 /// A prompt-cache breakpoint: cache the prefix through this block.
@@ -546,7 +610,15 @@ pub struct ToolUseBlock {
     pub name: String,
     /// The arguments.
     pub input: Value,
-    /// Any other fields, such as `caller`, verbatim.
+    /// Who made the call. The API reports a direct call as
+    /// `{"type": "direct"}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Caller>,
+    /// The toolset the tool belongs to, for a toolset member call such as
+    /// one from the computer or browser toolset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toolset_name: Option<String>,
+    /// Any other fields, verbatim.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -619,8 +691,17 @@ pub struct Usage {
     /// Server-tool requests made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_tool_use: Option<ServerToolUsage>,
-    /// Any other fields, such as `service_tier`, `speed` or `inference_geo`,
-    /// verbatim.
+    /// The tier that served the request: `"standard"`, `"priority"` or
+    /// `"batch"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
+    /// The inference speed mode used: `"standard"` or `"fast"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
+    /// Where inference ran, such as `"global"` or `"us"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_geo: Option<String>,
+    /// Any other fields, verbatim.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -720,6 +801,10 @@ mod tests {
                               "title": "Serde", "encrypted_content": "Eq"}]},
                 {"type": "tool_use", "id": "toolu_1", "name": "read",
                  "input": {"path": "a.rs"}, "caller": {"type": "direct"}},
+                {"type": "tool_use", "id": "toolu_2", "name": "left_click",
+                 "input": {"coordinate": [10, 20]},
+                 "caller": {"type": "code_execution_20260120", "tool_id": "srvtoolu_2"},
+                 "toolset_name": "computer"},
                 {"type": "hologram", "payload": [1, 2]},
             ],
             "stop_reason": "tool_use",
@@ -735,6 +820,7 @@ mod tests {
                 "output_tokens_details": {"thinking_tokens": 25},
                 "server_tool_use": {"web_search_requests": 1, "web_fetch_requests": 0},
                 "service_tier": "standard",
+                "speed": "fast",
                 "inference_geo": "global",
             },
         });
@@ -751,8 +837,24 @@ mod tests {
         let ContentBlock::ToolUse(call) = &message.content[5] else {
             panic!("expected a tool call");
         };
-        assert_eq!(call.extra["caller"], json!({"type": "direct"}));
-        assert!(matches!(message.content[6], ContentBlock::Other(_)));
+        assert_eq!(call.caller, Some(Caller::direct()));
+        assert!(call.caller.as_ref().is_some_and(Caller::is_direct));
+        assert_eq!(call.toolset_name, None);
+        assert!(call.extra.is_empty());
+        let ContentBlock::ToolUse(call) = &message.content[6] else {
+            panic!("expected a tool call");
+        };
+        assert_eq!(
+            call.caller,
+            Some(Caller::server_tool("code_execution_20260120", "srvtoolu_2"))
+        );
+        assert_eq!(call.toolset_name.as_deref(), Some("computer"));
+        assert!(call.extra.is_empty());
+        assert!(matches!(message.content[7], ContentBlock::Other(_)));
+        assert_eq!(message.usage.service_tier.as_deref(), Some("standard"));
+        assert_eq!(message.usage.speed.as_deref(), Some("fast"));
+        assert_eq!(message.usage.inference_geo.as_deref(), Some("global"));
+        assert!(message.usage.extra.is_empty());
     }
 
     #[test]
@@ -809,13 +911,31 @@ mod tests {
                 id: "toolu_1".into(),
                 name: "read".into(),
                 input: json!({}),
+                caller: None,
+                toolset_name: None,
                 cache_control: None,
             }),
             ContentBlockParam::ToolResult(ToolResultParam {
                 tool_use_id: "toolu_1".into(),
                 content: vec![],
                 is_error: true,
+                toolset_name: None,
                 cache_control: Some(CacheControl::ephemeral()),
+            }),
+            ContentBlockParam::ToolUse(ToolUseParam {
+                id: "toolu_2".into(),
+                name: "screenshot".into(),
+                input: json!({}),
+                caller: Some(Caller::server_tool("code_execution_20260120", "srvtoolu_1")),
+                toolset_name: Some("computer".into()),
+                cache_control: None,
+            }),
+            ContentBlockParam::ToolResult(ToolResultParam {
+                tool_use_id: "toolu_2".into(),
+                content: vec![ContentBlockParam::Text(TextParam::new("OK"))],
+                is_error: false,
+                toolset_name: Some("computer".into()),
+                cache_control: None,
             }),
             ContentBlockParam::Raw(json!({"type": "redacted_thinking", "data": "Em"})),
         ];
@@ -829,6 +949,11 @@ mod tests {
                 {"type": "tool_use", "id": "toolu_1", "name": "read", "input": {}},
                 {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": true,
                  "cache_control": {"type": "ephemeral"}},
+                {"type": "tool_use", "id": "toolu_2", "name": "screenshot", "input": {},
+                 "caller": {"type": "code_execution_20260120", "tool_id": "srvtoolu_1"},
+                 "toolset_name": "computer"},
+                {"type": "tool_result", "tool_use_id": "toolu_2",
+                 "content": [{"type": "text", "text": "OK"}], "toolset_name": "computer"},
                 {"type": "redacted_thinking", "data": "Em"},
             ])
         );
@@ -840,6 +965,8 @@ mod tests {
             [
                 Some("text"),
                 Some("thinking"),
+                Some("tool_use"),
+                Some("tool_result"),
                 Some("tool_use"),
                 Some("tool_result"),
                 Some("redacted_thinking"),

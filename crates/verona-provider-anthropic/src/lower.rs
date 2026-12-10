@@ -72,7 +72,7 @@ use std::fmt;
 use serde_json::{Map, Value};
 use verona_content::block::{
     Citation, ContentBlock, OpaqueBlock, ProviderBinding, ReasoningBlock, ServerToolCallBlock,
-    ServerToolResultBlock, TextBlock, ToolCallBlock, ToolResultBlock,
+    ServerToolResultBlock, TextBlock, ToolCallBlock, ToolCaller, ToolResultBlock,
 };
 use verona_content::item::Role as ItemRole;
 use verona_provider::adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation};
@@ -83,7 +83,7 @@ use verona_provider::request::{
 };
 
 use crate::wire::{
-    API_VERSION, CacheControl, ContentBlockParam, CustomToolParam, Effort, MessageParam,
+    API_VERSION, CacheControl, Caller, ContentBlockParam, CustomToolParam, Effort, MessageParam,
     MessagesRequest, OutputConfigParam, Role, ServerToolUseParam, SystemBlockParam, TextParam,
     ThinkingBlockParam, ThinkingDisplay, ThinkingParam, ToolChoiceParam, ToolParam,
     ToolResultParam, ToolUseParam,
@@ -429,6 +429,9 @@ struct Lowering<'a> {
     protocol: Vec<ProtocolError>,
     violations: Vec<Violation>,
     marks: Vec<Mark<'a>>,
+    /// The toolset of every toolset member call in the request, by call id,
+    /// for its result to echo.
+    toolsets: HashMap<&'a str, &'a str>,
 }
 
 impl<'a> Lowering<'a> {
@@ -441,6 +444,18 @@ impl<'a> Lowering<'a> {
             protocol: Vec::new(),
             violations: Vec::new(),
             marks: Vec::new(),
+            toolsets: request
+                .items
+                .iter()
+                .flat_map(|item| &item.item.content)
+                .filter_map(|block| match block {
+                    ContentBlock::ToolCall(call) => call
+                        .toolset
+                        .as_deref()
+                        .map(|toolset| (call.id.as_str(), toolset)),
+                    _ => None,
+                })
+                .collect(),
         }
     }
 
@@ -955,6 +970,8 @@ impl<'a> Lowering<'a> {
             id: call.id.clone(),
             name: call.name.clone(),
             input,
+            caller: call.caller.as_ref().map(wire_caller),
+            toolset_name: call.toolset.clone(),
             cache_control: None,
         })
     }
@@ -997,6 +1014,10 @@ impl<'a> Lowering<'a> {
             tool_use_id: result.call_id.clone(),
             content,
             is_error: result.is_error,
+            toolset_name: self
+                .toolsets
+                .get(result.call_id.as_str())
+                .map(|toolset| (*toolset).to_owned()),
             cache_control: None,
         })
     }
@@ -1022,6 +1043,7 @@ impl<'a> Lowering<'a> {
             id: call.id.clone(),
             name: call.name.clone(),
             input: call.input.clone(),
+            caller: call.caller.as_ref().map(wire_caller),
             cache_control: None,
         }))
     }
@@ -1047,6 +1069,12 @@ impl<'a> Lowering<'a> {
         raw.insert("type".into(), Value::String(result.result_type.clone()));
         raw.insert("tool_use_id".into(), Value::String(result.call_id.clone()));
         raw.insert("content".into(), result.content.clone());
+        if let Some(caller) = &result.caller {
+            let mut wire = Map::new();
+            wire.insert("type".into(), Value::String(caller.tool_type.clone()));
+            wire.insert("tool_id".into(), Value::String(caller.call_id.clone()));
+            raw.insert("caller".into(), Value::Object(wire));
+        }
         Some(ContentBlockParam::Raw(Value::Object(raw)))
     }
 
@@ -1327,6 +1355,11 @@ fn preset_cache_controls(body: &MessagesRequest, drafts: &[Draft]) -> usize {
         })
         .sum::<usize>();
     tools + blocks
+}
+
+/// The API's form of a server-tool caller.
+fn wire_caller(caller: &ToolCaller) -> Caller {
+    Caller::server_tool(caller.tool_type.as_str(), caller.call_id.as_str())
 }
 
 /// The tool calls in `draft`, with where each came from.
@@ -1714,6 +1747,80 @@ mod tests {
     }
 
     #[test]
+    fn callers_and_toolsets_go_back_to_the_api() {
+        let caller = ToolCaller {
+            tool_type: "code_execution_20260120".into(),
+            call_id: "srvtoolu_1".into(),
+        };
+        let request = request(vec![
+            user("e1", "Check sales, then look at the screen."),
+            assistant(
+                "e2",
+                vec![
+                    ServerToolCallBlock {
+                        provider: PROVIDER.into(),
+                        id: "srvtoolu_1".into(),
+                        name: "code_execution".into(),
+                        input: json!({"code": "print(await read(path='a.rs'))"}),
+                        caller: None,
+                    }
+                    .into(),
+                    ToolCallBlock {
+                        caller: Some(caller.clone()),
+                        ..ToolCallBlock::new("toolu_1", "read", json!({"path": "a.rs"}))
+                    }
+                    .into(),
+                    ToolCallBlock {
+                        toolset: Some("computer".into()),
+                        ..ToolCallBlock::new("toolu_2", "screenshot", json!({}))
+                    }
+                    .into(),
+                ],
+            ),
+            results(
+                "e3",
+                vec![result("toolu_1", "fn a() {}"), result("toolu_2", "OK")],
+            ),
+            assistant(
+                "e4",
+                vec![
+                    ServerToolCallBlock {
+                        provider: PROVIDER.into(),
+                        id: "srvtoolu_2".into(),
+                        name: "web_search".into(),
+                        input: json!({"query": "sales"}),
+                        caller: Some(caller.clone()),
+                    }
+                    .into(),
+                    ServerToolResultBlock {
+                        provider: PROVIDER.into(),
+                        call_id: "srvtoolu_2".into(),
+                        result_type: "web_search_tool_result".into(),
+                        content: json!([]),
+                        caller: Some(caller),
+                    }
+                    .into(),
+                    ContentBlock::text("Done."),
+                ],
+            ),
+            user("e5", "Thanks."),
+        ]);
+        let body = body(&checked(&request));
+        let messages = &body["messages"];
+        let from_code = json!({"type": "code_execution_20260120", "tool_id": "srvtoolu_1"});
+        assert_eq!(messages[1]["content"][0].get("caller"), None);
+        assert_eq!(messages[1]["content"][1]["caller"], from_code);
+        assert_eq!(messages[1]["content"][1].get("toolset_name"), None);
+        assert_eq!(messages[1]["content"][2]["toolset_name"], "computer");
+        assert_eq!(messages[1]["content"][2].get("caller"), None);
+        // Only the toolset member's result echoes its toolset.
+        assert_eq!(messages[2]["content"][0].get("toolset_name"), None);
+        assert_eq!(messages[2]["content"][1]["toolset_name"], "computer");
+        assert_eq!(messages[3]["content"][0]["caller"], from_code);
+        assert_eq!(messages[3]["content"][1]["caller"], from_code);
+    }
+
+    #[test]
     fn cache_breakpoints() {
         let one_hour = CacheBreakpoint {
             ttl: CacheTtl::Extended,
@@ -1962,6 +2069,7 @@ mod tests {
                         id: "srvtoolu_1".into(),
                         name: "web_search".into(),
                         input: json!({"query": "serde"}),
+                        caller: None,
                     }
                     .into(),
                     ServerToolResultBlock {
@@ -1969,6 +2077,7 @@ mod tests {
                         call_id: "srvtoolu_1".into(),
                         result_type: "web_search_tool_result".into(),
                         content: json!([{"type": "web_search_result", "url": "https://serde.rs/"}]),
+                        caller: None,
                     }
                     .into(),
                 ],
@@ -2497,6 +2606,7 @@ mod tests {
                         id: "ws_1".into(),
                         name: "web_search".into(),
                         input: json!({}),
+                        caller: None,
                     }
                     .into(),
                     ServerToolResultBlock {
@@ -2504,6 +2614,7 @@ mod tests {
                         call_id: "ws_1".into(),
                         result_type: "web_search_call".into(),
                         content: json!({}),
+                        caller: None,
                     }
                     .into(),
                     ReasoningBlock {

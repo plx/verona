@@ -1,0 +1,36 @@
+{
+  "id": "msg_01Hb6TzQe5vK3mXcRy8WqN2P",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-5",
+  "content": [
+    {"type": "text", "text": "I'll query each region in a loop."},
+    {
+      "type": "server_tool_use",
+      "id": "srvtoolu_01Gq7Wd2RkPz5YxNa3Lc8VbM",
+      "name": "code_execution",
+      "input": {"code": "for region in ['west', 'east']:\n    print(await query_sales(region=region))"},
+      "caller": {"type": "direct"}
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_01Rk4XmJ9cWb2TnQv6Hs8LyD",
+      "name": "query_sales",
+      "input": {"region": "west"},
+      "caller": {"type": "code_execution_20260120", "tool_id": "srvtoolu_01Gq7Wd2RkPz5YxNa3Lc8VbM"}
+    }
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 2104,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
+    "output_tokens": 96,
+    "service_tier": "standard",
+    "speed": "standard",
+    "inference_geo": "global"
+  }
+}

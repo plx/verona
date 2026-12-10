@@ -24,6 +24,8 @@
 //! [`DecodedResponse`]: the finished blocks, usage and stop reason, or as much
 //! of them as arrived before a stream was interrupted.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_content::block::{Citation, ContentBlock};
@@ -152,12 +154,12 @@ impl Delta {
     }
 }
 
-/// Token counts for one response.
+/// Token counts and billing details for one response.
 ///
 /// Each report gives running totals for the response so far. A later report
 /// replaces the fields it carries and leaves the others as they were; see
 /// [`Usage::merge`]. Adapters normalize provider counts to these meanings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Usage {
     /// Input tokens processed without the cache: neither read from it nor
     /// written to it.
@@ -175,6 +177,32 @@ pub struct Usage {
     /// The part of `output_tokens` spent on reasoning, when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<u64>,
+    /// The part of `cache_write_tokens` written with the provider's default
+    /// lifetime ([`CacheTtl::Default`](crate::request::CacheTtl::Default)),
+    /// when the provider splits writes by lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_default_ttl_tokens: Option<u64>,
+    /// The part of `cache_write_tokens` written with the provider's longer
+    /// lifetime ([`CacheTtl::Extended`](crate::request::CacheTtl::Extended)),
+    /// when the provider splits writes by lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_extended_ttl_tokens: Option<u64>,
+    /// Requests made by provider-run tools, by tool name, such as
+    /// `"web_search"`. A tool the provider does not report is absent.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub server_tool_requests: BTreeMap<String, u64>,
+    /// The service tier that served the response, as the provider names it,
+    /// such as `"standard"`, `"priority"` or `"batch"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
+    /// The inference speed mode used, as the provider names it, such as
+    /// `"standard"` or `"fast"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<String>,
+    /// Where inference ran, as the provider names it, such as `"global"` or
+    /// `"us"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_geo: Option<String>,
 }
 
 impl Usage {
@@ -190,6 +218,25 @@ impl Usage {
         take(&mut self.cache_read_tokens, newer.cache_read_tokens);
         take(&mut self.cache_write_tokens, newer.cache_write_tokens);
         take(&mut self.reasoning_tokens, newer.reasoning_tokens);
+        take(
+            &mut self.cache_write_default_ttl_tokens,
+            newer.cache_write_default_ttl_tokens,
+        );
+        take(
+            &mut self.cache_write_extended_ttl_tokens,
+            newer.cache_write_extended_ttl_tokens,
+        );
+        for (tool, requests) in &newer.server_tool_requests {
+            self.server_tool_requests.insert(tool.clone(), *requests);
+        }
+        let take_text = |field: &mut Option<String>, newer: &Option<String>| {
+            if newer.is_some() {
+                field.clone_from(newer);
+            }
+        };
+        take_text(&mut self.service_tier, &newer.service_tier);
+        take_text(&mut self.speed, &newer.speed);
+        take_text(&mut self.inference_geo, &newer.inference_geo);
     }
 
     /// All input tokens: uncached, read from the cache, and written to it.
@@ -226,7 +273,16 @@ pub enum StopReason {
     /// it.
     Pause,
     /// The model declined to continue.
-    Refusal,
+    Refusal {
+        /// The policy category that triggered the refusal, as the provider
+        /// names it, such as `"cyber"`, when it reports one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<String>,
+        /// The provider's human-readable explanation, when it gives one. The
+        /// text is not guaranteed to be stable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explanation: Option<String>,
+    },
     /// A content filter stopped the response.
     ContentFilter,
     /// The response filled the model's context window.
@@ -629,6 +685,7 @@ mod tests {
                     id: "s1".into(),
                     name: "web_search".into(),
                     input: json!({}),
+                    caller: None,
                 },
             ),
             delta(3, args(r#"{"query": "x"}"#)),
@@ -640,6 +697,7 @@ mod tests {
                     call_id: "s1".into(),
                     result_type: "web_search_tool_result".into(),
                     content: json!([]),
+                    caller: None,
                 },
             ),
             stop(4),
@@ -685,6 +743,7 @@ mod tests {
                     id: "s1".into(),
                     name: "web_search".into(),
                     input: json!({"query": "x"}),
+                    caller: None,
                 }
                 .into(),
                 ServerToolResultBlock {
@@ -692,6 +751,7 @@ mod tests {
                     call_id: "s1".into(),
                     result_type: "web_search_tool_result".into(),
                     content: json!([]),
+                    caller: None,
                 }
                 .into(),
             ]
@@ -708,6 +768,73 @@ mod tests {
         assert_eq!(response.usage.total_input_tokens(), 110);
         assert_eq!(response.stop, Some(StopReason::ToolUse));
         assert_eq!(response.passthrough.len(), 1);
+    }
+
+    #[test]
+    fn usage_merge_keeps_billing_details() {
+        let mut usage = Usage {
+            input_tokens: Some(10),
+            cache_write_tokens: Some(300),
+            cache_write_default_ttl_tokens: Some(100),
+            cache_write_extended_ttl_tokens: Some(200),
+            service_tier: Some("standard".into()),
+            inference_geo: Some("global".into()),
+            server_tool_requests: [("web_search".to_owned(), 1)].into(),
+            ..Usage::default()
+        };
+        usage.merge(&Usage {
+            output_tokens: Some(50),
+            speed: Some("fast".into()),
+            server_tool_requests: [("web_search".to_owned(), 2), ("web_fetch".to_owned(), 1)]
+                .into(),
+            ..Usage::default()
+        });
+        assert_eq!(
+            usage,
+            Usage {
+                input_tokens: Some(10),
+                output_tokens: Some(50),
+                cache_write_tokens: Some(300),
+                cache_write_default_ttl_tokens: Some(100),
+                cache_write_extended_ttl_tokens: Some(200),
+                service_tier: Some("standard".into()),
+                speed: Some("fast".into()),
+                inference_geo: Some("global".into()),
+                server_tool_requests: [("web_fetch".to_owned(), 1), ("web_search".to_owned(), 2)]
+                    .into(),
+                ..Usage::default()
+            }
+        );
+        let json = serde_json::to_value(&usage).expect("serialize");
+        assert_eq!(
+            json["server_tool_requests"],
+            json!({"web_fetch": 1, "web_search": 2})
+        );
+        assert_eq!(
+            serde_json::from_value::<Usage>(json).expect("deserialize"),
+            usage
+        );
+        assert_eq!(
+            serde_json::to_value(Usage::default()).expect("serialize"),
+            json!({})
+        );
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_details() {
+        let reason = StopReason::Refusal {
+            category: Some("cyber".into()),
+            explanation: Some("Could enable malware.".into()),
+        };
+        let json = serde_json::to_value(&reason).expect("serialize");
+        assert_eq!(
+            json,
+            json!({"refusal": {"category": "cyber", "explanation": "Could enable malware."}})
+        );
+        assert_eq!(
+            serde_json::from_value::<StopReason>(json).expect("deserialize"),
+            reason
+        );
     }
 
     #[test]
