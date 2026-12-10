@@ -1,11 +1,11 @@
 # Scoped Agent Harness: Core Data Model
-## Draft 0.3, revision 4: 10 December 2026
+## Draft 0.3, revision 5: 10 December 2026
 
 **Status:** Accepted as the basis for implementation on 10 December 2026. Type declarations and operations below are illustrative interfaces, not an implemented library. This draft supersedes 0.2. Changes from here on are made by editing this file, with the reason recorded in the change that makes them.
 
 ## 0. What changed since 0.2
 
-Draft 0.2 ended with a list of open questions. This draft records the answers given in discussion and what follows from them. Revision 2 also records the answers to the design questions that the first revision of 0.3 left open. Revision 3 records that the two proposals in 4.4 were accepted as drafted, which leaves no undiscussed proposal in the draft, and declares the shared reference types (3.2). Revision 4 says what answers a scope's entering tool call while the scope is open (4.4, 4.7, 13.2). A review of revision 3 found that the text left that call unanswered until the scope closed. The list of changes from 0.1 to 0.2 is in draft 0.2.
+Draft 0.2 ended with a list of open questions. This draft records the answers given in discussion and what follows from them. Revision 2 also records the answers to the design questions that the first revision of 0.3 left open. Revision 3 records that the two proposals in 4.4 were accepted as drafted, which leaves no undiscussed proposal in the draft, and declares the shared reference types (3.2). Revision 4 says what answers a scope's entering tool call while the scope is open (4.4, 4.7, 13.2). A review of revision 3 found that the text left that call unanswered until the scope closed. Revision 5 fills gaps that the first implementation found: the stored form of an event (3.2), payloads for the session events (3.8), cancellation requests and the operation events (12.1, 12.2), the transfer of an operation to another session (12.2), and message presentation as a derived fact (12.3). The list of changes from 0.1 to 0.2 is in draft 0.2.
 
 - **Decided:** answered in discussion.
 - **Trial:** adopted as the starting point, with a named fallback if it goes badly (18.3).
@@ -138,6 +138,12 @@ The canonical representation is **the journal plus its referenced immutable obje
 
 Before committing an event that references an object, make that object durably available. A crash may leave an unreferenced object that can later be collected; it must not leave an acknowledged event with missing required content.
 
+**Stored form.** A journal row holds the whole event, envelope and data together, encoded as one JSON object. The columns a store keeps beside it (session, sequence number, event ID, kind, schema version, recorded time) are an index over that object. They are copied from it so the store can order, find, and route events without decoding them.
+
+- The writer builds the row's columns and its stored event from the same value. It knows the sequence number before the append, because an append names the head it expects and fails if the head has moved.
+- A reader that finds a column disagreeing with the stored event treats the row as corrupt.
+- Exporting a journal is writing out its stored events in order. Nothing has to be reassembled.
+
 **Shared reference types.** Records throughout this document point at events, entries, actors, and sources. The reference types are declared once here.
 
 ~~~ts
@@ -185,14 +191,14 @@ type ExportRef = {
 
 An initial vocabulary can cover:
 
-- Session creation, project assignment, resumption, sealing, and continuation.
+- Session creation, project assignment, renaming, resumption, sealing, and continuation (3.8).
 - Configuration applied (3.1) and policies selected (17).
 - Permission, grant, cancellation, budget, and other session-control changes.
 - User or cross-session message receipt, sending, and disposition.
 - Epoch started, with its preamble.
 - Catalog, skill-listing, instruction, or rule snapshots recorded.
 - Model input prepared, dispatch attempted, and model output received or failed.
-- Tool or script operation requested, completed, failed, cancellation requested, or transferred.
+- Tool or script operation requested, started, completed, failed, cancelled, cancellation requested, outcome unknown, or transferred (12.2).
 - Proposal recorded and verdict recorded (7).
 - Signal raised and resolved (8.3).
 - Context transition committed (5).
@@ -257,6 +263,55 @@ The requirement in 3.1 is logical: one ordered source of truth per session. It d
 **Status.** This layout is the starting point. If it goes badly, the fallback is one database per project that holds every session's journal. Section 18.3 lists what to watch for.
 
 **Projects.** A project owns sessions, objects, and stores. It is inferred where possible: a repository identified by its normalized origin URL, falling back to the repository root path, then to the working directory. A project can be declared explicitly for arrangements that inference gets wrong, such as work that spans several repositories. Asking "which project owns this work" at session start is acceptable when inference is ambiguous. The assignment is recorded by an ordinary event, so it can be corrected later.
+
+### 3.8 Session events
+
+The events that describe the session itself are few, and the per-project catalog (3.7) is built from them. Their payloads:
+
+~~~ts
+type SessionCreated = {};          // session.created. The envelope's session_id is the identity.
+                                   // Nothing else: no configuration and no ambient state (3.1).
+
+type SessionProjectAssigned = {    // session.project_assigned (3.7)
+  project_id: string;              // The project's key.
+  basis: "origin_url" | "repository_root" | "working_directory" | "declared";
+  working_directory?: string;      // Absolute path the session works in.
+  source?: SourceRef;              // What the inference read, such as the origin URL.
+};
+
+type SessionRenamed = {            // session.renamed. The envelope's actor says who chose the title.
+  title: string;
+};
+
+type SessionResumed = {};          // session.resumed. Changed ambient inputs follow as their own events (3.1).
+
+type SessionSealed = {             // session.sealed. No event follows it in this journal.
+  reason: string;                  // "handed_off" | "ended" | "archived"; an open set.
+  continued_as?: SessionId;        // The successor, for a handoff to a new session (10.4).
+};
+
+type SessionContinuedFrom = {      // session.continued_from, in the successor (10.4).
+  predecessor_session_id: SessionId;
+  frontier: EventRef;              // The predecessor's last event the successor takes into account.
+  handoff_ref: ObjectRef;
+};
+
+type SessionChildStarted = {       // session.child_started, in the parent.
+  child_session_id: SessionId;
+  attempt_id?: AttemptId;          // The detached attempt the child executes (6.3).
+};
+
+type SessionChildOf = {            // session.child_of, in the child, directly after session.created.
+  parent_session_id: SessionId;
+  parent_attempt_id?: AttemptId;
+  cause: EventRef;                 // The parent's session.child_started event.
+};
+~~~
+
+- A session's first event is `session.created`. Its project assignment and its starting configuration follow as ordinary events. A later `session.project_assigned` corrects an earlier one.
+- A session's status is derived: it is active from `session.created` or `session.resumed`, and sealed from `session.sealed`. Its last use is the recorded time of its last event.
+- Each side of a link records its own event, as with messages (14.2). A parent records `session.child_started` and the child records `session.child_of`. A predecessor records `session.sealed` with `continued_as` and the successor records `session.continued_from`. No link needs a transaction across two journals.
+- The two child events are deferred with detached attempts, and `session.continued_from` with the handoff to a new session (18.2). Their shapes are fixed now so that the catalog does not have to change when they arrive.
 
 ## 4. Context: entries, epochs, and retention
 
@@ -1231,6 +1286,19 @@ type Grant = {
 
 A grant scoped to an attempt ends when that attempt closes, including by unwind (8.3). A rewind inside the attempt neither restores nor removes it.
 
+A cancellation request is the control event `control.cancellation_requested`. The envelope's actor says who asked. The payload may name a target. Without one, the request covers the session's current work.
+
+~~~ts
+type CancellationRequested = {
+  target?:
+    | { type: "attempt"; attempt_id: AttemptId }
+    | { type: "invocation"; invocation_id: InvocationId };
+  reason_ref?: ObjectRef;
+};
+~~~
+
+The event records a request and nothing more. What actually stopped is recorded by the invocation and operation events that follow (12.2, 13.3).
+
 Messages carrying new user requirements need explicit handling. A model may have already seen a user correction inside a region that was later removed. "Previously shown" does not establish that the correction is no longer relevant. Such messages are entries anchored to the session (4.6): they are carried across every fold, rewind, unwind, and new epoch until a disposition is recorded.
 
 Dispositions are decided under the session's approval mode (section 7). Whatever the mode, the initial policy should be conservative about recording them. More selective relevance and retention is a later policy improvement, not a reason to omit the underlying message or its disposition record. This mechanism need not infer a perfect normalized requirements database. It needs a way to preserve original updates, mark explicit dispositions, and prevent context manipulation from silently discarding them.
@@ -1254,11 +1322,41 @@ type OperationDisposition = {
   disposition: "retained" | "awaited" | "cancellation_requested" | "transferred";
   new_owner?: AttemptId | SessionId;
 };
+
+type OperationState =
+  | "requested" | "running" | "cancellation_requested"   // Outstanding.
+  | "unknown"                                             // Outstanding. The outcome is not known.
+  | "completed" | "failed" | "cancelled"                  // Settled. Final.
+  | "transferred";                                        // Handed to another session. See below.
 ~~~
+
+**Operation events.** An operation's state is derived from its events, so the events must be able to express every state.
+
+| Event | Payload | State afterward |
+| --- | --- | --- |
+| `operation.requested` | The operation record | `requested` |
+| `operation.started` | `operation_id` | `running` |
+| `operation.completed` | `operation_id`, `result_ref?` | `completed` |
+| `operation.failed` | `operation_id`, `result_ref?` holding the error | `failed` |
+| `operation.cancellation_requested` | `operation_id` | `cancellation_requested` |
+| `operation.cancelled` | `operation_id`, `result_ref?` | `cancelled` |
+| `operation.outcome_unknown` | `operation_id`, `reason_ref?` | `unknown` |
+| `operation.transferred` | An `OperationDisposition` | Unchanged. The anchor moves |
+
+- A settled state is final. A second settling event for the same operation is an error.
+- A cancellation request for a settled operation changes nothing. A result that arrives after a cancellation request settles the operation as whatever the result says.
+- `unknown` is recorded when the harness cannot tell what happened, for example when it finds an operation in flight after a crash. The operation stays outstanding until reconciliation records one of the three settling events.
 
 **Anchoring.** Every operation is anchored to an attempt or to the session. The anchor defaults to the attempt that started the operation and can be set higher: a build started inside a discovery attempt may belong to the strategy or the task above it. Closing an attempt requires a disposition only for the operations anchored to it, and attempts below the anchor can close freely while the operation runs. So an operation may outlive the attempt that started it exactly when it is anchored above that attempt.
 
 Closing a scope is separate from stopping its operations. A closure records, for each outstanding operation anchored to the attempt, whether it is retained, awaited, cancellation-requested, or transferred to another owner. Retaining or transferring an operation moves its anchor.
+
+**Transfer to another session.** `new_owner` can name another session, which a handoff to a new session needs (10.4). No transaction spans two sessions (3.7), so each side records its own event.
+
+- The session that gives the operation up records `operation.transferred`. Its record of the operation enters the state `transferred`. The operation is no longer outstanding there, and no closure in that session has to settle it.
+- The receiving session records `operation.adopted`, caused by the transfer, with the operation record and an anchor of its own: itself or one of its attempts. From then on the operation's events are recorded in the receiving session.
+
+A `new_owner` that names the current session is not a transfer to another session. It moves the anchor to the session level. Transfer between sessions is deferred with the handoff to a new session (18.2).
 
 Outstanding operations are an input to the decision to finish or continue (section 7). A notice about an operation that arrives while a descendant of its anchor is on top is an entry anchored to the same attempt (4.6).
 
@@ -1277,6 +1375,8 @@ Keep these three facts separate:
 3. The message was answered, incorporated, superseded, or explicitly dismissed.
 
 A single `delivered` boolean cannot represent them.
+
+Presentation is derived, not recorded a second time. There is no `message.presented` event. A message was presented when a prepared invocation's input lists it in `included_source_refs` (13.1), and whether the model then received that input is the invocation's own record (13.3). A separate event would state the same fact twice, and the two could disagree.
 
 A received message can identify a target session, optional target attempt, originating event, and an `in_reply_to` message. The target attempt is routing context; its closure is not grounds to erase the message.
 
