@@ -393,11 +393,16 @@ impl<'a> Placement<'a> {
             })
             .collect::<Vec<_>>();
 
-        let caching = limit > 0;
-        let expected_read = match read_from {
-            Some(element) if caching => elements.prefix_through(element),
-            _ => CachedPrefix::default(),
-        };
+        // Only a mark this request carries can be read through, and only
+        // where the previous request wrote: the furthest selected mark that
+        // the previous plan also marked.
+        let expected_read = marks
+            .iter()
+            .map(|mark| elements.element_of(mark.position))
+            .filter(|element| surviving.iter().any(|(e, _)| e == element))
+            .max()
+            .map(|element| elements.prefix_through(element))
+            .unwrap_or_default();
         let written = marks
             .last()
             .map(|mark| elements.prefix_through(elements.element_of(mark.position)))
@@ -846,6 +851,23 @@ mod tests {
     fn a_budget_of_one_marks_only_the_preamble() {
         let plan = place(&request(&["a", "b"]), None, &CachePolicy::limited(1));
         assert_eq!(sources(&plan), ["sys"]);
+    }
+
+    #[test]
+    fn expected_read_stays_within_the_placed_marks() {
+        let req = request(&["a", "b", "c"]);
+        let first = place(&req, None, &CachePolicy::limited(4));
+        let smaller = place(&req, Some(&first), &CachePolicy::limited(1));
+        assert_eq!(sources(&smaller), ["sys"]);
+        assert_eq!(smaller.expected_read(), smaller.written());
+        assert_eq!(smaller.expected_read().items, 0);
+
+        let volatile = Placement::new(&req)
+            .with_previous(&first)
+            .with_volatile_tail(1)
+            .place(&CachePolicy::limited(4));
+        assert_eq!(sources(&volatile), ["sys", "b"]);
+        assert_eq!(volatile.expected_read().items, 0);
     }
 
     #[test]
