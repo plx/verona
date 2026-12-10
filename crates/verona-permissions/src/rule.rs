@@ -330,8 +330,12 @@ pub enum Layer {
     Flags,
     /// Rules remembered from approvals in this session.
     Session,
-    /// The project's local, uncommitted configuration.
+    /// The project's local, uncommitted configuration, for one checkout.
     Local,
+    /// The person's own configuration for this project, kept outside it and
+    /// shared by every worktree of it. Rules remembered "for this project"
+    /// land here.
+    Personal,
     /// The project's shared configuration.
     Project,
     /// The user's own configuration.
@@ -342,11 +346,12 @@ pub enum Layer {
 
 impl Layer {
     /// Every layer, in citation order.
-    pub const ALL: [Layer; 7] = [
+    pub const ALL: [Layer; 8] = [
         Layer::Managed,
         Layer::Flags,
         Layer::Session,
         Layer::Local,
+        Layer::Personal,
         Layer::Project,
         Layer::User,
         Layer::Builtin,
@@ -360,6 +365,7 @@ impl Layer {
             Layer::Flags => "flags",
             Layer::Session => "session",
             Layer::Local => "local",
+            Layer::Personal => "personal",
             Layer::Project => "project",
             Layer::User => "user",
             Layer::Builtin => "builtin",
