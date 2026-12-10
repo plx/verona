@@ -1,1 +1,540 @@
-//! Stub owned by #64: Execution environment trait and local implementation.
+//! The execution environment trait (#64).
+//!
+//! Tools act on an [`Environment`], not on the host directly. The local
+//! machine is the first backend ([`LocalEnvironment`](crate::local::LocalEnvironment));
+//! container and remote backends can be added later without touching the
+//! tools. Process spawning joins the trait with the shell tool (#84), on top
+//! of the process manager (#65).
+//!
+//! # The backend contract
+//!
+//! Every implementation of [`Environment`] must meet the rules below. Tools
+//! rely on them, and the tests in this crate check them for the local backend.
+//!
+//! ## Identity and roots
+//!
+//! - [`Environment::id`] is stable for the life of the value, and two live
+//!   environments that refer to different machines or containers have
+//!   different ids.
+//! - [`Environment::roots`] returns absolute, lexically normalized paths in
+//!   the environment's own namespace. The primary root is the working
+//!   directory that relative paths resolve against. The roots do not change
+//!   for the life of the value.
+//!
+//! ## Path resolution
+//!
+//! - Every file operation first resolves its path with
+//!   [`Environment::resolve`]. A relative path is joined onto the primary
+//!   root, then `.` and `..` components are removed lexically, without
+//!   touching the file system.
+//! - A path that does not lie within one of the roots after resolution fails
+//!   with [`EnvError::OutsideRoots`], before any I/O happens.
+//! - An empty path fails with [`EnvError::InvalidPath`]. Use `.` for the
+//!   primary root.
+//! - A backend whose file system has symbolic links also checks where a path
+//!   really leads. If following links takes an operation outside every root,
+//!   it fails with [`EnvError::EscapesRoots`]. This check guards against
+//!   mistakes. It is not a security boundary, which belongs to the sandbox.
+//!
+//! ## File operations
+//!
+//! - [`Environment::read`] returns the whole file. A directory fails with
+//!   [`EnvError::IsADirectory`], and a missing file with
+//!   [`EnvError::NotFound`].
+//! - [`Environment::write_atomic`] replaces the file's contents so that a
+//!   concurrent reader sees either the old contents or the new, never a mix
+//!   or a truncated file, and a crash leaves one of the two. It creates
+//!   missing parent directories within the roots. Writing to an existing
+//!   directory fails with [`EnvError::IsADirectory`], and replacing a
+//!   read-only file fails with [`EnvError::PermissionDenied`]. When the file
+//!   already exists, its permissions are kept. Writing through a symbolic link
+//!   replaces the file the link points to, not the link.
+//! - [`Environment::metadata`] follows symbolic links and reports whether the
+//!   path itself was one.
+//! - [`Environment::read_dir`] lists the direct children of a directory,
+//!   sorted by name, without `.` and `..`. Entry kinds do not follow links,
+//!   so a link appears as [`FileKind::Symlink`].
+//! - [`Environment::exists`] returns `Ok(false)` when nothing is at the path
+//!   (including a dangling link, or a path through a regular file), and an
+//!   error only for paths outside the roots or for failures that leave the
+//!   answer unknown.
+//!
+//! ## Errors and concurrency
+//!
+//! - Errors are typed. A backend maps its failures to the closest
+//!   [`EnvError`] variant and uses [`EnvError::Io`] or [`EnvError::Backend`]
+//!   only when no specific variant fits. Every path in an error is the
+//!   resolved path, so messages name the same file across backends.
+//! - Implementations are `Send + Sync` and every method may be called
+//!   concurrently. The trait is object safe, so callers can hold an
+//!   `Arc<dyn Environment>`.
+//! - Signatures use only `std::path` types, owned buffers and the types in
+//!   this module, never `std::fs` types, so a backend need not be backed by
+//!   a local file system.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+
+/// The result type of every [`Environment`] operation.
+pub type EnvResult<T> = Result<T, EnvError>;
+
+/// A stable identifier for an environment, such as `local`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EnvironmentId(String);
+
+impl EnvironmentId {
+    /// Creates an identifier from any string.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// Returns the identifier as a string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for EnvironmentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What kind of backend an environment is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EnvironmentKind {
+    /// The machine the harness runs on.
+    Local,
+}
+
+impl fmt::Display for EnvironmentKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Local => f.write_str("local"),
+        }
+    }
+}
+
+/// The directories an environment's file operations are confined to.
+///
+/// All roots are absolute and lexically normalized. The primary root is the
+/// working directory that relative paths resolve against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Roots {
+    primary: PathBuf,
+    additional: Vec<PathBuf>,
+}
+
+impl Roots {
+    /// Creates a root set with one primary root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnvError::InvalidPath`] if `primary` is not absolute.
+    pub fn new(primary: impl Into<PathBuf>) -> EnvResult<Self> {
+        Ok(Self {
+            primary: absolute_root(primary.into())?,
+            additional: Vec::new(),
+        })
+    }
+
+    /// Adds another root that operations may reach by absolute path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnvError::InvalidPath`] if `root` is not absolute.
+    pub fn with_additional(mut self, root: impl Into<PathBuf>) -> EnvResult<Self> {
+        let root = absolute_root(root.into())?;
+        if !self.iter().any(|existing| existing == root) {
+            self.additional.push(root);
+        }
+        Ok(self)
+    }
+
+    /// The primary root, which relative paths resolve against.
+    #[must_use]
+    pub fn primary(&self) -> &Path {
+        &self.primary
+    }
+
+    /// The roots other than the primary one, in the order they were added.
+    #[must_use]
+    pub fn additional(&self) -> &[PathBuf] {
+        &self.additional
+    }
+
+    /// Iterates over every root, primary first.
+    pub fn iter(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.primary.as_path()).chain(self.additional.iter().map(PathBuf::as_path))
+    }
+
+    /// Whether an absolute, normalized path lies within one of the roots.
+    #[must_use]
+    pub fn contains(&self, path: &Path) -> bool {
+        self.iter().any(|root| path.starts_with(root))
+    }
+
+    /// Resolves a path against these roots without touching any file system.
+    ///
+    /// A relative path is joined onto the primary root. `.` and `..`
+    /// components are then removed lexically.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnvError::InvalidPath`] for an empty path and
+    /// [`EnvError::OutsideRoots`] when the resolved path lies outside every
+    /// root.
+    pub fn resolve(&self, path: &Path) -> EnvResult<PathBuf> {
+        if path.as_os_str().is_empty() {
+            return Err(EnvError::InvalidPath {
+                path: PathBuf::new(),
+                reason: "the path is empty".to_owned(),
+            });
+        }
+        let resolved = normalize_lexically(&self.primary.join(path));
+        if self.contains(&resolved) {
+            Ok(resolved)
+        } else {
+            Err(EnvError::OutsideRoots { path: resolved })
+        }
+    }
+}
+
+fn absolute_root(root: PathBuf) -> EnvResult<PathBuf> {
+    if root.is_absolute() {
+        Ok(normalize_lexically(&root))
+    } else {
+        Err(EnvError::InvalidPath {
+            path: root,
+            reason: "a root must be an absolute path".to_owned(),
+        })
+    }
+}
+
+/// Removes `.` and `..` components from a path without touching any file
+/// system.
+///
+/// A `..` that would climb above the start of an absolute path is dropped,
+/// as the operating system does. A `..` at the start of a relative path is
+/// kept.
+#[must_use]
+pub fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir | Component::CurDir) | None => {
+                    out.push(component.as_os_str());
+                }
+            },
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                out.push(component.as_os_str());
+            }
+        }
+    }
+    out
+}
+
+/// The kind of object at a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileKind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Dir,
+    /// A symbolic link. [`Environment::metadata`] follows links, so only
+    /// [`Environment::read_dir`] entries report this kind.
+    Symlink,
+    /// Anything else, such as a socket, pipe or device.
+    Other,
+}
+
+/// Metadata about one path, as [`Environment::metadata`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Metadata {
+    /// The kind of object, after following symbolic links.
+    pub kind: FileKind,
+    /// The size in bytes, after following symbolic links.
+    pub len: u64,
+    /// When the object was last modified, if the backend knows.
+    pub modified: Option<SystemTime>,
+    /// Whether the object is read-only.
+    pub readonly: bool,
+    /// Whether the path itself is a symbolic link.
+    pub is_symlink: bool,
+}
+
+/// One child of a directory, as [`Environment::read_dir`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    /// The child's name within its directory.
+    pub name: OsString,
+    /// The child's resolved path.
+    pub path: PathBuf,
+    /// The child's kind, without following symbolic links.
+    pub kind: FileKind,
+}
+
+/// The ways an [`Environment`] operation can fail.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum EnvError {
+    /// The path is malformed, such as an empty path or a relative root.
+    #[error("invalid path `{}`: {reason}", path.display())]
+    InvalidPath {
+        /// The path as given.
+        path: PathBuf,
+        /// Why the path is invalid.
+        reason: String,
+    },
+    /// The resolved path lies outside every root.
+    #[error("`{}` is outside the environment's roots", path.display())]
+    OutsideRoots {
+        /// The resolved path.
+        path: PathBuf,
+    },
+    /// Following symbolic links leads outside every root.
+    #[error("`{}` leads to `{}`, outside the environment's roots", path.display(), target.display())]
+    EscapesRoots {
+        /// The resolved path.
+        path: PathBuf,
+        /// Where following links leads.
+        target: PathBuf,
+    },
+    /// Nothing exists at the path.
+    #[error("`{}` does not exist", path.display())]
+    NotFound {
+        /// The resolved path.
+        path: PathBuf,
+    },
+    /// The operation needs a file but found a directory.
+    #[error("`{}` is a directory", path.display())]
+    IsADirectory {
+        /// The resolved path.
+        path: PathBuf,
+    },
+    /// The operation needs a directory but found something else.
+    #[error("`{}` is not a directory", path.display())]
+    NotADirectory {
+        /// The resolved path.
+        path: PathBuf,
+    },
+    /// The backend refused access to the path.
+    #[error("permission denied for `{}`", path.display())]
+    PermissionDenied {
+        /// The resolved path.
+        path: PathBuf,
+    },
+    /// The backend does not support the operation.
+    #[error("{backend} environments do not support {operation}")]
+    Unsupported {
+        /// The backend's kind.
+        backend: EnvironmentKind,
+        /// The operation, such as `symbolic links`.
+        operation: &'static str,
+    },
+    /// An I/O failure that no specific variant describes.
+    #[error("{operation} `{}` failed: {source}", path.display())]
+    Io {
+        /// What was being done, such as `read`.
+        operation: &'static str,
+        /// The resolved path.
+        path: PathBuf,
+        /// The underlying error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// A backend-specific failure, such as a lost connection to a container.
+    #[error("environment backend failed: {0}")]
+    Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl EnvError {
+    /// Maps an I/O error on `path` to the closest variant.
+    #[must_use]
+    pub fn from_io(operation: &'static str, path: &Path, source: std::io::Error) -> Self {
+        let path = path.to_path_buf();
+        match source.kind() {
+            std::io::ErrorKind::NotFound => Self::NotFound { path },
+            std::io::ErrorKind::PermissionDenied => Self::PermissionDenied { path },
+            std::io::ErrorKind::IsADirectory => Self::IsADirectory { path },
+            std::io::ErrorKind::NotADirectory => Self::NotADirectory { path },
+            _ => Self::Io {
+                operation,
+                path,
+                source,
+            },
+        }
+    }
+
+    /// Whether this error means nothing exists at the path.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::NotFound { .. })
+    }
+}
+
+/// A place tools act on: the local machine now, containers and remote hosts
+/// later.
+///
+/// See the [module documentation](self) for the contract every
+/// implementation must meet.
+#[async_trait]
+pub trait Environment: Send + Sync + fmt::Debug {
+    /// The environment's stable identifier.
+    fn id(&self) -> &EnvironmentId;
+
+    /// What kind of backend this is.
+    fn kind(&self) -> EnvironmentKind;
+
+    /// The directories file operations are confined to.
+    fn roots(&self) -> &Roots;
+
+    /// Resolves a path against the roots without touching any file system.
+    ///
+    /// The default implementation calls [`Roots::resolve`]. A backend may
+    /// override it to accept other spellings of its roots, but must still
+    /// return a path within [`Environment::roots`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnvError::InvalidPath`] or [`EnvError::OutsideRoots`].
+    fn resolve(&self, path: &Path) -> EnvResult<PathBuf> {
+        self.roots().resolve(path)
+    }
+
+    /// Reads a whole file.
+    async fn read(&self, path: &Path) -> EnvResult<Vec<u8>>;
+
+    /// Replaces a file's contents atomically, creating it and any missing
+    /// parent directories.
+    async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()>;
+
+    /// Reports metadata about a path, following symbolic links.
+    async fn metadata(&self, path: &Path) -> EnvResult<Metadata>;
+
+    /// Lists a directory's direct children, sorted by name.
+    async fn read_dir(&self, path: &Path) -> EnvResult<Vec<DirEntry>>;
+
+    /// Whether anything exists at a path, following symbolic links.
+    async fn exists(&self, path: &Path) -> EnvResult<bool>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roots() -> Roots {
+        Roots::new(abs("/work/project"))
+            .unwrap()
+            .with_additional(abs("/work/shared"))
+            .unwrap()
+    }
+
+    /// Turns a Unix-style absolute path into one that is absolute on this
+    /// platform.
+    fn abs(path: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{path}"))
+        } else {
+            PathBuf::from(path)
+        }
+    }
+
+    #[test]
+    fn relative_paths_resolve_against_the_primary_root() {
+        let roots = roots();
+        assert_eq!(
+            roots.resolve(Path::new("src/lib.rs")).unwrap(),
+            abs("/work/project/src/lib.rs")
+        );
+        assert_eq!(roots.resolve(Path::new(".")).unwrap(), abs("/work/project"));
+        assert_eq!(
+            roots.resolve(Path::new("./a/../b/./c")).unwrap(),
+            abs("/work/project/b/c")
+        );
+    }
+
+    #[test]
+    fn absolute_paths_in_any_root_resolve() {
+        let roots = roots();
+        assert_eq!(
+            roots.resolve(&abs("/work/shared/x")).unwrap(),
+            abs("/work/shared/x")
+        );
+        assert_eq!(
+            roots.resolve(&abs("/work/project/../shared/y")).unwrap(),
+            abs("/work/shared/y")
+        );
+    }
+
+    #[test]
+    fn paths_outside_the_roots_are_rejected() {
+        let roots = roots();
+        for path in ["../other", "../../etc/passwd", "a/../../../x"] {
+            let err = roots.resolve(Path::new(path)).unwrap_err();
+            assert!(
+                matches!(err, EnvError::OutsideRoots { .. }),
+                "{path}: {err}"
+            );
+        }
+        let err = roots.resolve(&abs("/etc/passwd")).unwrap_err();
+        assert!(matches!(err, EnvError::OutsideRoots { .. }));
+        // A sibling that shares a string prefix is not inside the root.
+        let err = roots.resolve(&abs("/work/project-other/x")).unwrap_err();
+        assert!(matches!(err, EnvError::OutsideRoots { .. }));
+    }
+
+    #[test]
+    fn empty_paths_and_relative_roots_are_invalid() {
+        let err = roots().resolve(Path::new("")).unwrap_err();
+        assert!(matches!(err, EnvError::InvalidPath { .. }));
+        let err = Roots::new("relative").unwrap_err();
+        assert!(matches!(err, EnvError::InvalidPath { .. }));
+    }
+
+    #[test]
+    fn roots_are_normalized_and_deduplicated() {
+        let roots = Roots::new(abs("/work/./project/"))
+            .unwrap()
+            .with_additional(abs("/work/project"))
+            .unwrap();
+        assert_eq!(roots.primary(), abs("/work/project"));
+        assert_eq!(roots.additional(), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn normalization_keeps_leading_parents_of_relative_paths() {
+        assert_eq!(
+            normalize_lexically(Path::new("../a/./b/..")),
+            Path::new("../a")
+        );
+        assert_eq!(normalize_lexically(&abs("/../a")), abs("/a"));
+    }
+
+    #[test]
+    fn io_errors_map_to_specific_variants() {
+        let path = Path::new("x");
+        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(EnvError::from_io("read", path, not_found).is_not_found());
+        let other = std::io::Error::other("boom");
+        assert!(matches!(
+            EnvError::from_io("read", path, other),
+            EnvError::Io {
+                operation: "read",
+                ..
+            }
+        ));
+    }
+}
