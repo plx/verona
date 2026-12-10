@@ -3186,6 +3186,7 @@ dependencies = [
  "async-trait",
  "globset",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 

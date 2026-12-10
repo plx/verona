@@ -1,1 +1,606 @@
-//! Stub owned by #66: Permission rules, modes, and matcher.
+//! Permission rules and layered rule sets. Owned by #66 (Permission rules,
+//! modes, and matcher).
+//!
+//! A [`Rule`] pairs an [`Effect`] with a [`ToolSelector`] and optional
+//! [`ArgPattern`]s. A [`RuleSet`] holds rules by [`Layer`] together with the
+//! managed [`Ceiling`]. These types are plain data: they serialize for
+//! configuration and the journal, and [`crate::matcher::Matcher`] compiles
+//! them for matching.
+//!
+//! The model is meant to carry Claude Code's rule syntax, which a later issue
+//! parses. For example `Bash(git:*)` and `Bash(git *)` become a rule on the
+//! tool named `Bash` with the command pattern `git *`, `Edit(/src/**)`
+//! becomes a path pattern anchored at the workspace, and `mcp__github__*`
+//! becomes a tool-name glob.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// What a rule, or a decision, says about a tool call.
+///
+/// Effects are ordered by strictness, so `Allow < Ask < Deny`. When rules
+/// with different effects match the same call, the strictest one wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Effect {
+    /// Run the call without asking.
+    Allow,
+    /// Ask the user before running the call.
+    Ask,
+    /// Refuse the call.
+    Deny,
+}
+
+impl Effect {
+    /// The effect's name as it appears in configuration and explanations.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Effect::Allow => "allow",
+            Effect::Ask => "ask",
+            Effect::Deny => "deny",
+        }
+    }
+}
+
+impl fmt::Display for Effect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Which tools a rule applies to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolSelector {
+    /// Exactly one tool, by its full name.
+    Name(String),
+    /// Every tool whose full name matches a glob, such as `mcp__github__*`
+    /// for one namespace or `*` for every tool. `*` matches any text.
+    Glob(String),
+}
+
+impl ToolSelector {
+    /// Select one tool by its full name.
+    #[must_use]
+    pub fn name(name: impl Into<String>) -> Self {
+        ToolSelector::Name(name.into())
+    }
+
+    /// Select every tool whose name matches `glob`.
+    #[must_use]
+    pub fn glob(glob: impl Into<String>) -> Self {
+        ToolSelector::Glob(glob.into())
+    }
+}
+
+impl fmt::Display for ToolSelector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ToolSelector::Name(name) | ToolSelector::Glob(name) => f.write_str(name),
+        }
+    }
+}
+
+/// The directory a [`PathPattern`] is relative to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PathAnchor {
+    /// The glob is an absolute path. Claude Code writes these as `//path`.
+    Absolute,
+    /// The glob is relative to the workspace root. Claude Code writes these
+    /// as `/path`, relative to the project, or `./path`.
+    Workspace,
+    /// The glob is relative to the user's home directory. Claude Code writes
+    /// these as `~/path`, and a leading `~/` in the glob is accepted.
+    Home,
+}
+
+impl PathAnchor {
+    /// The anchor's name as it appears in configuration and explanations.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            PathAnchor::Absolute => "absolute",
+            PathAnchor::Workspace => "workspace",
+            PathAnchor::Home => "home",
+        }
+    }
+}
+
+impl fmt::Display for PathAnchor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A glob over the paths a tool call touches.
+///
+/// The glob uses [`globset`] syntax with `/` as a literal separator: `*` and
+/// `?` stay inside one path component, `**` crosses components, and
+/// `src/**` matches everything inside `src` but not `src` itself.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PathPattern {
+    /// The directory the glob is relative to.
+    pub anchor: PathAnchor,
+    /// The glob itself.
+    pub glob: String,
+}
+
+impl PathPattern {
+    /// The glob relative to its anchor directory, without a leading `./` or
+    /// `/`, or for a home pattern a leading `~/`. An absolute pattern's glob
+    /// is returned unchanged.
+    #[must_use]
+    pub fn relative_glob(&self) -> &str {
+        let glob = self.glob.as_str();
+        let glob = match self.anchor {
+            PathAnchor::Absolute => return glob,
+            PathAnchor::Home => glob.strip_prefix("~/").unwrap_or(glob),
+            PathAnchor::Workspace => glob,
+        };
+        glob.trim_start_matches("./").trim_start_matches('/')
+    }
+}
+
+impl fmt::Display for PathPattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let glob = self.relative_glob();
+        match self.anchor {
+            PathAnchor::Absolute => f.write_str(glob),
+            PathAnchor::Workspace => write!(f, "<workspace>/{glob}"),
+            PathAnchor::Home => write!(f, "~/{glob}"),
+        }
+    }
+}
+
+/// A condition on a tool call's arguments.
+///
+/// Patterns apply to the arguments that [`crate::matcher::ToolInfo`]
+/// declares, so a rule can say "paths under `src`" without naming the field
+/// each tool uses for its path.
+///
+/// An allow rule must cover the whole call: every path the call touches must
+/// match, and a command must be a single simple command. A deny or ask rule
+/// needs to cover only part of it: one matching path, or one matching
+/// command in a chain, is enough.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArgPattern {
+    /// The paths the call touches match a glob.
+    Path(PathPattern),
+    /// The call's command line matches a wildcard pattern.
+    ///
+    /// `*` matches any text, spaces included, and a pattern without `*`
+    /// matches one exact command. A pattern that ends in ` *` and has no
+    /// other `*` also matches the bare command, so `git *` matches `git` and
+    /// `git status` but not `gitk`.
+    ///
+    /// Until shell parsing lands, a command with shell syntax such as `&&`,
+    /// `;`, `|`, `$(…)` or a redirection never matches an allow rule. Deny
+    /// and ask rules also try each piece between those operators.
+    Command(String),
+    /// A named top-level argument matches a wildcard pattern, with `*`
+    /// matching any text. Only string values match.
+    Field {
+        /// The argument's name.
+        name: String,
+        /// The wildcard pattern.
+        pattern: String,
+    },
+}
+
+impl ArgPattern {
+    /// Paths matching `glob` relative to the workspace root.
+    #[must_use]
+    pub fn workspace_path(glob: impl Into<String>) -> Self {
+        ArgPattern::Path(PathPattern {
+            anchor: PathAnchor::Workspace,
+            glob: glob.into(),
+        })
+    }
+
+    /// Paths matching `glob` relative to the home directory.
+    #[must_use]
+    pub fn home_path(glob: impl Into<String>) -> Self {
+        ArgPattern::Path(PathPattern {
+            anchor: PathAnchor::Home,
+            glob: glob.into(),
+        })
+    }
+
+    /// Paths matching the absolute glob `glob`.
+    #[must_use]
+    pub fn absolute_path(glob: impl Into<String>) -> Self {
+        ArgPattern::Path(PathPattern {
+            anchor: PathAnchor::Absolute,
+            glob: glob.into(),
+        })
+    }
+
+    /// A command line matching the wildcard `pattern`.
+    #[must_use]
+    pub fn command(pattern: impl Into<String>) -> Self {
+        ArgPattern::Command(pattern.into())
+    }
+
+    /// The argument `name` matching the wildcard `pattern`.
+    #[must_use]
+    pub fn field(name: impl Into<String>, pattern: impl Into<String>) -> Self {
+        ArgPattern::Field {
+            name: name.into(),
+            pattern: pattern.into(),
+        }
+    }
+}
+
+impl fmt::Display for ArgPattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ArgPattern::Path(path) => write!(f, "path {path}"),
+            ArgPattern::Command(pattern) => write!(f, "command {pattern:?}"),
+            ArgPattern::Field { name, pattern } => write!(f, "{name} {pattern:?}"),
+        }
+    }
+}
+
+/// One permission rule: an effect, the tools it covers, and optional
+/// argument patterns that must all match.
+///
+/// A rule without argument patterns covers every call to the selected tools.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Rule {
+    /// What the rule says about the calls it covers.
+    pub effect: Effect,
+    /// The tools the rule covers.
+    pub tool: ToolSelector,
+    /// Conditions on the arguments. All of them must match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<ArgPattern>,
+}
+
+impl Rule {
+    /// A rule with no argument patterns.
+    #[must_use]
+    pub fn new(effect: Effect, tool: ToolSelector) -> Self {
+        Rule {
+            effect,
+            tool,
+            args: Vec::new(),
+        }
+    }
+
+    /// An allow rule for every call to `tool`.
+    #[must_use]
+    pub fn allow(tool: ToolSelector) -> Self {
+        Rule::new(Effect::Allow, tool)
+    }
+
+    /// An ask rule for every call to `tool`.
+    #[must_use]
+    pub fn ask(tool: ToolSelector) -> Self {
+        Rule::new(Effect::Ask, tool)
+    }
+
+    /// A deny rule for every call to `tool`.
+    #[must_use]
+    pub fn deny(tool: ToolSelector) -> Self {
+        Rule::new(Effect::Deny, tool)
+    }
+
+    /// Add an argument pattern that must also match.
+    #[must_use]
+    pub fn with_arg(mut self, pattern: ArgPattern) -> Self {
+        self.args.push(pattern);
+        self
+    }
+}
+
+impl fmt::Display for Rule {
+    /// Formats as `effect Tool(pattern, pattern)`, for example
+    /// `deny Bash(command "rm *")`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.effect, self.tool)?;
+        if let Some((first, rest)) = self.args.split_first() {
+            write!(f, "({first}")?;
+            for pattern in rest {
+                write!(f, ", {pattern}")?;
+            }
+            f.write_str(")")?;
+        }
+        Ok(())
+    }
+}
+
+/// Where a rule came from.
+///
+/// Layers never change which effect wins: deny beats ask beats allow
+/// whatever layer each rule sits in. The layer order, from first to last as
+/// declared here, only picks which rule a decision cites when several rules
+/// with the winning effect match. Only the [`Layer::Managed`] layer is
+/// special, through the [`Ceiling`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Layer {
+    /// Policy set by an administrator. The [`Ceiling`] belongs to this layer.
+    Managed,
+    /// Rules given on the command line for one run.
+    Flags,
+    /// Rules remembered from approvals in this session.
+    Session,
+    /// The project's local, uncommitted configuration.
+    Local,
+    /// The project's shared configuration.
+    Project,
+    /// The user's own configuration.
+    User,
+    /// Rules Verona ships with.
+    Builtin,
+}
+
+impl Layer {
+    /// Every layer, in citation order.
+    pub const ALL: [Layer; 7] = [
+        Layer::Managed,
+        Layer::Flags,
+        Layer::Session,
+        Layer::Local,
+        Layer::Project,
+        Layer::User,
+        Layer::Builtin,
+    ];
+
+    /// The layer's name as it appears in configuration and explanations.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Layer::Managed => "managed",
+            Layer::Flags => "flags",
+            Layer::Session => "session",
+            Layer::Local => "local",
+            Layer::Project => "project",
+            Layer::User => "user",
+            Layer::Builtin => "builtin",
+        }
+    }
+}
+
+impl fmt::Display for Layer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Limits that managed policy places on every other layer.
+///
+/// Only managed configuration should set the ceiling. Lower layers can
+/// still add deny and ask rules, because those only tighten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct Ceiling {
+    /// Treat [`crate::mode::Mode::Bypass`] as
+    /// [`crate::mode::Mode::Default`].
+    #[serde(default)]
+    pub disable_bypass: bool,
+    /// Ignore allow rules from every layer except [`Layer::Managed`].
+    #[serde(default)]
+    pub managed_allow_only: bool,
+}
+
+/// Rules from every layer, plus the managed ceiling.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RuleSet {
+    #[serde(default)]
+    layers: BTreeMap<Layer, Vec<Rule>>,
+    #[serde(default)]
+    ceiling: Ceiling,
+}
+
+impl RuleSet {
+    /// An empty rule set with no ceiling.
+    #[must_use]
+    pub fn new() -> Self {
+        RuleSet::default()
+    }
+
+    /// Append `rule` to `layer`.
+    pub fn push(&mut self, layer: Layer, rule: Rule) {
+        self.layers.entry(layer).or_default().push(rule);
+    }
+
+    /// Append `rule` to `layer`, builder style.
+    #[must_use]
+    pub fn with(mut self, layer: Layer, rule: Rule) -> Self {
+        self.push(layer, rule);
+        self
+    }
+
+    /// Replace every rule in `layer`, for example after reloading a file.
+    pub fn replace_layer(&mut self, layer: Layer, rules: Vec<Rule>) {
+        if rules.is_empty() {
+            self.layers.remove(&layer);
+        } else {
+            self.layers.insert(layer, rules);
+        }
+    }
+
+    /// The rules in `layer`, in the order they were added.
+    #[must_use]
+    pub fn layer(&self, layer: Layer) -> &[Rule] {
+        self.layers.get(&layer).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every rule with its layer and its index within that layer, in
+    /// citation order.
+    pub fn iter(&self) -> impl Iterator<Item = (Layer, usize, &Rule)> {
+        self.layers.iter().flat_map(|(layer, rules)| {
+            rules
+                .iter()
+                .enumerate()
+                .map(move |(index, rule)| (*layer, index, rule))
+        })
+    }
+
+    /// The number of rules across every layer.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.layers.values().map(Vec::len).sum()
+    }
+
+    /// Whether no layer has a rule.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The managed ceiling.
+    #[must_use]
+    pub fn ceiling(&self) -> Ceiling {
+        self.ceiling
+    }
+
+    /// Set the managed ceiling.
+    pub fn set_ceiling(&mut self, ceiling: Ceiling) {
+        self.ceiling = ceiling;
+    }
+
+    /// Set the managed ceiling, builder style.
+    #[must_use]
+    pub fn with_ceiling(mut self, ceiling: Ceiling) -> Self {
+        self.ceiling = ceiling;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effects_order_by_strictness() {
+        assert!(Effect::Allow < Effect::Ask);
+        assert!(Effect::Ask < Effect::Deny);
+        assert_eq!(
+            [Effect::Ask, Effect::Deny, Effect::Allow].into_iter().max(),
+            Some(Effect::Deny)
+        );
+    }
+
+    #[test]
+    fn rules_display_compactly() {
+        let rule = Rule::deny(ToolSelector::name("Bash")).with_arg(ArgPattern::command("rm *"));
+        assert_eq!(rule.to_string(), r#"deny Bash(command "rm *")"#);
+
+        let rule = Rule::allow(ToolSelector::name("Edit"))
+            .with_arg(ArgPattern::workspace_path("./src/**"))
+            .with_arg(ArgPattern::field("mode", "append"));
+        assert_eq!(
+            rule.to_string(),
+            r#"allow Edit(path <workspace>/src/**, mode "append")"#
+        );
+
+        let rule = Rule::ask(ToolSelector::glob("mcp__github__*"));
+        assert_eq!(rule.to_string(), "ask mcp__github__*");
+
+        let rule =
+            Rule::deny(ToolSelector::name("Read")).with_arg(ArgPattern::home_path(".ssh/**"));
+        assert_eq!(rule.to_string(), "deny Read(path ~/.ssh/**)");
+        let rule =
+            Rule::deny(ToolSelector::name("Read")).with_arg(ArgPattern::home_path("~/.ssh/**"));
+        assert_eq!(rule.to_string(), "deny Read(path ~/.ssh/**)");
+        let rule = Rule::deny(ToolSelector::name("Read"))
+            .with_arg(ArgPattern::absolute_path("/etc/**"))
+            .with_arg(ArgPattern::workspace_path("/.env"));
+        assert_eq!(
+            rule.to_string(),
+            "deny Read(path /etc/**, path <workspace>/.env)"
+        );
+    }
+
+    #[test]
+    fn rule_sets_iterate_in_citation_order() {
+        let set = RuleSet::new()
+            .with(Layer::User, Rule::allow(ToolSelector::name("a")))
+            .with(Layer::Managed, Rule::deny(ToolSelector::name("b")))
+            .with(Layer::User, Rule::ask(ToolSelector::name("c")))
+            .with(Layer::Session, Rule::allow(ToolSelector::name("d")));
+        let order: Vec<_> = set
+            .iter()
+            .map(|(layer, index, rule)| (layer, index, rule.tool.to_string()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (Layer::Managed, 0, "b".to_owned()),
+                (Layer::Session, 0, "d".to_owned()),
+                (Layer::User, 0, "a".to_owned()),
+                (Layer::User, 1, "c".to_owned()),
+            ]
+        );
+        assert_eq!(set.len(), 4);
+        assert_eq!(set.layer(Layer::User).len(), 2);
+        assert_eq!(set.layer(Layer::Project), []);
+        assert_eq!(Layer::ALL.to_vec(), {
+            let mut sorted = Layer::ALL.to_vec();
+            sorted.sort();
+            sorted
+        });
+    }
+
+    #[test]
+    fn replacing_a_layer_drops_its_old_rules() {
+        let mut set = RuleSet::new().with(Layer::Project, Rule::allow(ToolSelector::name("a")));
+        set.replace_layer(Layer::Project, vec![Rule::deny(ToolSelector::name("b"))]);
+        assert_eq!(
+            set.layer(Layer::Project),
+            [Rule::deny(ToolSelector::name("b"))]
+        );
+        set.replace_layer(Layer::Project, Vec::new());
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn rule_sets_round_trip_through_json() {
+        let set = RuleSet::new()
+            .with(
+                Layer::Project,
+                Rule::allow(ToolSelector::name("Bash")).with_arg(ArgPattern::command("git *")),
+            )
+            .with(
+                Layer::Managed,
+                Rule::deny(ToolSelector::glob("mcp__*"))
+                    .with_arg(ArgPattern::absolute_path("/etc/**"))
+                    .with_arg(ArgPattern::field("method", "DELETE")),
+            )
+            .with_ceiling(Ceiling {
+                disable_bypass: true,
+                managed_allow_only: false,
+            });
+        let json = serde_json::to_value(&set).unwrap();
+        assert_eq!(
+            json["layers"]["project"][0],
+            serde_json::json!({
+                "effect": "allow",
+                "tool": { "name": "Bash" },
+                "args": [{ "command": "git *" }],
+            })
+        );
+        assert_eq!(
+            json["layers"]["managed"][0]["args"][0],
+            serde_json::json!({ "path": { "anchor": "absolute", "glob": "/etc/**" } })
+        );
+        let back: RuleSet = serde_json::from_value(json).unwrap();
+        assert_eq!(back, set);
+    }
+
+    #[test]
+    fn missing_fields_take_defaults() {
+        let rule: Rule =
+            serde_json::from_str(r#"{ "effect": "ask", "tool": { "glob": "*" } }"#).unwrap();
+        assert_eq!(rule, Rule::ask(ToolSelector::glob("*")));
+        let set: RuleSet = serde_json::from_str("{}").unwrap();
+        assert_eq!(set, RuleSet::new());
+        assert_eq!(set.ceiling(), Ceiling::default());
+    }
+}
