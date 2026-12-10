@@ -453,7 +453,7 @@ pub fn lowered_request_json(request: &LoweredRequest) -> Value {
 ///     index: 0,
 ///     delta: Delta::Text { text: text.into() },
 /// };
-/// assert_eq!(coalesce_deltas([text("Hel"), text("lo")]), [text("Hello")]);
+/// assert_eq!(coalesce_deltas([text("Good "), text("day")]), [text("Good day")]);
 /// ```
 #[must_use]
 pub fn coalesce_deltas(events: impl IntoIterator<Item = ProviderEvent>) -> Vec<ProviderEvent> {
