@@ -10,12 +10,15 @@
 //! context. A rewind, fold, or new epoch never restores an old permission
 //! mode, never replenishes spent budget, and never brings back a grant that
 //! has ended (invariant 16 in spec 18.1).
+//!
+//! [`CancellationRequested`], the payload of `control.cancellation_requested`
+//! with its optional [`CancellationTarget`], comes from #368.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{AttemptId, GrantId, ObjectRef};
+use crate::id::{AttemptId, GrantId, InvocationId, ObjectRef};
 use crate::refs::{ActorRef, EventRef, SourceRef};
 
 /// The layer a piece of configuration was applied from. Spec 3.1.
@@ -224,6 +227,49 @@ pub enum ControlChange {
     },
 }
 
+/// The payload of `control.cancellation_requested`. Spec 12.1.
+///
+/// The envelope's actor says who asked. Without a target, the request
+/// covers the session's current work. The event records a request and
+/// nothing more: what actually stopped is recorded by the invocation and
+/// operation events that follow (spec 12.2, 13.3).
+///
+/// Both fields are optional, so the empty payload an older journal holds
+/// still reads:
+///
+/// ```
+/// use verona_model::control::CancellationRequested;
+///
+/// let request: CancellationRequested = serde_json::from_str("{}").unwrap();
+/// assert_eq!(request, CancellationRequested::default());
+/// assert_eq!(serde_json::to_string(&request).unwrap(), "{}");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CancellationRequested {
+    /// What to cancel, or `None` for the session's current work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<CancellationTarget>,
+    /// Why, as an immutable object, if a reason was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_ref: Option<ObjectRef>,
+}
+
+/// What a cancellation request names. Spec 12.1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CancellationTarget {
+    /// One attempt and the work below it.
+    Attempt {
+        /// The attempt.
+        attempt_id: AttemptId,
+    },
+    /// One model invocation.
+    Invocation {
+        /// The invocation.
+        invocation_id: InvocationId,
+    },
+}
+
 /// The session's live controls, as the journal leaves them. Spec 12.1.
 ///
 /// This is the `controls` part of the session state. It is changed only by
@@ -252,6 +298,10 @@ pub struct CurrentControlState {
     /// The event that requested cancellation, while the request is in force.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancellation: Option<EventRef>,
+    /// What the request in force names, when it names a target. `None`
+    /// with a request in force means the session's current work (spec 12.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancellation_target: Option<CancellationTarget>,
     /// Cumulative budgets, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub budgets: BTreeMap<String, Budget>,
@@ -271,8 +321,14 @@ impl CurrentControlState {
     pub fn apply(&mut self, change: &ControlChange, at: EventRef) {
         match change {
             ControlChange::ApprovalMode { decision, mode } => self.approval.set(*decision, *mode),
-            ControlChange::CancellationRequested => self.cancellation = Some(at),
-            ControlChange::CancellationCleared => self.cancellation = None,
+            ControlChange::CancellationRequested => {
+                self.cancellation = Some(at);
+                self.cancellation_target = None;
+            }
+            ControlChange::CancellationCleared => {
+                self.cancellation = None;
+                self.cancellation_target = None;
+            }
             ControlChange::BudgetLimit { budget, limit } => {
                 self.budgets.entry(budget.clone()).or_default().limit = *limit;
             }
@@ -281,6 +337,16 @@ impl CurrentControlState {
                 entry.spent = entry.spent.saturating_add(*amount);
             }
         }
+        self.revision = Some(at);
+    }
+
+    /// Applies a `control.cancellation_requested` event `at`: the request
+    /// is in force, for its target or for the session's current work, and
+    /// `at` becomes the control revision. A newer request replaces an older
+    /// one.
+    pub const fn request_cancellation(&mut self, request: &CancellationRequested, at: EventRef) {
+        self.cancellation = Some(at);
+        self.cancellation_target = request.target;
         self.revision = Some(at);
     }
 }
@@ -390,6 +456,75 @@ mod tests {
                 event_id: self.ids.next_id::<EventId>(),
             }
         }
+    }
+
+    #[test]
+    fn cancellation_request_round_trips_with_each_target() {
+        let f = Fixture::new();
+        let attempt_id: AttemptId = f.ids.next_id();
+        let invocation_id: InvocationId = f.ids.next_id();
+
+        let empty: CancellationRequested = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, CancellationRequested::default());
+        assert_eq!(round_trip(&empty), serde_json::json!({}));
+
+        let at_attempt = CancellationRequested {
+            target: Some(CancellationTarget::Attempt { attempt_id }),
+            reason_ref: Some(ObjectRef::of(b"user pressed stop")),
+        };
+        assert_eq!(
+            round_trip(&at_attempt),
+            serde_json::json!({
+                "target": { "type": "attempt", "attempt_id": attempt_id.to_string() },
+                "reason_ref": ObjectRef::of(b"user pressed stop").to_string(),
+            })
+        );
+        let at_invocation = CancellationRequested {
+            target: Some(CancellationTarget::Invocation { invocation_id }),
+            reason_ref: None,
+        };
+        assert_eq!(
+            round_trip(&at_invocation)["target"],
+            serde_json::json!({ "type": "invocation", "invocation_id": invocation_id.to_string() })
+        );
+    }
+
+    #[test]
+    fn a_cancellation_request_records_its_target_until_cleared() {
+        let f = Fixture::new();
+        let attempt_id: AttemptId = f.ids.next_id();
+        let mut controls = CurrentControlState::default();
+
+        let targeted = f.event();
+        controls.request_cancellation(
+            &CancellationRequested {
+                target: Some(CancellationTarget::Attempt { attempt_id }),
+                reason_ref: None,
+            },
+            targeted,
+        );
+        assert_eq!(controls.cancellation, Some(targeted));
+        assert_eq!(
+            controls.cancellation_target,
+            Some(CancellationTarget::Attempt { attempt_id })
+        );
+        assert_eq!(controls.revision, Some(targeted));
+
+        let whole = f.event();
+        controls.request_cancellation(&CancellationRequested::default(), whole);
+        assert_eq!(controls.cancellation, Some(whole));
+        assert_eq!(controls.cancellation_target, None);
+
+        controls.request_cancellation(
+            &CancellationRequested {
+                target: Some(CancellationTarget::Attempt { attempt_id }),
+                reason_ref: None,
+            },
+            f.event(),
+        );
+        controls.apply(&ControlChange::CancellationCleared, f.event());
+        assert_eq!(controls.cancellation, None);
+        assert_eq!(controls.cancellation_target, None);
     }
 
     #[test]

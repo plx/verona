@@ -24,6 +24,9 @@
 //!   answer what an attempt's closure must settle (spec 12.1, 12.2,
 //!   invariant 18).
 //! - `pressure` (spec 12) is added by #98 together with its record.
+//!
+//! [`SessionInfo`], the session's own project, title, and status derived
+//! from the `session.*` events (spec 3.8), comes from #368.
 
 use std::collections::BTreeMap;
 
@@ -36,8 +39,9 @@ use crate::invocation::InvocationRecord;
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
 use crate::operation::{OperationAnchor, OperationRecord};
 use crate::policy::PolicySet;
-use crate::refs::EventRef;
+use crate::refs::{EventRef, Timestamp};
 use crate::scope::{Scope, ScopeAttempt};
+use crate::session::{SessionContinuedFrom, SessionProjectAssigned, SessionSealed};
 
 /// A materialized session (spec 12).
 ///
@@ -63,6 +67,13 @@ pub struct SessionState {
     /// The sequence number of the last event applied, including raw events
     /// that were skipped.
     pub applied_through_seq: Option<Seq>,
+    /// When the last event applied was recorded, including raw events: the
+    /// session's last use (spec 3.8).
+    pub last_recorded_at: Option<Timestamp>,
+
+    /// The session's project, title, status, and links, from its
+    /// `session.*` events (spec 3.8).
+    pub session: SessionInfo,
 
     /// The configuration layers applied so far (spec 3.1).
     pub config: EffectiveConfig,
@@ -85,6 +96,80 @@ pub struct SessionState {
     pub attempts: AttemptIndex,
     /// The policies the session selected (spec 17), once one is selected.
     pub policies: Option<PolicySet>,
+}
+
+/// What the `session.*` events say about the session itself (spec 3.8).
+///
+/// The per-project catalog (spec 3.7) is built from the same events.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionInfo {
+    /// The `session.created` event, once applied. It is the journal's first
+    /// event.
+    pub created_by: Option<EventRef>,
+    /// The latest project assignment. A later `session.project_assigned`
+    /// corrects an earlier one, so only the latest is kept.
+    pub project: Option<ProjectAssignment>,
+    /// The latest title, from `session.renamed`.
+    pub title: Option<String>,
+    /// Whether the session is active or sealed, or `None` before
+    /// `session.created` or `session.resumed`.
+    pub status: Option<SessionStatus>,
+    /// The predecessor this session continues, from
+    /// `session.continued_from` (spec 10.4).
+    pub continued_from: Option<SessionContinuedFrom>,
+    /// The seal, once `session.sealed` is applied. No event follows it.
+    pub sealed: Option<SealedSession>,
+}
+
+impl SessionInfo {
+    /// The session's project key, from the latest assignment.
+    #[must_use]
+    pub fn project_id(&self) -> Option<&str> {
+        self.project
+            .as_ref()
+            .map(|p| p.assigned.project_id.as_str())
+    }
+
+    /// The directory the session works in, from the latest assignment.
+    #[must_use]
+    pub fn working_directory(&self) -> Option<&str> {
+        self.project
+            .as_ref()
+            .and_then(|p| p.assigned.working_directory.as_deref())
+    }
+
+    /// Whether the session has been sealed.
+    #[must_use]
+    pub const fn is_sealed(&self) -> bool {
+        self.sealed.is_some()
+    }
+}
+
+/// A session's derived status (spec 3.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionStatus {
+    /// From `session.created` or `session.resumed`.
+    Active,
+    /// From `session.sealed`.
+    Sealed,
+}
+
+/// A project assignment, with the event that recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectAssignment {
+    /// The assignment.
+    pub assigned: SessionProjectAssigned,
+    /// The `session.project_assigned` event.
+    pub assigned_by: EventRef,
+}
+
+/// A seal, with the event that recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedSession {
+    /// Why the session was sealed, and its successor if it has one.
+    pub sealed: SessionSealed,
+    /// The `session.sealed` event.
+    pub sealed_by: EventRef,
 }
 
 /// The configuration applied to a session, in journal order (spec 3.1).
