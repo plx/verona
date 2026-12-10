@@ -47,12 +47,14 @@
 //! [`ProviderSourceRef`]: verona_provider::request::SourceRef
 //! [`Provenance::Copy`]: verona_provider::request::Provenance::Copy
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_content::block::{ContentBlock, ToolResultBlock};
 use verona_content::item::Item;
+use verona_context::cache::{CachePlan, CachePolicy, Placement};
 use verona_model::apply::Payload;
 use verona_model::entry::{CapabilityAction, ContextEntry, EntryBody};
 use verona_model::epoch::Epoch;
@@ -384,6 +386,65 @@ pub trait PrepareHooks {
 pub struct NoHooks;
 
 impl PrepareHooks for NoHooks {}
+
+/// Hooks that place cache breakpoints with [`verona_context::cache`] (#99).
+///
+/// The resume points of the open attempts are the stable boundaries, and the
+/// previous turn's plan, when given, keeps earlier marks in place. The policy
+/// follows the model's capabilities, so a model without prompt caching gets
+/// no breakpoints. The plan placed is kept for the next turn: read it with
+/// [`CachePlacement::into_plan`].
+#[derive(Debug, Default)]
+pub struct CachePlacement<'a> {
+    previous: Option<&'a CachePlan>,
+    plan: RefCell<Option<CachePlan>>,
+}
+
+impl<'a> CachePlacement<'a> {
+    /// Placement with no previous turn.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Placement that compares with the previous turn's plan.
+    #[must_use]
+    pub fn with_previous(mut self, previous: &'a CachePlan) -> Self {
+        self.previous = Some(previous);
+        self
+    }
+
+    /// The plan placed, once preparation has run the hook.
+    #[must_use]
+    pub fn into_plan(self) -> Option<CachePlan> {
+        self.plan.into_inner()
+    }
+}
+
+impl PrepareHooks for CachePlacement<'_> {
+    fn place_cache_breakpoints(
+        &self,
+        request: &mut CanonicalRequest,
+        resume_points: &[usize],
+        capabilities: &Capabilities,
+    ) {
+        let boundaries: Vec<ProviderSourceRef> = resume_points
+            .iter()
+            .filter_map(|&index| request.items.get(index))
+            .map(|item| item.source.clone())
+            .collect();
+        let policy = CachePolicy::from_capabilities(capabilities);
+        let plan = {
+            let placement = Placement::new(request).with_boundaries(&boundaries);
+            match self.previous {
+                Some(previous) => placement.with_previous(previous).place(&policy),
+                None => placement.place(&policy),
+            }
+        };
+        plan.apply(request);
+        *self.plan.borrow_mut() = Some(plan);
+    }
+}
 
 /// Why an invocation could not be prepared. Nothing was sent.
 #[derive(Debug, thiserror::Error)]
@@ -1196,6 +1257,60 @@ mod tests {
         let marks = prepared.input.cache_marks.expect("marks recorded");
         let marked: Vec<EntryId> = marks.iter().map(|entry| entry.entry_id).collect();
         assert_eq!(marked, [call]);
+    }
+
+    #[test]
+    fn cache_placement_marks_the_resume_point_and_the_stable_tail() {
+        let (fixture, call, _) = open_scope();
+        let provider = ScriptedProvider::new(
+            Script::new()
+                .capabilities(Capabilities {
+                    prompt_caching: true,
+                    max_cache_breakpoints: Some(4),
+                    ..Capabilities::default()
+                })
+                .turn(Turn::new().text("Done.")),
+        );
+        let hooks = CachePlacement::new();
+        let prepared = fixture.prepare_with(&hooks, &provider).expect("prepare");
+        let plan = hooks.into_plan().expect("a plan was placed");
+        let marked: Vec<EntryId> = prepared
+            .input
+            .cache_marks
+            .expect("marks recorded")
+            .iter()
+            .map(|entry| entry.entry_id)
+            .collect();
+        let planned: Vec<EntryId> = plan.cache_marks().iter().filter_map(entry_of).collect();
+        assert!(marked.contains(&call), "the resume point is marked");
+        let mut sorted = planned.clone();
+        sorted.sort_by_key(|id| {
+            prepared
+                .request
+                .items
+                .iter()
+                .position(|item| entry_of(&item.source) == Some(*id))
+        });
+        assert_eq!(marked, sorted);
+        assert!(
+            prepared.request.preamble.system[0]
+                .cache_breakpoint
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn cache_placement_places_nothing_without_prompt_caching() {
+        let (fixture, _, _) = open_scope();
+        let provider = ScriptedProvider::new(
+            Script::new()
+                .capabilities(Capabilities::default())
+                .turn(Turn::new().text("Done.")),
+        );
+        let prepared = fixture
+            .prepare_with(&CachePlacement::new(), &provider)
+            .expect("prepare");
+        assert_eq!(prepared.input.cache_marks, Some(Vec::new()));
     }
 
     #[test]
