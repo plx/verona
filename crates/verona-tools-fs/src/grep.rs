@@ -56,7 +56,7 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
-use crate::ignore::{IgnoreOptions, IgnoreStatus};
+use crate::ignore::{IgnoreMatcher, IgnoreOptions, IgnoreStatus};
 use crate::text::{self, DecodeError};
 
 /// The name the grep tool is registered under.
@@ -470,7 +470,7 @@ impl Search {
 
     /// Runs the search and formats the result.
     fn run(self, cancel: &CancellationToken) -> Result<ToolResult, ToolError> {
-        self.check_agent_ignore()?;
+        let mut agent = self.check_agent_ignore()?;
         let mut run = Run {
             search: &self,
             collector: Collector::new(&self),
@@ -495,6 +495,14 @@ impl Search {
                 if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                     continue;
                 }
+                // A `glob` match overrides every ignore rule in the walker,
+                // the agent ignore file's included, so check each file
+                // against the agent rules on their own.
+                if agent.as_mut().is_some_and(|matcher| {
+                    matcher.check(entry.path(), false) == IgnoreStatus::AgentIgnored
+                }) {
+                    continue;
+                }
                 let len = entry.metadata().map_or(0, |metadata| metadata.len());
                 if !run.search_file(entry.path(), len)? {
                     break;
@@ -507,18 +515,20 @@ impl Search {
         Ok(run.finish())
     }
 
-    /// Refuses a search path that the agent ignore file excludes. The walk
-    /// applies agent rules below the path, but rules that exclude the path
-    /// itself or a directory above it would not stop a walk that starts
-    /// there.
-    fn check_agent_ignore(&self) -> Result<(), ToolError> {
+    /// Refuses a search path that the agent ignore file excludes, and
+    /// returns the matcher for checking the files under it.
+    ///
+    /// The walker applies agent rules below the path, but not rules that
+    /// exclude the path itself or a directory above it, and a `glob` match
+    /// overrides them, so the agent rules are checked on their own as well.
+    fn check_agent_ignore(&self) -> Result<Option<IgnoreMatcher>, ToolError> {
         let Some(root) = self
             .roots
             .iter()
             .filter(|root| self.target.starts_with(root))
             .max_by_key(|root| root.components().count())
         else {
-            return Ok(());
+            return Ok(None);
         };
         let mut matcher = self.ignore.matcher(root.clone());
         if matcher.check(&self.target, self.is_dir) == IgnoreStatus::AgentIgnored {
@@ -532,7 +542,7 @@ impl Search {
                 self.display(&self.target)
             )));
         }
-        Ok(())
+        Ok(Some(matcher))
     }
 
     /// The walker for a directory search.
@@ -1624,7 +1634,15 @@ mod tests {
         .await;
         assert_eq!(out, "src/lib.rs");
 
-        // The agent ignore file is a hard boundary.
+        // The agent ignore file is a hard boundary, which a glob that
+        // names the excluded files does not cross.
+        for glob in ["*.txt", "secrets/**", "**/key.txt"] {
+            let out = text(&tool(), &repo, json!({"pattern": "add", "glob": glob})).await;
+            assert!(!out.contains("secrets"), "{glob}: {out}");
+        }
+        repo.write(".veronaignore", "secrets/\n*.md\n");
+        let out = text(&tool(), &repo, json!({"pattern": "add", "glob": "*.md"})).await;
+        assert_eq!(out, "No matches found.");
         for path in ["secrets", "secrets/key.txt"] {
             let result = run(&tool(), &repo, json!({"pattern": "add", "path": path})).await;
             assert!(result.is_error, "{path}");
