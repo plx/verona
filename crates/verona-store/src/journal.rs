@@ -752,7 +752,12 @@ mod tests {
             .append("s", Seq::ZERO, &[event("a")])
             .expect("append");
 
-        for statement in ["UPDATE events SET payload = x'00'", "DELETE FROM events"] {
+        for statement in [
+            "UPDATE events SET payload = x'00'",
+            "DELETE FROM events",
+            "INSERT OR REPLACE INTO events \
+             VALUES ('s', 1, 'z', 'test.event', 1, 0, x'00')",
+        ] {
             let err = journal
                 .append_with("s", Seq::new(1), &[event("b")], &mut |tx, _| {
                     tx.execute(statement, [])?;

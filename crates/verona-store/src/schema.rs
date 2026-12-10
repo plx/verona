@@ -9,6 +9,9 @@
 //!   databases cannot use WAL and keep SQLite's `memory` mode.
 //! - `synchronous = FULL`, so a committed append survives power loss.
 //! - Foreign keys on.
+//! - Recursive triggers on, so a row that `INSERT OR REPLACE` deletes fires
+//!   delete triggers. Without it, REPLACE would bypass the journal's
+//!   append-only triggers.
 //! - A busy timeout, so a writer waits for another connection's transaction
 //!   instead of failing at once.
 //!
@@ -112,6 +115,7 @@ pub fn open_in_memory(options: &StoreOptions) -> Result<Connection, SchemaError>
 pub fn prepare(conn: &mut Connection, options: &StoreOptions) -> Result<(), SchemaError> {
     conn.busy_timeout(options.busy_timeout)?;
     conn.pragma_update(None, "foreign_keys", true)?;
+    conn.pragma_update(None, "recursive_triggers", true)?;
     let mode: String =
         conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
     let mode = mode.to_ascii_lowercase();
@@ -139,6 +143,10 @@ mod tests {
             .pragma_query_value(None, "foreign_keys", |row| row.get(0))
             .expect("foreign_keys");
         assert!(foreign_keys);
+        let recursive_triggers: bool = conn
+            .pragma_query_value(None, "recursive_triggers", |row| row.get(0))
+            .expect("recursive_triggers");
+        assert!(recursive_triggers);
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("user_version");
