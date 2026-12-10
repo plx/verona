@@ -1,1 +1,1307 @@
-//! Stub owned by #80: Read tool.
+//! The read tool: text files as numbered lines the model can cite and edit
+//! against.
+//!
+//! Owned by #80 (Read tool).
+//!
+//! [`ReadTool`] reads one file through the call's execution environment,
+//! decodes it with [`crate::text::decode`], and returns its lines, each
+//! prefixed with its line number and a tab. An optional `offset` and
+//! `limit` select a range of lines. Output is capped three ways, by
+//! [`ReadLimits`]: a number of lines per call, a number of bytes per call,
+//! and a number of characters per line. Whenever anything is cut, a notice
+//! at the end of the output says what and how to read the rest.
+//!
+//! Each successful read is recorded in a shared
+//! [`FileStateTracker`], so that the tools
+//! that change files can refuse to edit a file the model has not seen as it
+//! is now.
+//!
+//! Directories, binary files and files over the size limit are refused with
+//! a message that says what to do instead. Images, PDFs and Jupyter
+//! notebooks get a clear not-supported-yet result; reading them is #201 and
+//! #227.
+//!
+//! The tool expects the call's environment to be an
+//! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
+//! [`EnvironmentHandle`](verona_tools::context::EnvironmentHandle).
+
+use std::ffi::OsStr;
+use std::fmt::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_tools::context::ToolContext;
+use verona_tools::meta::ToolMeta;
+use verona_tools::result::{ClientRendering, ToolError, ToolResult};
+use verona_tools::tool::Tool;
+
+use crate::detect::{BinaryCategory, FileLimits};
+use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
+use crate::text::{self, DecodeError, Decoded};
+
+/// The name the read tool registers under.
+pub const READ_TOOL_NAME: &str = "read";
+
+/// The default for [`ReadLimits::max_lines`]: 2000 lines per call.
+pub const DEFAULT_MAX_LINES: usize = 2000;
+
+/// The default for [`ReadLimits::max_bytes`]: 100 KiB of output per call,
+/// roughly 25,000 tokens.
+pub const DEFAULT_MAX_BYTES: usize = 100 * 1024;
+
+/// The default for [`ReadLimits::max_line_chars`]: 2000 characters per line.
+pub const DEFAULT_MAX_LINE_CHARS: usize = 2000;
+
+/// Caps on what one call of the read tool returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ReadLimits {
+    /// The most lines one call returns. A larger `limit` is lowered to this.
+    pub max_lines: usize,
+    /// The most bytes of output one call returns, counting line-number
+    /// prefixes. Output stops before the line that would pass the cap, but
+    /// always includes at least one line.
+    pub max_bytes: usize,
+    /// The most characters shown of one line. Longer lines are cut and
+    /// marked.
+    pub max_line_chars: usize,
+    /// The largest file the tool loads at all.
+    pub file: FileLimits,
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self {
+            max_lines: DEFAULT_MAX_LINES,
+            max_bytes: DEFAULT_MAX_BYTES,
+            max_line_chars: DEFAULT_MAX_LINE_CHARS,
+            file: FileLimits::default(),
+        }
+    }
+}
+
+/// The read tool.
+///
+/// It needs the file state tracker that the editing tools consult, so that
+/// what it reads counts as seen. Share one tracker, behind an `Arc`, between
+/// every file tool of a session.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use verona_tools::tool::Tool;
+/// use verona_tools_fs::read::{ReadLimits, ReadTool};
+/// use verona_tools_fs::state::FileStateTracker;
+///
+/// let tracker = Arc::new(FileStateTracker::new());
+/// let tool = ReadTool::new(Arc::clone(&tracker)).with_limits(ReadLimits {
+///     max_lines: 500,
+///     ..ReadLimits::default()
+/// });
+/// assert_eq!(tool.name(), "read");
+/// assert!(tool.meta().read_only);
+/// assert!(tool.description().contains("500 lines"));
+/// ```
+#[derive(Debug)]
+pub struct ReadTool {
+    tracker: Arc<FileStateTracker>,
+    limits: ReadLimits,
+    description: String,
+}
+
+impl ReadTool {
+    /// A read tool with the default limits that records reads in `tracker`.
+    #[must_use]
+    pub fn new(tracker: Arc<FileStateTracker>) -> Self {
+        let limits = ReadLimits::default();
+        Self {
+            tracker,
+            limits,
+            description: describe(&limits),
+        }
+    }
+
+    /// Uses these limits. Limits of zero are raised to one.
+    #[must_use]
+    pub fn with_limits(mut self, limits: ReadLimits) -> Self {
+        self.limits = ReadLimits {
+            max_lines: limits.max_lines.max(1),
+            max_bytes: limits.max_bytes.max(1),
+            max_line_chars: limits.max_line_chars.max(1),
+            file: limits.file,
+        };
+        self.description = describe(&self.limits);
+        self
+    }
+
+    /// The limits in use.
+    #[must_use]
+    pub const fn limits(&self) -> &ReadLimits {
+        &self.limits
+    }
+
+    /// The tracker reads are recorded in.
+    #[must_use]
+    pub const fn tracker(&self) -> &Arc<FileStateTracker> {
+        &self.tracker
+    }
+}
+
+/// Writes the tool description for the model, with the limits filled in.
+fn describe(limits: &ReadLimits) -> String {
+    format!(
+        "Reads a text file and returns its lines. Each line starts with its line number and a \
+         tab. That prefix is not part of the file: leave it out when you quote the file, for \
+         example in an edit.\n\
+         \n\
+         - `path` is relative to the workspace root, or an absolute path inside the workspace.\n\
+         - By default the tool returns up to {max_lines} lines from the start of the file. For \
+         a longer file, pass `offset` (the first line to return, counting from 1) and `limit` \
+         (how many lines to return) to read the part you need.\n\
+         - One call returns at most {max_lines} lines and {max_bytes} of output, and lines \
+         longer than {max_line_chars} characters are cut. When anything is left out, a notice \
+         at the end says what, and which `offset` to continue from.\n\
+         - Read a file before you edit it, and read it again if it may have changed since.\n\
+         - To find something in a large file, search for it first and then read the lines \
+         around it, rather than reading the whole file.\n\
+         - This tool reads files only. List a directory to see what it contains. Binary files \
+         are refused. Images, PDFs and Jupyter notebooks are not supported yet.\n\
+         - You can read several files at once by making several calls in parallel.",
+        max_lines = limits.max_lines,
+        max_bytes = Bytes(limits.max_bytes),
+        max_line_chars = limits.max_line_chars,
+    )
+}
+
+/// The arguments the model sends.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadArgs {
+    path: String,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    limit: Option<u64>,
+}
+
+#[async_trait]
+impl Tool for ReadTool {
+    fn name(&self) -> &str {
+        READ_TOOL_NAME
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The file to read, relative to the workspace root or absolute.",
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "The first line to return, counting from 1. Defaults to 1.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": format!(
+                        "How many lines to return. Defaults to, and is capped at, {}.",
+                        self.limits.max_lines
+                    ),
+                },
+            },
+            "required": ["path"],
+            "additionalProperties": false,
+        })
+    }
+
+    fn output_schema(&self) -> Option<Value> {
+        Some(json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The resolved absolute path of the file.",
+                },
+                "total_lines": {
+                    "type": "integer",
+                    "description": "How many lines the file has.",
+                },
+                "first_line": {
+                    "type": "integer",
+                    "description": "The number of the first line returned, counting from 1.",
+                },
+                "lines_returned": {
+                    "type": "integer",
+                    "description": "How many lines were returned.",
+                },
+                "lines_cut": {
+                    "type": "integer",
+                    "description": "How many returned lines were cut for length.",
+                },
+                "complete": {
+                    "type": "boolean",
+                    "description": "Whether the whole file was returned uncut.",
+                },
+                "encoding": {
+                    "type": "string",
+                    "description": "The detected character encoding, such as UTF-8.",
+                },
+                "lossy": {
+                    "type": "boolean",
+                    "description": "Whether some bytes could not be decoded.",
+                },
+            },
+            "required": [
+                "path",
+                "total_lines",
+                "first_line",
+                "lines_returned",
+                "lines_cut",
+                "complete",
+                "encoding",
+                "lossy",
+            ],
+            "additionalProperties": false,
+        }))
+    }
+
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        ctx.check_cancelled()?;
+        let args: ReadArgs = serde_json::from_value(args)
+            .map_err(|error| ToolError::invalid_arguments(error.to_string()))?;
+        let request = Request::new(&args, &self.limits)?;
+        let env = ctx.environment_as::<Arc<dyn Environment>>()?;
+        self.read(ctx, env.as_ref(), &args.path, request).await
+    }
+}
+
+/// The lines a call asks for, after defaults and caps.
+#[derive(Clone, Copy, Debug)]
+struct Request {
+    /// The first line, counting from 1.
+    offset: usize,
+    /// How many lines, at most.
+    limit: usize,
+}
+
+impl Request {
+    fn new(args: &ReadArgs, limits: &ReadLimits) -> Result<Self, ToolError> {
+        let offset = match args.offset {
+            None => 1,
+            Some(0) => {
+                return Err(ToolError::invalid_arguments(
+                    "`offset` counts lines from 1, so it must be at least 1",
+                ));
+            }
+            Some(offset) => usize::try_from(offset).unwrap_or(usize::MAX),
+        };
+        let limit = match args.limit {
+            None => limits.max_lines,
+            Some(0) => {
+                return Err(ToolError::invalid_arguments("`limit` must be at least 1"));
+            }
+            Some(limit) => usize::try_from(limit)
+                .unwrap_or(usize::MAX)
+                .min(limits.max_lines),
+        };
+        Ok(Self { offset, limit })
+    }
+}
+
+/// A file loaded and decoded, ready to be paged.
+struct Loaded {
+    /// The resolved path, the tracker's key.
+    path: PathBuf,
+    /// The whole file's bytes.
+    bytes: Vec<u8>,
+    /// The modification time reported before the read.
+    modified: Option<SystemTime>,
+    /// The decoded text.
+    decoded: Decoded,
+}
+
+/// What came of loading a file: the file, or a result to return instead.
+enum Load {
+    Loaded(Box<Loaded>),
+    Refused(ToolResult),
+}
+
+impl ReadTool {
+    async fn read(
+        &self,
+        ctx: &ToolContext,
+        env: &dyn Environment,
+        shown: &str,
+        request: Request,
+    ) -> Result<ToolResult, ToolError> {
+        let loaded = match self.load(ctx, env, shown).await? {
+            Load::Loaded(loaded) => loaded,
+            Load::Refused(result) => return Ok(result),
+        };
+        let Loaded {
+            path,
+            bytes,
+            modified,
+            decoded,
+        } = *loaded;
+
+        let normalized = decoded.normalized();
+        // Count every line but keep only the requested ones, so a file of
+        // many short lines does not need an index of the whole file.
+        let start = request.offset - 1;
+        let mut total = 0;
+        let mut selected = Vec::new();
+        for line in normalized.split_terminator('\n') {
+            if total >= start && selected.len() < request.limit {
+                selected.push(line);
+            }
+            total += 1;
+        }
+        if total > 0 && request.offset > total {
+            return Ok(ToolResult::error(format!(
+                "{shown} has {total} {}, so offset {} is past the end. Use an offset from 1 to \
+                 {total}.",
+                plural(total, "line", "lines"),
+                request.offset,
+            )));
+        }
+
+        let mut page = Page::render(&selected, request.offset, &self.limits);
+        let complete = page.is_complete(total);
+        let range = if complete {
+            ReadRange::Full
+        } else {
+            ReadRange::Lines {
+                first: page.first,
+                count: page.count,
+            }
+        };
+        self.tracker
+            .record_read(&path, FileSnapshot::new(&bytes, modified), range);
+
+        let encoding = decoded.format.encoding;
+        let mut notices = page.notices(shown, total, request, &self.limits);
+        if !encoding.is_utf8() {
+            notices.push(format!("The file is encoded as {encoding}."));
+        }
+        if decoded.lossy {
+            notices.push(format!(
+                "Some bytes are not valid {encoding} and are shown as \u{FFFD}. Changing this \
+                 file would rewrite those bytes."
+            ));
+        }
+        let mut output = std::mem::take(&mut page.text);
+        for notice in &notices {
+            if !output.is_empty() {
+                output.push('\n');
+            }
+            write!(output, "[{notice}]").ok();
+        }
+
+        Ok(ToolResult::text(output)
+            .with_structured(json!({
+                "path": path.display().to_string(),
+                "total_lines": total,
+                "first_line": page.first,
+                "lines_returned": page.count,
+                "lines_cut": page.lines_cut,
+                "complete": complete,
+                "encoding": encoding.name(),
+                "lossy": decoded.lossy,
+            }))
+            .with_rendering(ClientRendering::Text {
+                text: page.summary(shown, total),
+            }))
+    }
+
+    /// Resolves, checks, reads and decodes the file, or explains why not.
+    async fn load(
+        &self,
+        ctx: &ToolContext,
+        env: &dyn Environment,
+        shown: &str,
+    ) -> Result<Load, ToolError> {
+        if shown.is_empty() {
+            return Err(ToolError::invalid_arguments("`path` cannot be empty"));
+        }
+        let refuse = |result| Ok(Load::Refused(result));
+        let path = match env.resolve(Path::new(shown)) {
+            Ok(path) => path,
+            Err(error) => return refuse(env_error_result(env, shown, &error)),
+        };
+        let metadata = match env.metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(EnvError::NotFound { .. }) => return refuse(not_found(env, shown, &path).await),
+            Err(error) => return refuse(env_error_result(env, shown, &error)),
+        };
+        match metadata.kind {
+            FileKind::File | FileKind::Symlink => {}
+            FileKind::Dir => return refuse(is_a_directory(shown)),
+            FileKind::Other => {
+                return refuse(ToolResult::error(format!(
+                    "{shown} is not a regular file (it may be a socket, pipe or device), so it \
+                     cannot be read."
+                )));
+            }
+        }
+        if let Some(kind) = Unsupported::from_extension(&path) {
+            return refuse(kind.result(shown));
+        }
+        if let Err(too_large) = self.limits.file.check(metadata.len) {
+            return refuse(ToolResult::error(format!(
+                "{shown} cannot be read: {too_large}. Search it for what you need instead, or \
+                 use a shell command to look at part of it."
+            )));
+        }
+
+        ctx.check_cancelled()?;
+        let bytes = match env.read(&path).await {
+            Ok(bytes) => bytes,
+            Err(EnvError::NotFound { .. }) => return refuse(not_found(env, shown, &path).await),
+            Err(error) => return refuse(env_error_result(env, shown, &error)),
+        };
+        ctx.check_cancelled()?;
+
+        let decoded = match text::decode(&bytes) {
+            Ok(decoded) => decoded,
+            Err(DecodeError::Binary(info)) => {
+                return refuse(match info.category {
+                    BinaryCategory::Image => Unsupported::Image.result(shown),
+                    BinaryCategory::Pdf => Unsupported::Pdf.result(shown),
+                    _ => ToolResult::error(format!(
+                        "{shown} is a binary file ({info}), not text, so it cannot be read. \
+                         Use a shell command that understands this format if you need to \
+                         inspect it."
+                    )),
+                });
+            }
+            Err(error) => {
+                return refuse(ToolResult::error(format!(
+                    "{shown} cannot be read: {error}."
+                )));
+            }
+        };
+        Ok(Load::Loaded(Box::new(Loaded {
+            path,
+            bytes,
+            modified: metadata.modified,
+            decoded,
+        })))
+    }
+}
+
+/// The formatted lines of one read.
+#[derive(Debug)]
+struct Page {
+    /// The numbered lines, each ending in a newline except the last.
+    text: String,
+    /// The number of the first line, counting from 1.
+    first: usize,
+    /// How many lines were returned.
+    count: usize,
+    /// How many of them were cut for length.
+    lines_cut: usize,
+    /// Whether the byte cap ended the page early.
+    stopped_at_bytes: bool,
+}
+
+impl Page {
+    /// Formats `selected`, the requested lines starting at line `first`,
+    /// within the caps.
+    fn render(selected: &[&str], first: usize, limits: &ReadLimits) -> Self {
+        let start = first - 1;
+        let width = digits(start + selected.len());
+
+        let mut page = Self {
+            text: String::new(),
+            first,
+            count: 0,
+            lines_cut: 0,
+            stopped_at_bytes: false,
+        };
+        let mut line_text = String::new();
+        for (index, line) in selected.iter().enumerate() {
+            line_text.clear();
+            let number = start + index + 1;
+            write!(line_text, "{number:>width$}\t").ok();
+            if let Some(cut) = cut_line(line, limits.max_line_chars) {
+                line_text.push_str(cut.kept);
+                write!(
+                    line_text,
+                    "… [{} more {}]",
+                    cut.dropped,
+                    plural(cut.dropped, "character", "characters")
+                )
+                .ok();
+                page.lines_cut += 1;
+            } else {
+                line_text.push_str(line);
+            }
+            let separator = usize::from(page.count > 0);
+            if page.count > 0 && page.text.len() + separator + line_text.len() > limits.max_bytes {
+                page.stopped_at_bytes = true;
+                break;
+            }
+            if page.count > 0 {
+                page.text.push('\n');
+            }
+            page.text.push_str(&line_text);
+            page.count += 1;
+        }
+        page
+    }
+
+    /// The notices about what this page leaves out.
+    fn notices(
+        &self,
+        shown: &str,
+        total: usize,
+        request: Request,
+        limits: &ReadLimits,
+    ) -> Vec<String> {
+        let mut notices = Vec::new();
+        if total == 0 {
+            notices.push(format!("{shown} is empty."));
+        }
+        if self.count < total {
+            let last = self.first + self.count - 1;
+            let mut notice = format!("Showing lines {}-{last} of {total}", self.first);
+            if self.stopped_at_bytes {
+                write!(
+                    notice,
+                    "; output stopped at the {} limit",
+                    Bytes(limits.max_bytes)
+                )
+                .ok();
+            } else if last < total && request.limit == limits.max_lines {
+                // The line cap ended the page: either no `limit` was given,
+                // or a larger one was lowered to the cap.
+                write!(
+                    notice,
+                    "; one read returns at most {} lines",
+                    limits.max_lines
+                )
+                .ok();
+            }
+            notice.push('.');
+            if last < total {
+                write!(notice, " Use offset={} to read more.", last + 1).ok();
+            }
+            notices.push(notice);
+        }
+        if self.lines_cut > 0 {
+            notices.push(format!(
+                "{} {} longer than {} characters and {} cut where marked. Search the file to \
+                 see the rest of {}.",
+                self.lines_cut,
+                plural(self.lines_cut, "line was", "lines were"),
+                limits.max_line_chars,
+                plural(self.lines_cut, "was", "were"),
+                plural(self.lines_cut, "it", "them"),
+            ));
+        }
+        notices
+    }
+
+    /// A one-line summary for the client.
+    fn summary(&self, shown: &str, total: usize) -> String {
+        if self.count == 0 {
+            format!("Read {shown} (empty)")
+        } else if self.count == total {
+            format!(
+                "Read {total} {} from {shown}",
+                plural(total, "line", "lines")
+            )
+        } else {
+            format!(
+                "Read lines {}-{} of {total} from {shown}",
+                self.first,
+                self.first + self.count - 1
+            )
+        }
+    }
+
+    /// Whether the page is the whole file, with no line cut.
+    const fn is_complete(&self, total: usize) -> bool {
+        self.first == 1 && self.count == total && self.lines_cut == 0
+    }
+}
+
+/// A line cut for length.
+struct Cut<'a> {
+    kept: &'a str,
+    dropped: usize,
+}
+
+/// Cuts `line` to `max_chars` characters, or returns `None` when it fits.
+fn cut_line(line: &str, max_chars: usize) -> Option<Cut<'_>> {
+    // A line of at most `max_chars` bytes has at most that many characters.
+    if line.len() <= max_chars {
+        return None;
+    }
+    let (boundary, _) = line.char_indices().nth(max_chars)?;
+    let kept = &line[..boundary];
+    Some(Cut {
+        kept,
+        dropped: line[boundary..].chars().count(),
+    })
+}
+
+/// The number of decimal digits in `n`, at least one.
+fn digits(mut n: usize) -> usize {
+    let mut digits = 1;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+const fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
+    if n == 1 { one } else { many }
+}
+
+/// Formats a byte count for the model: `100 KiB`, `1 MiB`, or `1500 bytes`.
+struct Bytes(usize);
+
+impl fmt::Display for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const MIB: usize = 1024 * 1024;
+        match self.0 {
+            n if n >= MIB && n % MIB == 0 => write!(f, "{} MiB", n / MIB),
+            n if n >= 1024 && n % 1024 == 0 => write!(f, "{} KiB", n / 1024),
+            n => write!(f, "{n} {}", plural(n, "byte", "bytes")),
+        }
+    }
+}
+
+/// File kinds the tool recognizes but cannot read yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unsupported {
+    Image,
+    Pdf,
+    Notebook,
+}
+
+impl Unsupported {
+    /// Image extensions. SVG is text, so it is read as text.
+    const IMAGE_EXTENSIONS: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "heic", "heif", "avif",
+    ];
+
+    fn from_extension(path: &Path) -> Option<Self> {
+        let extension = path
+            .extension()
+            .and_then(OsStr::to_str)?
+            .to_ascii_lowercase();
+        match extension.as_str() {
+            "pdf" => Some(Self::Pdf),
+            "ipynb" => Some(Self::Notebook),
+            ext if Self::IMAGE_EXTENSIONS.contains(&ext) => Some(Self::Image),
+            _ => None,
+        }
+    }
+
+    fn result(self, shown: &str) -> ToolResult {
+        let what = match self {
+            Self::Image => "an image",
+            Self::Pdf => "a PDF",
+            Self::Notebook => "a Jupyter notebook",
+        };
+        let kind = match self {
+            Self::Image => "images",
+            Self::Pdf => "PDFs",
+            Self::Notebook => "notebooks",
+        };
+        ToolResult::error(format!(
+            "{shown} is {what}. This tool cannot read {kind} yet."
+        ))
+        .with_structured(json!({ "unsupported": kind }))
+    }
+}
+
+/// The result for a directory.
+fn is_a_directory(shown: &str) -> ToolResult {
+    ToolResult::error(format!(
+        "{shown} is a directory, not a file. List the directory to see what it contains, then \
+         read one of its files."
+    ))
+}
+
+/// The result for a missing file, with a suggestion when a sibling has a
+/// similar name.
+async fn not_found(env: &dyn Environment, shown: &str, path: &Path) -> ToolResult {
+    let mut message = format!("{shown} does not exist.");
+    let suggestions = similar_siblings(env, path).await;
+    if !suggestions.is_empty() {
+        let names: Vec<String> = suggestions
+            .iter()
+            .map(|path| display_path(env, path))
+            .collect();
+        write!(message, " Did you mean {}?", names.join(" or ")).ok();
+    }
+    ToolResult::error(message)
+}
+
+/// The most suggestions offered for a missing file.
+const MAX_SUGGESTIONS: usize = 3;
+
+/// Files next to `path` whose names differ from its name only in case or
+/// extension.
+async fn similar_siblings(env: &dyn Environment, path: &Path) -> Vec<PathBuf> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let Ok(entries) = env.read_dir(parent).await else {
+        return Vec::new();
+    };
+    let name = name.to_string_lossy().to_lowercase();
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_lowercase());
+    entries
+        .into_iter()
+        .filter(|entry| entry.kind != FileKind::Dir)
+        .filter(|entry| {
+            let candidate = entry.name.to_string_lossy().to_lowercase();
+            let candidate_stem = Path::new(&entry.name)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_lowercase());
+            candidate == name || (stem.is_some() && candidate_stem == stem)
+        })
+        .map(|entry| entry.path)
+        .take(MAX_SUGGESTIONS)
+        .collect()
+}
+
+/// A path as the model should see it: relative to the primary root when it
+/// lies under it, absolute otherwise.
+fn display_path(env: &dyn Environment, path: &Path) -> String {
+    match path.strip_prefix(env.roots().primary()) {
+        Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
+        _ => path.display().to_string(),
+    }
+}
+
+/// The result for an environment error, written for the model.
+fn env_error_result(env: &dyn Environment, shown: &str, error: &EnvError) -> ToolResult {
+    match error {
+        EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
+            let roots: Vec<String> = env
+                .roots()
+                .iter()
+                .map(|root| root.display().to_string())
+                .collect();
+            ToolResult::error(format!(
+                "{shown} cannot be read: {error}. Only files under {} can be read.",
+                roots.join(", ")
+            ))
+        }
+        EnvError::IsADirectory { .. } => is_a_directory(shown),
+        EnvError::PermissionDenied { .. } => {
+            ToolResult::error(format!("{shown} cannot be read: permission denied."))
+        }
+        _ => ToolResult::error(format!("{shown} cannot be read: {error}.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use verona_exec::local::LocalEnvironment;
+    use verona_tools::context::EnvironmentHandle;
+
+    use super::*;
+    use crate::state::RecordOrigin;
+
+    /// A directory under the system temp directory, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "verona-read-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("creates the temp dir");
+            Self(path)
+        }
+
+        fn write(&self, name: &str, contents: impl AsRef<[u8]>) {
+            let path = self.0.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("creates parents");
+            }
+            std::fs::write(path, contents).expect("writes the file");
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A workspace, a tool, and a context wired together.
+    struct Fixture {
+        dir: TempDir,
+        env: Arc<dyn Environment>,
+        tool: ReadTool,
+        ctx: ToolContext,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self::with_limits(ReadLimits::default())
+        }
+
+        fn with_limits(limits: ReadLimits) -> Self {
+            let dir = TempDir::new();
+            let env: Arc<dyn Environment> =
+                Arc::new(LocalEnvironment::new(&dir.0).expect("creates the environment"));
+            let ctx =
+                ToolContext::new("op-1").with_environment(EnvironmentHandle::new(Arc::clone(&env)));
+            let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_limits(limits);
+            Self {
+                dir,
+                env,
+                tool,
+                ctx,
+            }
+        }
+
+        async fn read(&self, args: Value) -> ToolResult {
+            match self.tool.call(&self.ctx, args).await {
+                Ok(result) => result,
+                Err(error) => error.into_result(),
+            }
+        }
+
+        fn resolved(&self, name: &str) -> PathBuf {
+            self.env.resolve(Path::new(name)).expect("resolves")
+        }
+
+        fn record(&self, name: &str) -> Option<crate::state::ReadRecord> {
+            self.tool.tracker().get(&self.resolved(name))
+        }
+    }
+
+    fn numbered(range: std::ops::RangeInclusive<usize>) -> String {
+        range.fold(String::new(), |mut out, n| {
+            writeln!(out, "line {n}").ok();
+            out
+        })
+    }
+
+    #[tokio::test]
+    async fn small_file_is_numbered_and_recorded_whole() {
+        let fx = Fixture::new();
+        fx.dir
+            .write("src/lib.rs", "fn main() {\n    println!(\"hi\");\n}\n");
+        let result = fx.read(json!({"path": "src/lib.rs"})).await;
+        assert!(!result.is_error, "{}", result.joined_text());
+        assert_eq!(
+            result.joined_text(),
+            "1\tfn main() {\n2\t    println!(\"hi\");\n3\t}"
+        );
+        let structured = result.structured.as_ref().expect("structured");
+        assert_eq!(structured["total_lines"], 3);
+        assert_eq!(structured["complete"], true);
+        assert_eq!(structured["encoding"], "UTF-8");
+        assert_eq!(
+            result.rendering,
+            Some(ClientRendering::Text {
+                text: "Read 3 lines from src/lib.rs".to_owned()
+            })
+        );
+
+        let record = fx.record("src/lib.rs").expect("the read is recorded");
+        assert_eq!(record.range, ReadRange::Full);
+        assert_eq!(record.origin, RecordOrigin::Read);
+        let bytes = std::fs::read(fx.resolved("src/lib.rs")).expect("reads");
+        assert!(
+            record
+                .snapshot
+                .same_contents(&FileSnapshot::new(&bytes, None))
+        );
+    }
+
+    #[tokio::test]
+    async fn large_file_is_capped_with_a_notice() {
+        let fx = Fixture::new();
+        fx.dir.write("big.txt", numbered(1..=5000));
+        let result = fx.read(json!({"path": "big.txt"})).await;
+        assert!(!result.is_error);
+        let text = result.joined_text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "   1\tline 1");
+        assert_eq!(lines[1999], "2000\tline 2000");
+        assert_eq!(
+            lines[2000],
+            "[Showing lines 1-2000 of 5000; one read returns at most 2000 lines. Use \
+             offset=2001 to read more.]"
+        );
+        assert_eq!(lines.len(), 2001);
+        assert_eq!(
+            fx.record("big.txt").map(|record| record.range),
+            Some(ReadRange::Lines {
+                first: 1,
+                count: 2000
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn byte_cap_stops_output_early() {
+        let fx = Fixture::with_limits(ReadLimits {
+            max_bytes: 100,
+            ..ReadLimits::default()
+        });
+        fx.dir
+            .write("wide.txt", format!("{}\n", "x".repeat(30)).repeat(12));
+        let result = fx.read(json!({"path": "wide.txt"})).await;
+        let text = result.joined_text();
+        assert!(
+            text.ends_with(
+                "[Showing lines 1-2 of 12; output stopped at the 100 bytes limit. Use offset=3 \
+                 to read more.]"
+            ),
+            "{text}"
+        );
+        let structured = result.structured.expect("structured");
+        assert_eq!(structured["lines_returned"], 2);
+        assert_eq!(structured["complete"], false);
+    }
+
+    #[tokio::test]
+    async fn offset_and_limit_select_lines() {
+        let fx = Fixture::new();
+        fx.dir.write("f.txt", numbered(1..=120));
+        let result = fx
+            .read(json!({"path": "f.txt", "offset": 98, "limit": 5}))
+            .await;
+        assert!(!result.is_error);
+        assert_eq!(
+            result.joined_text(),
+            " 98\tline 98\n 99\tline 99\n100\tline 100\n101\tline 101\n102\tline 102\n\
+             [Showing lines 98-102 of 120. Use offset=103 to read more.]"
+        );
+        assert_eq!(
+            fx.record("f.txt").map(|record| record.range),
+            Some(ReadRange::Lines {
+                first: 98,
+                count: 5
+            })
+        );
+
+        // Reading to the end says so without suggesting more.
+        let result = fx.read(json!({"path": "f.txt", "offset": 119})).await;
+        assert_eq!(
+            result.joined_text(),
+            "119\tline 119\n120\tline 120\n[Showing lines 119-120 of 120.]"
+        );
+
+        // A limit above the cap is lowered to it.
+        let fx = Fixture::with_limits(ReadLimits {
+            max_lines: 3,
+            ..ReadLimits::default()
+        });
+        fx.dir.write("f.txt", numbered(1..=10));
+        let result = fx.read(json!({"path": "f.txt", "limit": 50})).await;
+        assert!(result.joined_text().ends_with(
+            "[Showing lines 1-3 of 10; one read returns at most 3 lines. Use offset=4 to read \
+             more.]"
+        ));
+    }
+
+    #[tokio::test]
+    async fn offset_past_the_end_is_an_error() {
+        let fx = Fixture::new();
+        fx.dir.write("f.txt", numbered(1..=3));
+        let result = fx.read(json!({"path": "f.txt", "offset": 10})).await;
+        assert!(result.is_error);
+        assert_eq!(
+            result.joined_text(),
+            "f.txt has 3 lines, so offset 10 is past the end. Use an offset from 1 to 3."
+        );
+        assert!(fx.record("f.txt").is_none());
+    }
+
+    #[tokio::test]
+    async fn zero_offset_or_limit_is_invalid() {
+        let fx = Fixture::new();
+        fx.dir.write("f.txt", "a\n");
+        for args in [
+            json!({"path": "f.txt", "offset": 0}),
+            json!({"path": "f.txt", "limit": 0}),
+            json!({"path": "f.txt", "lines": 3}),
+            json!({"path": ""}),
+            json!({}),
+        ] {
+            let result = fx.read(args.clone()).await;
+            assert!(result.is_error, "{args}");
+            assert!(
+                result.joined_text().starts_with("Invalid arguments: "),
+                "{args}: {}",
+                result.joined_text()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_file_is_reported_with_suggestions() {
+        let fx = Fixture::new();
+        fx.dir.write("src/Main.rs", "fn main() {}\n");
+        fx.dir.write("src/config.toml", "a = 1\n");
+        let result = fx.read(json!({"path": "src/main.rs"})).await;
+        if fx.resolved("src/main.rs").exists() {
+            // A case-insensitive file system, as macOS and Windows use by
+            // default, finds the file under the other spelling.
+            assert!(!result.is_error, "{}", result.joined_text());
+        } else {
+            assert!(result.is_error);
+            assert_eq!(
+                result.joined_text(),
+                "src/main.rs does not exist. Did you mean src/Main.rs?"
+            );
+        }
+
+        let result = fx.read(json!({"path": "src/config.yaml"})).await;
+        assert_eq!(
+            result.joined_text(),
+            "src/config.yaml does not exist. Did you mean src/config.toml?"
+        );
+
+        let result = fx.read(json!({"path": "nowhere/x.rs"})).await;
+        assert_eq!(result.joined_text(), "nowhere/x.rs does not exist.");
+        assert!(fx.record("src/config.yaml").is_none());
+        assert!(fx.record("nowhere/x.rs").is_none());
+    }
+
+    #[tokio::test]
+    async fn directory_is_refused() {
+        let fx = Fixture::new();
+        fx.dir.write("src/lib.rs", "");
+        for path in ["src", "."] {
+            let result = fx.read(json!({"path": path})).await;
+            assert!(result.is_error);
+            assert!(
+                result
+                    .joined_text()
+                    .starts_with(&format!("{path} is a directory, not a file.")),
+                "{}",
+                result.joined_text()
+            );
+        }
+        assert!(fx.tool.tracker().is_empty());
+    }
+
+    #[tokio::test]
+    async fn path_outside_the_workspace_is_refused() {
+        let fx = Fixture::new();
+        let result = fx.read(json!({"path": "../outside.txt"})).await;
+        assert!(result.is_error);
+        assert!(
+            result.joined_text().contains("Only files under"),
+            "{}",
+            result.joined_text()
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_file_says_so() {
+        let fx = Fixture::new();
+        fx.dir.write("empty.txt", "");
+        let result = fx.read(json!({"path": "empty.txt"})).await;
+        assert!(!result.is_error);
+        assert_eq!(result.joined_text(), "[empty.txt is empty.]");
+        assert_eq!(
+            fx.record("empty.txt").map(|record| record.range),
+            Some(ReadRange::Full)
+        );
+    }
+
+    #[tokio::test]
+    async fn long_lines_are_cut_and_marked() {
+        let fx = Fixture::with_limits(ReadLimits {
+            max_line_chars: 10,
+            ..ReadLimits::default()
+        });
+        fx.dir.write("long.txt", "short\nééééééééééééé\n");
+        let result = fx.read(json!({"path": "long.txt"})).await;
+        assert_eq!(
+            result.joined_text(),
+            "1\tshort\n2\téééééééééé… [3 more characters]\n\
+             [1 line was longer than 10 characters and was cut where marked. Search the file \
+             to see the rest of it.]"
+        );
+        // Every line was returned, but not whole, so the read is partial.
+        assert_eq!(
+            fx.record("long.txt").map(|record| record.range),
+            Some(ReadRange::Lines { first: 1, count: 2 })
+        );
+    }
+
+    #[tokio::test]
+    async fn crlf_and_legacy_encodings_are_shown_as_text() {
+        let fx = Fixture::new();
+        fx.dir.write("dos.txt", "one\r\ntwo\r\n");
+        let result = fx.read(json!({"path": "dos.txt"})).await;
+        assert_eq!(result.joined_text(), "1\tone\n2\ttwo");
+
+        let mut utf16 = b"\xFF\xFE".to_vec();
+        utf16.extend("hé\n".encode_utf16().flat_map(u16::to_le_bytes));
+        fx.dir.write("wide.txt", utf16);
+        let result = fx.read(json!({"path": "wide.txt"})).await;
+        assert_eq!(
+            result.joined_text(),
+            "1\thé\n[The file is encoded as UTF-16LE.]"
+        );
+    }
+
+    #[tokio::test]
+    async fn binary_files_are_refused() {
+        let fx = Fixture::new();
+        fx.dir.write("blob.bin", b"\x00\x01\x02\x03binary\x00");
+        let result = fx.read(json!({"path": "blob.bin"})).await;
+        assert!(result.is_error);
+        assert!(
+            result
+                .joined_text()
+                .starts_with("blob.bin is a binary file (unrecognized binary data), not text"),
+            "{}",
+            result.joined_text()
+        );
+
+        fx.dir
+            .write("archive", b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03");
+        let result = fx.read(json!({"path": "archive"})).await;
+        assert!(result.joined_text().contains("(application/gzip)"));
+        assert!(fx.tool.tracker().is_empty());
+    }
+
+    #[tokio::test]
+    async fn images_pdfs_and_notebooks_are_not_supported_yet() {
+        let fx = Fixture::new();
+        fx.dir
+            .write("logo.PNG", b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
+        fx.dir.write("paper.pdf", b"%PDF-1.4\n");
+        fx.dir.write("analysis.ipynb", "{\"cells\": []}\n");
+        // An image without an image extension is recognized by its contents.
+        fx.dir
+            .write("picture", b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
+        let cases = [
+            (
+                "logo.PNG",
+                "logo.PNG is an image. This tool cannot read images yet.",
+            ),
+            (
+                "paper.pdf",
+                "paper.pdf is a PDF. This tool cannot read PDFs yet.",
+            ),
+            (
+                "analysis.ipynb",
+                "analysis.ipynb is a Jupyter notebook. This tool cannot read notebooks yet.",
+            ),
+            (
+                "picture",
+                "picture is an image. This tool cannot read images yet.",
+            ),
+        ];
+        for (path, expected) in cases {
+            let result = fx.read(json!({"path": path})).await;
+            assert!(result.is_error, "{path}");
+            assert_eq!(result.joined_text(), expected);
+        }
+        // SVG is text.
+        fx.dir.write("icon.svg", "<svg/>\n");
+        assert!(!fx.read(json!({"path": "icon.svg"})).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn oversized_file_is_refused() {
+        let fx = Fixture::with_limits(ReadLimits {
+            file: FileLimits {
+                max_text_bytes: 1024,
+            },
+            ..ReadLimits::default()
+        });
+        fx.dir.write("huge.log", "x".repeat(2048));
+        let result = fx.read(json!({"path": "huge.log"})).await;
+        assert!(result.is_error);
+        assert!(
+            result.joined_text().starts_with(
+                "huge.log cannot be read: the file is 2.0 KiB, over the 1.0 KiB limit"
+            ),
+            "{}",
+            result.joined_text()
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_environment_is_a_wiring_error() {
+        let tool = ReadTool::new(Arc::new(FileStateTracker::new()));
+        let result = tool
+            .call(&ToolContext::new("op-1"), json!({"path": "a.txt"}))
+            .await;
+        assert!(matches!(result, Err(ToolError::Failed { .. })));
+    }
+
+    #[tokio::test]
+    async fn cancelled_call_does_nothing() {
+        let fx = Fixture::new();
+        fx.dir.write("a.txt", "a\n");
+        let token = verona_tools::context::CancellationToken::new();
+        token.cancel();
+        let ctx = fx.ctx.clone().with_cancellation(token);
+        let result = fx.tool.call(&ctx, json!({"path": "a.txt"})).await;
+        assert_eq!(result, Err(ToolError::Cancelled));
+        assert!(fx.tool.tracker().is_empty());
+    }
+
+    #[test]
+    fn definition_is_read_only_and_described() {
+        let tool = ReadTool::new(Arc::new(FileStateTracker::new()));
+        let definition = tool.definition();
+        assert_eq!(definition.name, "read");
+        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert!(definition.description.contains("2000 lines"));
+        assert!(definition.description.contains("100 KiB"));
+        assert_eq!(definition.input_schema["required"], json!(["path"]));
+        assert!(definition.output_schema.is_some());
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(digits(0), 1);
+        assert_eq!(digits(9), 1);
+        assert_eq!(digits(10), 2);
+        assert_eq!(digits(2000), 4);
+        assert_eq!(Bytes(100 * 1024).to_string(), "100 KiB");
+        assert_eq!(Bytes(2 * 1024 * 1024).to_string(), "2 MiB");
+        assert_eq!(Bytes(1).to_string(), "1 byte");
+        assert_eq!(Bytes(1500).to_string(), "1500 bytes");
+        assert!(cut_line("abc", 3).is_none());
+        let cut = cut_line("abcdef", 4).expect("cut");
+        assert_eq!((cut.kept, cut.dropped), ("abcd", 2));
+    }
+}
