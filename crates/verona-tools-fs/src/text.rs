@@ -386,9 +386,11 @@ pub struct Decoded {
     pub format: TextFormat,
     /// The line endings found in the text.
     pub line_endings: LineEndingCounts,
-    /// Whether some bytes were malformed in the detected encoding and were
-    /// replaced with U+FFFD. Writing a lossy text back would change those
-    /// bytes, so tools should refuse to edit it.
+    /// Whether writing the text back would not reproduce the file: some
+    /// bytes were malformed in the detected encoding and were replaced with
+    /// U+FFFD, or the file uses a byte sequence the encoder never writes,
+    /// such as a duplicate `Shift_JIS` code. Tools should refuse to edit a
+    /// lossy text, since writing it would change bytes nobody edited.
     pub lossy: bool,
 }
 
@@ -440,19 +442,37 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, DecodeError> {
         }
         (guess_encoding(bytes), 0)
     };
-    let (text, lossy) = encoding.decode_without_bom_handling(&bytes[bom_len..]);
+    Ok(decode_as(encoding, bytes, bom_len))
+}
+
+/// Decodes `bytes` in `encoding`, skipping a byte order mark of `bom_len`
+/// bytes.
+fn decode_as(encoding: &'static Encoding, bytes: &[u8], bom_len: usize) -> Decoded {
+    let body = &bytes[bom_len..];
+    let (text, malformed) = encoding.decode_without_bom_handling(body);
     let text = text.into_owned();
     let line_endings = LineEndingCounts::count(&text);
-    Ok(Decoded {
-        format: TextFormat {
-            encoding: TextEncoding(encoding),
-            bom: bom_len > 0,
-            line_ending: line_endings.dominant().unwrap_or_default(),
-        },
+    let format = TextFormat {
+        encoding: TextEncoding(encoding),
+        bom: bom_len > 0,
+        line_ending: line_endings.dominant().unwrap_or_default(),
+    };
+    // Well-formed UTF-8 and UTF-16 always encode back to the same bytes.
+    // Some legacy encodings have several byte sequences for one character,
+    // such as the duplicate NEC and IBM rows of Shift_JIS, and encoding
+    // writes only the canonical one, so check that the text comes back.
+    let lossy = malformed
+        || (!format.encoding.is_utf8()
+            && !format.encoding.is_utf16()
+            && format
+                .encode_verbatim(&text)
+                .map_or(true, |encoded| encoded != bytes));
+    Decoded {
         text,
+        format,
         line_endings,
         lossy,
-    })
+    }
 }
 
 /// Picks the encoding of content that has no byte order mark.
@@ -709,6 +729,24 @@ mod tests {
         bytes.push(0x80);
         let decoded = decode(&bytes).expect("decodes");
         assert_eq!(decoded.format.encoding, TextEncoding::UTF_8);
+        assert!(decoded.lossy);
+    }
+
+    #[test]
+    fn noncanonical_legacy_bytes_are_lossy() {
+        let shift_jis = encoding_rs::SHIFT_JIS;
+        let (canonical, _, _) = shift_jis.encode("約≒十\n");
+        assert!(!decode_as(shift_jis, &canonical, 0).lossy);
+        // 87 90 is a duplicate code for the same character, U+2252, which
+        // the encoder writes as 81 E0.
+        let mut duplicate = canonical.into_owned();
+        let at = duplicate
+            .windows(2)
+            .position(|pair| pair == b"\x81\xE0")
+            .expect("canonical bytes for U+2252");
+        duplicate[at..at + 2].copy_from_slice(b"\x87\x90");
+        let decoded = decode_as(shift_jis, &duplicate, 0);
+        assert_eq!(decoded.text, "約≒十\n");
         assert!(decoded.lossy);
     }
 
