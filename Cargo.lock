@@ -3245,6 +3245,7 @@ dependencies = [
  "bytes",
  "futures",
  "http",
+ "insta",
  "reqwest",
  "serde",
  "serde_json",

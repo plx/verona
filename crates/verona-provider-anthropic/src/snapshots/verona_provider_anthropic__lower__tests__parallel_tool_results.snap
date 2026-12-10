@@ -1,0 +1,168 @@
+---
+source: crates/verona-provider-anthropic/src/lower.rs
+expression: rendered
+---
+headers: [
+  [
+    "anthropic-version",
+    "2026-10-21"
+  ]
+]
+
+body:
+{
+  "model": "claude-opus-5-5",
+  "max_tokens": 64000,
+  "tools": [
+    {
+      "name": "read",
+      "description": "The read tool.",
+      "input_schema": {
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Compare a.rs and b.rs."
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "",
+          "signature": "EqA1"
+        },
+        {
+          "type": "text",
+          "text": "Reading both."
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_1",
+          "name": "read",
+          "input": {
+            "path": "a.rs"
+          }
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_2",
+          "name": "read",
+          "input": {
+            "path": "b.rs"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "fn a() {}"
+            }
+          ]
+        },
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_2",
+          "content": [
+            {
+              "type": "text",
+              "text": "not found"
+            }
+          ],
+          "is_error": true
+        },
+        {
+          "type": "text",
+          "text": "Also check c.rs."
+        }
+      ]
+    },
+    {
+      "role": "system",
+      "content": [
+        {
+          "type": "text",
+          "text": "The user may now approve writes."
+        }
+      ]
+    }
+  ],
+  "stream": true
+}
+
+source_map: [
+  {
+    "pointer": "/tools/0",
+    "source": "tool-read"
+  },
+  {
+    "pointer": "/messages/0/content/0",
+    "source": "e1",
+    "block": 0
+  },
+  {
+    "pointer": "/messages/1/content/0",
+    "source": "e2",
+    "block": 0
+  },
+  {
+    "pointer": "/messages/1/content/1",
+    "source": "e2",
+    "block": 1
+  },
+  {
+    "pointer": "/messages/1/content/2",
+    "source": "e2",
+    "block": 2
+  },
+  {
+    "pointer": "/messages/1/content/3",
+    "source": "e2",
+    "block": 3
+  },
+  {
+    "pointer": "/messages/2/content/0",
+    "source": "e3",
+    "block": 0
+  },
+  {
+    "pointer": "/messages/2/content/1",
+    "source": "e4",
+    "block": 0
+  },
+  {
+    "pointer": "/messages/2/content/2",
+    "source": "e5",
+    "block": 0
+  },
+  {
+    "pointer": "/messages/3/content/0",
+    "source": "e6",
+    "block": 0
+  }
+]
+
+transformations: []
