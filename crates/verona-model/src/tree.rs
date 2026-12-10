@@ -1345,29 +1345,37 @@ mod properties {
             let retained: Vec<EntryId> = entries[..keep].iter().map(|e| e.id()).collect();
             let kept = |id: &EntryId| retained.contains(id);
 
-            // The model's prediction, made without the validator: a cut
+            // The model's prediction, made without the validator. A cut
             // brings back a superseded attempt when it keeps a chain's
-            // opening but drops its current marker, and divides a round when
-            // it keeps a call, drops its answer, and no scope result follows
-            // the call.
+            // opening but drops its current marker. It leaves a round
+            // divided or unanswered when it keeps a call whose group lost a
+            // member or was complete before, and is not complete after, by
+            // the test rule (two members, or one followed by a scope result).
             let reactivates = self
                 .open
                 .iter()
                 .any(|f| kept(&f.origin) && !kept(&f.marker));
+            let group_of = |e: &ContextEntry| crate::cut::protocol_group(e);
+            let is_result = |e: &&ContextEntry| matches!(e.body, EntryBody::ScopeResult { .. });
             let divides = entries[..keep].iter().enumerate().any(|(i, call)| {
-                let Some(group) = crate::cut::protocol_group(call) else {
+                let Some(group) = group_of(call) else {
                     return false;
                 };
-                let answered_later = entries[keep..]
+                if entries[..i].iter().any(|e| group_of(e) == Some(group)) {
+                    return false;
+                }
+                let kept_members = entries[..keep]
                     .iter()
-                    .any(|e| crate::cut::protocol_group(e) == Some(group));
-                let returned = entries[i + 1..keep]
+                    .filter(|e| group_of(e) == Some(group))
+                    .count();
+                let removed_members = entries[keep..]
                     .iter()
-                    .any(|e| matches!(e.body, EntryBody::ScopeResult { .. }));
-                let first = !entries[..i]
-                    .iter()
-                    .any(|e| crate::cut::protocol_group(e) == Some(group));
-                first && answered_later && !returned
+                    .filter(|e| group_of(e) == Some(group))
+                    .count();
+                let old_complete =
+                    kept_members + removed_members >= 2 || entries[i + 1..].iter().any(is_result);
+                let new_complete = kept_members >= 2 || entries[i + 1..keep].iter().any(is_result);
+                (removed_members > 0 || (keep < entries.len() && old_complete)) && !new_complete
             });
             let verdict = LegalCut::validate(&self.tree, &self.live, after, vec![], &CallAndResult);
             assert_eq!(

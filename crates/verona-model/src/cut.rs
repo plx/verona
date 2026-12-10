@@ -24,9 +24,12 @@
 //!
 //! The validator checks three things:
 //!
-//! - **Protocol groups.** A cut must not leave a group divided. Every group
-//!   with members both before and after the cut must be complete in the
-//!   produced sequence. What "complete" means is the provider's business, so
+//! - **Protocol groups.** A cut must not leave a group divided or
+//!   unanswered. Every group with a member before the cut must be complete
+//!   in the produced sequence if it had members after the cut, or if it was
+//!   complete before the cut. The second case covers an answer that is not
+//!   itself a group member, such as the scope result that answers an
+//!   entering call. What "complete" means is the provider's business, so
 //!   the caller supplies it through [`ProtocolRules`]. Legality is defined
 //!   on protocol groups, so it does not depend on which adapter is active.
 //! - **Provider-bound content.** A copy never replays bound content, so a
@@ -148,9 +151,23 @@ impl LegalCut {
         let retained = basis.entries();
         let removed = from.after(&basis).unwrap_or_default();
         let removed_groups: HashSet<_> = removed.iter().filter_map(|e| protocol_group(e)).collect();
+        // A retained group must be complete afterward if the cut removes one
+        // of its members, or if it was complete before the cut: what answered
+        // it may be an entry outside the group, such as a scope result.
+        let old_sequence = if removed.is_empty() {
+            Vec::new()
+        } else {
+            from.entries()
+        };
         let mut divided = Vec::new();
+        let mut seen = HashSet::new();
         for group in retained.iter().filter_map(|e| protocol_group(e)) {
-            if removed_groups.contains(&group) && !divided.contains(&group) {
+            if !seen.insert(group) {
+                continue;
+            }
+            if removed_groups.contains(&group)
+                || (!removed.is_empty() && rules.group_complete(group, &old_sequence))
+            {
                 divided.push(group);
             }
         }
@@ -255,8 +272,9 @@ pub enum CutError {
         /// The live attempts.
         live: Vec<AttemptId>,
     },
-    /// The cut leaves a protocol group divided: it has members on both sides
-    /// of the cut, and the added entries do not complete it (spec 4.4).
+    /// The cut leaves a protocol group divided or unanswered: it has a
+    /// member before the cut and either had members after it or was
+    /// complete, and the produced sequence does not complete it (spec 4.4).
     #[error("the cut divides protocol group {group}")]
     DividesProtocolGroup {
         /// The divided group.
@@ -366,6 +384,29 @@ mod tests {
         // A rewind within the attempt that keeps the acknowledgment is fine.
         let ack_id = live.parent().head_id();
         assert!(cut(&tree, &live, ack_id, vec![]).is_ok());
+    }
+
+    #[test]
+    fn a_cut_never_removes_the_result_that_answers_a_call() {
+        // After a finish, the scope result answers the entering call but is
+        // not a member of its group. Cutting it away leaves the call
+        // unanswered.
+        let b = Builder::new();
+        let mut tree = EntryTree::new(b.epoch);
+        let (g, a) = (b.group(), b.attempt());
+        let call = b.content(Retention::Region, Some(g));
+        let call_id = call.id();
+        let live = grow(
+            &mut tree,
+            &Path::empty(b.epoch),
+            vec![call, b.result(a), b.work()],
+        );
+        assert_eq!(
+            cut(&tree, &live, Some(call_id), vec![]).unwrap_err(),
+            CutError::DividesProtocolGroup { group: g }
+        );
+        assert!(cut(&tree, &live, live.parent().head_id(), vec![]).is_ok());
+        assert!(cut(&tree, &live, None, vec![]).is_ok());
     }
 
     #[test]
