@@ -501,10 +501,17 @@ impl LayerData {
             };
             table = next;
         }
-        table.insert(last.clone(), value);
+        // The new value replaces everything at and under `key`, and any
+        // scalar it was written over on the way. Every key inside it, such
+        // as the leaves of an inline table, comes from this one override.
         self.key_origins
             .retain(|path, _| !path.starts_with(&key) && !key.starts_with(path));
-        self.key_origins.insert(key, origin);
+        let mut paths = vec![key.clone()];
+        collect_paths(&value, &key, &mut paths);
+        for path in paths {
+            self.key_origins.insert(path, origin.clone());
+        }
+        table.insert(last.clone(), value);
     }
 
     /// The layer this data belongs to.
@@ -550,6 +557,17 @@ impl LayerData {
         Source {
             layer: self.layer,
             origin: origin.clone(),
+        }
+    }
+}
+
+/// Pushes the path of every key inside `value`, which sits at `prefix`.
+fn collect_paths(value: &Value, prefix: &KeyPath, paths: &mut Vec<KeyPath>) {
+    if let Value::Table(table) = value {
+        for (name, inner) in table {
+            let path = prefix.child(name);
+            paths.push(path.clone());
+            collect_paths(inner, &path, paths);
         }
     }
 }
@@ -722,6 +740,23 @@ mod tests {
         );
         assert!(LayerData::from_flags(["no-equals"]).is_err());
         assert!(LayerData::from_flags(["a..b=1"]).is_err());
+    }
+
+    #[test]
+    fn inline_table_overrides_attribute_every_leaf() {
+        let data = LayerData::from_flags(["p={a=1, b={c=2}}", "p.a=3"]).expect("valid flags");
+        let origin = |key: &str| data.source_of(&KeyPath::parse(key).expect("key")).origin;
+        let first = Origin::Flag {
+            text: "p={a=1, b={c=2}}".into(),
+        };
+        assert_eq!(origin("p.b.c"), first);
+        assert_eq!(origin("p.b"), first);
+        assert_eq!(
+            origin("p.a"),
+            Origin::Flag {
+                text: "p.a=3".into()
+            }
+        );
     }
 
     #[test]

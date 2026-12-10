@@ -524,7 +524,11 @@ fn merge_layer(
 ) {
     for (name, value) in src {
         let key = prefix.child(name);
-        if let (Some(Value::Table(dst)), Value::Table(src)) = (dst.get_mut(name), value) {
+        if let (Some(Value::Table(dst)), Value::Table(src)) = (dst.get_mut(name), value)
+            && !(dst.is_empty() && src.is_empty())
+        {
+            // An empty table was a leaf; once it gains children it is not.
+            provenance.remove(&key);
             merge_layer(dst, src, &key, layer, provenance);
             continue;
         }
@@ -627,6 +631,23 @@ mod tests {
             Some(Layer::Project)
         );
         assert_eq!(config.provenance_under(&key("roles")).count(), 2);
+    }
+
+    #[test]
+    fn an_empty_table_stops_being_a_leaf_when_filled() {
+        let user = LayerData::from_toml(Layer::User, "u.toml", "[permissions]\n").expect("ok");
+        let project = LayerData::from_toml(Layer::Project, "p.toml", "permissions.max_turns = 3\n")
+            .expect("ok");
+        let config = Config::from_layers(Schema::builtin(), vec![user, project]).expect("loads");
+        let leaves: Vec<String> = config
+            .provenance_under(&KeyPath::root())
+            .map(|(key, _)| key.to_string())
+            .collect();
+        assert_eq!(leaves, ["permissions.max_turns"]);
+        assert_eq!(
+            config.locate(&key("permissions")).map(|s| s.layer),
+            Some(Layer::Project)
+        );
     }
 
     #[test]
