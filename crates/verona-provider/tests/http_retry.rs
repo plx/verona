@@ -1,0 +1,312 @@
+//! Mock-server tests for the HTTP client and retry policy (#53).
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use futures::StreamExt;
+use verona_provider::http::{HttpClient, HttpConfig, HttpError, ProxyConfig, USER_AGENT};
+use verona_provider::retry::{
+    AttemptOutcome, AttemptRecord, DelaySource, GiveUpReason, RetryPolicy,
+};
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// A summary of one observed attempt.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Ok(u32),
+    Retry {
+        attempt: u32,
+        status: Option<u16>,
+        timeout: bool,
+        delay: Duration,
+        source: DelaySource,
+    },
+    GaveUp {
+        attempt: u32,
+        status: Option<u16>,
+        reason: GiveUpReason,
+    },
+}
+
+fn recorder(log: &Mutex<Vec<Seen>>) -> impl FnMut(&AttemptRecord<'_, HttpError>) + '_ {
+    |record| {
+        let seen = match &record.outcome {
+            AttemptOutcome::Succeeded => Seen::Ok(record.attempt),
+            AttemptOutcome::Retrying {
+                error,
+                delay,
+                source,
+            } => Seen::Retry {
+                attempt: record.attempt,
+                status: error.status().map(|s| s.as_u16()),
+                timeout: matches!(error, HttpError::FirstByteTimeout { .. }),
+                delay: *delay,
+                source: *source,
+            },
+            AttemptOutcome::GaveUp { error, reason } => Seen::GaveUp {
+                attempt: record.attempt,
+                status: error.status().map(|s| s.as_u16()),
+                reason: *reason,
+            },
+        };
+        log.lock().expect("log lock").push(seen);
+    }
+}
+
+fn client(config: HttpConfig) -> HttpClient {
+    HttpClient::new(HttpConfig {
+        proxy: ProxyConfig::Disabled,
+        ..config
+    })
+    .expect("client builds")
+}
+
+fn policy() -> RetryPolicy {
+    RetryPolicy {
+        max_attempts: 4,
+        initial_delay: Duration::from_millis(10),
+        max_delay: Duration::from_secs(1),
+        jitter: false,
+        ..RetryPolicy::default()
+    }
+}
+
+/// Mounts `response` for the next `times` requests, ahead of later mounts.
+async fn respond(server: &MockServer, times: u64, response: ResponseTemplate) {
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(response)
+        .up_to_n_times(times)
+        .mount(server)
+        .await;
+}
+
+async fn call(client: &HttpClient, url: &str, log: &Mutex<Vec<Seen>>) -> Result<String, HttpError> {
+    policy()
+        .run(
+            |_attempt| async {
+                let response = client.send(client.post(url).body("{}")).await?;
+                response.text().await
+            },
+            recorder(log),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn rate_limit_honors_retry_after() {
+    let server = MockServer::start().await;
+    respond(
+        &server,
+        1,
+        ResponseTemplate::new(429)
+            .insert_header("retry-after", "1")
+            .insert_header("request-id", "req_limited"),
+    )
+    .await;
+    respond(
+        &server,
+        1,
+        ResponseTemplate::new(200).set_body_string("done"),
+    )
+    .await;
+
+    let client = client(HttpConfig::default());
+    let url = format!("{}/v1/messages", server.uri());
+    let log = Mutex::new(Vec::new());
+    let started = std::time::Instant::now();
+    let body = call(&client, &url, &log)
+        .await
+        .expect("second attempt succeeds");
+
+    assert_eq!(body, "done");
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "waited for retry-after"
+    );
+    assert_eq!(
+        *log.lock().expect("log lock"),
+        [
+            Seen::Retry {
+                attempt: 1,
+                status: Some(429),
+                timeout: false,
+                delay: Duration::from_secs(1),
+                source: DelaySource::RetryAfter,
+            },
+            Seen::Ok(2),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn overloaded_and_unavailable_back_off() {
+    let server = MockServer::start().await;
+    respond(&server, 1, ResponseTemplate::new(503)).await;
+    respond(&server, 1, ResponseTemplate::new(529)).await;
+    respond(
+        &server,
+        1,
+        ResponseTemplate::new(200).set_body_string("done"),
+    )
+    .await;
+
+    let client = client(HttpConfig::default());
+    let url = format!("{}/v1/messages", server.uri());
+    let log = Mutex::new(Vec::new());
+    let body = call(&client, &url, &log)
+        .await
+        .expect("third attempt succeeds");
+
+    assert_eq!(body, "done");
+    assert_eq!(
+        *log.lock().expect("log lock"),
+        [
+            Seen::Retry {
+                attempt: 1,
+                status: Some(503),
+                timeout: false,
+                delay: Duration::from_millis(10),
+                source: DelaySource::Backoff,
+            },
+            Seen::Retry {
+                attempt: 2,
+                status: Some(529),
+                timeout: false,
+                delay: Duration::from_millis(20),
+                source: DelaySource::Backoff,
+            },
+            Seen::Ok(3),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn first_byte_timeout_is_retried() {
+    let server = MockServer::start().await;
+    respond(
+        &server,
+        1,
+        ResponseTemplate::new(200).set_delay(Duration::from_secs(5)),
+    )
+    .await;
+    respond(
+        &server,
+        1,
+        ResponseTemplate::new(200).set_body_string("done"),
+    )
+    .await;
+
+    let client = client(HttpConfig {
+        first_byte_timeout: Some(Duration::from_millis(200)),
+        ..HttpConfig::default()
+    });
+    let url = format!("{}/v1/messages", server.uri());
+    let log = Mutex::new(Vec::new());
+    let body = call(&client, &url, &log)
+        .await
+        .expect("second attempt succeeds");
+
+    assert_eq!(body, "done");
+    assert_eq!(
+        *log.lock().expect("log lock"),
+        [
+            Seen::Retry {
+                attempt: 1,
+                status: None,
+                timeout: true,
+                delay: Duration::from_millis(10),
+                source: DelaySource::Backoff,
+            },
+            Seen::Ok(2),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn client_errors_are_not_retried() {
+    let server = MockServer::start().await;
+    respond(
+        &server,
+        1,
+        ResponseTemplate::new(400)
+            .insert_header("x-request-id", "req_bad")
+            .set_body_string(r#"{"error":"bad request"}"#),
+    )
+    .await;
+
+    let client = client(HttpConfig::default());
+    let url = format!("{}/v1/messages", server.uri());
+    let log = Mutex::new(Vec::new());
+    let error = call(&client, &url, &log).await.expect_err("400 fails");
+
+    assert_eq!(error.request_id(), Some("req_bad"));
+    let HttpError::Status(status) = &error else {
+        panic!("expected a status error, got {error:?}");
+    };
+    assert_eq!(status.body, r#"{"error":"bad request"}"#);
+    assert_eq!(
+        *log.lock().expect("log lock"),
+        [Seen::GaveUp {
+            attempt: 1,
+            status: Some(400),
+            reason: GiveUpReason::NotRetryable,
+        }]
+    );
+}
+
+#[tokio::test]
+async fn sends_user_agent_and_captures_request_id() {
+    let server = MockServer::start().await;
+    Mock::given(header("user-agent", USER_AGENT))
+        .respond_with(ResponseTemplate::new(200).insert_header("request-id", "req_ok"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client(HttpConfig::default());
+    let response = client
+        .send(client.post(format!("{}/v1/messages", server.uri())))
+        .await
+        .expect("request succeeds");
+    assert_eq!(response.request_id(), Some("req_ok"));
+}
+
+#[tokio::test]
+async fn stalled_body_hits_idle_timeout() {
+    // A server that sends headers and one chunk, then goes quiet.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut buf = [0_u8; 4096];
+        let _ = stream.read(&mut buf);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nrequest-id: req_stall\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n",
+        );
+        let _ = stream.flush();
+        std::thread::sleep(Duration::from_secs(5));
+    });
+
+    let client = client(HttpConfig {
+        idle_timeout: Some(Duration::from_millis(200)),
+        ..HttpConfig::default()
+    });
+    let response = client
+        .send(client.post(format!("http://{addr}/v1/messages")))
+        .await
+        .expect("headers arrive");
+    let mut stream = response.into_byte_stream();
+    let first = stream.next().await.expect("a chunk").expect("chunk ok");
+    assert_eq!(&first[..], b"hello");
+    let error = stream.next().await.expect("an error").expect_err("stalls");
+    assert!(
+        matches!(&error, HttpError::IdleTimeout { after, .. } if *after == Duration::from_millis(200)),
+        "{error:?}"
+    );
+    assert_eq!(error.request_id(), Some("req_stall"));
+    assert!(stream.next().await.is_none(), "stream ends after an error");
+}

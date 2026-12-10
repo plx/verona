@@ -1,1 +1,705 @@
-//! Stub owned by #53: HTTP client and retry mechanics.
+//! The shared HTTP client every provider adapter sends requests through.
+//!
+//! Owned by #53 (HTTP client and retry mechanics).
+//!
+//! [`HttpClient`] wraps one [`reqwest::Client`] built from an [`HttpConfig`]:
+//! rustls for TLS, a connect timeout, the proxy environment variables, and a
+//! `verona/<version>` user agent. On top of reqwest it adds two timeouts that
+//! fit streaming model responses better than reqwest's own:
+//!
+//! - a *first-byte* timeout, from sending the request until the response
+//!   headers arrive, and
+//! - an *idle* timeout, which bounds the gap between two body chunks and
+//!   resets after every chunk, so a long but live stream never times out.
+//!
+//! Every response and every status error carries the provider's request id
+//! when one of [`HttpConfig::request_id_headers`] is present. A non-success
+//! status becomes [`HttpError::Status`], with the `retry-after` hint and the
+//! `x-should-retry` header already parsed, so [`crate::retry`] can classify it
+//! through [`Retryable`].
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use bytes::{Bytes, BytesMut};
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use http::header::{HeaderMap, HeaderName, RETRY_AFTER};
+use http::{Method, StatusCode};
+
+use crate::retry::Retryable;
+
+/// The user agent sent with every request: `verona/<crate version>`.
+pub const USER_AGENT: &str = concat!("verona/", env!("CARGO_PKG_VERSION"));
+
+/// Response headers that carry a provider's request id, in lookup order.
+///
+/// Anthropic sends `request-id`, OpenAI and most compatible servers send
+/// `x-request-id`, Bedrock sends `x-amzn-requestid`, and Azure sends
+/// `apim-request-id`.
+pub const DEFAULT_REQUEST_ID_HEADERS: [&str; 4] = [
+    "request-id",
+    "x-request-id",
+    "x-amzn-requestid",
+    "apim-request-id",
+];
+
+/// Header some providers send to say whether a failed request may be retried.
+pub const SHOULD_RETRY_HEADER: &str = "x-should-retry";
+
+/// Header with a retry hint in milliseconds, preferred over `retry-after`.
+pub const RETRY_AFTER_MS_HEADER: &str = "retry-after-ms";
+
+/// How the client chooses a proxy.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ProxyConfig {
+    /// Use `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` from the
+    /// environment (and the system proxy settings where the platform has
+    /// them).
+    #[default]
+    Environment,
+    /// Connect directly, ignoring the environment.
+    Disabled,
+    /// Send every request through this proxy URL.
+    Url(String),
+}
+
+/// Configuration for an [`HttpClient`].
+///
+/// The defaults suit streaming model APIs. Policy, such as a longer first-byte
+/// timeout for a slow non-streaming endpoint, belongs to the caller.
+#[derive(Debug, Clone)]
+pub struct HttpConfig {
+    /// Time allowed to establish a connection, including TLS.
+    pub connect_timeout: Duration,
+    /// Time allowed from sending a request until its response headers
+    /// arrive. `None` waits forever.
+    pub first_byte_timeout: Option<Duration>,
+    /// Longest gap allowed between two chunks of a response body. The timer
+    /// resets after every chunk. `None` waits forever.
+    pub idle_timeout: Option<Duration>,
+    /// How to choose a proxy.
+    pub proxy: ProxyConfig,
+    /// The `user-agent` header value.
+    pub user_agent: String,
+    /// Response headers to read the request id from, first match wins.
+    pub request_id_headers: Vec<HeaderName>,
+    /// The most bytes of an error response body to keep in
+    /// [`HttpStatusError::body`].
+    pub max_error_body_bytes: usize,
+}
+
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(10),
+            first_byte_timeout: Some(Duration::from_secs(300)),
+            idle_timeout: Some(Duration::from_secs(120)),
+            proxy: ProxyConfig::Environment,
+            user_agent: USER_AGENT.to_owned(),
+            request_id_headers: DEFAULT_REQUEST_ID_HEADERS
+                .iter()
+                .map(|name| HeaderName::from_static(name))
+                .collect(),
+            max_error_body_bytes: 64 * 1024,
+        }
+    }
+}
+
+/// A non-success HTTP response, with the details retry and adapters need.
+#[derive(Debug, Clone)]
+pub struct HttpStatusError {
+    /// The response status.
+    pub status: StatusCode,
+    /// The response headers, for adapters that read rate-limit headers.
+    pub headers: HeaderMap,
+    /// The provider's request id, if the response carried one.
+    pub request_id: Option<String>,
+    /// The server's retry hint from `retry-after-ms` or `retry-after`.
+    pub retry_after: Option<Duration>,
+    /// The `x-should-retry` header, when the server sent `true` or `false`.
+    pub should_retry: Option<bool>,
+    /// The response body, cut to [`HttpConfig::max_error_body_bytes`] and
+    /// decoded lossily as UTF-8.
+    pub body: String,
+}
+
+impl fmt::Display for HttpStatusError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "HTTP {}", self.status)?;
+        if let Some(id) = &self.request_id {
+            write!(f, " (request id {id})")?;
+        }
+        if !self.body.is_empty() {
+            write!(f, ": {}", self.body)?;
+        }
+        Ok(())
+    }
+}
+
+/// An error from sending a request or reading its response.
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    /// The client could not be built from its configuration.
+    #[error("invalid HTTP client configuration: {0}")]
+    Config(#[source] reqwest::Error),
+    /// The request could not be built, for example because of a bad URL.
+    #[error("invalid HTTP request: {0}")]
+    Request(#[source] reqwest::Error),
+    /// The connection could not be established.
+    #[error("could not connect: {0}")]
+    Connect(#[source] reqwest::Error),
+    /// No response headers arrived within the first-byte timeout.
+    #[error("no response within {after:?}")]
+    FirstByteTimeout {
+        /// The timeout that elapsed.
+        after: Duration,
+    },
+    /// The response body went quiet for longer than the idle timeout.
+    #[error("response stalled for {after:?}")]
+    IdleTimeout {
+        /// The timeout that elapsed.
+        after: Duration,
+        /// The provider's request id, if the response carried one.
+        request_id: Option<String>,
+    },
+    /// The server answered with a non-success status.
+    #[error("{0}")]
+    Status(Box<HttpStatusError>),
+    /// The connection failed after it was established, or the body could
+    /// not be read.
+    #[error("HTTP transport error: {source}")]
+    Transport {
+        /// The underlying error.
+        #[source]
+        source: reqwest::Error,
+        /// The provider's request id, if a response had arrived.
+        request_id: Option<String>,
+    },
+}
+
+impl HttpError {
+    /// The provider's request id, when the failure happened after a response
+    /// arrived and the response carried one.
+    #[must_use]
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Status(status) => status.request_id.as_deref(),
+            Self::IdleTimeout { request_id, .. } | Self::Transport { request_id, .. } => {
+                request_id.as_deref()
+            }
+            Self::Config(_)
+            | Self::Request(_)
+            | Self::Connect(_)
+            | Self::FirstByteTimeout { .. } => None,
+        }
+    }
+
+    /// The response status, for [`HttpError::Status`].
+    #[must_use]
+    pub fn status(&self) -> Option<StatusCode> {
+        match self {
+            Self::Status(status) => Some(status.status),
+            _ => None,
+        }
+    }
+
+    fn from_send(error: reqwest::Error) -> Self {
+        if error.is_builder() {
+            Self::Request(error)
+        } else if error.is_connect() {
+            Self::Connect(error)
+        } else {
+            Self::Transport {
+                source: error,
+                request_id: None,
+            }
+        }
+    }
+}
+
+/// Whether a status is worth retrying when the server gives no
+/// `x-should-retry` header: 408, 409, 429, and every 5xx except 501 and 505.
+/// This includes Anthropic's 529 (overloaded).
+#[must_use]
+pub fn is_retryable_status(status: StatusCode) -> bool {
+    match status.as_u16() {
+        408 | 409 | 429 => true,
+        501 | 505 => false,
+        code => (500..600).contains(&code),
+    }
+}
+
+impl Retryable for HttpError {
+    fn is_retryable(&self) -> bool {
+        match self {
+            Self::Config(_) | Self::Request(_) => false,
+            Self::Connect(_)
+            | Self::FirstByteTimeout { .. }
+            | Self::IdleTimeout { .. }
+            | Self::Transport { .. } => true,
+            Self::Status(status) => status
+                .should_retry
+                .unwrap_or_else(|| is_retryable_status(status.status)),
+        }
+    }
+
+    fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::Status(status) => status.retry_after,
+            _ => None,
+        }
+    }
+}
+
+/// The HTTP client shared by every provider adapter.
+///
+/// Cloning is cheap and shares the connection pool.
+#[derive(Debug, Clone)]
+pub struct HttpClient {
+    inner: reqwest::Client,
+    config: Arc<HttpConfig>,
+}
+
+impl HttpClient {
+    /// Builds a client from `config`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
+    /// for example an unparsable proxy URL or user agent.
+    pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
+        let mut builder = reqwest::Client::builder()
+            .tls_backend_rustls()
+            .connect_timeout(config.connect_timeout)
+            .user_agent(config.user_agent.clone());
+        builder = match &config.proxy {
+            ProxyConfig::Environment => builder,
+            ProxyConfig::Disabled => builder.no_proxy(),
+            ProxyConfig::Url(url) => {
+                builder.proxy(reqwest::Proxy::all(url.as_str()).map_err(HttpError::Config)?)
+            }
+        };
+        let inner = builder.build().map_err(HttpError::Config)?;
+        Ok(Self {
+            inner,
+            config: Arc::new(config),
+        })
+    }
+
+    /// The configuration this client was built from.
+    #[must_use]
+    pub fn config(&self) -> &HttpConfig {
+        &self.config
+    }
+
+    /// The underlying reqwest client, for requests that need no Verona
+    /// handling.
+    #[must_use]
+    pub fn reqwest(&self) -> &reqwest::Client {
+        &self.inner
+    }
+
+    /// Starts a request to build and pass to [`HttpClient::send`].
+    pub fn request(&self, method: Method, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.inner.request(method, url)
+    }
+
+    /// Starts a `POST` request, the usual shape of a model call.
+    pub fn post(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.inner.post(url)
+    }
+
+    /// Builds and sends `request`, applying the first-byte timeout.
+    ///
+    /// # Errors
+    ///
+    /// See [`HttpClient::execute`]. A request that fails to build returns
+    /// [`HttpError::Request`].
+    pub async fn send(&self, request: reqwest::RequestBuilder) -> Result<HttpResponse, HttpError> {
+        let request = request.build().map_err(HttpError::Request)?;
+        self.execute(request).await
+    }
+
+    /// Sends `request` and waits for its response headers.
+    ///
+    /// A non-success status reads the error body (up to
+    /// [`HttpConfig::max_error_body_bytes`]) and returns it as
+    /// [`HttpError::Status`].
+    ///
+    /// # Errors
+    ///
+    /// [`HttpError::Connect`] if no connection could be made,
+    /// [`HttpError::FirstByteTimeout`] if the headers did not arrive in time,
+    /// [`HttpError::Status`] for a non-success status, and
+    /// [`HttpError::Transport`] for other failures.
+    pub async fn execute(&self, request: reqwest::Request) -> Result<HttpResponse, HttpError> {
+        let send = self.inner.execute(request);
+        let response = match self.config.first_byte_timeout {
+            Some(after) => tokio::time::timeout(after, send)
+                .await
+                .map_err(|_| HttpError::FirstByteTimeout { after })?,
+            None => send.await,
+        }
+        .map_err(HttpError::from_send)?;
+
+        let request_id = find_request_id(response.headers(), &self.config.request_id_headers);
+        let response = HttpResponse {
+            inner: response,
+            request_id,
+            idle_timeout: self.config.idle_timeout,
+        };
+        if response.status().is_success() {
+            Ok(response)
+        } else {
+            Err(response
+                .into_status_error(self.config.max_error_body_bytes)
+                .await)
+        }
+    }
+}
+
+/// A successful response whose body has not been read yet.
+#[derive(Debug)]
+pub struct HttpResponse {
+    inner: reqwest::Response,
+    request_id: Option<String>,
+    idle_timeout: Option<Duration>,
+}
+
+/// A response body as a stream of chunks, with the idle timeout applied.
+pub type ByteStream = BoxStream<'static, Result<Bytes, HttpError>>;
+
+impl HttpResponse {
+    /// The response status.
+    #[must_use]
+    pub fn status(&self) -> StatusCode {
+        self.inner.status()
+    }
+
+    /// The response headers.
+    #[must_use]
+    pub fn headers(&self) -> &HeaderMap {
+        self.inner.headers()
+    }
+
+    /// The provider's request id, if the response carried one.
+    #[must_use]
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
+    }
+
+    /// The body as a stream of chunks. Each chunk must arrive within the
+    /// idle timeout of the previous one; the stream ends after the first
+    /// error.
+    pub fn into_byte_stream(self) -> ByteStream {
+        let state = Some((self.inner, self.request_id, self.idle_timeout));
+        futures::stream::unfold(state, |state| async move {
+            let (mut inner, request_id, idle_timeout) = state?;
+            let next = match idle_timeout {
+                Some(after) => match tokio::time::timeout(after, inner.chunk()).await {
+                    Ok(next) => next,
+                    Err(_) => {
+                        return Some((Err(HttpError::IdleTimeout { after, request_id }), None));
+                    }
+                },
+                None => inner.chunk().await,
+            };
+            match next {
+                Ok(Some(chunk)) => Some((Ok(chunk), Some((inner, request_id, idle_timeout)))),
+                Ok(None) => None,
+                Err(source) => Some((Err(HttpError::Transport { source, request_id }), None)),
+            }
+        })
+        .boxed()
+    }
+
+    /// Reads the whole body, applying the idle timeout between chunks.
+    ///
+    /// # Errors
+    ///
+    /// [`HttpError::IdleTimeout`] or [`HttpError::Transport`] if the body
+    /// could not be read.
+    pub async fn bytes(self) -> Result<Bytes, HttpError> {
+        let mut stream = self.into_byte_stream();
+        let mut body = BytesMut::new();
+        while let Some(chunk) = stream.next().await {
+            body.extend_from_slice(&chunk?);
+        }
+        Ok(body.freeze())
+    }
+
+    /// Reads the whole body as UTF-8, replacing invalid sequences.
+    ///
+    /// # Errors
+    ///
+    /// As for [`HttpResponse::bytes`].
+    pub async fn text(self) -> Result<String, HttpError> {
+        let body = self.bytes().await?;
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// The underlying reqwest response, without the idle timeout.
+    #[must_use]
+    pub fn into_inner(self) -> reqwest::Response {
+        self.inner
+    }
+
+    async fn into_status_error(mut self, max_body: usize) -> HttpError {
+        let status = self.inner.status();
+        let headers = self.inner.headers().clone();
+        let mut body = Vec::new();
+        // A body that fails or stalls part way still leaves the status, which
+        // is what matters for classification, so read errors end the body.
+        while body.len() < max_body {
+            let next = match self.idle_timeout {
+                Some(after) => tokio::time::timeout(after, self.inner.chunk())
+                    .await
+                    .unwrap_or(Ok(None)),
+                None => self.inner.chunk().await,
+            };
+            match next {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                Ok(None) | Err(_) => break,
+            }
+        }
+        body.truncate(max_body);
+        HttpError::Status(Box::new(HttpStatusError {
+            status,
+            retry_after: parse_retry_after(&headers, SystemTime::now()),
+            should_retry: parse_should_retry(&headers),
+            request_id: self.request_id,
+            headers,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        }))
+    }
+}
+
+/// The first of `names` present in `headers`, as a string.
+#[must_use]
+pub fn find_request_id(headers: &HeaderMap, names: &[HeaderName]) -> Option<String> {
+    names
+        .iter()
+        .filter_map(|name| headers.get(name))
+        .find_map(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// The `x-should-retry` header as a boolean, if it says `true` or `false`.
+#[must_use]
+pub fn parse_should_retry(headers: &HeaderMap) -> Option<bool> {
+    let value = headers.get(SHOULD_RETRY_HEADER)?.to_str().ok()?.trim();
+    if value.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The server's retry hint, relative to `now`.
+///
+/// `retry-after-ms` (milliseconds) wins over `retry-after`, which may hold
+/// seconds or an HTTP date. A date in the past means "retry now". Values that
+/// do not parse are ignored.
+#[must_use]
+pub fn parse_retry_after(headers: &HeaderMap, now: SystemTime) -> Option<Duration> {
+    let millis = headers
+        .get(RETRY_AFTER_MS_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok());
+    if millis.is_some() {
+        return millis;
+    }
+    let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let at = parse_http_date(value)?;
+    Some(at.duration_since(now).unwrap_or(Duration::ZERO))
+}
+
+/// Parses an IMF-fixdate such as `Sun, 06 Nov 1994 08:49:37 GMT`, the only
+/// date format RFC 9110 requires senders to use.
+fn parse_http_date(value: &str) -> Option<SystemTime> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (_weekday, rest) = value.split_once(", ")?;
+    let mut parts = rest.split(' ');
+    let day: u32 = parts.next()?.parse().ok()?;
+    let month = parts.next()?;
+    let month = u32::try_from(MONTHS.iter().position(|m| *m == month)? + 1).ok()?;
+    let year: i64 = parts.next()?.parse().ok()?;
+    let mut clock = parts.next()?.split(':');
+    let hour: u64 = clock.next()?.parse().ok()?;
+    let minute: u64 = clock.next()?.parse().ok()?;
+    let second: u64 = clock.next()?.parse().ok()?;
+    if parts.next()? != "GMT" || parts.next().is_some() || clock.next().is_some() {
+        return None;
+    }
+    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let days = u64::try_from(days_from_civil(year, month, day)).ok()?;
+    let secs = days * 86_400 + hour * 3_600 + minute * 60 + second;
+    UNIX_EPOCH.checked_add(Duration::from_secs(secs))
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
+/// `days_from_civil`).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month = i64::from(month);
+    let shifted_month = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+#[cfg(test)]
+mod tests {
+    use http::HeaderValue;
+
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(*name, HeaderValue::from_static(value));
+        }
+        map
+    }
+
+    #[test]
+    fn user_agent_names_verona_and_version() {
+        assert_eq!(USER_AGENT, format!("verona/{}", env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn retry_after_seconds() {
+        let h = headers(&[("retry-after", "7")]);
+        assert_eq!(
+            parse_retry_after(&h, SystemTime::now()),
+            Some(Duration::from_secs(7))
+        );
+    }
+
+    #[test]
+    fn retry_after_ms_wins() {
+        let h = headers(&[("retry-after", "7"), ("retry-after-ms", "1500")]);
+        assert_eq!(
+            parse_retry_after(&h, SystemTime::now()),
+            Some(Duration::from_millis(1500))
+        );
+    }
+
+    #[test]
+    fn retry_after_http_date() {
+        let h = headers(&[("retry-after", "Sun, 06 Nov 1994 08:49:37 GMT")]);
+        let now = UNIX_EPOCH + Duration::from_secs(784_111_777 - 30);
+        assert_eq!(parse_retry_after(&h, now), Some(Duration::from_secs(30)));
+        let later = UNIX_EPOCH + Duration::from_secs(784_111_777 + 30);
+        assert_eq!(parse_retry_after(&h, later), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn retry_after_garbage_is_ignored() {
+        for value in ["soon", "-3", "Sun, 32 Nov 1994 08:49:37 GMT", ""] {
+            let mut h = HeaderMap::new();
+            h.insert(RETRY_AFTER, HeaderValue::from_str(value).expect("valid"));
+            assert_eq!(parse_retry_after(&h, SystemTime::now()), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn http_date_matches_known_epoch_seconds() {
+        let at = parse_http_date("Thu, 01 Jan 1970 00:00:00 GMT").expect("parses");
+        assert_eq!(at, UNIX_EPOCH);
+        let at = parse_http_date("Thu, 10 Dec 2026 18:00:00 GMT").expect("parses");
+        assert_eq!(
+            at.duration_since(UNIX_EPOCH).expect("after epoch"),
+            Duration::from_hours(499_146)
+        );
+    }
+
+    #[test]
+    fn should_retry_header() {
+        assert_eq!(
+            parse_should_retry(&headers(&[("x-should-retry", "true")])),
+            Some(true)
+        );
+        assert_eq!(
+            parse_should_retry(&headers(&[("x-should-retry", "False")])),
+            Some(false)
+        );
+        assert_eq!(
+            parse_should_retry(&headers(&[("x-should-retry", "maybe")])),
+            None
+        );
+        assert_eq!(parse_should_retry(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn request_id_first_match_wins() {
+        let names = HttpConfig::default().request_id_headers;
+        let h = headers(&[("x-request-id", "b"), ("request-id", "a")]);
+        assert_eq!(find_request_id(&h, &names).as_deref(), Some("a"));
+        let h = headers(&[("x-amzn-requestid", "c")]);
+        assert_eq!(find_request_id(&h, &names).as_deref(), Some("c"));
+        assert_eq!(find_request_id(&HeaderMap::new(), &names), None);
+    }
+
+    #[test]
+    fn status_classification() {
+        for code in [408, 409, 429, 500, 502, 503, 504, 529] {
+            assert!(
+                is_retryable_status(StatusCode::from_u16(code).expect("valid")),
+                "{code}"
+            );
+        }
+        for code in [400, 401, 403, 404, 413, 422, 501, 505] {
+            assert!(
+                !is_retryable_status(StatusCode::from_u16(code).expect("valid")),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_retry_header_overrides_status() {
+        let error = |status: u16, should_retry| {
+            HttpError::Status(Box::new(HttpStatusError {
+                status: StatusCode::from_u16(status).expect("valid"),
+                headers: HeaderMap::new(),
+                request_id: None,
+                retry_after: None,
+                should_retry,
+                body: String::new(),
+            }))
+        };
+        assert!(error(503, None).is_retryable());
+        assert!(!error(503, Some(false)).is_retryable());
+        assert!(error(400, Some(true)).is_retryable());
+    }
+
+    #[test]
+    fn builds_with_each_proxy_mode() {
+        for proxy in [
+            ProxyConfig::Environment,
+            ProxyConfig::Disabled,
+            ProxyConfig::Url("http://127.0.0.1:9".to_owned()),
+        ] {
+            let config = HttpConfig {
+                proxy,
+                ..HttpConfig::default()
+            };
+            HttpClient::new(config).expect("client builds");
+        }
+    }
+}
