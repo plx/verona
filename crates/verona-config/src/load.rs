@@ -8,9 +8,11 @@
 //! 1. built-in defaults,
 //! 2. the user file,
 //! 3. the project file, `.verona/config.toml`,
-//! 4. the local file, `.verona/config.local.toml`,
-//! 5. `VERONA_*` environment variables,
-//! 6. command-line overrides.
+//! 4. the personal file, the person's own settings for this project, kept
+//!    outside it and shared by all its worktrees (see [`crate::personal`]),
+//! 5. the local file, `.verona/config.local.toml`, for one checkout,
+//! 6. `VERONA_*` environment variables,
+//! 7. command-line overrides.
 //!
 //! A missing file is an absent layer, not an error.
 //!
@@ -207,6 +209,7 @@ pub struct Loader {
     defaults: Table,
     user_file: Option<PathBuf>,
     project_root: Option<PathBuf>,
+    personal_file: Option<PathBuf>,
     env: Vec<(String, String)>,
     flags: Vec<String>,
 }
@@ -248,6 +251,18 @@ impl Loader {
     #[must_use]
     pub fn project_root(mut self, root: impl Into<PathBuf>) -> Self {
         self.project_root = Some(root.into());
+        self
+    }
+
+    /// Reads the personal layer from `path`, if the file exists. The path
+    /// is usually [`StorageLayout::personal_file`] for the project's
+    /// [`ProjectIdentity`].
+    ///
+    /// [`StorageLayout::personal_file`]: crate::paths::StorageLayout::personal_file
+    /// [`ProjectIdentity`]: crate::personal::ProjectIdentity
+    #[must_use]
+    pub fn personal_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.personal_file = Some(path.into());
         self
     }
 
@@ -305,6 +320,11 @@ impl Loader {
         }
         if let Some(root) = &self.project_root {
             layers.extend(LayerData::read_file(Layer::Project, project_file(root))?);
+        }
+        if let Some(path) = &self.personal_file {
+            layers.extend(LayerData::read_file(Layer::Personal, path)?);
+        }
+        if let Some(root) = &self.project_root {
             layers.extend(LayerData::read_file(Layer::Local, local_file(root))?);
         }
         layers.push(LayerData::from_env(self.env.iter().cloned()));

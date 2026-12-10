@@ -21,6 +21,10 @@
 //! [`project_key`]). The key depends only on that path, so it is the same on
 //! every run.
 //!
+//! Each project also has a personal settings file under the config root,
+//! `<config>/projects/<key>/config.toml`, whose key every worktree of the
+//! project shares. [`crate::personal`] (#347) resolves that key and the file.
+//!
 //! Everything here is a pure path computation except [`StorageLayout::from_env`]
 //! (which reads the environment and the home directory),
 //! [`StorageLayout::project`] (which canonicalizes the root), and the
@@ -42,8 +46,9 @@ const APP_DIR: &str = "verona";
 /// The directory name used under `~/Library` on macOS.
 const APPLE_APP_DIR: &str = "Verona";
 
-/// The name of the directory under the state root that holds project state.
-const PROJECTS_DIR: &str = "projects";
+/// The name of the directory, under the state root, that holds project state,
+/// and under the config root, that holds personal project settings.
+pub(crate) const PROJECTS_DIR: &str = "projects";
 
 /// The file name of the database, inside the data root.
 const DATABASE_FILE: &str = "verona.db";
@@ -378,7 +383,7 @@ fn path_bytes(path: &Path) -> Vec<u8> {
 }
 
 /// Creates `dir` and any missing parents, owner-only on Unix.
-fn create_dir(dir: &Path) -> Result<(), PathsError> {
+pub(crate) fn create_dir(dir: &Path) -> Result<(), PathsError> {
     let mut builder = DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

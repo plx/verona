@@ -36,6 +36,12 @@
 //! [`RememberedRule`]. The flow does not store it. The caller adds it to its
 //! [`RuleSet`], persists it and records it.
 //!
+//! "Remember for this project", [`RememberScope::Project`], keeps the rule in
+//! the person's own settings for the project ([`Layer::Personal`]), which
+//! every worktree of the project shares and which are never committed.
+//! Changing the project's shared configuration, which everyone who works on
+//! the project gets, takes the explicit [`RememberScope::SharedProject`].
+//!
 //! # Example
 //!
 //! ```
@@ -197,17 +203,24 @@ impl ApprovalRequest {
 pub enum RememberScope {
     /// For the rest of this session.
     Session,
-    /// For this project.
+    /// For this project, for this person only: in their personal settings
+    /// for the project, which every worktree of it shares and which are
+    /// never committed.
     Project,
-    /// For every project of this user.
+    /// For everyone who works on this project: in the project's shared
+    /// configuration, which is usually committed.
+    SharedProject,
+    /// For every project of this person.
     User,
 }
 
 impl RememberScope {
-    /// Every scope, from the narrowest to the broadest.
-    pub const ALL: [RememberScope; 3] = [
+    /// Every scope, in the order a client offers them. The person's own
+    /// project scope comes before the shared one.
+    pub const ALL: [RememberScope; 4] = [
         RememberScope::Session,
         RememberScope::Project,
+        RememberScope::SharedProject,
         RememberScope::User,
     ];
 
@@ -216,7 +229,8 @@ impl RememberScope {
     pub const fn layer(self) -> Layer {
         match self {
             RememberScope::Session => Layer::Session,
-            RememberScope::Project => Layer::Project,
+            RememberScope::Project => Layer::Personal,
+            RememberScope::SharedProject => Layer::Project,
             RememberScope::User => Layer::User,
         }
     }
@@ -227,6 +241,7 @@ impl RememberScope {
         match self {
             RememberScope::Session => "session",
             RememberScope::Project => "project",
+            RememberScope::SharedProject => "shared-project",
             RememberScope::User => "user",
         }
     }
@@ -1007,7 +1022,7 @@ mod tests {
         for same in ["src/lib.rs", "/work/repo/src/lib.rs", "./src/lib.rs"] {
             let decision = matcher.decide(&edit(), &json!({ "file_path": same }), Mode::Default);
             assert_eq!(decision.effect, Effect::Allow, "{same}");
-            assert_eq!(decision.matched_rule().unwrap().layer, Layer::Project);
+            assert_eq!(decision.matched_rule().unwrap().layer, Layer::Personal);
         }
         for other in ["src/main.rs", "src/lib.rs.bak", "src"] {
             let decision = matcher.decide(&edit(), &json!({ "file_path": other }), Mode::Default);
@@ -1264,10 +1279,20 @@ mod tests {
             .into_iter()
             .map(RememberScope::layer)
             .collect();
-        assert_eq!(layers, [Layer::Session, Layer::Project, Layer::User]);
+        assert_eq!(
+            layers,
+            [Layer::Session, Layer::Personal, Layer::Project, Layer::User]
+        );
         for scope in RememberScope::ALL {
-            assert_eq!(scope.to_string(), scope.layer().as_str());
+            let wire = serde_json::to_value(scope).unwrap();
+            assert_eq!(wire, json!(scope.to_string()));
+            assert_eq!(
+                serde_json::from_value::<RememberScope>(wire).unwrap(),
+                scope
+            );
         }
+        assert_eq!(RememberScope::Project.as_str(), "project");
+        assert_eq!(RememberScope::SharedProject.as_str(), "shared-project");
     }
 
     #[test]
