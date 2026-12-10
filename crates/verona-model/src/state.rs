@@ -14,8 +14,8 @@
 //!
 //! This module covers the session-level families: configuration, controls,
 //! grants, operations, messages, invocations, and policies. The entry tree
-//! and the scope lifecycle belong to the transitions work, and context
-//! pressure to #98. Their fields are here so that the shape matches spec 12:
+//! and the scope lifecycle belong to the transitions work. Their fields are
+//! here so that the shape matches spec 12:
 //!
 //! - [`SessionState::head_revision_id`] is set by context transitions.
 //! - [`SessionState::scopes`] and [`SessionState::attempts`] are filled by
@@ -23,7 +23,6 @@
 //! - [`GrantIndex::ending_with`] and [`OperationProjection::outstanding_anchored_to`]
 //!   answer what an attempt's closure must settle (spec 12.1, 12.2,
 //!   invariant 18).
-//! - `pressure` (spec 12) is added by #98 together with its record.
 
 use std::collections::BTreeMap;
 
@@ -36,6 +35,7 @@ use crate::invocation::InvocationRecord;
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
 use crate::operation::{OperationAnchor, OperationRecord};
 use crate::policy::PolicySet;
+use crate::pressure::PressureMeasured;
 use crate::refs::EventRef;
 use crate::scope::{Scope, ScopeAttempt};
 
@@ -78,6 +78,8 @@ pub struct SessionState {
     pub operations: OperationProjection,
     /// Model invocations and what is known of their dispatch (spec 13).
     pub invocations: InvocationIndex,
+    /// The latest context pressure measurement (spec 10.1, 12), if any.
+    pub pressure: Option<PressureMeasured>,
 
     /// Scopes, by id. Filled by scope lifecycle events.
     pub scopes: ScopeIndex,

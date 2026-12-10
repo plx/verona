@@ -32,9 +32,8 @@
 //! a typed payload and are applied as no-ops here: proposals, verdicts,
 //! signals, notes, and exports belong to the transitions work. Kinds whose
 //! records do not exist yet stay raw until their owning issue adds a variant:
-//! the session lifecycle kinds, snapshots, context transitions, context
-//! pressure (#98), artifacts, rule candidates, relationships, and workspace
-//! references.
+//! the session lifecycle kinds, snapshots, context transitions, artifacts,
+//! rule candidates, relationships, and workspace references.
 //!
 //! ```
 //! use verona_model::apply::AnyEvent;
@@ -69,6 +68,7 @@ use crate::operation::{
 };
 use crate::outcome::Note;
 use crate::policy::PolicySet;
+use crate::pressure::PressureMeasured;
 use crate::proposal::{Proposal, Signal, SignalResolution, Verdict};
 use crate::refs::{EventRef, ExportRef, SourceRef};
 use crate::state::{HandledMessage, SessionState};
@@ -195,6 +195,9 @@ payloads! {
     /// `signal.resolved`: a signal was resolved (spec 8.3). Applied by the
     /// transitions work.
     SignalResolved(SignalResolution) = SignalResolved,
+    /// `context.pressure_measured`: a context revision was measured against
+    /// a budget (spec 10.1).
+    PressureMeasured(PressureMeasured) = ContextPressureMeasured,
     /// `note.recorded`: a note (spec 9.5). Indexed by later work.
     NoteRecorded(Note) = NoteRecorded,
     /// `export.recorded`: an export (spec 9.5). Indexed by later work.
@@ -468,6 +471,7 @@ fn apply_payload(
             });
         }
         Payload::EpochStarted(epoch) => state.epoch_id = Some(epoch.id),
+        Payload::PressureMeasured(measured) => state.pressure = Some(*measured),
         Payload::InvocationPrepared(input) => prepare_invocation(state, input)?,
         Payload::InvocationDispatched(progressed)
         | Payload::InvocationCompleted(progressed)
@@ -816,6 +820,36 @@ mod tests {
             relief: p("relief.default"),
             capability: p("capability.default"),
         }
+    }
+
+    #[test]
+    fn pressure_measured_keeps_the_latest_measurement() {
+        use crate::pressure::{Measurement, PressureTier};
+        let measured = |tokens: u64, tier: PressureTier| {
+            Payload::PressureMeasured(PressureMeasured::new(
+                id(0xD001),
+                obj("model config"),
+                Measurement {
+                    estimated_tokens: tokens,
+                    budget_tokens: 1_000,
+                    tier,
+                },
+            ))
+        };
+        let mut journal = Journal::default();
+        assert_eq!(journal.replay().pressure, None);
+        journal.push(measured(900, PressureTier::Soft));
+        journal.push(measured(1_100, PressureTier::Hard));
+        let state = journal.replay();
+        let pressure = state.pressure.unwrap();
+        assert_eq!(pressure.estimated_tokens, 1_100);
+        assert_eq!(pressure.tier, PressureTier::Hard);
+
+        let event = &journal.0[1];
+        let line = serde_json::to_string(event).unwrap();
+        assert!(line.contains("\"kind\":\"context.pressure_measured\""));
+        let read: AnyEvent = serde_json::from_str(&line).unwrap();
+        assert_eq!(&read, event);
     }
 
     #[test]
