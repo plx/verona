@@ -3305,6 +3305,7 @@ name = "verona-store"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "proptest",
  "rusqlite",
  "rusqlite_migration",
  "serde",
