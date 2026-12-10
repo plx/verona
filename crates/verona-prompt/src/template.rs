@@ -16,7 +16,8 @@
 //!
 //! - `truncate_middle(max_chars, marker="…")` keeps the start and end of a
 //!   string and replaces the middle with `marker`, so the result is at most
-//!   `max_chars` characters long.
+//!   `max_chars` characters long. The marker can be given positionally or as
+//!   the keyword `marker`, but not both.
 //! - `json(indent=none)` serializes a value as JSON. With no indent it is
 //!   compact; with an indent it is pretty-printed with that many spaces.
 
@@ -291,12 +292,21 @@ fn truncate_middle_filter(
     value: StringInput<'_>,
     max_chars: usize,
     marker: Option<&str>,
-) -> String {
-    truncate_middle(
-        value.as_str(),
-        max_chars,
-        marker.unwrap_or(DEFAULT_TRUNCATION_MARKER),
-    )
+    kwargs: Kwargs,
+) -> Result<String, minijinja::Error> {
+    let keyword: Option<String> = kwargs.get("marker")?;
+    kwargs.assert_all_used()?;
+    let marker = match (marker, keyword.as_deref()) {
+        (Some(_), Some(_)) => {
+            return Err(minijinja::Error::new(
+                ErrorKind::TooManyArguments,
+                "marker given both positionally and as a keyword",
+            ));
+        }
+        (Some(marker), None) | (None, Some(marker)) => marker,
+        (None, None) => DEFAULT_TRUNCATION_MARKER,
+    };
+    Ok(truncate_middle(value.as_str(), max_chars, marker))
 }
 
 #[allow(
@@ -459,9 +469,19 @@ mod tests {
             "ab...ij"
         );
         assert_eq!(
-            render("{{ n | truncate_middle(5) }}", ctx).expect("render"),
+            render("{{ s | truncate_middle(7, marker='...') }}", ctx.clone()).expect("render"),
+            "ab...ij"
+        );
+        assert_eq!(
+            render("{{ n | truncate_middle(5) }}", ctx.clone()).expect("render"),
             "12…67"
         );
+        let err = render("{{ s | truncate_middle(7, '-', marker='+') }}", ctx.clone())
+            .expect_err("marker twice");
+        assert_eq!(err.kind(), ErrorKind::TooManyArguments);
+        let err =
+            render("{{ s | truncate_middle(7, mark='+') }}", ctx).expect_err("unknown keyword");
+        assert_eq!(err.kind(), ErrorKind::TooManyArguments);
     }
 
     #[test]

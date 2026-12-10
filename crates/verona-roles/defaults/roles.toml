@@ -1,1 +1,122 @@
-# Data file for verona-roles. Stub owned by #77: Built-in roles and provider preferences as data.
+# Built-in roles, provider preferences and provider priority.
+#
+# Owned by #77: Built-in roles and provider preferences as data.
+#
+# This file is an ordinary Verona configuration layer: the lowest one, under
+# the user, project and local files. Anything here can be overridden by
+# writing the same key in a higher layer. See docs/roles.md.
+#
+# Model ids come from the bundled catalog snapshot in verona-catalog, and a
+# test in src/defaults.rs checks every one of them against it.
+#
+# Providers set no `default` preference on purpose. A role a provider does
+# not list is passed over for that provider, so the role's fallback chain
+# decides what serves it. A provider default would serve every role and the
+# fallback chains would never be followed.
+
+# ---------------------------------------------------------------------------
+# Roles
+# ---------------------------------------------------------------------------
+
+[roles.main]
+description = "The core agent that drives a session: reads, plans, calls tools and writes code."
+requirements = { tools = true }
+
+[roles.child]
+description = "An agent running a delegated task in a child session."
+requirements = { tools = true }
+fallback = "main"
+
+[roles.compaction]
+description = "Condenses a long conversation into a summary that replaces older turns."
+requirements = { min_context = 200000 }
+fallback = "main"
+
+[roles.utility]
+description = "Small, quick jobs that need a capable but cheap model."
+fallback = "main"
+
+[roles.summarizer]
+description = "Summarizes a piece of text, such as a web page or a long tool output."
+fallback = "utility"
+
+[roles.title]
+description = "Writes a short title for a session."
+fallback = "utility"
+
+[roles.classifier]
+description = "Answers a narrow question about some input, such as whether a command is safe to run."
+fallback = "utility"
+
+# ---------------------------------------------------------------------------
+# Provider priority
+# ---------------------------------------------------------------------------
+
+# Providers are tried in this order, and the first one with working
+# credentials and a suitable model serves the role.
+[providers.priority]
+global = ["anthropic", "openai"]
+
+# ---------------------------------------------------------------------------
+# Anthropic
+# ---------------------------------------------------------------------------
+
+[providers.anthropic.roles.main]
+model = "claude-opus-5-5"
+effort = "high"
+
+[providers.anthropic.roles.child]
+model = "claude-sonnet-5-5"
+effort = "medium"
+
+[providers.anthropic.roles.compaction]
+model = "claude-sonnet-5-5"
+effort = "medium"
+
+[providers.anthropic.roles.utility]
+model = "claude-haiku-5-5"
+effort = "low"
+
+[providers.anthropic.roles.summarizer]
+model = "claude-haiku-5-5"
+effort = "low"
+
+[providers.anthropic.roles.title]
+model = "claude-haiku-5-5"
+effort = "low"
+
+[providers.anthropic.roles.classifier]
+model = "claude-haiku-5-5"
+effort = "low"
+
+# ---------------------------------------------------------------------------
+# OpenAI
+# ---------------------------------------------------------------------------
+
+[providers.openai.roles.main]
+model = "gpt-6.2-astra"
+effort = "high"
+
+[providers.openai.roles.child]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[providers.openai.roles.compaction]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[providers.openai.roles.utility]
+model = "gpt-6-luna"
+effort = "low"
+
+[providers.openai.roles.summarizer]
+model = "gpt-6-luna"
+effort = "low"
+
+[providers.openai.roles.title]
+model = "gpt-6-luna"
+effort = "low"
+
+[providers.openai.roles.classifier]
+model = "gpt-6-luna"
+effort = "low"

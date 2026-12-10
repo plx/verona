@@ -348,6 +348,23 @@ pub enum EventSequenceError {
         /// The part the delta carried.
         found: usize,
     },
+    /// The response stopped before it started.
+    #[error("the response stopped before it started")]
+    StopBeforeStart,
+    /// The response stopped while blocks were still open.
+    #[error("the response stopped while blocks {open:?} were still open")]
+    StopWithOpenBlocks {
+        /// The indices of the open blocks, in order.
+        open: Vec<usize>,
+    },
+    /// An event arrived after the response stopped.
+    #[error("a {event} event arrived after the response stopped")]
+    AfterStop {
+        /// The event's kind, as [`ProviderEvent::kind`] names it.
+        ///
+        /// [`ProviderEvent::kind`]: crate::event::ProviderEvent::kind
+        event: &'static str,
+    },
 }
 
 #[cfg(test)]

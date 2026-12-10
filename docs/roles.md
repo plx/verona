@@ -1,0 +1,93 @@
+# Roles
+
+Everything Verona asks a model to do names a role. The core agent runs as
+`main`, a session title is written by `title`, a long conversation is
+condensed by `compaction`, and so on. At runtime the harness resolves each
+role to a provider, a model and settings, using the role's requirements, each
+provider's preferences, the provider priority order and which providers have
+working credentials.
+
+There is no fixed list of roles. The built-in ones ship as data in
+[`crates/verona-roles/defaults/roles.toml`](../crates/verona-roles/defaults/roles.toml),
+which Verona reads as its lowest configuration layer. You can change any of
+it, and add your own roles, in your user, project or local config file.
+
+## Built-in roles
+
+| Role | What it does | Requires | Falls back to |
+| --- | --- | --- | --- |
+| `main` | The core agent that drives a session. | tools | (none) |
+| `child` | An agent running a delegated task in a child session. | tools | `main` |
+| `compaction` | Condenses a long conversation into a summary. | 200,000-token context | `main` |
+| `utility` | Small, quick jobs for a capable but cheap model. | (none) | `main` |
+| `summarizer` | Summarizes a web page or a long tool output. | (none) | `utility` |
+| `title` | Writes a short title for a session. | (none) | `utility` |
+| `classifier` | Answers a narrow question, such as whether a command is safe. | (none) | `utility` |
+
+Providers are tried in the order `anthropic`, then `openai`. Each one names a
+strong model for `main`, a mid-sized model for `child` and `compaction`, and
+its smallest current model for the utility roles. The exact models are in the
+data file, and every one of them is checked against the bundled model
+catalog by the crate's tests.
+
+## How a role resolves
+
+1. Providers are tried in priority order. A provider is skipped when it has
+   no credentials, when it has no preference for the role, or when its
+   preferred model does not meet the role's requirements.
+2. If every provider is skipped, the role's fallback is tried the same way,
+   keeping the original role's requirements. So `title` falls back to
+   `utility`, then to `main`.
+3. A session override can pin a role to one provider and model.
+
+The built-in providers set no `default` preference on purpose: a default
+would serve every role, so fallbacks would never be followed. A role you
+define without provider preferences is therefore served through its
+fallback.
+
+## Overriding the defaults
+
+Configuration tables merge key by key, so you only write what you change.
+
+Use OpenAI first:
+
+```toml
+[providers.priority]
+global = ["openai", "anthropic"]
+```
+
+Pick a different model for one role on one provider:
+
+```toml
+[providers.anthropic.roles.main]
+model = "claude-fable-5-2"
+effort = "xhigh"
+```
+
+Send one role to a particular provider first:
+
+```toml
+[providers.priority.roles]
+classifier = ["openai", "anthropic"]
+```
+
+Define your own role. Without preferences of its own it runs on whatever
+serves its fallback:
+
+```toml
+[roles.reviewer]
+description = "Reviews a diff before it is committed."
+requirements = { tools = true }
+fallback = "main"
+
+[providers.anthropic.roles.reviewer]
+model = "claude-sonnet-5-5"
+effort = "high"
+```
+
+A role definition takes `description`, `kind` (`llm` or `decision`),
+`requirements` (`tools`, `vision`, `reasoning`, `min_context`), `fallback`
+and default request `params`. A provider preference takes `model`, `effort`
+(`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`) and `params`.
+Inside the `providers` section, `priority` is reserved for the priority
+order and is not a provider name.
