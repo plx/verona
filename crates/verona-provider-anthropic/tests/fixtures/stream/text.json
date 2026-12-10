@@ -1,0 +1,50 @@
+{
+  "events": [
+    {
+      "event": "response_start",
+      "response_id": "msg_1nZdL29xx5MUA1yADyHTEsnR8uuvGzszyY",
+      "model": "claude-opus-5-5"
+    },
+    {
+      "event": "usage",
+      "input_tokens": 25,
+      "output_tokens": 1
+    },
+    {
+      "event": "block_start",
+      "index": 0,
+      "block": {
+        "type": "text",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "text",
+        "text": "Hello"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "text",
+        "text": "!"
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 0
+    },
+    {
+      "event": "usage",
+      "output_tokens": 15
+    },
+    {
+      "event": "stop",
+      "reason": "end_turn"
+    }
+  ]
+}

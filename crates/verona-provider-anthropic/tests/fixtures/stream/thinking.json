@@ -1,0 +1,87 @@
+{
+  "events": [
+    {
+      "event": "response_start",
+      "response_id": "msg_01NRjAz9VYNBwXSvYpTbnwhx",
+      "model": "claude-opus-5-5"
+    },
+    {
+      "event": "block_start",
+      "index": 0,
+      "block": {
+        "type": "reasoning",
+        "binding": {
+          "provider": "anthropic"
+        }
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "reasoning",
+        "text": "I need to find the GCD of 1071 and 462 using the Euclidean algorithm.\n\n1071 = 2 × 462 + 147"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "reasoning",
+        "text": "\n462 = 3 × 147 + 21"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "reasoning",
+        "text": "\n147 = 7 × 21 + 0"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "reasoning",
+        "text": "\nThe remainder is 0, so GCD(1071, 462) = 21."
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "signature",
+        "signature": "EqQBCgIaAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds"
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 0
+    },
+    {
+      "event": "block_start",
+      "index": 1,
+      "block": {
+        "type": "text",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 1,
+      "delta": {
+        "kind": "text",
+        "text": "The greatest common divisor of 1071 and 462 is **21**."
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 1
+    },
+    {
+      "event": "stop",
+      "reason": "end_turn"
+    }
+  ]
+}
