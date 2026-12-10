@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_repositorys_worktrees_share_the_git_directory() {
+    fn worktrees_of_a_bare_repository_share_the_git_directory() {
         let tmp = TempDir::new("bare");
         let bare = tmp.path().join("repo.git");
         let one = tmp.path().join("one");
