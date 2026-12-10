@@ -1,0 +1,609 @@
+//! The Anthropic client against a mock Messages API, and one live smoke test.
+//!
+//! Part of #93: Anthropic: client with auth, error mapping, and usage.
+//!
+//! Every test but the live one runs against a local [`wiremock`] server, so
+//! no network or key is needed. The check that secrets stay out of debug
+//! output and logs is in `tests/secrets.rs`, a binary of its own, so that no
+//! other test races its log capture. The live test is ignored by default and
+//! skips itself when no key resolves; run it with
+//! `ANTHROPIC_API_KEY=... cargo test -p verona-provider-anthropic --test client -- --ignored`.
+
+use std::path::Path;
+use std::time::Duration;
+
+use futures::StreamExt;
+use serde_json::{Value, json};
+use verona_content::block::{ContentBlock, ToolResultBlock};
+use verona_content::item::{Item, Role};
+use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
+use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter, Secret};
+use verona_provider::error::ProviderError;
+use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
+use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
+use verona_provider::request::{
+    CanonicalRequest, ReasoningControls, ReasoningEffort, RequestItem, SourceRef, ToolDefinition,
+};
+use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
+use verona_provider_anthropic::error::REQUEST_TOO_LARGE;
+use verona_provider_anthropic::wire::API_VERSION;
+use wiremock::matchers::{body_string_contains, header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const SECRET: &str = "sk-ant-api03-this-must-never-be-printed";
+
+/// A client for `server` that ignores any proxy in the environment.
+fn client_for(server: &MockServer) -> AnthropicClient {
+    let http = HttpClient::new(HttpConfig {
+        proxy: ProxyConfig::Disabled,
+        ..HttpConfig::default()
+    })
+    .expect("HTTP client builds");
+    AnthropicClient::with_http(http)
+        .with_base_url(&server.uri())
+        .expect("mock server URI is a valid base URL")
+}
+
+fn api_key() -> Credentials {
+    Credentials::ApiKey(Secret::new(SECRET))
+}
+
+/// A recorded response body, ending in the blank line that dispatches its
+/// last event, as the API sends it.
+fn fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/stream")
+        .join(name);
+    let mut body = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    while !body.ends_with("\n\n") {
+        body.push('\n');
+    }
+    body
+}
+
+/// A `200` streamed response with `body`.
+fn sse(body: impl Into<String>, request_id: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .insert_header("request-id", request_id)
+        .set_body_raw(body.into(), "text/event-stream")
+}
+
+/// An API error response.
+fn api_error(status: u16, kind: &str, message: &str, request_id: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status)
+        .insert_header("request-id", request_id)
+        .set_body_json(json!({
+            "type": "error",
+            "error": {"type": kind, "message": message},
+            "request_id": request_id,
+        }))
+}
+
+/// A one-message request lowered by `client`.
+fn hello(client: &AnthropicClient) -> LoweredRequest {
+    let mut request = CanonicalRequest::new("claude-opus-5-5");
+    request.items.push(RequestItem::new(
+        "entry-1",
+        Item::text(Role::User, "Hello."),
+    ));
+    client.lower(&request).expect("request lowers")
+}
+
+async fn collect(
+    client: &AnthropicClient,
+    request: LoweredRequest,
+    credentials: Credentials,
+) -> Vec<Result<ProviderEvent, ProviderError>> {
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        client
+            .stream(request, credentials, CancelToken::new())
+            .collect::<Vec<_>>(),
+    )
+    .await
+    .expect("the stream ends")
+}
+
+/// Rebuild a response from a stream that must succeed.
+fn accumulate(events: Vec<Result<ProviderEvent, ProviderError>>) -> DecodedResponse {
+    let mut accumulator = ResponseAccumulator::new();
+    for event in events {
+        accumulator
+            .apply(&event.expect("no stream error"))
+            .expect("events follow the contract");
+    }
+    accumulator.finish()
+}
+
+/// The stream's only item, which must be an error.
+fn only_error(events: Vec<Result<ProviderEvent, ProviderError>>) -> ProviderError {
+    let [Err(error)] = <[_; 1]>::try_from(events).expect("exactly one item") else {
+        panic!("the only item is not an error");
+    };
+    error
+}
+
+#[tokio::test]
+async fn requests_carry_auth_version_beta_and_the_lowered_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(header("x-api-key", SECRET))
+        .and(header("anthropic-version", API_VERSION))
+        .and(header("anthropic-beta", "fast-mode-2026-02-01"))
+        .and(header("content-type", "application/json"))
+        .respond_with(sse(fixture("text.sse"), "req_ok"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+
+    let mut request = CanonicalRequest::new("claude-opus-5-5");
+    request.items.push(RequestItem::new(
+        "entry-1",
+        Item::text(Role::User, "Hello."),
+    ));
+    request.extras.insert(
+        "anthropic".to_owned(),
+        json!({"betas": ["fast-mode-2026-02-01"]})
+            .as_object()
+            .cloned()
+            .expect("an object"),
+    );
+    let lowered = client.lower(&request).expect("request lowers");
+    let body = lowered.body.clone();
+
+    let response = accumulate(collect(&client, lowered, api_key()).await);
+    assert!(response.is_complete());
+    assert_eq!(response.blocks, [ContentBlock::text("Hello!")]);
+
+    let received = server.received_requests().await.expect("recording is on");
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].body, body, "the body is sent byte for byte");
+    assert!(received[0].headers.get("authorization").is_none());
+}
+
+#[tokio::test]
+async fn bearer_tokens_and_no_credentials_are_sent_as_such() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(header("authorization", "Bearer oauth-token"))
+        .respond_with(sse(fixture("text.sse"), "req_bearer"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+    let bearer = Credentials::BearerToken(Secret::new("oauth-token"));
+    assert!(accumulate(collect(&client, hello(&client), bearer).await).is_complete());
+    let received = server.received_requests().await.expect("recording is on");
+    assert!(received[0].headers.get("x-api-key").is_none());
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(sse(fixture("text.sse"), "req_none"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+    assert!(accumulate(collect(&client, hello(&client), Credentials::None).await).is_complete());
+    let received = server.received_requests().await.expect("recording is on");
+    assert!(received[0].headers.get("x-api-key").is_none());
+    assert!(received[0].headers.get("authorization").is_none());
+}
+
+#[tokio::test]
+async fn a_base_url_with_a_path_prefix_is_honored() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/gateway/anthropic/v1/messages"))
+        .respond_with(sse(fixture("text.sse"), "req_prefix"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(&server)
+        .with_base_url(&format!("{}/gateway/anthropic", server.uri()))
+        .expect("valid base URL");
+    assert!(accumulate(collect(&client, hello(&client), api_key()).await).is_complete());
+}
+
+/// One error response and what it must become.
+struct ErrorCase {
+    status: u16,
+    kind: &'static str,
+    message: &'static str,
+    retry_header: Option<(&'static str, &'static str)>,
+    variant: &'static str,
+    code: &'static str,
+    retry_after: Option<Duration>,
+}
+
+fn variant(error: &ProviderError) -> &'static str {
+    match error {
+        ProviderError::Auth(_) => "auth",
+        ProviderError::RateLimited { .. } => "rate_limited",
+        ProviderError::Overloaded { .. } => "overloaded",
+        ProviderError::InvalidRequest(_) => "invalid_request",
+        ProviderError::ContextTooLong(_) => "context_too_long",
+        ProviderError::Network(_) => "network",
+        ProviderError::Server(_) => "server",
+        ProviderError::StreamInterrupted { .. } => "stream_interrupted",
+        ProviderError::Cancelled => "cancelled",
+    }
+}
+
+#[tokio::test]
+async fn each_api_error_maps_onto_the_taxonomy() {
+    let case = |status, kind, message, variant| ErrorCase {
+        status,
+        kind,
+        message,
+        retry_header: None,
+        variant,
+        code: kind,
+        retry_after: None,
+    };
+    let cases = [
+        case(
+            400,
+            "invalid_request_error",
+            "messages: roles must alternate between \"user\" and \"assistant\"",
+            "invalid_request",
+        ),
+        case(
+            400,
+            "invalid_request_error",
+            "prompt is too long: 1048577 tokens > 1000000 maximum",
+            "context_too_long",
+        ),
+        case(401, "authentication_error", "invalid x-api-key", "auth"),
+        case(402, "billing_error", "Billing error", "auth"),
+        case(403, "permission_error", "Permission denied", "auth"),
+        case(
+            404,
+            "not_found_error",
+            "model: claude-nope",
+            "invalid_request",
+        ),
+        case(
+            413,
+            "request_too_large",
+            "Request exceeds the maximum allowed number of bytes.",
+            "invalid_request",
+        ),
+        ErrorCase {
+            retry_header: Some(("retry-after", "7")),
+            retry_after: Some(Duration::from_secs(7)),
+            ..case(429, "rate_limit_error", "Rate limited", "rate_limited")
+        },
+        case(500, "api_error", "Internal server error", "server"),
+        case(504, "timeout_error", "Request timed out", "server"),
+        ErrorCase {
+            retry_header: Some(("retry-after-ms", "2500")),
+            retry_after: Some(Duration::from_millis(2500)),
+            ..case(529, "overloaded_error", "Overloaded", "overloaded")
+        },
+    ];
+    for case in cases {
+        let server = MockServer::start().await;
+        let request_id = format!("req_{}", case.status);
+        let mut template = api_error(case.status, case.kind, case.message, &request_id);
+        if let Some((name, value)) = case.retry_header {
+            template = template.insert_header(name, value);
+        }
+        Mock::given(method("POST"))
+            .respond_with(template)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = client_for(&server);
+
+        let error = only_error(collect(&client, hello(&client), api_key()).await);
+        assert_eq!(
+            variant(&error),
+            case.variant,
+            "{} {}",
+            case.status,
+            case.kind
+        );
+        assert_eq!(error.retry_after(), case.retry_after, "{}", case.kind);
+        let detail = error.detail().expect("a detail");
+        assert_eq!(detail.status, Some(case.status));
+        assert_eq!(detail.message, case.message);
+        assert_eq!(detail.code.as_deref(), Some(case.code));
+        assert_eq!(detail.request_id.as_deref(), Some(request_id.as_str()));
+    }
+}
+
+#[tokio::test]
+async fn a_proxy_error_page_maps_by_status() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(413).set_body_raw(
+            "<html><body>413 Request Entity Too Large</body></html>",
+            "text/html",
+        ))
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+    let error = only_error(collect(&client, hello(&client), api_key()).await);
+    assert_eq!(variant(&error), "invalid_request");
+    let detail = error.detail().expect("a detail");
+    assert_eq!(detail.code.as_deref(), Some(REQUEST_TOO_LARGE));
+    assert!(detail.message.contains("413 Request Entity Too Large"));
+    assert_eq!(detail.request_id, None);
+}
+
+#[tokio::test]
+async fn an_error_event_mid_stream_interrupts_with_the_request_id() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(sse(fixture("overloaded.sse"), "req_mid"))
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+    let mut events = collect(&client, hello(&client), api_key()).await;
+    let Some(Err(ProviderError::StreamInterrupted { cause, decoded })) = events.pop() else {
+        panic!("the stream did not end in an interruption");
+    };
+    assert!(events.iter().all(Result::is_ok));
+    assert!(
+        matches!(*cause, ProviderError::Overloaded { .. }),
+        "{cause}"
+    );
+    assert!(cause.is_retryable());
+    // The error event's own request id wins over the header's.
+    assert_eq!(
+        cause.detail().and_then(|d| d.request_id.as_deref()),
+        Some("req_011CSHoEeqs5C35K2UUqR7Fy")
+    );
+    assert_eq!(decoded.blocks, [ContentBlock::text("The answer is")]);
+}
+
+#[tokio::test]
+async fn a_body_cut_short_is_a_network_interruption() {
+    let server = MockServer::start().await;
+    let body: String = fixture("text.sse")
+        .split_inclusive("\n\n")
+        .take(4)
+        .collect();
+    Mock::given(method("POST"))
+        .respond_with(sse(body, "req_cut"))
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+    let mut events = collect(&client, hello(&client), api_key()).await;
+    let Some(Err(ProviderError::StreamInterrupted { cause, .. })) = events.pop() else {
+        panic!("the stream did not end in an interruption");
+    };
+    assert!(matches!(*cause, ProviderError::Network(_)), "{cause}");
+    assert_eq!(
+        cause.detail().and_then(|d| d.request_id.as_deref()),
+        Some("req_cut")
+    );
+}
+
+#[tokio::test]
+async fn a_refused_connection_is_a_network_error() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = listener.local_addr().expect("address");
+    drop(listener);
+    let http = HttpClient::new(HttpConfig {
+        proxy: ProxyConfig::Disabled,
+        ..HttpConfig::default()
+    })
+    .expect("HTTP client builds");
+    let client = AnthropicClient::with_http(http)
+        .with_base_url(&format!("http://{address}"))
+        .expect("valid base URL");
+    let error = only_error(collect(&client, hello(&client), api_key()).await);
+    assert_eq!(variant(&error), "network", "{error}");
+    assert!(error.is_retryable());
+}
+
+#[tokio::test]
+async fn cancelling_while_waiting_for_headers_stops_at_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(sse(fixture("text.sse"), "req_slow").set_delay(Duration::from_secs(60)))
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+    let cancel = CancelToken::new();
+    let events = client.stream(hello(&client), api_key(), cancel.clone());
+    let canceller = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel();
+    });
+    let events = tokio::time::timeout(Duration::from_secs(10), events.collect::<Vec<_>>())
+        .await
+        .expect("cancelling ended the stream");
+    canceller.await.expect("canceller ran");
+    assert!(matches!(only_error(events), ProviderError::Cancelled));
+}
+
+#[tokio::test]
+async fn a_request_lowered_elsewhere_is_refused_before_sending() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+
+    let mut foreign = hello(&client);
+    foreign.adapter.id = "openai".to_owned();
+    let error = only_error(collect(&client, foreign, api_key()).await);
+    assert_eq!(variant(&error), "invalid_request");
+
+    let mut smuggled = hello(&client);
+    smuggled
+        .headers
+        .push(("Authorization".to_owned(), format!("Bearer {SECRET}")));
+    let error = only_error(collect(&client, smuggled, api_key()).await);
+    assert_eq!(variant(&error), "invalid_request");
+    assert!(!format!("{error} {error:?}").contains(SECRET));
+
+    let broken = Credentials::ApiKey(Secret::new(format!("{SECRET}\n")));
+    let error = only_error(collect(&client, hello(&client), broken).await);
+    assert_eq!(variant(&error), "invalid_request");
+    assert!(!format!("{error} {error:?}").contains(SECRET));
+}
+
+/// A streamed tool call, its result sent back, and the final answer: two
+/// full round trips through lowering, the HTTP client and the decoder.
+#[tokio::test]
+async fn a_streamed_tool_call_exchange_end_to_end() {
+    let server = MockServer::start().await;
+    let client = client_for(&server);
+
+    let mut request = CanonicalRequest::new("claude-opus-5-5");
+    request.preamble.tools.push(ToolDefinition::function(
+        "tool-weather",
+        "get_weather",
+        "Get the current weather in a given location.",
+        json!({
+            "type": "object",
+            "properties": {
+                "location": {"type": "string"},
+                "unit": {"type": "string", "enum": ["celsius", "fahrenheit"]},
+            },
+            "required": ["location"],
+        }),
+    ));
+    request.items.push(RequestItem::new(
+        "entry-1",
+        Item::text(Role::User, "What's the weather like in San Francisco?"),
+    ));
+
+    // Turn 1: the model calls the tool.
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("\"get_weather\""))
+        .respond_with(sse(fixture("tool_use.sse"), "req_turn_1"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let lowered = client.lower(&request).expect("turn 1 lowers");
+    let sent: Value = serde_json::from_slice(&lowered.body).expect("JSON body");
+    assert_eq!(sent["stream"], true);
+    assert_eq!(sent["tools"][0]["name"], "get_weather");
+
+    let turn_1 = accumulate(collect(&client, lowered, api_key()).await);
+    assert!(turn_1.is_complete());
+    assert_eq!(turn_1.stop, Some(StopReason::ToolUse));
+    assert_eq!(turn_1.usage.input_tokens, Some(472));
+    assert_eq!(turn_1.usage.output_tokens, Some(89));
+    let [ContentBlock::Text(text), ContentBlock::ToolCall(call)] = turn_1.blocks.as_slice() else {
+        panic!("expected text then a tool call, got {:?}", turn_1.blocks);
+    };
+    assert_eq!(
+        text.text,
+        "Okay, let's check the weather for San Francisco, CA:"
+    );
+    assert_eq!(call.name, "get_weather");
+    assert_eq!(
+        call.arguments,
+        json!({"location": "San Francisco, CA", "unit": "fahrenheit"})
+    );
+
+    // Turn 2: the tool's result goes back and the model answers.
+    request.items.push(RequestItem::new(
+        "entry-2",
+        Item::assistant(turn_1.blocks.clone()),
+    ));
+    request.items.push(RequestItem::new(
+        "entry-3",
+        Item::user(vec![
+            ToolResultBlock::new(call.id.clone(), vec![ContentBlock::text("68°F and sunny")])
+                .into(),
+        ]),
+    ));
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(body_string_contains("\"tool_result\""))
+        .respond_with(sse(fixture("text.sse"), "req_turn_2"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let lowered = client.lower(&request).expect("turn 2 lowers");
+    assert_eq!(
+        lowered.unaccounted_sources(&request),
+        Vec::<&SourceRef>::new()
+    );
+    let turn_2 = accumulate(collect(&client, lowered, api_key()).await);
+    assert!(turn_2.is_complete());
+    assert_eq!(turn_2.stop, Some(StopReason::EndTurn));
+    assert_eq!(turn_2.blocks, [ContentBlock::text("Hello!")]);
+
+    let received = server.received_requests().await.expect("recording is on");
+    assert_eq!(received.len(), 2);
+    let sent: Value = received[1].body_json().expect("JSON body");
+    let messages = sent["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["content"][1]["type"], "tool_use");
+    assert_eq!(messages[1]["content"][1]["id"], call.id.as_str());
+    assert_eq!(messages[2]["role"], "user");
+    assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+    assert_eq!(messages[2]["content"][0]["tool_use_id"], call.id.as_str());
+}
+
+/// Sends one small request to the live API. Ignored by default; when run with
+/// `--ignored`, it skips itself unless an Anthropic key resolves (usually
+/// from `ANTHROPIC_API_KEY`). `VERONA_SMOKE_MODEL` picks the model and
+/// `ANTHROPIC_BASE_URL` the endpoint.
+#[tokio::test]
+#[ignore = "calls the live Claude API; set ANTHROPIC_API_KEY and run with --ignored"]
+async fn live_smoke_test() {
+    let resolver = CredentialResolver::new(CredentialsConfig::default());
+    let Ok(credentials) = resolve_credentials(&resolver) else {
+        eprintln!("skipped: no Anthropic API key resolves (set ANTHROPIC_API_KEY)");
+        return;
+    };
+    let mut client = AnthropicClient::new().expect("client builds");
+    if let Ok(base_url) = std::env::var("ANTHROPIC_BASE_URL") {
+        client = client
+            .with_base_url(&base_url)
+            .expect("ANTHROPIC_BASE_URL is a valid base URL");
+    }
+    let model =
+        std::env::var("VERONA_SMOKE_MODEL").unwrap_or_else(|_| "claude-opus-5-5".to_owned());
+
+    let mut request = CanonicalRequest::new(model);
+    request.output.max_output_tokens = Some(1024);
+    request.reasoning = Some(ReasoningControls {
+        effort: Some(ReasoningEffort::Low),
+        ..ReasoningControls::default()
+    });
+    request.items.push(RequestItem::new(
+        "entry-1",
+        Item::text(Role::User, "Reply with the single word: pong"),
+    ));
+    let lowered = client.lower(&request).expect("request lowers");
+
+    let events = tokio::time::timeout(
+        Duration::from_secs(120),
+        client
+            .stream(lowered, credentials, CancelToken::new())
+            .collect::<Vec<_>>(),
+    )
+    .await
+    .expect("the live request finished in time");
+    let response = accumulate(events);
+    assert!(response.is_complete(), "{response:?}");
+    assert!(response.response_id.is_some());
+    assert!(response.usage.input_tokens.is_some_and(|tokens| tokens > 0));
+    assert!(
+        response
+            .usage
+            .output_tokens
+            .is_some_and(|tokens| tokens > 0)
+    );
+    eprintln!(
+        "live smoke test: stop {:?}, usage {:?}, blocks {:?}",
+        response.stop, response.usage, response.blocks
+    );
+}

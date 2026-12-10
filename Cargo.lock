@@ -3250,10 +3250,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "tracing",
+ "tracing-subscriber",
  "verona-content",
  "verona-credentials",
  "verona-provider",
+ "wiremock",
 ]
 
 [[package]]
