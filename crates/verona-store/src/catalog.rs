@@ -1,0 +1,876 @@
+//! The project catalog: a derived index of a project's sessions and the links
+//! between them (spec 3.7).
+//!
+//! Owned by #355: Storage layout: a journal per session, a catalog and object
+//! store per project.
+//!
+//! Each session records its own facts and links as events in its own journal.
+//! The catalog indexes them so that two questions need no scan of session
+//! files: "where is session X", which resolving an `EventRef` needs, and
+//! "which sessions reference this one", which retention needs (spec 16.3).
+//!
+//! The catalog is a projection, never a second authority. Every row can be
+//! rebuilt by reading the session journals ([`Catalog::rebuild`]), and an
+//! incremental update ([`Catalog::catch_up`]) reaches the same rows as a
+//! rebuild. Each session's row records the last sequence number indexed, so
+//! the catalog can lag its journals and catch up later. It never commits in
+//! the same transaction as a session's append, so no operation needs a
+//! transaction across two databases.
+//!
+//! Event payloads are opaque to the store. A [`CatalogIndexer`] reads the
+//! facts the catalog needs ([`CatalogFact`]) out of each event. The times and
+//! heads come from the envelope, so [`EnvelopeOnly`] still gives every
+//! session's file, head, creation and last use.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use rusqlite_migration::{M, Migrations};
+use verona_model::id::SessionId;
+
+use crate::journal::{Journal, JournalError, Seq, StoredEvent, UnixMillis};
+use crate::schema::{self, SchemaError, StoreOptions};
+
+/// The catalog's schema migrations, in the order they apply. Append new
+/// migrations to the end. Never edit or reorder one that has shipped.
+const MIGRATIONS: &[M<'static>] = &[M::up(include_str!(
+    "../migrations/catalog/0001_catalog.sql"
+))];
+
+/// The catalog's schema migrations, in order.
+#[must_use]
+pub fn migrations() -> Migrations<'static> {
+    Migrations::from_slice(MIGRATIONS)
+}
+
+/// How one session relates to another, as an event in the first session's
+/// journal records it (spec 3.7, 14.2, 16.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum LinkKind {
+    /// This session continues the other one, as a handoff successor
+    /// (`session.continued_from`).
+    ContinuedFrom,
+    /// This session is a child of the other one, which created it.
+    ChildOf,
+    /// This session created the other one as its child.
+    ParentOf,
+    /// This session sent the other one a message.
+    MessageSent,
+    /// This session received a message from the other one.
+    MessageReceived,
+    /// An entry or outcome in this session cites the other session's events
+    /// or objects.
+    Cites,
+}
+
+impl LinkKind {
+    /// Every kind, in a stable order.
+    pub const ALL: [Self; 6] = [
+        Self::ContinuedFrom,
+        Self::ChildOf,
+        Self::ParentOf,
+        Self::MessageSent,
+        Self::MessageReceived,
+        Self::Cites,
+    ];
+
+    /// The name the catalog stores.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ContinuedFrom => "continued_from",
+            Self::ChildOf => "child_of",
+            Self::ParentOf => "parent_of",
+            Self::MessageSent => "message_sent",
+            Self::MessageReceived => "message_received",
+            Self::Cites => "cites",
+        }
+    }
+}
+
+impl fmt::Display for LinkKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The error from parsing an unknown [`LinkKind`] name.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown session link kind {0:?}")]
+pub struct UnknownLinkKind(pub String);
+
+impl FromStr for LinkKind {
+    type Err = UnknownLinkKind;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == s)
+            .ok_or_else(|| UnknownLinkKind(s.to_owned()))
+    }
+}
+
+/// A fact about a session that one of its events records.
+///
+/// When several events set the same field, the latest one wins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CatalogFact {
+    /// The session's status, in the data model's vocabulary.
+    Status(String),
+    /// The session's title.
+    Title(String),
+    /// The session's working directory.
+    WorkingDir(String),
+    /// A link from this session to another.
+    Link {
+        /// How this session relates to the other.
+        kind: LinkKind,
+        /// The other session.
+        to: SessionId,
+    },
+}
+
+/// The error an indexer returns for an event it cannot read.
+pub type IndexError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Reads the facts the catalog indexes out of journal events.
+///
+/// The journal does not interpret payloads, and neither does the catalog: an
+/// indexer that knows the data model's event encoding supplies the facts.
+/// An indexer must be a pure function of the event, so that a rebuild gives
+/// the same catalog as the incremental updates did.
+pub trait CatalogIndexer: Send + Sync {
+    /// The facts `event` records, in order. Most events record none.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the event's payload cannot be decoded. The
+    /// catalog update that read it rolls back.
+    fn facts(&self, event: &StoredEvent) -> Result<Vec<CatalogFact>, IndexError>;
+}
+
+impl<F> CatalogIndexer for F
+where
+    F: Fn(&StoredEvent) -> Result<Vec<CatalogFact>, IndexError> + Send + Sync,
+{
+    fn facts(&self, event: &StoredEvent) -> Result<Vec<CatalogFact>, IndexError> {
+        self(event)
+    }
+}
+
+/// An indexer that reads no payloads. The catalog still records each
+/// session's file, head, creation and last use, which the envelope carries.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EnvelopeOnly;
+
+impl CatalogIndexer for EnvelopeOnly {
+    fn facts(&self, _event: &StoredEvent) -> Result<Vec<CatalogFact>, IndexError> {
+        Ok(Vec::new())
+    }
+}
+
+/// One session as the catalog indexes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRecord {
+    /// The session.
+    pub session_id: SessionId,
+    /// The session's database, relative to the project directory.
+    pub file: PathBuf,
+    /// The last sequence number of the session that the catalog has indexed.
+    pub head: Seq,
+    /// When the session's first event was recorded, if it has one.
+    pub created_at: Option<UnixMillis>,
+    /// When the session's latest event was recorded, if it has one.
+    pub last_used_at: Option<UnixMillis>,
+    /// The latest status the session recorded.
+    pub status: Option<String>,
+    /// The latest title the session recorded.
+    pub title: Option<String>,
+    /// The latest working directory the session recorded.
+    pub working_dir: Option<String>,
+}
+
+/// A link from one session to another, as an event in `from`'s journal
+/// records it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionLink {
+    /// The session whose journal records the link.
+    pub from: SessionId,
+    /// The ID of the event that records it, in `from`'s journal.
+    pub event_id: String,
+    /// How `from` relates to `to`.
+    pub kind: LinkKind,
+    /// The other session. The catalog need not hold it.
+    pub to: SessionId,
+}
+
+/// A session's journal, as input to [`Catalog::rebuild`].
+#[derive(Clone, Copy)]
+pub struct CatalogSource<'a> {
+    /// The session.
+    pub session_id: SessionId,
+    /// The session's database, relative to the project directory.
+    pub file: &'a Path,
+    /// A journal that holds the session.
+    pub journal: &'a dyn Journal,
+}
+
+impl fmt::Debug for CatalogSource<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CatalogSource")
+            .field("session_id", &self.session_id)
+            .field("file", &self.file)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An error from the catalog.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum CatalogError {
+    /// A session's journal could not be read.
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+
+    /// The indexer could not read an event.
+    #[error("session {session}, event {seq}: the catalog indexer failed: {source}")]
+    Index {
+        /// The session.
+        session: SessionId,
+        /// The event's sequence number.
+        seq: Seq,
+        /// What went wrong.
+        #[source]
+        source: IndexError,
+    },
+
+    /// A journal returned events that do not follow the catalog's head, so
+    /// indexing them would leave a gap.
+    #[error("session {session}: expected event {expected} next, got {actual}")]
+    Gap {
+        /// The session.
+        session: SessionId,
+        /// The sequence number the catalog expected next.
+        expected: Seq,
+        /// The sequence number it got.
+        actual: Seq,
+    },
+
+    /// A stored value could not be read back.
+    #[error("the catalog holds an unreadable {what}: {value:?}")]
+    Corrupt {
+        /// Which value.
+        what: &'static str,
+        /// The value as stored.
+        value: String,
+    },
+
+    /// The catalog database could not be opened, configured, or migrated.
+    #[error(transparent)]
+    Schema(#[from] SchemaError),
+
+    /// A catalog migration failed.
+    #[error("catalog schema migration failed: {0}")]
+    Migration(#[from] rusqlite_migration::Error),
+
+    /// SQLite reported an error.
+    #[error("SQLite error in the catalog: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+/// The catalog database of one project.
+///
+/// One instance holds one connection and serializes its callers. Several
+/// instances, in this process or others, can share a file: every update runs
+/// in an immediate transaction and starts from the head it finds there.
+pub struct Catalog {
+    conn: Mutex<Connection>,
+}
+
+impl fmt::Debug for Catalog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Catalog").finish_non_exhaustive()
+    }
+}
+
+impl Catalog {
+    /// Opens (creating if needed) the catalog database at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the database cannot be opened, configured,
+    /// or migrated.
+    pub fn open(path: &Path, options: &StoreOptions) -> Result<Self, CatalogError> {
+        Self::prepare(Connection::open(path)?, options)
+    }
+
+    /// Opens a private in-memory catalog that disappears when dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the database cannot be configured or
+    /// migrated.
+    pub fn open_in_memory() -> Result<Self, CatalogError> {
+        Self::prepare(Connection::open_in_memory()?, &StoreOptions::default())
+    }
+
+    fn prepare(mut conn: Connection, options: &StoreOptions) -> Result<Self, CatalogError> {
+        schema::configure(&conn, options)?;
+        migrations().to_latest(&mut conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// Locks the connection. Dropping a transaction rolls it back, so a lock
+    /// poisoned by a panic is safe to reuse.
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The session's database, relative to the project directory, if the
+    /// catalog holds the session. Reads only the catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the catalog cannot be read.
+    pub fn locate(&self, session: &SessionId) -> Result<Option<PathBuf>, CatalogError> {
+        let file: Option<String> = self
+            .conn()
+            .prepare_cached("SELECT file FROM sessions WHERE session_id = ?1")?
+            .query_row([session.to_string()], |row| row.get(0))
+            .optional()?;
+        Ok(file.map(PathBuf::from))
+    }
+
+    /// The last sequence number of the session that the catalog has indexed,
+    /// or [`Seq::ZERO`] if it holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the catalog cannot be read.
+    pub fn indexed_head(&self, session: &SessionId) -> Result<Seq, CatalogError> {
+        indexed_head(&self.conn(), session)
+    }
+
+    /// The session's record, if the catalog holds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the catalog cannot be read.
+    pub fn session(&self, session: &SessionId) -> Result<Option<SessionRecord>, CatalogError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {SESSION_COLUMNS} FROM sessions WHERE session_id = ?1"
+        ))?;
+        let row = stmt
+            .query_row([session.to_string()], RawSession::from_row)
+            .optional()?;
+        row.map(RawSession::into_record).transpose()
+    }
+
+    /// Every session the catalog holds, ordered by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the catalog cannot be read.
+    pub fn sessions(&self) -> Result<Vec<SessionRecord>, CatalogError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {SESSION_COLUMNS} FROM sessions ORDER BY session_id"
+        ))?;
+        let rows = stmt.query_map([], RawSession::from_row)?;
+        rows.map(|row| row?.into_record()).collect()
+    }
+
+    /// Every link the catalog holds, ordered by source session, event, kind
+    /// and target.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the catalog cannot be read.
+    pub fn links(&self) -> Result<Vec<SessionLink>, CatalogError> {
+        self.query_links(
+            "SELECT from_session, event_id, kind, to_session FROM links
+             ORDER BY from_session, event_id, kind, to_session",
+            None,
+        )
+    }
+
+    /// The links that `session`'s journal records.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the catalog cannot be read.
+    pub fn links_from(&self, session: &SessionId) -> Result<Vec<SessionLink>, CatalogError> {
+        self.query_links(
+            "SELECT from_session, event_id, kind, to_session FROM links
+             WHERE from_session = ?1
+             ORDER BY event_id, kind, to_session",
+            Some(session),
+        )
+    }
+
+    /// The links that other sessions record to `session`: the sessions that
+    /// reference it, which retention needs (spec 16.3).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the catalog cannot be read.
+    pub fn links_to(&self, session: &SessionId) -> Result<Vec<SessionLink>, CatalogError> {
+        self.query_links(
+            "SELECT from_session, event_id, kind, to_session FROM links
+             WHERE to_session = ?1
+             ORDER BY from_session, event_id, kind",
+            Some(session),
+        )
+    }
+
+    fn query_links(
+        &self,
+        sql: &str,
+        session: Option<&SessionId>,
+    ) -> Result<Vec<SessionLink>, CatalogError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(sql)?;
+        let map = |row: &Row<'_>| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        };
+        let rows = match session {
+            Some(session) => stmt
+                .query_map([session.to_string()], map)?
+                .collect::<Result<Vec<_>, _>>()?,
+            None => stmt.query_map([], map)?.collect::<Result<Vec<_>, _>>()?,
+        };
+        rows.into_iter()
+            .map(|(from, event_id, kind, to)| {
+                Ok(SessionLink {
+                    from: parse_session(from)?,
+                    event_id,
+                    kind: kind
+                        .parse()
+                        .map_err(|UnknownLinkKind(value)| CatalogError::Corrupt {
+                            what: "link kind",
+                            value,
+                        })?,
+                    to: parse_session(to)?,
+                })
+            })
+            .collect()
+    }
+
+    /// Indexes the session's events after the catalog's head for it, reading
+    /// them from `journal`, and returns the new head.
+    ///
+    /// The journal is read without holding the catalog's lock, so a caller
+    /// that holds a session's write transaction and then updates the catalog
+    /// cannot deadlock with this. The update then runs in one immediate
+    /// transaction that starts from the head it finds, so concurrent callers
+    /// never index an event twice. The session's own journal is only read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the journal cannot be read, the indexer
+    /// fails, or the catalog cannot be written. Nothing is indexed then.
+    pub fn catch_up(
+        &self,
+        session: &SessionId,
+        file: &Path,
+        journal: &dyn Journal,
+        indexer: &dyn CatalogIndexer,
+    ) -> Result<Seq, CatalogError> {
+        let key = session.to_string();
+        let mut read_after = self.indexed_head(session)?;
+        loop {
+            let events = journal.read(&key, read_after)?;
+            let mut conn = self.conn();
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let head = indexed_head(&tx, session)?;
+            if head < read_after {
+                // A rebuild reset the session's row since the read. Read
+                // again from where the catalog now stands.
+                read_after = head;
+                continue;
+            }
+            let fresh: Vec<StoredEvent> = events
+                .into_iter()
+                .filter(|event| event.seq > head)
+                .collect();
+            let head = index_events(&tx, session, file, head, &fresh, indexer)?;
+            tx.commit()?;
+            return Ok(head);
+        }
+    }
+
+    /// Replaces everything in the catalog with an index of `sources`, read
+    /// from the start of each journal. The journals are read first, without
+    /// holding the catalog's lock, and the catalog is then rewritten in one
+    /// transaction. If anything fails, the catalog keeps its old contents.
+    /// Events appended after the read are picked up by the next
+    /// [`Catalog::catch_up`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if a journal cannot be read, the indexer
+    /// fails, or the catalog cannot be written.
+    pub fn rebuild<'a>(
+        &self,
+        sources: impl IntoIterator<Item = CatalogSource<'a>>,
+        indexer: &dyn CatalogIndexer,
+    ) -> Result<(), CatalogError> {
+        let read = sources
+            .into_iter()
+            .map(|source| {
+                let events = source
+                    .journal
+                    .read(&source.session_id.to_string(), Seq::ZERO)?;
+                Ok((source, events))
+            })
+            .collect::<Result<Vec<_>, CatalogError>>()?;
+
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch("DELETE FROM links; DELETE FROM sessions;")?;
+        for (source, events) in &read {
+            index_events(
+                &tx,
+                &source.session_id,
+                source.file,
+                Seq::ZERO,
+                events,
+                indexer,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// The columns [`RawSession::from_row`] reads, in order.
+const SESSION_COLUMNS: &str =
+    "session_id, file, head, created_at, last_used_at, status, title, working_dir";
+
+/// A session row as SQLite returns it, before parsing.
+struct RawSession {
+    session_id: String,
+    file: String,
+    head: i64,
+    created_at: Option<i64>,
+    last_used_at: Option<i64>,
+    status: Option<String>,
+    title: Option<String>,
+    working_dir: Option<String>,
+}
+
+impl RawSession {
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            session_id: row.get(0)?,
+            file: row.get(1)?,
+            head: row.get(2)?,
+            created_at: row.get(3)?,
+            last_used_at: row.get(4)?,
+            status: row.get(5)?,
+            title: row.get(6)?,
+            working_dir: row.get(7)?,
+        })
+    }
+
+    fn into_record(self) -> Result<SessionRecord, CatalogError> {
+        Ok(SessionRecord {
+            session_id: parse_session(self.session_id)?,
+            file: PathBuf::from(self.file),
+            head: from_sql_seq(self.head)?,
+            created_at: self.created_at.map(UnixMillis),
+            last_used_at: self.last_used_at.map(UnixMillis),
+            status: self.status,
+            title: self.title,
+            working_dir: self.working_dir,
+        })
+    }
+}
+
+fn parse_session(value: String) -> Result<SessionId, CatalogError> {
+    value.parse().map_err(|_| CatalogError::Corrupt {
+        what: "session ID",
+        value,
+    })
+}
+
+fn from_sql_seq(value: i64) -> Result<Seq, CatalogError> {
+    u64::try_from(value)
+        .map(Seq::new)
+        .map_err(|_| CatalogError::Corrupt {
+            what: "head",
+            value: value.to_string(),
+        })
+}
+
+fn to_sql_seq(seq: Seq) -> Result<i64, CatalogError> {
+    i64::try_from(seq.get())
+        .map_err(|_| CatalogError::Journal(JournalError::OutOfRange("sequence number")))
+}
+
+fn indexed_head(conn: &Connection, session: &SessionId) -> Result<Seq, CatalogError> {
+    let head: Option<i64> = conn
+        .prepare_cached("SELECT head FROM sessions WHERE session_id = ?1")?
+        .query_row([session.to_string()], |row| row.get(0))
+        .optional()?;
+    head.map_or(Ok(Seq::ZERO), from_sql_seq)
+}
+
+/// Indexes `events`, which must follow `head` with no gap, into the
+/// session's row, creating the row if needed. Returns the new head.
+fn index_events(
+    tx: &Transaction<'_>,
+    session: &SessionId,
+    file: &Path,
+    head: Seq,
+    events: &[StoredEvent],
+    indexer: &dyn CatalogIndexer,
+) -> Result<Seq, CatalogError> {
+    let id = session.to_string();
+    let file = file.to_string_lossy();
+    tx.prepare_cached(
+        "INSERT INTO sessions (session_id, file, head) VALUES (?1, ?2, 0)
+         ON CONFLICT (session_id) DO UPDATE SET file = excluded.file",
+    )?
+    .execute((&id, file.as_ref()))?;
+
+    let mut next = head;
+    for event in events {
+        let expected = next
+            .next()
+            .ok_or(JournalError::OutOfRange("sequence number"))?;
+        if event.seq != expected {
+            return Err(CatalogError::Gap {
+                session: *session,
+                expected,
+                actual: event.seq,
+            });
+        }
+        next = expected;
+        let facts = indexer.facts(event).map_err(|source| CatalogError::Index {
+            session: *session,
+            seq: event.seq,
+            source,
+        })?;
+        for fact in facts {
+            apply_fact(tx, &id, &event.id, fact)?;
+        }
+    }
+
+    if let (Some(first), Some(latest)) = (
+        events.first().map(|event| event.recorded_at.0),
+        events.iter().map(|event| event.recorded_at.0).max(),
+    ) {
+        tx.prepare_cached(
+            "UPDATE sessions
+             SET head = ?2,
+                 created_at = COALESCE(created_at, ?3),
+                 last_used_at = MAX(COALESCE(last_used_at, ?4), ?4)
+             WHERE session_id = ?1",
+        )?
+        .execute((&id, to_sql_seq(next)?, first, latest))?;
+    }
+    Ok(next)
+}
+
+fn apply_fact(
+    tx: &Transaction<'_>,
+    session: &str,
+    event_id: &str,
+    fact: CatalogFact,
+) -> Result<(), CatalogError> {
+    let set = |column: &str, value: String| -> Result<(), CatalogError> {
+        tx.prepare_cached(&format!(
+            "UPDATE sessions SET {column} = ?2 WHERE session_id = ?1"
+        ))?
+        .execute((session, value))?;
+        Ok(())
+    };
+    match fact {
+        CatalogFact::Status(status) => set("status", status),
+        CatalogFact::Title(title) => set("title", title),
+        CatalogFact::WorkingDir(dir) => set("working_dir", dir),
+        CatalogFact::Link { kind, to } => {
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO links (from_session, event_id, kind, to_session)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?
+            .execute((session, event_id, kind.as_str(), to.to_string()))?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::journal::{NewEvent, SqliteJournal};
+    use verona_model::id::{IdGen, SequentialIdGen};
+
+    fn event(id: &str, kind: &str, at: i64, payload: &str) -> NewEvent {
+        NewEvent {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            schema_version: 1,
+            recorded_at: UnixMillis(at),
+            payload: payload.as_bytes().to_vec(),
+        }
+    }
+
+    /// Reads `title:<text>` and `link:<session>` payloads.
+    fn indexer(event: &StoredEvent) -> Result<Vec<CatalogFact>, IndexError> {
+        let payload = std::str::from_utf8(&event.payload)?;
+        Ok(match payload.split_once(':') {
+            Some(("title", title)) => vec![CatalogFact::Title(title.to_owned())],
+            Some(("link", to)) => vec![CatalogFact::Link {
+                kind: LinkKind::ContinuedFrom,
+                to: to.parse()?,
+            }],
+            Some(("bad", _)) => return Err("unreadable payload".into()),
+            _ => Vec::new(),
+        })
+    }
+
+    #[test]
+    fn link_kinds_round_trip() {
+        for kind in LinkKind::ALL {
+            assert_eq!(kind.as_str().parse::<LinkKind>(), Ok(kind));
+        }
+        assert!("sibling_of".parse::<LinkKind>().is_err());
+    }
+
+    #[test]
+    fn catch_up_indexes_only_new_events() {
+        let ids = SequentialIdGen::new();
+        let (a, b): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
+        let journal = SqliteJournal::open_in_memory().expect("journal");
+        let catalog = Catalog::open_in_memory().expect("catalog");
+        let file = Path::new("sessions/a.db");
+        let key = a.to_string();
+
+        journal
+            .append(
+                &key,
+                Seq::ZERO,
+                &[
+                    event("e1", "k", 10, "title:first"),
+                    event("e2", "k", 30, ""),
+                ],
+            )
+            .expect("append");
+        let head = catalog
+            .catch_up(&a, file, &journal, &indexer)
+            .expect("catch up");
+        assert_eq!(head, Seq::new(2));
+
+        journal
+            .append(
+                &key,
+                Seq::new(2),
+                &[
+                    event("e3", "k", 20, &format!("link:{b}")),
+                    event("e4", "k", 40, "title:second"),
+                ],
+            )
+            .expect("append");
+        catalog
+            .catch_up(&a, file, &journal, &indexer)
+            .expect("catch up again");
+        // Nothing new: a no-op.
+        catalog
+            .catch_up(&a, file, &journal, &indexer)
+            .expect("catch up idle");
+
+        let record = catalog.session(&a).expect("read").expect("present");
+        assert_eq!(
+            record,
+            SessionRecord {
+                session_id: a,
+                file: file.to_path_buf(),
+                head: Seq::new(4),
+                created_at: Some(UnixMillis(10)),
+                last_used_at: Some(UnixMillis(40)),
+                status: None,
+                title: Some("second".to_owned()),
+                working_dir: None,
+            }
+        );
+        let link = SessionLink {
+            from: a,
+            event_id: "e3".to_owned(),
+            kind: LinkKind::ContinuedFrom,
+            to: b,
+        };
+        assert_eq!(
+            catalog.links_from(&a).expect("from"),
+            std::slice::from_ref(&link)
+        );
+        assert_eq!(catalog.links_to(&b).expect("to"), [link]);
+        assert_eq!(catalog.locate(&a).expect("locate"), Some(file.into()));
+        assert_eq!(catalog.locate(&b).expect("locate"), None);
+    }
+
+    #[test]
+    fn an_indexer_failure_indexes_nothing() {
+        let a: SessionId = SequentialIdGen::new().next_id();
+        let journal = SqliteJournal::open_in_memory().expect("journal");
+        let catalog = Catalog::open_in_memory().expect("catalog");
+        journal
+            .append(
+                &a.to_string(),
+                Seq::ZERO,
+                &[event("e1", "k", 1, "title:t"), event("e2", "k", 2, "bad:")],
+            )
+            .expect("append");
+        let err = catalog
+            .catch_up(&a, Path::new("a.db"), &journal, &indexer)
+            .expect_err("indexer fails");
+        assert!(matches!(err, CatalogError::Index { seq, .. } if seq == Seq::new(2)));
+        assert_eq!(catalog.session(&a).expect("read"), None);
+    }
+
+    #[test]
+    fn rebuild_replaces_everything() {
+        let ids = SequentialIdGen::new();
+        let (a, stale): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
+        let journal = SqliteJournal::open_in_memory().expect("journal");
+        let catalog = Catalog::open_in_memory().expect("catalog");
+        journal
+            .append(&stale.to_string(), Seq::ZERO, &[event("e1", "k", 1, "")])
+            .expect("append");
+        catalog
+            .catch_up(&stale, Path::new("stale.db"), &journal, &EnvelopeOnly)
+            .expect("index stale");
+        journal
+            .append(&a.to_string(), Seq::ZERO, &[event("e1", "k", 5, "title:a")])
+            .expect("append");
+
+        catalog
+            .rebuild(
+                [CatalogSource {
+                    session_id: a,
+                    file: Path::new("a.db"),
+                    journal: &journal,
+                }],
+                &indexer,
+            )
+            .expect("rebuild");
+        let sessions = catalog.sessions().expect("sessions");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, a);
+        assert_eq!(sessions[0].title.as_deref(), Some("a"));
+    }
+}
