@@ -13,6 +13,13 @@
 //! encoding; the journal stores the envelope fields it needs to order, find,
 //! and route events (spec 3.2 and 16.1).
 //!
+//! A row's payload is the whole `RawEvent`, envelope and data, as one JSON
+//! object, and the columns are an index copied from it (spec 3.2).
+//! [`Journal::append_events`] writes model events in that stored form and
+//! [`Journal::read_events`] reads them back, treating a column that
+//! disagrees with the stored event as a corrupt row. Wiring the stored form
+//! in is from #365.
+//!
 //! [`Journal`] is the interface. [`SqliteJournal`] keeps sessions in one
 //! SQLite database. The project layout (`crate::layout`, #355) gives each
 //! session a database of its own and routes the same trait to it.
@@ -23,6 +30,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
+use verona_model::event::{self as model, EventColumns, EventKind, RawEvent, StoredFormError};
+use verona_model::id::{EventId, SessionId};
+use verona_model::refs::Timestamp;
 
 use crate::schema::{self, SchemaError, StoreOptions};
 
@@ -93,6 +103,70 @@ pub struct StoredEvent {
     pub payload: Vec<u8>,
 }
 
+impl NewEvent {
+    /// The event to append for a journal row in the model's stored form
+    /// (spec 3.2): the columns become the envelope fields the journal
+    /// indexes, and the stored event becomes the payload.
+    #[must_use]
+    pub fn from_stored(row: &model::StoredEvent) -> Self {
+        Self {
+            id: row.columns.id.to_string(),
+            kind: row.columns.kind.as_str().to_owned(),
+            schema_version: row.columns.schema_version,
+            recorded_at: UnixMillis(row.columns.recorded_at.as_millis()),
+            payload: row.bytes.clone(),
+        }
+    }
+}
+
+impl StoredEvent {
+    /// The row's index columns, in the model's types.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoredFormError::ColumnMismatch`] if the session or event
+    /// column is not a valid ID. No stored event can hold such an ID, so the
+    /// row is corrupt.
+    pub fn columns(&self) -> Result<EventColumns, StoredFormError> {
+        let session_id: SessionId =
+            self.session
+                .parse()
+                .map_err(|_| StoredFormError::ColumnMismatch {
+                    column: model::EventColumn::SessionId,
+                    in_column: self.session.clone(),
+                    in_event: String::from("a valid session ID"),
+                })?;
+        let id: EventId = self
+            .id
+            .parse()
+            .map_err(|_| StoredFormError::ColumnMismatch {
+                column: model::EventColumn::Id,
+                in_column: self.id.clone(),
+                in_event: String::from("a valid event ID"),
+            })?;
+        Ok(EventColumns {
+            session_id,
+            seq: self.seq,
+            id,
+            kind: EventKind::parse(&self.kind),
+            schema_version: self.schema_version,
+            recorded_at: Timestamp::from_millis(self.recorded_at.0),
+        })
+    }
+
+    /// Reads the row as the model's event (spec 3.2): decodes the stored
+    /// event from the payload and checks every column against it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StoredFormError`] that is a corrupt row
+    /// ([`StoredFormError::is_corrupt_row`]) if the payload is not an event
+    /// or a column disagrees with it.
+    pub fn to_raw(&self) -> Result<RawEvent, StoredFormError> {
+        RawEvent::from_stored(&self.columns()?, &self.payload)
+    }
+}
+
 /// What a successful append changed.
 ///
 /// The appended events have sequence numbers `previous_head + 1` through
@@ -150,6 +224,41 @@ pub enum JournalError {
     /// storage, or a stored value is outside its range.
     #[error("{0} is out of range")]
     OutOfRange(&'static str),
+
+    /// A model event to append names another session, or a sequence number
+    /// other than the one the append gives it. The writer knows the sequence
+    /// number before the append, because the append names the head it
+    /// expects (spec 3.2). Nothing was appended.
+    #[error(
+        "session {session}: event {id} is stamped {stamped}, but the append would make it {expected}"
+    )]
+    Misstamped {
+        /// The session appended to.
+        session: String,
+        /// The event's ID.
+        id: String,
+        /// What the append would record, as `<session> #<seq>`.
+        expected: String,
+        /// What the event says, as `<session> #<seq>`.
+        stamped: String,
+    },
+
+    /// A model event to append could not be encoded. Nothing was appended.
+    #[error("an event could not be encoded: {0}")]
+    Encode(#[source] serde_json::Error),
+
+    /// A stored row does not read as the model event it should hold: the
+    /// payload is not an event, or a column disagrees with it (spec 3.2).
+    #[error("session {session}, event {seq}: {source}")]
+    CorruptRow {
+        /// The session.
+        session: String,
+        /// The row's sequence number.
+        seq: Seq,
+        /// What is wrong with the row.
+        #[source]
+        source: StoredFormError,
+    },
 
     /// Statements run inside an append failed for a reason of the caller's.
     #[error("statements inside the append failed: {0}")]
@@ -219,6 +328,66 @@ pub trait Journal: Send + Sync {
         events: &[NewEvent],
         within: &mut WithinAppend<'_>,
     ) -> Result<Appended, JournalError>;
+
+    /// Appends model events in their stored form (spec 3.2): each row's
+    /// payload is the whole event, and its columns are copied from it.
+    ///
+    /// Each event must already carry `session` and the sequence number the
+    /// append gives it: `expected_head + 1` for the first, and so on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError::Misstamped`] if an event names another
+    /// session or sequence number, [`JournalError::Encode`] if one does not
+    /// encode, and otherwise as for [`Journal::append`]. In every case
+    /// nothing is appended.
+    fn append_events(
+        &self,
+        session: &SessionId,
+        expected_head: Seq,
+        events: &[RawEvent],
+    ) -> Result<Appended, JournalError> {
+        let key = session.to_string();
+        let mut seq = expected_head;
+        let mut rows = Vec::with_capacity(events.len());
+        for event in events {
+            seq = seq
+                .next()
+                .ok_or(JournalError::OutOfRange("sequence number"))?;
+            if event.session_id != *session || event.seq != seq {
+                return Err(JournalError::Misstamped {
+                    session: key,
+                    id: event.id.to_string(),
+                    expected: format!("{session} #{seq}"),
+                    stamped: format!("{} #{}", event.session_id, event.seq),
+                });
+            }
+            let row = event.to_stored().map_err(JournalError::Encode)?;
+            rows.push(NewEvent::from_stored(&row));
+        }
+        self.append(&key, expected_head, &rows)
+    }
+
+    /// The session's events after `after`, in sequence order, read as model
+    /// events from their stored form (spec 3.2).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError::CorruptRow`] if a row's payload is not an
+    /// event or a column disagrees with it, and otherwise as for
+    /// [`Journal::read`].
+    fn read_events(&self, session: &SessionId, after: Seq) -> Result<Vec<RawEvent>, JournalError> {
+        self.read(&session.to_string(), after)?
+            .into_iter()
+            .map(|row| {
+                row.to_raw().map_err(|source| JournalError::CorruptRow {
+                    session: row.session.clone(),
+                    seq: row.seq,
+                    source,
+                })
+            })
+            .collect()
+    }
 }
 
 /// A [`Journal`] that keeps every session in one SQLite database.
@@ -846,5 +1015,102 @@ mod tests {
         assert_eq!(later, UnixMillis(1_500));
         let earlier = UnixMillis::from(UNIX_EPOCH - std::time::Duration::from_millis(20));
         assert_eq!(earlier, UnixMillis(-20));
+    }
+
+    mod stored_form {
+        use serde_json::json;
+        use verona_model::id::{EventId, IdGen, SequentialIdGen};
+
+        use super::*;
+
+        fn raw(session: SessionId, seq: u64, id: EventId) -> RawEvent {
+            serde_json::from_value(json!({
+                "id": id,
+                "session_id": session,
+                "seq": seq,
+                "recorded_at": 1_700_000_000_000_i64 + i64::try_from(seq).expect("seq"),
+                "kind": "session.renamed",
+                "schema_version": 1,
+                "actor": { "type": "user" },
+                "caused_by": [],
+                "data": { "title": format!("title {seq}") },
+                "added_later": { "kept": true },
+            }))
+            .expect("event")
+        }
+
+        #[test]
+        fn model_events_round_trip_through_the_stored_form() {
+            let ids = SequentialIdGen::new();
+            let session: SessionId = ids.next_id();
+            let journal = SqliteJournal::open_in_memory().expect("journal");
+            let events = vec![
+                raw(session, 1, ids.next_id()),
+                raw(session, 2, ids.next_id()),
+            ];
+            journal
+                .append_events(&session, Seq::ZERO, &events)
+                .expect("append");
+            assert_eq!(
+                journal.read_events(&session, Seq::ZERO).expect("read"),
+                events
+            );
+            // The row's columns are copied from the stored event.
+            let rows = journal
+                .read(&session.to_string(), Seq::new(1))
+                .expect("rows");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, events[1].id.to_string());
+            assert_eq!(rows[0].kind, "session.renamed");
+            assert_eq!(rows[0].recorded_at, UnixMillis(1_700_000_000_002));
+            let stored: serde_json::Value =
+                serde_json::from_slice(&rows[0].payload).expect("payload is JSON");
+            assert_eq!(stored["data"]["title"], "title 2");
+            assert_eq!(stored["seq"], 2);
+        }
+
+        #[test]
+        fn a_misstamped_event_appends_nothing() {
+            let ids = SequentialIdGen::new();
+            let (session, other): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
+            let journal = SqliteJournal::open_in_memory().expect("journal");
+            for events in [
+                vec![raw(session, 2, ids.next_id())],
+                vec![
+                    raw(session, 1, ids.next_id()),
+                    raw(session, 3, ids.next_id()),
+                ],
+                vec![raw(other, 1, ids.next_id())],
+            ] {
+                let err = journal
+                    .append_events(&session, Seq::ZERO, &events)
+                    .expect_err("misstamped");
+                assert!(matches!(err, JournalError::Misstamped { .. }), "{err}");
+            }
+            assert_eq!(journal.head(&session.to_string()).expect("head"), Seq::ZERO);
+        }
+
+        #[test]
+        fn a_column_that_disagrees_is_a_corrupt_row() {
+            let ids = SequentialIdGen::new();
+            let session: SessionId = ids.next_id();
+            let journal = SqliteJournal::open_in_memory().expect("journal");
+            let row = raw(session, 1, ids.next_id()).to_stored().expect("row");
+            let mut event = NewEvent::from_stored(&row);
+            event.kind = "session.created".to_owned();
+            journal
+                .append(&session.to_string(), Seq::ZERO, &[event])
+                .expect("append");
+            let err = journal
+                .read_events(&session, Seq::ZERO)
+                .expect_err("corrupt");
+            match err {
+                JournalError::CorruptRow { seq, source, .. } => {
+                    assert_eq!(seq, Seq::new(1));
+                    assert!(source.is_corrupt_row());
+                }
+                other => panic!("unexpected error: {other}"),
+            }
+        }
     }
 }
