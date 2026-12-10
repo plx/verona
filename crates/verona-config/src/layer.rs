@@ -49,8 +49,8 @@ pub const RESERVED_ENV_VARS: &[&str] = &["VERONA_HOME", "VERONA_LOG"];
 ///
 /// The session journal records configuration with a coarser layer name
 /// (spec section 3.1): [`Layer::Default`] is `default`, [`Layer::User`] is
-/// `global`, [`Layer::Project`] and [`Layer::Local`] are `project`, and
-/// [`Layer::Env`] and [`Layer::Flags`] are `invocation`.
+/// `global`, [`Layer::Project`], [`Layer::Personal`] and [`Layer::Local`] are
+/// `project`, and [`Layer::Env`] and [`Layer::Flags`] are `invocation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Layer {
     /// Built-in defaults compiled into Verona.
@@ -59,8 +59,12 @@ pub enum Layer {
     User,
     /// The project file, `.verona/config.toml`, usually checked in.
     Project,
+    /// The person's own settings for this project, kept under Verona's
+    /// config directory and shared by every worktree of the project (#347).
+    /// See [`crate::personal`].
+    Personal,
     /// The local project file, `.verona/config.local.toml`, usually ignored
-    /// by version control.
+    /// by version control. It applies to one checkout only.
     Local,
     /// `VERONA_*` environment variables.
     Env,
@@ -70,10 +74,11 @@ pub enum Layer {
 
 impl Layer {
     /// Every layer, lowest precedence first.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Default,
         Self::User,
         Self::Project,
+        Self::Personal,
         Self::Local,
         Self::Env,
         Self::Flags,
@@ -86,6 +91,7 @@ impl Layer {
             Self::Default => "default",
             Self::User => "user",
             Self::Project => "project",
+            Self::Personal => "personal",
             Self::Local => "local",
             Self::Env => "env",
             Self::Flags => "flags",
@@ -635,7 +641,9 @@ mod tests {
         sorted.sort();
         assert_eq!(sorted, Layer::ALL);
         assert!(Layer::Default < Layer::Flags);
+        assert!(Layer::Project < Layer::Personal && Layer::Personal < Layer::Local);
         assert_eq!(Layer::Local.to_string(), "local");
+        assert_eq!(Layer::Personal.to_string(), "personal");
     }
 
     #[test]
