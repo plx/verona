@@ -29,9 +29,10 @@
 //! # Extension points
 //!
 //! Proposals, verdicts, and context transitions are applied by
-//! [`crate::transition`] (#97). Kinds whose records exist but whose state
+//! [`crate::transition`] (#97), and signals and their resolutions by
+//! [`crate::unwind`] (#102). Kinds whose records exist but whose state
 //! belongs to later work decode to a typed payload and are applied as no-ops
-//! here: signals, notes, and exports. Kinds whose records do not exist yet
+//! here: notes and exports. Kinds whose records do not exist yet
 //! stay raw until their owning issue adds a variant: snapshots, artifacts,
 //! rule candidates, relationships, and workspace references.
 //!
@@ -221,11 +222,11 @@ payloads! {
     ProposalRecorded(Proposal) = ProposalRecorded,
     /// `proposal.verdict_recorded`: a verdict on a proposal (spec 7).
     VerdictRecorded(Verdict) = ProposalVerdictRecorded,
-    /// `signal.raised`: a signal was raised (spec 8.3). Applied by the
-    /// transitions work.
+    /// `signal.raised`: a signal was raised (spec 8.3). Applied by
+    /// [`crate::unwind`].
     SignalRaised(Signal) = SignalRaised,
-    /// `signal.resolved`: a signal was resolved (spec 8.3). Applied by the
-    /// transitions work.
+    /// `signal.resolved`: a signal was resolved (spec 8.3). Applied by
+    /// [`crate::unwind`].
     SignalResolved(SignalResolution) = SignalResolved,
     /// `context.pressure_measured`: a context revision was measured against
     /// a budget (spec 10.1).
@@ -550,10 +551,11 @@ fn apply_payload(
         Payload::ContextTransitionCommitted(t) => apply_transition(state, t, at)?,
         // Extension points: later issues apply these. They decode here so
         // that a journal holding them is typed.
-        Payload::SignalRaised(_)
-        | Payload::SignalResolved(_)
-        | Payload::NoteRecorded(_)
-        | Payload::ExportRecorded(_) => {}
+        Payload::SignalRaised(signal) => crate::unwind::record_signal(state, signal)?,
+        Payload::SignalResolved(resolution) => {
+            crate::unwind::record_resolution(state, resolution)?;
+        }
+        Payload::NoteRecorded(_) | Payload::ExportRecorded(_) => {}
     }
     Ok(())
 }
