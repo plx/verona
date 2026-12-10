@@ -3106,6 +3106,7 @@ dependencies = [
  "verona-roles",
  "verona-store",
  "verona-telemetry",
+ "verona-testkit",
  "verona-tokens",
  "verona-tools",
  "verona-tools-fs",
