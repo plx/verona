@@ -45,9 +45,12 @@
 //!
 //! Streaming deltas to clients (#110), permission checks and parallel tool
 //! scheduling (#111), retry and fallback (#112), the scope tools (#113),
-//! interrupts and cancellation, and the fit check (#98) are later work. A
-//! scope result in the context cannot be lowered until the scope tools say
-//! how its entering call is answered, so [`StoreMaterializer`] refuses one.
+//! and interrupts and cancellation are later work. Preparation places cache
+//! breakpoints with [`CachePlacement`] but does not yet run the fit check
+//! ([`crate::prepare::ContextFit`]), which needs the model's limits from the
+//! catalog. A scope result in the context cannot be lowered until the scope
+//! tools say how its entering call is answered, so [`StoreMaterializer`]
+//! refuses one.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
