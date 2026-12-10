@@ -48,6 +48,10 @@
 //!   attempt closes as superseded and a fresh attempt of a scope that revises
 //!   its scope takes its place (spec 8.4).
 //! - [`append`] adds content with no lifecycle change.
+//! - [`crate::retry::retry`], [`crate::rewind::rewind`] and
+//!   [`crate::fold::fold`] are the cut-and-extend operations of spec 8.5 and
+//!   8.6. Their shape rules live in their own modules, and [`derive_context`]
+//!   runs them through the same validator.
 //!
 //! Each returns the validated [`ContextTransition`] to commit. Committing it
 //! and applying the event is the caller's business; this crate does no I/O.
@@ -63,11 +67,11 @@
 //!
 //! # Not yet here
 //!
-//! Retry, rewind, fold, continue fresh, and rebuilds belong to later work.
-//! The reducer refuses a transition for those operations with
-//! [`TransitionError::Unsupported`] until their rules are added. An unwind
-//! and a finish `through` an outer attempt, which close several levels at
-//! once, are built and checked by [`crate::unwind`] (#102).
+//! Continue fresh and rebuilds belong to later work. The reducer refuses a
+//! transition for those operations with [`TransitionError::Unsupported`]
+//! until their rules are added. An unwind and a finish `through` an outer
+//! attempt, which close several levels at once, are built and checked by
+//! [`crate::unwind`] (#102).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,11 +81,12 @@ use crate::carry::{CarryError, anchor_open};
 use crate::cut::{CutError, LegalCut, ProtocolRules};
 use crate::entry::{Anchor, ContextEntry, EntryBase, EntryBody, Retention};
 use crate::id::{
-    AttemptId, EntryId, EpochId, IdGen, ObjectRef, OperationId, OutcomeId, ProjectionId,
-    ProposalId, RevisionId, ScopeId, SessionId, SignalId,
+    AttemptId, CheckpointId, EntryId, EpochId, IdGen, ObjectRef, OperationId, OutcomeId,
+    ProjectionId, ProposalId, RevisionId, ScopeId, SessionId, SignalId,
 };
 use crate::operation::{OperationDisposition, OperationDispositionKind, OperationOwner};
 use crate::outcome::{ContractResult, Outcome};
+use crate::policy::TransitionCost;
 use crate::proposal::{Decision, Proposal, ProposalKind, ProposalSurface, UnwindStep, Verdict};
 use crate::refs::{EntryRef, EventRef};
 use crate::revision::{ContextRevision, RevisionShapeError, Trigger};
@@ -187,6 +192,9 @@ impl TransitionOperation {
                 | Self::Finish
                 | Self::Unwind
                 | Self::Succeed
+                | Self::Retry
+                | Self::Rewind
+                | Self::Fold
         )
     }
 }
@@ -253,6 +261,14 @@ pub struct ContextTransition {
     /// Why the transition happened now (spec 10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Trigger>,
+    /// The checkpoint the cut was chosen by, when it was one (spec 15.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<CheckpointId>,
+    /// What a cut-and-extend cost: the cache re-bill from the cut and the
+    /// bound content no longer replayed (spec 4.5, 17). Estimated by the
+    /// caller; the validator does not judge it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<TransitionCost>,
     /// The host's step for each attempt closed when several levels close at
     /// once, from the top of the stack outward (spec 8.3). Empty for every
     /// other transition.
@@ -388,6 +404,8 @@ pub(crate) fn derive_with_steps<R: ProtocolRules + ?Sized>(
         outcomes: draft.outcomes,
         decision: draft.decision,
         trigger: draft.trigger,
+        checkpoint: None,
+        cost: None,
         unwind_steps,
     };
     check(state, &transition, rules)?;
@@ -1104,6 +1122,14 @@ fn check<R: ProtocolRules + ?Sized>(
         crate::unwind::check_no_steps(transition)?;
         check_operation(state, transition, &before)?;
     }
+    if let Plan::Cut(cut) = &plan {
+        match operation {
+            TransitionOperation::Retry => crate::retry::check(state, transition, cut)?,
+            TransitionOperation::Rewind => crate::rewind::check(state, transition, cut)?,
+            TransitionOperation::Fold => crate::fold::check(state, transition, cut)?,
+            _ => {}
+        }
+    }
     check_lifecycle(state, session_id, transition, &before, &after)?;
     check_decision(state, transition)?;
     Ok(plan)
@@ -1136,23 +1162,34 @@ fn check_lifecycle(
             });
         }
     }
-    if closed != left {
-        return Err(TransitionError::ClosuresMismatch {
-            left: left.into_iter().collect(),
-            closed: closed.into_iter().collect(),
-        });
-    }
-
     let mut opened = BTreeSet::new();
     for attempt in &transition.opened {
         if state.attempts.get(attempt.id).is_some() || !opened.insert(attempt.id) {
             return Err(TransitionError::Reopened(attempt.id));
         }
     }
-    if opened != joined {
+    // A retroactive attempt opens and closes in one transition and is never
+    // on the stack (spec 8.2, 8.6). Only a fold creates one; its shape is
+    // checked by `crate::fold`.
+    let retroactive: BTreeSet<AttemptId> = opened.intersection(&closed).copied().collect();
+    if !retroactive.is_empty() && transition.operation != TransitionOperation::Fold {
+        return Err(TransitionError::Malformed {
+            operation: transition.operation,
+            reason: "opens and closes an attempt in one transition",
+        });
+    }
+    let closed_live: BTreeSet<AttemptId> = closed.difference(&retroactive).copied().collect();
+    if closed_live != left {
+        return Err(TransitionError::ClosuresMismatch {
+            left: left.into_iter().collect(),
+            closed: closed_live.into_iter().collect(),
+        });
+    }
+    let opened_live: BTreeSet<AttemptId> = opened.difference(&retroactive).copied().collect();
+    if opened_live != joined {
         return Err(TransitionError::OpeningsMismatch {
             joined: joined.into_iter().collect(),
-            opened: opened.into_iter().collect(),
+            opened: opened_live.into_iter().collect(),
         });
     }
 
@@ -1180,6 +1217,12 @@ fn check_lifecycle(
 
     let frames = after.frames();
     for attempt in &transition.opened {
+        if find_scope(attempt.scope_id).is_none() {
+            return Err(TransitionError::UnknownScope(attempt.scope_id));
+        }
+        if retroactive.contains(&attempt.id) {
+            continue;
+        }
         let position = frames
             .iter()
             .position(|frame| frame.attempt_id == attempt.id)
@@ -1193,13 +1236,13 @@ fn check_lifecycle(
             || attempt.execution != Execution::Inline
             || attempt.opened_by != Some(marker)
             || attempt.started_revision_id != transition.revision.id
-            || attempt.retry_of.is_some()
+            || attempt.covers.is_some()
+            || attempt.child_session_id.is_some()
+            // Retry provenance is checked by `crate::retry`.
+            || (attempt.retry_of.is_some() && transition.operation != TransitionOperation::Retry)
             || attempt.continues.is_some()
         {
             return Err(TransitionError::MalformedAttempt(attempt.id));
-        }
-        if find_scope(attempt.scope_id).is_none() {
-            return Err(TransitionError::UnknownScope(attempt.scope_id));
         }
     }
 
@@ -1447,11 +1490,11 @@ fn check_operation(
                 ));
             }
         }
+        // Checked against the cut by `crate::retry`, `crate::rewind` and
+        // `crate::fold`.
+        TransitionOperation::Retry | TransitionOperation::Rewind | TransitionOperation::Fold => {}
         TransitionOperation::Unwind
         | TransitionOperation::ContinueFresh
-        | TransitionOperation::Retry
-        | TransitionOperation::Rewind
-        | TransitionOperation::Fold
         | TransitionOperation::Rebuild => return Err(TransitionError::Unsupported(operation)),
     }
     Ok(())
@@ -1479,13 +1522,16 @@ fn check_decision(
     state: &SessionState,
     transition: &ContextTransition,
 ) -> Result<(), TransitionError> {
+    // A rewind is a proposal even when it closes nothing (spec 7, 8.6).
+    let needs_decision =
+        transition.changes_lifecycle() || transition.operation.proposal_kind().is_some();
     let Some(decision) = &transition.decision else {
-        if transition.changes_lifecycle() {
+        if needs_decision {
             return Err(TransitionError::MissingDecision);
         }
         return Ok(());
     };
-    if !transition.changes_lifecycle() {
+    if !needs_decision {
         return Err(TransitionError::UnexpectedDecision);
     }
     let (proposal, verdict) = match decision {
@@ -1534,8 +1580,17 @@ fn check_decision(
             found: proposal.kind,
         });
     }
-    if let (Some(target), [closure, ..]) = (proposal.attempt_id, transition.closed.as_slice())
-        && target != closure.attempt_id
+    // A rewind or fold names the attempt it runs in, which it does not
+    // close; `crate::rewind` and `crate::fold` check that target.
+    let names_closed = !matches!(
+        transition.operation,
+        TransitionOperation::Rewind | TransitionOperation::Fold
+    );
+    if let (true, Some(target), [closure, ..]) = (
+        names_closed,
+        proposal.attempt_id,
+        transition.closed.as_slice(),
+    ) && target != closure.attempt_id
     {
         return Err(TransitionError::WrongProposalTarget {
             proposal: target,
@@ -2342,6 +2397,8 @@ mod tests {
             unwind_steps: Vec::new(),
             decision: None,
             trigger: None,
+            checkpoint: None,
+            cost: None,
         };
         let stack = s.state.context.stack().unwrap();
         assert!(matches!(
@@ -2743,11 +2800,13 @@ mod tests {
     fn operations_not_yet_supported_are_refused() {
         let s = Session::new();
         let mut t = append(&s.state, s.append_command(vec![s.content("x")])).unwrap();
-        t.operation = TransitionOperation::Rewind;
+        t.operation = TransitionOperation::ContinueFresh;
         t.class = TransitionClass::CutAndExtend;
         assert!(matches!(
             check(&s.state, &t, &Rules),
-            Err(TransitionError::Unsupported(TransitionOperation::Rewind))
+            Err(TransitionError::Unsupported(
+                TransitionOperation::ContinueFresh
+            ))
         ));
     }
 
