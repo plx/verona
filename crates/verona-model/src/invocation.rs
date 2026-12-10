@@ -99,10 +99,14 @@ pub enum DispatchStatus {
 }
 
 impl DispatchStatus {
-    /// True when the record may say a model received this input: the
+    /// True for the statuses that confirm a model received the input: the
     /// provider acknowledged it or responded to it.
+    ///
+    /// This describes one status only. A later failure replaces the status
+    /// but not the confirmation, so ask [`InvocationRecord::model_received`]
+    /// whether an invocation's input was ever received.
     #[must_use]
-    pub const fn model_received(self) -> bool {
+    pub const fn confirms_receipt(self) -> bool {
         matches!(self, Self::Acknowledged | Self::Responded)
     }
 }
@@ -186,19 +190,29 @@ pub struct InvocationProgressed {
 /// # };
 ///
 /// let mut record = InvocationRecord::prepared(input);
-/// assert!(!record.status.model_received());
+/// assert!(!record.model_received());
 ///
 /// record.record(&InvocationProgress::DispatchIntended);
-/// record.record(&InvocationProgress::OutputReceived { output_ref: ObjectRef::of(b"out") });
-/// assert_eq!(record.status, DispatchStatus::Responded);
-/// assert!(record.status.model_received());
+/// record.record(&InvocationProgress::Acknowledged);
+/// assert!(record.model_received());
+///
+/// // The stream breaks after the provider accepted the request. The
+/// // record still knows the input was received.
+/// record.record(&InvocationProgress::Failed { error_ref: ObjectRef::of(b"reset") });
+/// assert_eq!(record.status, DispatchStatus::Failed);
+/// assert!(record.model_received());
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvocationRecord {
     /// The frozen input.
     pub input: InvocationInput,
-    /// What is known of its dispatch.
+    /// The latest dispatch status.
     pub status: DispatchStatus,
+    /// True once the provider acknowledged or answered the request. A later
+    /// failure or unknown outcome does not clear it, so acceptance evidence
+    /// survives whatever happens after it.
+    #[serde(default)]
+    pub accepted: bool,
     /// The model's output, once received.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_ref: Option<ObjectRef>,
@@ -214,6 +228,7 @@ impl InvocationRecord {
         Self {
             input,
             status: DispatchStatus::Prepared,
+            accepted: false,
             output_ref: None,
             error_ref: None,
         }
@@ -225,10 +240,22 @@ impl InvocationRecord {
         self.input.invocation_id
     }
 
-    /// Records one dispatch step: sets the status and keeps any output or
-    /// error the step carries.
+    /// True when a model is known to have received this input: the
+    /// provider acknowledged or answered it at some point, even if the
+    /// invocation failed afterwards. A prepared request is never labeled as
+    /// received (invariant 15 in spec 18.1).
+    #[must_use]
+    pub const fn model_received(&self) -> bool {
+        self.accepted
+    }
+
+    /// Records one dispatch step: sets the status, remembers a confirmed
+    /// receipt, and keeps any output or error the step carries.
     pub fn record(&mut self, progress: &InvocationProgress) {
         self.status = progress.status();
+        if self.status.confirms_receipt() {
+            self.accepted = true;
+        }
         match progress {
             InvocationProgress::OutputReceived { output_ref } => {
                 self.output_ref = Some(*output_ref);
@@ -342,7 +369,7 @@ mod tests {
             (DispatchStatus::Unknown, "unknown", false),
         ] {
             assert_eq!(round_trip(&status), name);
-            assert_eq!(status.model_received(), received, "{name}");
+            assert_eq!(status.confirms_receipt(), received, "{name}");
         }
     }
 
@@ -383,7 +410,7 @@ mod tests {
         record.record(&InvocationProgress::DispatchIntended);
         record.record(&InvocationProgress::OutcomeUnknown);
         assert_eq!(record.status, DispatchStatus::Unknown);
-        assert!(!record.status.model_received());
+        assert!(!record.model_received());
         assert_eq!(record.output_ref, None);
 
         record.record(&InvocationProgress::Failed {
@@ -392,5 +419,43 @@ mod tests {
         assert_eq!(record.error_ref, Some(ObjectRef::of(b"timeout")));
         let json = round_trip(&record);
         assert!(json.get("output_ref").is_none());
+    }
+
+    #[test]
+    fn a_failure_after_acceptance_keeps_the_acceptance() {
+        let ids = SequentialIdGen::new();
+        for accepted_by in [
+            InvocationProgress::Acknowledged,
+            InvocationProgress::OutputReceived {
+                output_ref: ObjectRef::of(b"partial"),
+            },
+        ] {
+            for later in [
+                InvocationProgress::Failed {
+                    error_ref: ObjectRef::of(b"stream reset"),
+                },
+                InvocationProgress::OutcomeUnknown,
+            ] {
+                let mut record = InvocationRecord::prepared(input(&ids));
+                record.record(&InvocationProgress::DispatchAttempted);
+                assert!(!record.model_received());
+                record.record(&accepted_by);
+                record.record(&later);
+                assert_eq!(record.status, later.status());
+                assert!(record.model_received(), "{accepted_by:?} then {later:?}");
+                let json = round_trip(&record);
+                assert_eq!(json["accepted"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_without_the_accepted_field_reads_as_not_accepted() {
+        let ids = SequentialIdGen::new();
+        let record = InvocationRecord::prepared(input(&ids));
+        let mut json = serde_json::to_value(&record).unwrap();
+        json.as_object_mut().unwrap().remove("accepted");
+        let back: InvocationRecord = serde_json::from_value(json).unwrap();
+        assert!(!back.model_received());
     }
 }
