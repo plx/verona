@@ -1,1 +1,596 @@
-//! Stub owned by #73: CLI skeleton.
+//! Owned by #73: CLI skeleton.
+//!
+//! The `verona` command surface, declared with clap's derive API. This module
+//! only parses arguments. Each command's behavior lives in its own module and
+//! issue, so later work fills in commands without reshaping this surface:
+//!
+//! | Command | Issue |
+//! | --- | --- |
+//! | `run` | #118 |
+//! | `sessions` | #294 |
+//! | `inspect` | #114 |
+//! | `models` | #198 |
+//! | `doctor` | #293 |
+
+use std::fmt;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+
+/// Top-level arguments for the `verona` binary.
+#[derive(Debug, Parser)]
+#[command(
+    name = "verona",
+    version,
+    about = "A coding-agent harness.",
+    long_about = "A coding-agent harness.\n\n\
+                  Run `verona run <PROMPT>` for a one-shot headless run, or \
+                  `verona <COMMAND> --help` for a command's options.",
+    after_long_help = crate::EXIT_CODES_HELP,
+    propagate_version = true,
+    subcommand_required = true,
+    arg_required_else_help = true
+)]
+pub(crate) struct Cli {
+    /// Logging flags, accepted before or after the command name.
+    #[command(flatten)]
+    pub(crate) logging: LoggingArgs,
+
+    /// The command to run.
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+/// The `verona` commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Run the agent once on a prompt, without an interactive UI.
+    Run(RunArgs),
+    /// List, show, and resume sessions.
+    Sessions(SessionsArgs),
+    /// Inspect a session's journal, context, and scope tree.
+    Inspect(InspectArgs),
+    /// List models and show how roles resolve to them.
+    Models(ModelsArgs),
+    /// Check the installation, configuration, and credentials.
+    Doctor(DoctorArgs),
+}
+
+impl Command {
+    /// The command's name as typed on the command line.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Run(_) => "run",
+            Self::Sessions(_) => "sessions",
+            Self::Inspect(_) => "inspect",
+            Self::Models(_) => "models",
+            Self::Doctor(_) => "doctor",
+        }
+    }
+}
+
+/// Logging flags, global to every command.
+///
+/// Logs go to standard error so they never mix with a command's output.
+#[derive(Debug, Clone, Args)]
+#[command(next_help_heading = "Logging")]
+// Read once logging is installed from these flags (#40's run work and the
+// telemetry crate). Tests read every field.
+#[allow(dead_code, reason = "read when logging is initialized from the CLI")]
+pub(crate) struct LoggingArgs {
+    /// Log more. Repeat for more detail: -v info, -vv debug, -vvv trace.
+    #[arg(
+        short,
+        long,
+        global = true,
+        action = ArgAction::Count,
+        conflicts_with = "quiet"
+    )]
+    pub(crate) verbose: u8,
+
+    /// Log errors only.
+    #[arg(short, long, global = true)]
+    pub(crate) quiet: bool,
+
+    /// Set the log level, overriding -v and -q.
+    #[arg(long, global = true, value_name = "LEVEL")]
+    pub(crate) log_level: Option<LogLevel>,
+
+    /// Log line format.
+    #[arg(long, global = true, value_name = "FORMAT", default_value_t = LogFormat::Text)]
+    pub(crate) log_format: LogFormat,
+
+    /// Write logs to this file instead of standard error.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub(crate) log_file: Option<PathBuf>,
+}
+
+impl LoggingArgs {
+    /// The level these flags select.
+    ///
+    /// `--log-level` wins. Otherwise `-q` selects errors only, and each `-v`
+    /// raises the default of warnings by one step, up to trace.
+    #[allow(dead_code, reason = "called when logging is initialized from the CLI")]
+    pub(crate) fn level(&self) -> LogLevel {
+        if let Some(level) = self.log_level {
+            return level;
+        }
+        if self.quiet {
+            return LogLevel::Error;
+        }
+        match self.verbose {
+            0 => LogLevel::Warn,
+            1 => LogLevel::Info,
+            2 => LogLevel::Debug,
+            _ => LogLevel::Trace,
+        }
+    }
+}
+
+/// A log level, from least to most detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+pub(crate) enum LogLevel {
+    /// Errors only.
+    Error,
+    /// Errors and warnings.
+    Warn,
+    /// Progress messages.
+    Info,
+    /// Detail for debugging Verona.
+    Debug,
+    /// Everything, including per-event detail.
+    Trace,
+}
+
+/// How log lines are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum LogFormat {
+    /// Human-readable lines.
+    Text,
+    /// One JSON object per line.
+    Json,
+}
+
+impl fmt::Display for LogFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Text => "text",
+            Self::Json => "json",
+        })
+    }
+}
+
+/// Arguments for `verona run`.
+#[derive(Debug, Clone, Args)]
+// Read by the headless run command (#118). Tests read every field.
+#[allow(dead_code, reason = "read by the headless run command (#118)")]
+pub(crate) struct RunArgs {
+    /// The prompt. Omit it, or pass `-`, to read the prompt from standard input.
+    #[arg(value_name = "PROMPT")]
+    pub(crate) prompt: Option<String>,
+
+    /// Run as this role instead of the configured default.
+    #[arg(long, value_name = "ROLE")]
+    pub(crate) role: Option<String>,
+
+    /// Use this model, overriding the model the role resolves to.
+    #[arg(short, long, value_name = "MODEL")]
+    pub(crate) model: Option<String>,
+
+    /// How to write the run's output to standard output.
+    #[arg(
+        short,
+        long = "output-format",
+        value_name = "FORMAT",
+        default_value_t = OutputFormat::Text
+    )]
+    pub(crate) output_format: OutputFormat,
+
+    /// Work in this directory instead of the current one.
+    #[arg(short = 'C', long = "cwd", value_name = "DIR")]
+    pub(crate) cwd: Option<PathBuf>,
+
+    /// How tool calls are approved. Defaults to the configured mode.
+    #[arg(long, value_name = "MODE")]
+    pub(crate) permission_mode: Option<PermissionMode>,
+
+    /// Override a configuration value. Repeatable; later overrides win.
+    #[arg(short = 'c', long = "config", value_name = "KEY=VALUE")]
+    pub(crate) config: Vec<ConfigOverride>,
+}
+
+impl RunArgs {
+    /// Where the prompt comes from: the argument, or standard input when the
+    /// argument is absent or `-`.
+    #[allow(dead_code, reason = "called by the headless run command (#118)")]
+    pub(crate) fn prompt_source(&self) -> PromptSource<'_> {
+        match self.prompt.as_deref() {
+            None | Some("-") => PromptSource::Stdin,
+            Some(text) => PromptSource::Argument(text),
+        }
+    }
+}
+
+/// Where `verona run` reads its prompt from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptSource<'a> {
+    /// The prompt was given on the command line.
+    Argument(&'a str),
+    /// Read the prompt from standard input.
+    Stdin,
+}
+
+/// How `verona run` writes its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum OutputFormat {
+    /// The final response as plain text.
+    Text,
+    /// One JSON object with the final result, written when the run ends.
+    Json,
+    /// One JSON event per line, written as the run progresses.
+    StreamJson,
+}
+
+impl fmt::Display for OutputFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Text => "text",
+            Self::Json => "json",
+            Self::StreamJson => "stream-json",
+        })
+    }
+}
+
+/// How tool calls are approved during a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum PermissionMode {
+    /// Follow the configured rules, and fail calls that would ask.
+    Default,
+    /// Also allow file edits inside the working directory.
+    AcceptEdits,
+    /// Read-only: allow no edits and no commands with side effects.
+    Plan,
+    /// Allow every tool call. Use only inside a sandbox.
+    Bypass,
+}
+
+/// A `-c key=value` configuration override.
+///
+/// The value is kept as written. The configuration layer decides how to
+/// interpret it for the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ConfigOverride {
+    /// The dotted configuration key, such as `model.default`.
+    pub(crate) key: String,
+    /// The value, as written after the first `=`.
+    pub(crate) value: String,
+}
+
+impl FromStr for ConfigOverride {
+    type Err = ConfigOverrideError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (key, value) = s
+            .split_once('=')
+            .ok_or(ConfigOverrideError::MissingEquals)?;
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(ConfigOverrideError::EmptyKey);
+        }
+        if key.chars().any(char::is_whitespace) {
+            return Err(ConfigOverrideError::WhitespaceInKey);
+        }
+        Ok(Self {
+            key: key.to_owned(),
+            value: value.to_owned(),
+        })
+    }
+}
+
+/// Why a `-c` argument is not a valid `key=value` override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigOverrideError {
+    /// There is no `=` between the key and the value.
+    MissingEquals,
+    /// The key before the `=` is empty.
+    EmptyKey,
+    /// The key contains whitespace.
+    WhitespaceInKey,
+}
+
+impl fmt::Display for ConfigOverrideError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::MissingEquals => "expected KEY=VALUE",
+            Self::EmptyKey => "the key before `=` is empty",
+            Self::WhitespaceInKey => "the key contains whitespace",
+        })
+    }
+}
+
+impl std::error::Error for ConfigOverrideError {}
+
+/// Arguments for `verona sessions`. Filled in by #294.
+#[derive(Debug, Clone, Args)]
+pub(crate) struct SessionsArgs {}
+
+/// Arguments for `verona inspect`. Filled in by #114.
+#[derive(Debug, Clone, Args)]
+pub(crate) struct InspectArgs {}
+
+/// Arguments for `verona models`. Filled in by #198.
+#[derive(Debug, Clone, Args)]
+pub(crate) struct ModelsArgs {}
+
+/// Arguments for `verona doctor`. Filled in by #293.
+#[derive(Debug, Clone, Args)]
+pub(crate) struct DoctorArgs {}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+    use clap::error::ErrorKind;
+
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("verona").chain(args.iter().copied()))
+    }
+
+    fn parse_run(args: &[&str]) -> RunArgs {
+        let mut full = vec!["run"];
+        full.extend_from_slice(args);
+        match parse(&full).map(|cli| cli.command) {
+            Ok(Command::Run(run)) => run,
+            other => panic!("expected a run command, got {other:?}"),
+        }
+    }
+
+    fn error_kind(args: &[&str]) -> ErrorKind {
+        match parse(args) {
+            Ok(cli) => panic!("expected an error, parsed {cli:?}"),
+            Err(err) => err.kind(),
+        }
+    }
+
+    fn long_help(path: &[&str]) -> String {
+        let mut command = Cli::command();
+        command.build();
+        let mut target = &mut command;
+        for name in path {
+            target = target
+                .find_subcommand_mut(name)
+                .unwrap_or_else(|| panic!("no subcommand {name}"));
+        }
+        // Clap indents the blank line before `[default: ...]`. Trim line ends
+        // so the snapshots pass the repository's trailing-whitespace check.
+        let help = target.render_long_help().to_string();
+        help.lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn command_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn every_command_parses_and_reports_its_name() {
+        for name in ["run", "sessions", "inspect", "models", "doctor"] {
+            let cli = parse(&[name]).unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(cli.command.name(), name);
+        }
+    }
+
+    #[test]
+    fn no_arguments_shows_help() {
+        assert_eq!(
+            error_kind(&[]),
+            ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+        );
+    }
+
+    #[test]
+    fn unknown_command_is_rejected() {
+        assert_eq!(error_kind(&["frobnicate"]), ErrorKind::InvalidSubcommand);
+    }
+
+    #[test]
+    fn help_and_version_are_not_errors_for_exit_codes() {
+        for args in [&["--help"][..], &["run", "--help"], &["--version"]] {
+            let Err(err) = parse(args) else {
+                panic!("{args:?} should stop parsing");
+            };
+            assert!(!err.use_stderr(), "{args:?} should print to stdout");
+            assert_eq!(err.exit_code(), 0, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn run_defaults() {
+        let run = parse_run(&[]);
+        assert_eq!(run.prompt, None);
+        assert_eq!(run.prompt_source(), PromptSource::Stdin);
+        assert_eq!(run.role, None);
+        assert_eq!(run.model, None);
+        assert_eq!(run.output_format, OutputFormat::Text);
+        assert_eq!(run.cwd, None);
+        assert_eq!(run.permission_mode, None);
+        assert_eq!(run.config, Vec::new());
+    }
+
+    #[test]
+    fn run_prompt_sources() {
+        assert_eq!(
+            parse_run(&["fix the build"]).prompt_source(),
+            PromptSource::Argument("fix the build")
+        );
+        assert_eq!(parse_run(&["-"]).prompt_source(), PromptSource::Stdin);
+    }
+
+    #[test]
+    fn run_accepts_every_option() {
+        let run = parse_run(&[
+            "--role",
+            "reviewer",
+            "-m",
+            "claude-opus-5-5",
+            "--output-format",
+            "stream-json",
+            "-C",
+            "/tmp/work",
+            "--permission-mode",
+            "accept-edits",
+            "-c",
+            "model.default=x",
+            "--config",
+            "limits.turns=3",
+            "summarize the diff",
+        ]);
+        assert_eq!(run.prompt.as_deref(), Some("summarize the diff"));
+        assert_eq!(run.role.as_deref(), Some("reviewer"));
+        assert_eq!(run.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(run.output_format, OutputFormat::StreamJson);
+        assert_eq!(run.cwd, Some(PathBuf::from("/tmp/work")));
+        assert_eq!(run.permission_mode, Some(PermissionMode::AcceptEdits));
+        assert_eq!(
+            run.config,
+            vec![
+                ConfigOverride {
+                    key: "model.default".into(),
+                    value: "x".into()
+                },
+                ConfigOverride {
+                    key: "limits.turns".into(),
+                    value: "3".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn run_output_formats() {
+        for (text, format) in [
+            ("text", OutputFormat::Text),
+            ("json", OutputFormat::Json),
+            ("stream-json", OutputFormat::StreamJson),
+        ] {
+            assert_eq!(parse_run(&["-o", text]).output_format, format);
+            assert_eq!(format.to_string(), text);
+        }
+        assert_eq!(
+            error_kind(&["run", "--output-format", "yaml"]),
+            ErrorKind::InvalidValue
+        );
+    }
+
+    #[test]
+    fn run_permission_modes() {
+        for (text, mode) in [
+            ("default", PermissionMode::Default),
+            ("accept-edits", PermissionMode::AcceptEdits),
+            ("plan", PermissionMode::Plan),
+            ("bypass", PermissionMode::Bypass),
+        ] {
+            assert_eq!(
+                parse_run(&["--permission-mode", text]).permission_mode,
+                Some(mode)
+            );
+        }
+        assert_eq!(
+            error_kind(&["run", "--permission-mode", "yolo"]),
+            ErrorKind::InvalidValue
+        );
+    }
+
+    #[test]
+    fn config_override_parsing() {
+        let parsed: ConfigOverride = "a.b = c=d ".parse().expect("valid override");
+        assert_eq!(parsed.key, "a.b");
+        assert_eq!(parsed.value, " c=d ");
+        let empty_value: ConfigOverride = "key=".parse().expect("empty value is allowed");
+        assert_eq!(empty_value.value, "");
+
+        assert_eq!(
+            "novalue".parse::<ConfigOverride>(),
+            Err(ConfigOverrideError::MissingEquals)
+        );
+        assert_eq!(
+            " =x".parse::<ConfigOverride>(),
+            Err(ConfigOverrideError::EmptyKey)
+        );
+        assert_eq!(
+            "a b=x".parse::<ConfigOverride>(),
+            Err(ConfigOverrideError::WhitespaceInKey)
+        );
+        assert_eq!(
+            error_kind(&["run", "-c", "novalue"]),
+            ErrorKind::ValueValidation
+        );
+    }
+
+    #[test]
+    fn logging_defaults_to_warn_and_text() {
+        let cli = parse(&["doctor"]).expect("parses");
+        assert_eq!(cli.logging.level(), LogLevel::Warn);
+        assert_eq!(cli.logging.log_format, LogFormat::Text);
+        assert_eq!(cli.logging.log_file, None);
+    }
+
+    #[test]
+    fn logging_verbosity_steps() {
+        for (args, level) in [
+            (&["-q", "doctor"][..], LogLevel::Error),
+            (&["-v", "doctor"], LogLevel::Info),
+            (&["-vv", "doctor"], LogLevel::Debug),
+            (&["-vvv", "doctor"], LogLevel::Trace),
+            (&["-vvvvv", "doctor"], LogLevel::Trace),
+            (&["-v", "--log-level", "error", "doctor"], LogLevel::Error),
+            (&["-q", "--log-level", "trace", "doctor"], LogLevel::Trace),
+        ] {
+            let cli = parse(args).expect("parses");
+            assert_eq!(cli.logging.level(), level, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn logging_flags_are_global() {
+        let cli = parse(&[
+            "run",
+            "hi",
+            "-vv",
+            "--log-format",
+            "json",
+            "--log-file",
+            "verona.log",
+        ])
+        .expect("parses");
+        assert_eq!(cli.logging.level(), LogLevel::Debug);
+        assert_eq!(cli.logging.log_format, LogFormat::Json);
+        assert_eq!(cli.logging.log_file, Some(PathBuf::from("verona.log")));
+        assert_eq!(cli.command.name(), "run");
+    }
+
+    #[test]
+    fn verbose_and_quiet_conflict() {
+        assert_eq!(
+            error_kind(&["-v", "-q", "doctor"]),
+            ErrorKind::ArgumentConflict
+        );
+    }
+
+    #[test]
+    fn help_snapshot() {
+        insta::assert_snapshot!("help", long_help(&[]));
+    }
+
+    #[test]
+    fn help_snapshot_for_each_command() {
+        for name in ["run", "sessions", "inspect", "models", "doctor"] {
+            insta::assert_snapshot!(format!("help_{name}"), long_help(&[name]));
+        }
+    }
+}

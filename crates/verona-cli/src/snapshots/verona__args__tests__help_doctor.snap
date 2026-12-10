@@ -1,0 +1,43 @@
+---
+source: crates/verona-cli/src/args.rs
+expression: "long_help(&[name])"
+---
+Check the installation, configuration, and credentials
+
+Usage: verona doctor [OPTIONS]
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Logging:
+  -v, --verbose...
+          Log more. Repeat for more detail: -v info, -vv debug, -vvv trace
+
+  -q, --quiet
+          Log errors only
+
+      --log-level <LEVEL>
+          Set the log level, overriding -v and -q
+
+          Possible values:
+          - error: Errors only
+          - warn:  Errors and warnings
+          - info:  Progress messages
+          - debug: Detail for debugging Verona
+          - trace: Everything, including per-event detail
+
+      --log-format <FORMAT>
+          Log line format
+
+          Possible values:
+          - text: Human-readable lines
+          - json: One JSON object per line
+
+          [default: text]
+
+      --log-file <PATH>
+          Write logs to this file instead of standard error
