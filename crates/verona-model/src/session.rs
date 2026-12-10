@@ -1,0 +1,291 @@
+//! Session lifecycle records (spec 3.8). Owned by #368.
+//!
+//! The events that describe the session itself are few, and the
+//! per-project catalog (spec 3.7) is built from them. Each record here is
+//! the payload of one `session.*` event. The reducer derives the session's
+//! project, working directory, title, and status from them
+//! ([`crate::state::SessionInfo`]).
+//!
+//! - A session's first event is `session.created`. Its project assignment
+//!   and its starting configuration follow as ordinary events. A later
+//!   `session.project_assigned` corrects an earlier one.
+//! - A session is active from `session.created` or `session.resumed`, and
+//!   sealed from `session.sealed`. No event follows `session.sealed` in its
+//!   journal.
+//! - Each side of a link records its own event: a predecessor records
+//!   `session.sealed` with `continued_as`, and the successor records
+//!   `session.continued_from`. No link needs a transaction across two
+//!   journals.
+//!
+//! `session.child_started` and `session.child_of` are deferred with
+//! detached attempts (#283), so they have no records here yet.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::id::{ObjectRef, SessionId};
+use crate::refs::{EventRef, SourceRef};
+
+/// The payload of `session.created` (spec 3.8).
+///
+/// The envelope's `session_id` is the identity. The payload carries nothing
+/// else: no configuration and no ambient state (spec 3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SessionCreated {}
+
+/// The payload of `session.project_assigned` (spec 3.7, 3.8).
+///
+/// A later assignment corrects an earlier one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionProjectAssigned {
+    /// The project's key.
+    pub project_id: String,
+    /// How the project was found.
+    pub basis: ProjectBasis,
+    /// The absolute path the session works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+    /// What the inference read, such as the origin URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceRef>,
+}
+
+/// How a session's project was found (spec 3.7, 3.8).
+///
+/// Inference tries the repository's normalized origin URL, then the
+/// repository root, then the working directory. A declared project overrides
+/// inference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectBasis {
+    /// The repository's normalized origin URL.
+    OriginUrl,
+    /// The repository's root path.
+    RepositoryRoot,
+    /// The working directory.
+    WorkingDirectory,
+    /// Declared explicitly.
+    Declared,
+}
+
+/// The payload of `session.renamed` (spec 3.8).
+///
+/// The envelope's actor says who chose the title.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRenamed {
+    /// The new title.
+    pub title: String,
+}
+
+/// The payload of `session.resumed` (spec 3.8).
+///
+/// Ambient inputs that changed while the session was idle follow as their
+/// own events (spec 3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SessionResumed {}
+
+/// The payload of `session.sealed` (spec 3.8). No event follows it in the
+/// session's journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSealed {
+    /// Why the session was sealed.
+    pub reason: SealReason,
+    /// The successor, for a handoff to a new session (spec 10.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_as: Option<SessionId>,
+}
+
+/// Why a session was sealed (spec 3.8). An open set: a reason this version
+/// does not know is kept as written.
+///
+/// ```
+/// use verona_model::session::SealReason;
+///
+/// let reason: SealReason = serde_json::from_str(r#""handed_off""#).unwrap();
+/// assert_eq!(reason, SealReason::HandedOff);
+/// let other: SealReason = serde_json::from_str(r#""migrated""#).unwrap();
+/// assert_eq!(other.as_str(), "migrated");
+/// assert_eq!(serde_json::to_string(&other).unwrap(), r#""migrated""#);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum SealReason {
+    /// Handed off to a successor session (spec 10.4).
+    HandedOff,
+    /// The work ended.
+    Ended,
+    /// The session was archived.
+    Archived,
+    /// A reason this version does not know, kept as written.
+    Other(String),
+}
+
+impl SealReason {
+    /// The reason as written in the journal.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::HandedOff => "handed_off",
+            Self::Ended => "ended",
+            Self::Archived => "archived",
+            Self::Other(reason) => reason,
+        }
+    }
+}
+
+impl From<String> for SealReason {
+    fn from(reason: String) -> Self {
+        match reason.as_str() {
+            "handed_off" => Self::HandedOff,
+            "ended" => Self::Ended,
+            "archived" => Self::Archived,
+            _ => Self::Other(reason),
+        }
+    }
+}
+
+impl From<SealReason> for String {
+    fn from(reason: SealReason) -> Self {
+        match reason {
+            SealReason::Other(reason) => reason,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for SealReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The payload of `session.continued_from`, recorded in the successor
+/// (spec 3.8, 10.4).
+///
+/// The handoff to a new session is deferred (spec 18.2). The shape is fixed
+/// now so that the catalog does not have to change when it arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionContinuedFrom {
+    /// The session this one continues.
+    pub predecessor_session_id: SessionId,
+    /// The predecessor's last event the successor takes into account.
+    pub frontier: EventRef,
+    /// The handoff, as an immutable object.
+    pub handoff_ref: ObjectRef,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::id::{EventId, IdGen, SequentialIdGen};
+
+    fn round_trip<T>(value: &T) -> serde_json::Value
+    where
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+    {
+        let json = serde_json::to_value(value).unwrap();
+        let back: T = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(&back, value);
+        json
+    }
+
+    #[test]
+    fn empty_payloads_are_empty_objects() {
+        assert_eq!(round_trip(&SessionCreated {}), json!({}));
+        assert_eq!(round_trip(&SessionResumed {}), json!({}));
+    }
+
+    #[test]
+    fn project_assignment_round_trips() {
+        let full = SessionProjectAssigned {
+            project_id: "github.com/plx/verona".to_owned(),
+            basis: ProjectBasis::OriginUrl,
+            working_directory: Some("/work/verona".to_owned()),
+            source: Some(SourceRef::External {
+                locator: "git remote get-url origin".to_owned(),
+                digest: None,
+            }),
+        };
+        let json = round_trip(&full);
+        assert_eq!(json["basis"], "origin_url");
+        assert_eq!(json["working_directory"], "/work/verona");
+
+        let bare = SessionProjectAssigned {
+            project_id: "/work/scratch".to_owned(),
+            basis: ProjectBasis::WorkingDirectory,
+            working_directory: None,
+            source: None,
+        };
+        assert_eq!(
+            round_trip(&bare),
+            json!({ "project_id": "/work/scratch", "basis": "working_directory" })
+        );
+
+        for (basis, name) in [
+            (ProjectBasis::OriginUrl, "origin_url"),
+            (ProjectBasis::RepositoryRoot, "repository_root"),
+            (ProjectBasis::WorkingDirectory, "working_directory"),
+            (ProjectBasis::Declared, "declared"),
+        ] {
+            assert_eq!(round_trip(&basis), json!(name));
+        }
+    }
+
+    #[test]
+    fn renamed_round_trips() {
+        assert_eq!(
+            round_trip(&SessionRenamed {
+                title: "Fix the build".to_owned()
+            }),
+            json!({ "title": "Fix the build" })
+        );
+    }
+
+    #[test]
+    fn sealed_round_trips_with_known_and_unknown_reasons() {
+        let ids = SequentialIdGen::new();
+        let successor: SessionId = ids.next_id();
+        let handed_off = SessionSealed {
+            reason: SealReason::HandedOff,
+            continued_as: Some(successor),
+        };
+        assert_eq!(
+            round_trip(&handed_off),
+            json!({ "reason": "handed_off", "continued_as": successor.to_string() })
+        );
+        for (reason, name) in [
+            (SealReason::Ended, "ended"),
+            (SealReason::Archived, "archived"),
+            (SealReason::Other("migrated".to_owned()), "migrated"),
+        ] {
+            let sealed = SessionSealed {
+                reason,
+                continued_as: None,
+            };
+            assert_eq!(round_trip(&sealed), json!({ "reason": name }));
+        }
+        // A known reason never reads as `Other`.
+        assert_eq!(SealReason::from("ended".to_owned()), SealReason::Ended);
+    }
+
+    #[test]
+    fn continued_from_round_trips() {
+        let ids = SequentialIdGen::new();
+        let predecessor: SessionId = ids.next_id();
+        let frontier = EventRef {
+            session_id: predecessor,
+            event_id: ids.next_id::<EventId>(),
+        };
+        let continued = SessionContinuedFrom {
+            predecessor_session_id: predecessor,
+            frontier,
+            handoff_ref: ObjectRef::of(b"handoff"),
+        };
+        let json = round_trip(&continued);
+        assert_eq!(json["predecessor_session_id"], predecessor.to_string());
+        assert_eq!(json["frontier"]["event_id"], frontier.event_id.to_string());
+    }
+}

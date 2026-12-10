@@ -7,7 +7,10 @@
 //! the attempt that started it.
 //!
 //! [`OperationDisposition`] came first, from #353, because the attempt
-//! closure and unwind records of #87 need it.
+//! closure and unwind records of #87 need it. The payloads of the operation
+//! events ([`OperationStarted`], [`OperationSettled`],
+//! [`OperationCancellationRequested`], [`OperationOutcomeUnknown`]) come
+//! from #368.
 
 use std::fmt;
 
@@ -228,6 +231,56 @@ pub enum OperationOwner {
     Session(SessionId),
 }
 
+/// The payload of `operation.started`: the operation is known to be
+/// running (spec 12.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationStarted {
+    /// The operation.
+    pub operation_id: OperationId,
+}
+
+/// The payload of the three settling events, `operation.completed`,
+/// `operation.failed`, and `operation.cancelled`: the operation and its
+/// result (spec 12.2).
+///
+/// A settled state is final, so a second settling event for the same
+/// operation is an error. A late result is recorded against the original
+/// operation. It does not reopen the attempt that started it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationSettled {
+    /// The operation.
+    pub operation_id: OperationId,
+    /// The result, or for a failure the error, if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_ref: Option<ObjectRef>,
+}
+
+/// The payload of `operation.cancellation_requested` (spec 12.2).
+///
+/// A request is not proof of cancellation. A request for a settled
+/// operation changes nothing, and a result that arrives after a request
+/// settles the operation as whatever the result says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationCancellationRequested {
+    /// The operation.
+    pub operation_id: OperationId,
+}
+
+/// The payload of `operation.outcome_unknown` (spec 12.2).
+///
+/// Recorded when the harness cannot tell what happened, for example when it
+/// finds an operation in flight after a crash. The operation stays
+/// outstanding until reconciliation records one of the three settling
+/// events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationOutcomeUnknown {
+    /// The operation.
+    pub operation_id: OperationId,
+    /// Why the outcome is not known, if the harness recorded a reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_ref: Option<ObjectRef>,
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -420,5 +473,47 @@ mod record_tests {
 
         build.state = OperationState::Failed;
         assert!(!build.needs_disposition_on_close(strategy));
+    }
+
+    #[test]
+    fn lifecycle_payloads_round_trip() {
+        let ids = SequentialIdGen::new();
+        let operation_id: OperationId = ids.next_id();
+
+        let started = round_trip(&OperationStarted { operation_id });
+        assert_eq!(
+            started,
+            serde_json::json!({ "operation_id": operation_id.to_string() })
+        );
+
+        let settled = OperationSettled {
+            operation_id,
+            result_ref: Some(ObjectRef::of(b"ok")),
+        };
+        assert_eq!(
+            round_trip(&settled)["result_ref"],
+            ObjectRef::of(b"ok").to_string()
+        );
+        let bare = round_trip(&OperationSettled {
+            operation_id,
+            result_ref: None,
+        });
+        assert!(bare.get("result_ref").is_none());
+
+        round_trip(&OperationCancellationRequested { operation_id });
+
+        let unknown = OperationOutcomeUnknown {
+            operation_id,
+            reason_ref: Some(ObjectRef::of(b"crashed")),
+        };
+        assert_eq!(
+            round_trip(&unknown)["reason_ref"],
+            ObjectRef::of(b"crashed").to_string()
+        );
+        let unknown = round_trip(&OperationOutcomeUnknown {
+            operation_id,
+            reason_ref: None,
+        });
+        assert!(unknown.get("reason_ref").is_none());
     }
 }

@@ -29,6 +29,7 @@ pub mod retry;
 pub mod revision;
 pub mod rewind;
 pub mod scope;
+pub mod session;
 pub mod state;
 pub mod transition;
 pub mod tree;

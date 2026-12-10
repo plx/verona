@@ -32,8 +32,17 @@
 //! a typed payload and are applied as no-ops here: proposals, verdicts,
 //! signals, notes, and exports belong to the transitions work. Kinds whose
 //! records do not exist yet stay raw until their owning issue adds a variant:
-//! the session lifecycle kinds, snapshots, context transitions, artifacts,
-//! rule candidates, relationships, and workspace references.
+//! snapshots, context transitions, artifacts, rule candidates,
+//! relationships, and workspace references.
+//!
+//! # Session and operation lifecycles
+//!
+//! The `session.*` kinds (spec 3.8) and the full set of operation kinds
+//! (spec 12.2) come from #368. `session.created` must be the journal's first
+//! event, and no event, typed or raw, may follow `session.sealed`. An
+//! operation's settled state is final: a second settling event, a start, or
+//! an unknown outcome for a settled operation is refused, and a cancellation
+//! request for one changes nothing.
 //!
 //! ```
 //! use verona_model::apply::AnyEvent;
@@ -53,25 +62,29 @@
 //! assert_eq!(state.applied_through_seq.map(|s| s.get()), Some(2));
 //! ```
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::control::{ConfigApplied, ControlChange, Grant, GrantEnded};
+use crate::control::{CancellationRequested, ConfigApplied, ControlChange, Grant, GrantEnded};
 use crate::epoch::Epoch;
 use crate::event::{EventKind, EventPayload, JournalEvent, SessionEvent};
-use crate::id::{GrantId, InvocationId, MessageId, ObjectRef, OperationId, Seq, SessionId};
+use crate::id::{GrantId, InvocationId, MessageId, OperationId, Seq, SessionId};
 use crate::invocation::{InvocationInput, InvocationProgressed, InvocationRecord};
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
 use crate::operation::{
-    OperationAnchor, OperationDisposition, OperationDispositionKind, OperationOwner,
-    OperationRecord, OperationState,
+    OperationAnchor, OperationCancellationRequested, OperationDisposition,
+    OperationDispositionKind, OperationOutcomeUnknown, OperationOwner, OperationRecord,
+    OperationSettled, OperationStarted, OperationState,
 };
 use crate::outcome::Note;
 use crate::policy::PolicySet;
 use crate::pressure::PressureMeasured;
 use crate::proposal::{Proposal, Signal, SignalResolution, Verdict};
 use crate::refs::{EventRef, ExportRef, SourceRef};
-use crate::state::{HandledMessage, SessionState};
+use crate::session::{
+    SessionContinuedFrom, SessionCreated, SessionProjectAssigned, SessionRenamed, SessionResumed,
+    SessionSealed,
+};
+use crate::state::{HandledMessage, ProjectAssignment, SealedSession, SessionState, SessionStatus};
 
 /// The schema version this version reads and writes for every typed kind.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -141,6 +154,18 @@ macro_rules! payloads {
 }
 
 payloads! {
+    /// `session.created`: the journal's first event (spec 3.8).
+    SessionCreated(SessionCreated) = SessionCreated,
+    /// `session.project_assigned`: the session's project (spec 3.7, 3.8).
+    SessionProjectAssigned(SessionProjectAssigned) = SessionProjectAssigned,
+    /// `session.renamed`: the session's title (spec 3.8).
+    SessionRenamed(SessionRenamed) = SessionRenamed,
+    /// `session.resumed`: the session is active again (spec 3.8).
+    SessionResumed(SessionResumed) = SessionResumed,
+    /// `session.sealed`: no event follows (spec 3.8).
+    SessionSealed(SessionSealed) = SessionSealed,
+    /// `session.continued_from`: the session's predecessor (spec 3.8, 10.4).
+    SessionContinuedFrom(SessionContinuedFrom) = SessionContinuedFrom,
     /// `config.applied`: one configuration layer (spec 3.1).
     ConfigApplied(ConfigApplied) = ConfigApplied,
     /// `policy.selected`: the session's policies (spec 17).
@@ -152,7 +177,7 @@ payloads! {
     /// `control.grant_revoked`: a grant ended (spec 12.1).
     GrantRevoked(GrantEnded) = ControlGrantRevoked,
     /// `control.cancellation_requested`: the user or a client asked to
-    /// cancel the current work (spec 12.1).
+    /// cancel the current work, or a named attempt or invocation (spec 12.1).
     CancellationRequested(CancellationRequested) = ControlCancellationRequested,
     /// `message.received`: a message was durably received (spec 12.3).
     MessageReceived(MessageReceived) = MessageReceived,
@@ -174,6 +199,8 @@ payloads! {
     InvocationFailed(InvocationProgressed) = InvocationFailed,
     /// `operation.requested`: an operation was requested (spec 12.2).
     OperationRequested(OperationRecord) = OperationRequested,
+    /// `operation.started`: an operation is known to be running (spec 12.2).
+    OperationStarted(OperationStarted) = OperationStarted,
     /// `operation.completed`: an operation completed (spec 12.2).
     OperationCompleted(OperationSettled) = OperationCompleted,
     /// `operation.failed`: an operation failed (spec 12.2).
@@ -181,6 +208,12 @@ payloads! {
     /// `operation.cancellation_requested`: cancellation of an operation was
     /// requested, which is not proof that it was cancelled (spec 12.2).
     OperationCancellationRequested(OperationCancellationRequested) = OperationCancellationRequested,
+    /// `operation.cancelled`: an operation was confirmed cancelled (spec
+    /// 12.2).
+    OperationCancelled(OperationSettled) = OperationCancelled,
+    /// `operation.outcome_unknown`: what happened to an operation is not
+    /// known. It stays outstanding (spec 12.2).
+    OperationOutcomeUnknown(OperationOutcomeUnknown) = OperationOutcomeUnknown,
     /// `operation.transferred`: an operation's anchor moved (spec 12.2).
     OperationTransferred(OperationDisposition) = OperationTransferred,
     /// `proposal.recorded`: a lifecycle proposal (spec 7). Applied by the
@@ -202,32 +235,6 @@ payloads! {
     NoteRecorded(Note) = NoteRecorded,
     /// `export.recorded`: an export (spec 9.5). Indexed by later work.
     ExportRecorded(ExportRef) = ExportRecorded,
-}
-
-/// The payload of `control.cancellation_requested`. The kind is the whole
-/// fact: the event's actor says who asked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct CancellationRequested {}
-
-/// The payload of `operation.completed` and `operation.failed`: the
-/// operation and its result (spec 12.2).
-///
-/// A late result is recorded against the original operation. It does not
-/// reopen the attempt that started it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OperationSettled {
-    /// The operation.
-    pub operation_id: OperationId,
-    /// The result, or for a failure the error, if there is one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result_ref: Option<ObjectRef>,
-}
-
-/// The payload of `operation.cancellation_requested` (spec 12.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OperationCancellationRequested {
-    /// The operation.
-    pub operation_id: OperationId,
 }
 
 /// Why the reducer refused an event. The state is unchanged.
@@ -290,6 +297,16 @@ pub enum ApplyError {
     /// The operation already completed, failed, or was cancelled.
     #[error("operation {0} has already settled")]
     OperationAlreadySettled(OperationId),
+    /// `session.created` came after another event, or a second time. It is
+    /// the journal's first event (spec 3.8).
+    #[error("session.created must be the journal's first event")]
+    CreatedNotFirst,
+    /// An event followed `session.sealed`, which ends the journal (spec 3.8).
+    #[error("the session was sealed by event {}", .0.event_id)]
+    SessionSealed(EventRef),
+    /// The session already records a predecessor.
+    #[error("the session already continues from session {0}")]
+    AlreadyContinued(SessionId),
 }
 
 /// An event that [`SessionState::replay`] refused.
@@ -397,6 +414,9 @@ const fn seq_of(event: &AnyEvent) -> Seq {
 }
 
 fn check_envelope<T>(state: &SessionState, event: &SessionEvent<T>) -> Result<(), ApplyError> {
+    if let Some(sealed) = &state.session.sealed {
+        return Err(ApplyError::SessionSealed(sealed.sealed_by));
+    }
     if let Some(expected) = state.session_id
         && expected != event.session_id
     {
@@ -419,6 +439,7 @@ fn check_envelope<T>(state: &SessionState, event: &SessionEvent<T>) -> Result<()
 const fn advance<T>(state: &mut SessionState, event: &SessionEvent<T>) {
     state.session_id = Some(event.session_id);
     state.applied_through_seq = Some(event.seq);
+    state.last_recorded_at = Some(event.recorded_at);
 }
 
 /// Applies a payload. Every check comes before the first change.
@@ -428,12 +449,20 @@ fn apply_payload(
     at: EventRef,
 ) -> Result<(), ApplyError> {
     match payload {
+        Payload::SessionCreated(SessionCreated {}) => create_session(state, at)?,
+        Payload::SessionProjectAssigned(assigned) => assign_project(state, assigned, at),
+        Payload::SessionRenamed(renamed) => state.session.title = Some(renamed.title.clone()),
+        Payload::SessionResumed(SessionResumed {}) => {
+            state.session.status = Some(SessionStatus::Active);
+        }
+        Payload::SessionSealed(sealed) => seal_session(state, sealed, at),
+        Payload::SessionContinuedFrom(continued) => continue_session(state, continued)?,
         Payload::ConfigApplied(config) => state.config.push(config.clone(), at),
         Payload::PolicySelected(policies) => state.policies = Some(policies.clone()),
         Payload::ControlChanged(change) => state.controls.apply(change, at),
-        Payload::CancellationRequested(CancellationRequested {}) => state
-            .controls
-            .apply(&ControlChange::CancellationRequested, at),
+        Payload::CancellationRequested(request) => {
+            state.controls.request_cancellation(request, at);
+        }
         Payload::GrantGiven(grant) => {
             if state.grants.contains(grant.id) {
                 return Err(ApplyError::DuplicateGrant(grant.id));
@@ -488,19 +517,24 @@ fn apply_payload(
             }
             state.operations.insert(record.clone());
         }
+        Payload::OperationStarted(started) => start_operation(state, started)?,
         Payload::OperationCompleted(settled) => {
             settle_operation(state, settled, OperationState::Completed)?;
         }
         Payload::OperationFailed(settled) => {
             settle_operation(state, settled, OperationState::Failed)?;
         }
+        Payload::OperationCancelled(settled) => {
+            settle_operation(state, settled, OperationState::Cancelled)?;
+        }
         Payload::OperationCancellationRequested(request) => {
             let record = operation_mut(state, request.operation_id)?;
             // A request that races a result changes nothing once the
             // operation has settled.
-            if record.state.is_outstanding() {
-                record.state = OperationState::CancellationRequested;
-            }
+            request_operation_cancellation(record);
+        }
+        Payload::OperationOutcomeUnknown(unknown) => {
+            unsettled_operation_mut(state, unknown.operation_id)?.state = OperationState::Unknown;
         }
         Payload::OperationTransferred(disposition) => {
             let record = operation_mut(state, disposition.operation_id)?;
@@ -514,6 +548,58 @@ fn apply_payload(
         | Payload::SignalResolved(_)
         | Payload::NoteRecorded(_)
         | Payload::ExportRecorded(_) => {}
+    }
+    Ok(())
+}
+
+/// Applies `session.created`, which must be the journal's first event
+/// (spec 3.8).
+const fn create_session(state: &mut SessionState, at: EventRef) -> Result<(), ApplyError> {
+    if state.applied_through_seq.is_some() {
+        return Err(ApplyError::CreatedNotFirst);
+    }
+    state.session.created_by = Some(at);
+    state.session.status = Some(SessionStatus::Active);
+    Ok(())
+}
+
+/// Applies `session.project_assigned`. A later assignment corrects an
+/// earlier one, so it replaces it (spec 3.8).
+fn assign_project(state: &mut SessionState, assigned: &SessionProjectAssigned, at: EventRef) {
+    state.session.project = Some(ProjectAssignment {
+        assigned: assigned.clone(),
+        assigned_by: at,
+    });
+}
+
+/// Applies `session.sealed`. [`check_envelope`] refuses every later event.
+fn seal_session(state: &mut SessionState, sealed: &SessionSealed, at: EventRef) {
+    state.session.status = Some(SessionStatus::Sealed);
+    state.session.sealed = Some(SealedSession {
+        sealed: sealed.clone(),
+        sealed_by: at,
+    });
+}
+
+/// Applies `session.continued_from`. A session has one predecessor.
+const fn continue_session(
+    state: &mut SessionState,
+    continued: &SessionContinuedFrom,
+) -> Result<(), ApplyError> {
+    if let Some(earlier) = &state.session.continued_from {
+        return Err(ApplyError::AlreadyContinued(earlier.predecessor_session_id));
+    }
+    state.session.continued_from = Some(*continued);
+    Ok(())
+}
+
+/// Applies `operation.started`. Only a requested operation starts running:
+/// a pending cancellation request or an unknown outcome stands until a
+/// settling event replaces it (spec 12.2).
+fn start_operation(state: &mut SessionState, started: &OperationStarted) -> Result<(), ApplyError> {
+    let record = unsettled_operation_mut(state, started.operation_id)?;
+    if record.state == OperationState::Requested {
+        record.state = OperationState::Running;
     }
     Ok(())
 }
@@ -549,15 +635,37 @@ fn operation_mut(
         .ok_or(ApplyError::UnknownOperation(id))
 }
 
+/// The operation with this id, if it has not settled. A settled state is
+/// final (spec 12.2).
+fn unsettled_operation_mut(
+    state: &mut SessionState,
+    id: OperationId,
+) -> Result<&mut OperationRecord, ApplyError> {
+    let record = operation_mut(state, id)?;
+    if record.state.is_settled() {
+        return Err(ApplyError::OperationAlreadySettled(id));
+    }
+    Ok(record)
+}
+
+/// Marks a requested or running operation as cancellation-requested. A
+/// request for a settled operation changes nothing, and an unknown outcome
+/// stays unknown until reconciliation settles it (spec 12.2).
+const fn request_operation_cancellation(record: &mut OperationRecord) {
+    if matches!(
+        record.state,
+        OperationState::Requested | OperationState::Running
+    ) {
+        record.state = OperationState::CancellationRequested;
+    }
+}
+
 fn settle_operation(
     state: &mut SessionState,
     settled: &OperationSettled,
     outcome: OperationState,
 ) -> Result<(), ApplyError> {
-    let record = operation_mut(state, settled.operation_id)?;
-    if record.state.is_settled() {
-        return Err(ApplyError::OperationAlreadySettled(settled.operation_id));
-    }
+    let record = unsettled_operation_mut(state, settled.operation_id)?;
     record.state = outcome;
     if settled.result_ref.is_some() {
         record.result_ref = settled.result_ref;
@@ -580,9 +688,7 @@ const fn apply_disposition(record: &mut OperationRecord, disposition: &Operation
             }
         }
         OperationDispositionKind::CancellationRequested => {
-            if record.state.is_outstanding() {
-                record.state = OperationState::CancellationRequested;
-            }
+            request_operation_cancellation(record);
         }
         OperationDispositionKind::Awaited => {}
     }
@@ -597,12 +703,15 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::control::{ApprovalMode, ConfigLayer, DecisionKind, GrantEndReason, GrantScope};
+    use crate::control::{
+        ApprovalMode, CancellationTarget, ConfigLayer, DecisionKind, GrantEndReason, GrantScope,
+    };
     use crate::epoch::EpochReason;
-    use crate::id::{AttemptId, Id, PolicyId};
+    use crate::id::{AttemptId, Id, ObjectRef, PolicyId};
     use crate::invocation::{DispatchStatus, InvocationProgress};
     use crate::message::MessageDisposition;
     use crate::refs::{ActorRef, Timestamp};
+    use crate::session::{ProjectBasis, SealReason};
 
     fn id<T: Id>(n: u128) -> T {
         T::from_uuid(Uuid::from_u128(n))
@@ -799,6 +908,45 @@ mod tests {
         }
     }
 
+    fn assigned(project: &str, working_directory: Option<&str>) -> Payload {
+        Payload::SessionProjectAssigned(SessionProjectAssigned {
+            project_id: project.to_owned(),
+            basis: ProjectBasis::OriginUrl,
+            working_directory: working_directory.map(str::to_owned),
+            source: None,
+        })
+    }
+
+    fn continued_from() -> SessionContinuedFrom {
+        SessionContinuedFrom {
+            predecessor_session_id: id(8),
+            frontier: EventRef {
+                session_id: id(8),
+                event_id: id(0xE0FF),
+            },
+            handoff_ref: obj("handoff"),
+        }
+    }
+
+    fn started(n: u128) -> Payload {
+        Payload::OperationStarted(OperationStarted {
+            operation_id: op_id(n),
+        })
+    }
+
+    fn outcome_unknown(n: u128) -> Payload {
+        Payload::OperationOutcomeUnknown(OperationOutcomeUnknown {
+            operation_id: op_id(n),
+            reason_ref: None,
+        })
+    }
+
+    fn cancel_op(n: u128) -> Payload {
+        Payload::OperationCancellationRequested(OperationCancellationRequested {
+            operation_id: op_id(n),
+        })
+    }
+
     fn epoch(n: u128) -> Payload {
         Payload::EpochStarted(Epoch {
             id: id(0xC000 + n),
@@ -882,7 +1030,32 @@ mod tests {
             }),
             Payload::GrantGiven(grant(1, GrantScope::Session)),
             revoke(1),
-            Payload::CancellationRequested(CancellationRequested {}),
+            Payload::CancellationRequested(CancellationRequested::default()),
+            Payload::CancellationRequested(CancellationRequested {
+                target: Some(CancellationTarget::Invocation {
+                    invocation_id: id(0x9001),
+                }),
+                reason_ref: Some(obj("why")),
+            }),
+            Payload::SessionCreated(SessionCreated {}),
+            assigned("github.com/plx/verona", Some("/work/verona")),
+            Payload::SessionRenamed(SessionRenamed {
+                title: "Fix the build".to_owned(),
+            }),
+            Payload::SessionResumed(SessionResumed {}),
+            Payload::SessionContinuedFrom(continued_from()),
+            Payload::SessionSealed(SessionSealed {
+                reason: SealReason::HandedOff,
+                continued_as: Some(id(9)),
+            }),
+            Payload::OperationStarted(OperationStarted {
+                operation_id: op_id(1),
+            }),
+            Payload::OperationCancelled(settled(1, "partial")),
+            Payload::OperationOutcomeUnknown(OperationOutcomeUnknown {
+                operation_id: op_id(1),
+                reason_ref: Some(obj("crash")),
+            }),
             received(1),
             sent(2),
             handled(1),
@@ -920,7 +1093,10 @@ mod tests {
 
     #[test]
     fn wire_form_of_a_typed_payload() {
-        let event = typed(1, Payload::CancellationRequested(CancellationRequested {}));
+        let event = typed(
+            1,
+            Payload::CancellationRequested(CancellationRequested::default()),
+        );
         let value = serde_json::to_value(&event).unwrap();
         assert_eq!(value["kind"], "control.cancellation_requested");
         assert_eq!(value["data"], json!({}));
@@ -948,9 +1124,14 @@ mod tests {
         assert_eq!(state.applied_through_seq, Some(Seq::new(2)));
         assert_eq!(state.session_id, Some(ses()));
         assert_eq!(state.controls.cancellation, None);
+        assert_eq!(
+            state.last_recorded_at,
+            Some(Timestamp::from_millis(1_765_400_000_002))
+        );
         let rest = SessionState {
             session_id: None,
             applied_through_seq: None,
+            last_recorded_at: None,
             ..state
         };
         assert_eq!(rest, SessionState::default());
@@ -1003,7 +1184,9 @@ mod tests {
             budget: "tokens".to_owned(),
             amount: 40,
         }));
-        let cancel = journal.push(Payload::CancellationRequested(CancellationRequested {}));
+        let cancel = journal.push(Payload::CancellationRequested(
+            CancellationRequested::default(),
+        ));
         journal.push(Payload::PolicySelected(policies()));
 
         let state = journal.replay();
@@ -1238,6 +1421,245 @@ mod tests {
     }
 
     #[test]
+    fn session_events_derive_project_title_and_status() {
+        let mut journal = Journal::default();
+        let created = journal.push(Payload::SessionCreated(SessionCreated {}));
+        let state = journal.replay();
+        assert_eq!(state.session.created_by, Some(created));
+        assert_eq!(state.session.status, Some(SessionStatus::Active));
+        assert_eq!(state.session.project_id(), None);
+
+        journal.push(assigned("/work/verona", Some("/work/verona")));
+        // A later assignment corrects the earlier one.
+        let corrected = journal.push(assigned(
+            "github.com/plx/verona",
+            Some("/work/verona/crates"),
+        ));
+        journal.push(Payload::SessionRenamed(SessionRenamed {
+            title: "First".to_owned(),
+        }));
+        journal.push(Payload::SessionRenamed(SessionRenamed {
+            title: "Fix the build".to_owned(),
+        }));
+        journal.push(Payload::SessionContinuedFrom(continued_from()));
+        journal.push(Payload::SessionResumed(SessionResumed {}));
+        let state = journal.replay();
+        assert_eq!(state.session.project_id(), Some("github.com/plx/verona"));
+        assert_eq!(
+            state.session.working_directory(),
+            Some("/work/verona/crates")
+        );
+        assert_eq!(
+            state.session.project.as_ref().unwrap().assigned_by,
+            corrected
+        );
+        assert_eq!(state.session.title.as_deref(), Some("Fix the build"));
+        assert_eq!(state.session.continued_from, Some(continued_from()));
+        assert_eq!(state.session.status, Some(SessionStatus::Active));
+        assert!(!state.session.is_sealed());
+
+        let mut state = state;
+        let next = journal.next_seq();
+        assert_eq!(
+            state.apply(&typed(next, Payload::SessionCreated(SessionCreated {}))),
+            Err(ApplyError::CreatedNotFirst)
+        );
+        assert_eq!(
+            state.apply(&typed(
+                next,
+                Payload::SessionContinuedFrom(continued_from())
+            )),
+            Err(ApplyError::AlreadyContinued(id(8)))
+        );
+
+        let sealed = journal.push(Payload::SessionSealed(SessionSealed {
+            reason: SealReason::HandedOff,
+            continued_as: Some(id(9)),
+        }));
+        let mut state = journal.replay();
+        assert_eq!(state.session.status, Some(SessionStatus::Sealed));
+        let seal = state.session.sealed.as_ref().unwrap();
+        assert_eq!(seal.sealed_by, sealed);
+        assert_eq!(seal.sealed.continued_as, Some(id(9)));
+        assert_eq!(
+            state.last_recorded_at,
+            Some(Timestamp::from_millis(
+                1_765_400_000_000 + i64::try_from(journal.next_seq() - 1).unwrap()
+            ))
+        );
+
+        // No event follows the seal, typed or raw.
+        let before = state.clone();
+        let next = journal.next_seq();
+        assert_eq!(
+            state.apply(&typed(next, Payload::SessionResumed(SessionResumed {}))),
+            Err(ApplyError::SessionSealed(sealed))
+        );
+        assert_eq!(
+            state.apply(&raw(next)),
+            Err(ApplyError::SessionSealed(sealed))
+        );
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn session_created_must_come_first() {
+        let mut journal = Journal::default();
+        journal.push_raw();
+        let mut state = journal.replay();
+        assert_eq!(
+            state.apply(&typed(2, Payload::SessionCreated(SessionCreated {}))),
+            Err(ApplyError::CreatedNotFirst)
+        );
+    }
+
+    #[test]
+    fn operation_events_follow_the_spec_table() {
+        let state_of =
+            |journal: &Journal, n: u128| journal.replay().operations.get(op_id(n)).unwrap().state;
+        let mut journal = Journal::default();
+        for n in 1..=5 {
+            journal.push(requested(n, Some(1)));
+        }
+
+        // requested -> running -> completed.
+        journal.push(started(1));
+        assert_eq!(state_of(&journal, 1), OperationState::Running);
+        journal.push(Payload::OperationCompleted(settled(1, "ok")));
+        assert_eq!(state_of(&journal, 1), OperationState::Completed);
+
+        // running -> cancellation requested -> cancelled, with a result.
+        journal.push(started(2));
+        journal.push(cancel_op(2));
+        assert_eq!(state_of(&journal, 2), OperationState::CancellationRequested);
+        // A late start does not hide the pending request.
+        journal.push(started(2));
+        assert_eq!(state_of(&journal, 2), OperationState::CancellationRequested);
+        journal.push(Payload::OperationCancelled(settled(2, "partial output")));
+        let state = journal.replay();
+        let cancelled = state.operations.get(op_id(2)).unwrap();
+        assert_eq!(cancelled.state, OperationState::Cancelled);
+        assert_eq!(cancelled.result_ref, Some(obj("partial output")));
+
+        // A result after a cancellation request settles as the result says.
+        journal.push(cancel_op(3));
+        journal.push(Payload::OperationCompleted(settled(3, "finished anyway")));
+        assert_eq!(state_of(&journal, 3), OperationState::Completed);
+
+        // unknown stays outstanding, ignores cancellation requests and
+        // starts, and is settled only by reconciliation.
+        journal.push(started(4));
+        journal.push(outcome_unknown(4));
+        assert_eq!(state_of(&journal, 4), OperationState::Unknown);
+        journal.push(cancel_op(4));
+        journal.push(started(4));
+        let state = journal.replay();
+        assert_eq!(
+            state.operations.get(op_id(4)).unwrap().state,
+            OperationState::Unknown
+        );
+        let owed: Vec<_> = state
+            .operations
+            .outstanding_anchored_to(attempt(1))
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(owed, [op_id(4), op_id(5)]);
+        journal.push(Payload::OperationFailed(settled(4, "reconciled")));
+        assert_eq!(state_of(&journal, 4), OperationState::Failed);
+
+        // A requested operation can go straight to unknown.
+        journal.push(outcome_unknown(5));
+        assert_eq!(state_of(&journal, 5), OperationState::Unknown);
+
+        // A settled state is final.
+        let mut state = journal.replay();
+        let before = state.clone();
+        let next = journal.next_seq();
+        for refused in [
+            started(1),
+            outcome_unknown(1),
+            Payload::OperationCancelled(settled(1, "x")),
+            Payload::OperationFailed(settled(2, "x")),
+            Payload::OperationCompleted(settled(3, "x")),
+        ] {
+            let operation = match &refused {
+                Payload::OperationStarted(e) => e.operation_id,
+                Payload::OperationOutcomeUnknown(e) => e.operation_id,
+                Payload::OperationCancelled(e)
+                | Payload::OperationFailed(e)
+                | Payload::OperationCompleted(e) => e.operation_id,
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                state.apply(&typed(next, refused)),
+                Err(ApplyError::OperationAlreadySettled(operation))
+            );
+        }
+        for missing in [
+            started(9),
+            outcome_unknown(9),
+            Payload::OperationCancelled(settled(9, "x")),
+        ] {
+            assert_eq!(
+                state.apply(&typed(next, missing)),
+                Err(ApplyError::UnknownOperation(op_id(9)))
+            );
+        }
+        // A cancellation request for a settled operation changes nothing.
+        state.apply(&typed(next, cancel_op(1))).unwrap();
+        assert_eq!(
+            state.operations.get(op_id(1)).unwrap().state,
+            OperationState::Completed
+        );
+        assert_eq!(state.operations, before.operations);
+    }
+
+    #[test]
+    fn a_targeted_cancellation_request_is_kept_with_its_target() {
+        let mut journal = Journal::default();
+        let targeted = journal.push(Payload::CancellationRequested(CancellationRequested {
+            target: Some(CancellationTarget::Attempt {
+                attempt_id: attempt(1),
+            }),
+            reason_ref: Some(obj("stop")),
+        }));
+        let state = journal.replay();
+        assert_eq!(state.controls.cancellation, Some(targeted));
+        assert_eq!(
+            state.controls.cancellation_target,
+            Some(CancellationTarget::Attempt {
+                attempt_id: attempt(1)
+            })
+        );
+        assert_eq!(state.controls.revision, Some(targeted));
+
+        let whole = journal.push(Payload::CancellationRequested(
+            CancellationRequested::default(),
+        ));
+        let state = journal.replay();
+        assert_eq!(state.controls.cancellation, Some(whole));
+        assert_eq!(state.controls.cancellation_target, None);
+    }
+
+    #[test]
+    fn an_older_empty_cancellation_payload_still_reads() {
+        let mut value = serde_json::to_value(typed(
+            1,
+            Payload::CancellationRequested(CancellationRequested::default()),
+        ))
+        .unwrap();
+        value["data"] = json!({});
+        let event: AnyEvent = serde_json::from_value(value).unwrap();
+        let JournalEvent::Known(event) = &event else {
+            panic!("expected a typed event");
+        };
+        assert_eq!(
+            event.data,
+            Payload::CancellationRequested(CancellationRequested::default())
+        );
+    }
+
+    #[test]
     fn epoch_started_sets_the_epoch() {
         let mut journal = Journal::default();
         journal.push(epoch(1));
@@ -1329,6 +1751,7 @@ mod tests {
 
     /// One generated journal step: a typed payload, or a raw event when
     /// `None`. Ids come from small pools so that steps refer to each other.
+    #[allow(clippy::too_many_lines, reason = "one arm per kind of step")]
     fn step() -> impl Strategy<Value = Option<Payload>> {
         let n = || 1_u128..5;
         let layers = [
@@ -1345,7 +1768,7 @@ mod tests {
                 .prop_map(|(layer, v)| Some(config(layer, &v.to_string()))),
             Just(Some(Payload::PolicySelected(policies()))),
             Just(Some(Payload::CancellationRequested(
-                CancellationRequested {}
+                CancellationRequested::default()
             ))),
             (0_u8..4, 0_u64..50).prop_map(|(which, amount)| {
                 Some(Payload::ControlChanged(match which {
@@ -1402,6 +1825,33 @@ mod tests {
                     },
                 ))
             }),
+            n().prop_map(|o| Some(started(o))),
+            n().prop_map(|o| Some(Payload::OperationCancelled(settled(o, "partial")))),
+            n().prop_map(|o| Some(outcome_unknown(o))),
+            (proptest::option::of(n()), any::<bool>()).prop_map(|(target, attempt_target)| {
+                let target = target.map(|t| {
+                    if attempt_target {
+                        CancellationTarget::Attempt {
+                            attempt_id: attempt(t),
+                        }
+                    } else {
+                        CancellationTarget::Invocation {
+                            invocation_id: id(0x9000 + t),
+                        }
+                    }
+                });
+                Some(Payload::CancellationRequested(CancellationRequested {
+                    target,
+                    reason_ref: None,
+                }))
+            }),
+            Just(Some(Payload::SessionCreated(SessionCreated {}))),
+            Just(Some(Payload::SessionResumed(SessionResumed {}))),
+            n().prop_map(|p| Some(assigned(&p.to_string(), Some("/work")))),
+            n().prop_map(|t| Some(Payload::SessionRenamed(SessionRenamed {
+                title: t.to_string(),
+            }))),
+            Just(Some(Payload::SessionContinuedFrom(continued_from()))),
             (n(), n()).prop_map(|(o, a)| {
                 Some(Payload::OperationTransferred(OperationDisposition {
                     operation_id: op_id(o),

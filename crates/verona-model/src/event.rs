@@ -23,6 +23,15 @@
 //! - [`SessionEvent::unknown_fields`] keeps envelope fields this version does
 //!   not know, in typed and raw events alike.
 //!
+//! # The stored form
+//!
+//! A journal row holds the whole event, envelope and data together, as one
+//! JSON object (spec 3.2). The columns a store keeps beside it are an index
+//! copied from that object: [`EventColumns`]. [`RawEvent::to_stored`] builds
+//! both from one value, and [`RawEvent::from_stored`] reads a row back and
+//! treats any column that disagrees with the stored event as a corrupt row.
+//! The stored-form helpers come from #368.
+//!
 //! ```
 //! use verona_model::event::{EventFamily, EventKind, RawEvent};
 //!
@@ -303,7 +312,7 @@ macro_rules! event_vocabulary {
 event_vocabulary! {
     families {
         /// Session creation, project assignment, resumption, sealing,
-        /// continuation, and renaming (spec 3.1, 3.7).
+        /// continuation, and renaming (spec 3.1, 3.7, 3.8).
         Session = "session",
         /// Configuration applied from a layer (spec 3.1).
         Config = "config",
@@ -344,17 +353,17 @@ event_vocabulary! {
     }
     kinds {
         /// The session was created. Carries identity and nothing else
-        /// (spec 3.1).
+        /// (spec 3.1, 3.8).
         SessionCreated = "session.created",
-        /// The session was assigned to a project (spec 3.7).
+        /// The session was assigned to a project (spec 3.7, 3.8).
         SessionProjectAssigned = "session.project_assigned",
-        /// The session was resumed (spec 3.1).
+        /// The session was resumed (spec 3.1, 3.8).
         SessionResumed = "session.resumed",
-        /// The session was sealed (spec 10.4).
+        /// The session was sealed. No event follows it (spec 3.8, 10.4).
         SessionSealed = "session.sealed",
-        /// The session continues from a predecessor (spec 3.7, 10.4).
+        /// The session continues from a predecessor (spec 3.8, 10.4).
         SessionContinuedFrom = "session.continued_from",
-        /// The session was renamed (spec 3.1).
+        /// The session was renamed (spec 3.8).
         SessionRenamed = "session.renamed",
         /// Configuration from one layer was applied (spec 3.1).
         ConfigApplied = "config.applied",
@@ -367,7 +376,8 @@ event_vocabulary! {
         ControlGrantGiven = "control.grant_given",
         /// A grant was revoked or expired (spec 12.1).
         ControlGrantRevoked = "control.grant_revoked",
-        /// The user or a client asked to cancel the current work (spec 12.1).
+        /// The user or a client asked to cancel the current work, or a named
+        /// attempt or invocation (spec 12.1).
         ControlCancellationRequested = "control.cancellation_requested",
         /// A user or cross-session message was received (spec 12.3).
         MessageReceived = "message.received",
@@ -390,12 +400,19 @@ event_vocabulary! {
         InvocationFailed = "invocation.failed",
         /// A tool or script operation was requested (spec 12.2).
         OperationRequested = "operation.requested",
+        /// An operation is known to be running (spec 12.2).
+        OperationStarted = "operation.started",
         /// An operation completed (spec 12.2).
         OperationCompleted = "operation.completed",
         /// An operation failed (spec 12.2).
         OperationFailed = "operation.failed",
         /// Cancellation of an operation was requested (spec 12.2).
         OperationCancellationRequested = "operation.cancellation_requested",
+        /// An operation was confirmed cancelled (spec 12.2).
+        OperationCancelled = "operation.cancelled",
+        /// The harness cannot tell what happened to an operation, for
+        /// example after a crash. It stays outstanding (spec 12.2).
+        OperationOutcomeUnknown = "operation.outcome_unknown",
         /// An operation was transferred to another anchor (spec 12.2).
         OperationTransferred = "operation.transferred",
         /// A lifecycle proposal was recorded (spec 7).
@@ -652,6 +669,253 @@ pub struct DecodeError {
     /// What was wrong with the payload.
     #[source]
     pub source: serde_json::Error,
+}
+
+/// The columns a journal row keeps beside its stored event (spec 3.2).
+///
+/// They are an index over the stored event, copied from it so that a store
+/// can order, find, and route events without decoding them. The stored
+/// event is the authority: a column that disagrees with it marks the row as
+/// corrupt.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EventColumns {
+    /// The session whose journal holds the event.
+    pub session_id: SessionId,
+    /// The event's sequence number.
+    pub seq: Seq,
+    /// The event's id.
+    pub id: EventId,
+    /// The event's kind.
+    pub kind: EventKind,
+    /// The schema version of the event's payload.
+    pub schema_version: u32,
+    /// When the event was committed.
+    pub recorded_at: Timestamp,
+}
+
+impl EventColumns {
+    /// The columns for `event`, copied from its envelope.
+    #[must_use]
+    pub fn of<T>(event: &SessionEvent<T>) -> Self {
+        Self {
+            session_id: event.session_id,
+            seq: event.seq,
+            id: event.id,
+            kind: event.kind.clone(),
+            schema_version: event.schema_version,
+            recorded_at: event.recorded_at,
+        }
+    }
+
+    /// Checks that every column equals the same field of `event`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoredFormError::ColumnMismatch`] for the first column that
+    /// disagrees, in the order the fields are declared.
+    pub fn check<T>(&self, event: &SessionEvent<T>) -> Result<(), StoredFormError> {
+        let mismatch = |column: EventColumn, in_column: String, in_event: String| {
+            Err(StoredFormError::ColumnMismatch {
+                column,
+                in_column,
+                in_event,
+            })
+        };
+        if self.session_id != event.session_id {
+            return mismatch(
+                EventColumn::SessionId,
+                self.session_id.to_string(),
+                event.session_id.to_string(),
+            );
+        }
+        if self.seq != event.seq {
+            return mismatch(
+                EventColumn::Seq,
+                self.seq.to_string(),
+                event.seq.to_string(),
+            );
+        }
+        if self.id != event.id {
+            return mismatch(EventColumn::Id, self.id.to_string(), event.id.to_string());
+        }
+        if self.kind != event.kind {
+            return mismatch(
+                EventColumn::Kind,
+                self.kind.to_string(),
+                event.kind.to_string(),
+            );
+        }
+        if self.schema_version != event.schema_version {
+            return mismatch(
+                EventColumn::SchemaVersion,
+                self.schema_version.to_string(),
+                event.schema_version.to_string(),
+            );
+        }
+        if self.recorded_at != event.recorded_at {
+            return mismatch(
+                EventColumn::RecordedAt,
+                self.recorded_at.as_millis().to_string(),
+                event.recorded_at.as_millis().to_string(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// One of the [`EventColumns`], named in a [`StoredFormError`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EventColumn {
+    /// [`EventColumns::session_id`].
+    SessionId,
+    /// [`EventColumns::seq`].
+    Seq,
+    /// [`EventColumns::id`].
+    Id,
+    /// [`EventColumns::kind`].
+    Kind,
+    /// [`EventColumns::schema_version`].
+    SchemaVersion,
+    /// [`EventColumns::recorded_at`].
+    RecordedAt,
+}
+
+impl EventColumn {
+    /// The column's name, which is also the envelope field it copies.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionId => "session_id",
+            Self::Seq => "seq",
+            Self::Id => "id",
+            Self::Kind => "kind",
+            Self::SchemaVersion => "schema_version",
+            Self::RecordedAt => "recorded_at",
+        }
+    }
+}
+
+impl fmt::Display for EventColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A journal row as a store writes it (spec 3.2): the index columns and the
+/// stored event, built from the same value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredEvent {
+    /// The index columns, copied from the event.
+    pub columns: EventColumns,
+    /// The whole event, envelope and data, encoded as one JSON object.
+    pub bytes: Vec<u8>,
+}
+
+/// Why a journal row could not be read (spec 3.2).
+#[derive(Debug, thiserror::Error)]
+pub enum StoredFormError {
+    /// The stored bytes are not an event.
+    #[error("corrupt row: the stored event does not read: {0}")]
+    Malformed(#[source] serde_json::Error),
+    /// A column disagrees with the stored event, so the row is corrupt.
+    #[error(
+        "corrupt row: column `{column}` holds {in_column}, but the stored event has {in_event}"
+    )]
+    ColumnMismatch {
+        /// The column that disagrees.
+        column: EventColumn,
+        /// Its value in the column.
+        in_column: String,
+        /// Its value in the stored event.
+        in_event: String,
+    },
+    /// The row is consistent, but its kind and schema version are ones this
+    /// version reads and the payload is not valid for them.
+    #[error(transparent)]
+    Decode(#[from] DecodeError),
+}
+
+impl StoredFormError {
+    /// True when the row disagrees with itself or does not read as an
+    /// event: the row is damaged, whatever reads it. A [`Self::Decode`]
+    /// error is a valid event with an invalid payload for its kind.
+    #[must_use]
+    pub const fn is_corrupt_row(&self) -> bool {
+        matches!(self, Self::Malformed(_) | Self::ColumnMismatch { .. })
+    }
+}
+
+impl RawEvent {
+    /// The journal row for this event: its index columns, and the whole
+    /// event encoded as one JSON object (spec 3.2).
+    ///
+    /// The columns and the stored event come from the same value, so they
+    /// always agree.
+    ///
+    /// ```
+    /// use verona_model::event::RawEvent;
+    ///
+    /// let line = r#"{"id":"evt_00000000000070008000000000000002","session_id":"ses_00000000000070008000000000000001","seq":7,"recorded_at":1765400000000,"kind":"session.renamed","schema_version":1,"actor":{"type":"user"},"caused_by":[],"data":{"title":"Fix the build"}}"#;
+    /// let event: RawEvent = serde_json::from_str(line).unwrap();
+    /// let row = event.to_stored().unwrap();
+    /// assert_eq!(row.columns.seq.get(), 7);
+    /// assert_eq!(row.columns.kind.as_str(), "session.renamed");
+    /// assert_eq!(RawEvent::from_stored(&row.columns, &row.bytes).unwrap(), event);
+    ///
+    /// let mut wrong = row.columns.clone();
+    /// wrong.seq = verona_model::id::Seq::new(8);
+    /// assert!(RawEvent::from_stored(&wrong, &row.bytes).unwrap_err().is_corrupt_row());
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the event does not serialize.
+    pub fn to_stored(&self) -> Result<StoredEvent, serde_json::Error> {
+        Ok(StoredEvent {
+            columns: EventColumns::of(self),
+            bytes: serde_json::to_vec(self)?,
+        })
+    }
+
+    /// Reads a journal row back: decodes the stored event and checks that
+    /// every column the caller read equals the stored event's (spec 3.2).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoredFormError::Malformed`] if the bytes are not an event,
+    /// and [`StoredFormError::ColumnMismatch`] if a column disagrees with
+    /// the stored event. Either way the row is corrupt.
+    pub fn from_stored(columns: &EventColumns, bytes: &[u8]) -> Result<Self, StoredFormError> {
+        let event: Self = serde_json::from_slice(bytes).map_err(StoredFormError::Malformed)?;
+        columns.check(&event)?;
+        Ok(event)
+    }
+}
+
+impl<P: EventPayload> JournalEvent<P> {
+    /// The journal row for this event. See [`RawEvent::to_stored`].
+    ///
+    /// A typed event read at an older schema version is stored in the
+    /// newest shape, as [`JournalEvent::to_raw`] writes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the event does not serialize.
+    pub fn to_stored(&self) -> Result<StoredEvent, serde_json::Error> {
+        self.to_raw()?.to_stored()
+    }
+
+    /// Reads a journal row back, typed when this version reads its kind at
+    /// its schema version. See [`RawEvent::from_stored`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a corrupt-row error as [`RawEvent::from_stored`] does, or
+    /// [`StoredFormError::Decode`] if the payload is not valid for its kind.
+    pub fn from_stored(columns: &EventColumns, bytes: &[u8]) -> Result<Self, StoredFormError> {
+        let raw = RawEvent::from_stored(columns, bytes)?;
+        Ok(Self::from_raw(raw)?)
+    }
 }
 
 #[cfg(test)]
@@ -927,5 +1191,110 @@ mod tests {
         assert_eq!("session.created".parse(), Ok(EventKind::SessionCreated));
         assert_eq!(EventKind::from("x"), EventKind::parse("x"));
         assert_eq!(EventKind::parse("x").family(), None);
+    }
+
+    /// Changes one column of a row.
+    type Corrupt = fn(&mut EventColumns, SessionId, EventId);
+
+    fn raw_event(value: &Value) -> RawEvent {
+        serde_json::from_value(value.clone()).unwrap()
+    }
+
+    #[test]
+    fn stored_form_is_the_whole_event_as_one_object() {
+        let mut value = event(
+            "session.archived",
+            1,
+            json!({ "reason": "idle", "nested": [1, 2.5, null] }),
+        );
+        value["occurred_at"] = json!(1_765_399_999_000_i64);
+        value["envelope_v2"] = json!({ "trace": "abc" });
+        let raw = raw_event(&value);
+
+        let row = raw.to_stored().unwrap();
+        assert_eq!(row.columns, EventColumns::of(&raw));
+        assert_eq!(row.columns.session_id.to_string(), SES);
+        assert_eq!(row.columns.id.to_string(), EVT);
+        assert_eq!(row.columns.seq, Seq::new(7));
+        assert_eq!(row.columns.kind, EventKind::parse("session.archived"));
+        assert_eq!(row.columns.schema_version, 1);
+        assert_eq!(
+            row.columns.recorded_at,
+            Timestamp::from_millis(1_765_400_000_000)
+        );
+
+        // The stored bytes are the event itself, envelope and data together,
+        // unknown envelope fields included: exporting needs no reassembly.
+        let stored: Value = serde_json::from_slice(&row.bytes).unwrap();
+        assert_eq!(stored, value);
+
+        let back = RawEvent::from_stored(&row.columns, &row.bytes).unwrap();
+        assert_eq!(back, raw);
+    }
+
+    #[test]
+    fn a_row_whose_columns_disagree_with_its_event_is_corrupt() {
+        let raw = raw_event(&event("session.renamed", 2, json!({ "title": "T" })));
+        let row = raw.to_stored().unwrap();
+
+        let other_session: SessionId = "ses_00000000000070008000000000000009".parse().unwrap();
+        let other_event: EventId = "evt_00000000000070008000000000000009".parse().unwrap();
+        let cases: [(EventColumn, Corrupt); 6] = [
+            (EventColumn::SessionId, |c, s, _| c.session_id = s),
+            (EventColumn::Seq, |c, _, _| c.seq = Seq::new(8)),
+            (EventColumn::Id, |c, _, e| c.id = e),
+            (EventColumn::Kind, |c, _, _| {
+                c.kind = EventKind::SessionCreated;
+            }),
+            (EventColumn::SchemaVersion, |c, _, _| c.schema_version = 1),
+            (EventColumn::RecordedAt, |c, _, _| {
+                c.recorded_at = Timestamp::from_millis(1);
+            }),
+        ];
+        for (column, corrupt) in cases {
+            let mut columns = row.columns.clone();
+            corrupt(&mut columns, other_session, other_event);
+            let error = RawEvent::from_stored(&columns, &row.bytes).unwrap_err();
+            assert!(error.is_corrupt_row(), "{column}: {error}");
+            match &error {
+                StoredFormError::ColumnMismatch { column: found, .. } => {
+                    assert_eq!(*found, column);
+                }
+                other => panic!("expected a column mismatch, got {other:?}"),
+            }
+            assert!(error.to_string().contains(column.as_str()), "{error}");
+            assert!(JournalEvent::<TestPayload>::from_stored(&columns, &row.bytes).is_err());
+        }
+
+        let error = RawEvent::from_stored(&row.columns, b"{\"id\": 1}").unwrap_err();
+        assert!(matches!(error, StoredFormError::Malformed(_)));
+        assert!(error.is_corrupt_row());
+    }
+
+    #[test]
+    fn typed_events_store_and_read_back() {
+        let value = event("session.renamed", 1, json!({ "name": "Old form" }));
+        let typed = read(&value);
+        let row = typed.to_stored().unwrap();
+        // Stored in the newest shape, and the columns say so.
+        assert_eq!(row.columns.schema_version, 2);
+        let back = JournalEvent::<TestPayload>::from_stored(&row.columns, &row.bytes).unwrap();
+        let JournalEvent::Known(back) = back else {
+            panic!("expected a typed event");
+        };
+        assert_eq!(
+            back.data,
+            TestPayload::Renamed {
+                title: "Old form".to_owned()
+            }
+        );
+
+        // A consistent row with an invalid payload is a decode error, not a
+        // corrupt row.
+        let bad = raw_event(&event("session.renamed", 2, json!({ "title": 5 })));
+        let row = bad.to_stored().unwrap();
+        let error = JournalEvent::<TestPayload>::from_stored(&row.columns, &row.bytes).unwrap_err();
+        assert!(matches!(error, StoredFormError::Decode(_)));
+        assert!(!error.is_corrupt_row());
     }
 }
