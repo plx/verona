@@ -189,8 +189,8 @@ impl CompiledSchema {
     }
 
     /// Every location where the schema rejected a value for its type, with
-    /// the union of the types the schema would accept there. Errors inside
-    /// `anyOf` and `oneOf` count, so each alternative contributes its types.
+    /// the union of the types the schema would accept there. Inside `anyOf`
+    /// and `oneOf`, only the alternative that is closest to passing counts.
     fn type_mismatches(&self, arguments: &Value) -> Vec<TypeMismatch> {
         let mut found: BTreeMap<String, TypeMismatch> = BTreeMap::new();
         for error in self.validator.iter_errors(arguments) {
@@ -285,13 +285,50 @@ fn collect_type_mismatches(
                     expected: JsonTypeSet::empty(),
                 });
         }
+        // Repair toward one alternative only. Mixing fixes from several can
+        // break a value that already suits the alternative the model meant.
         ValidationErrorKind::AnyOf { context } | ValidationErrorKind::OneOfNotValid { context } => {
-            for inner in context.iter().flatten() {
-                collect_type_mismatches(inner, found);
+            if let Some(branch) = context.iter().min_by_key(|branch| unfixable(branch)) {
+                for inner in branch {
+                    collect_type_mismatches(inner, found);
+                }
             }
         }
         _ => {}
     }
+}
+
+/// How many of `errors` the repair pass cannot fix. The alternative with the
+/// fewest is the one repairs aim at, and the first such on a tie.
+fn unfixable(errors: &[ValidationError<'_>]) -> usize {
+    errors
+        .iter()
+        .map(|error| match error.kind() {
+            ValidationErrorKind::Type { kind } => match error.instance().as_ref() {
+                Value::Null => 0,
+                Value::String(text) => {
+                    let expected = match kind {
+                        TypeKind::Single(single) => JsonTypeSet::from(*single),
+                        TypeKind::Multiple(set) => *set,
+                    };
+                    usize::from(coerce_string(text, expected).is_none())
+                }
+                _ => 1,
+            },
+            ValidationErrorKind::Enum { .. } | ValidationErrorKind::Constant { .. }
+                if error.instance().is_null() =>
+            {
+                0
+            }
+            ValidationErrorKind::AnyOf { context }
+            | ValidationErrorKind::OneOfNotValid { context } => context
+                .iter()
+                .map(|branch| unfixable(branch))
+                .min()
+                .unwrap_or(0),
+            _ => 1,
+        })
+        .sum()
 }
 
 /// Parses `text` as JSON when the result has one of the `expected` types.
@@ -880,6 +917,61 @@ mod tests {
             kinds(&checked),
             [RepairKind::ParsedJsonString, RepairKind::NumberFromString]
         );
+    }
+
+    #[test]
+    fn repairs_toward_the_closest_alternative_only() {
+        // `value` already suits the `text` alternative; converting it for the
+        // `number` alternative would break the one the model meant.
+        let schema = compile(&json!({
+            "anyOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"const": "text"},
+                        "value": {"type": "string"},
+                        "count": {"type": "integer"}
+                    },
+                    "required": ["kind", "value", "count"]
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"const": "number"},
+                        "value": {"type": "integer"},
+                        "count": {"type": "integer"}
+                    },
+                    "required": ["kind", "value", "count"]
+                }
+            ]
+        }));
+        let sent = json!({"kind": "text", "value": "12", "count": "1"});
+        let checked = schema.validate_or_repair(sent).unwrap();
+        assert_eq!(
+            checked.arguments,
+            json!({"kind": "text", "value": "12", "count": 1})
+        );
+        assert_eq!(kinds(&checked), [RepairKind::NumberFromString]);
+    }
+
+    #[test]
+    fn repairs_toward_a_later_alternative_that_fits() {
+        // An optional object written with `null` first, as some MCP servers do.
+        let schema = compile(&json!({
+            "type": "object",
+            "properties": {
+                "range": {
+                    "anyOf": [
+                        {"type": "null"},
+                        {"type": "object", "properties": {"start": {"type": "integer"}}}
+                    ]
+                }
+            }
+        }));
+        let sent = json!({"range": r#"{"start": 3}"#});
+        let checked = schema.validate_or_repair(sent).unwrap();
+        assert_eq!(checked.arguments, json!({"range": {"start": 3}}));
+        assert_eq!(kinds(&checked), [RepairKind::ParsedJsonString]);
     }
 
     #[test]

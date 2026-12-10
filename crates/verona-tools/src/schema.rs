@@ -51,12 +51,16 @@ pub const STANDARD_FORMATS: &[&str] = &[
 ];
 
 /// Keywords whose value is a map from names to subschemas.
+///
+/// Draft-07 `dependencies` maps names to either a subschema or a list of
+/// property names; the list form is skipped because it is not an object.
 const SCHEMA_MAP_KEYWORDS: &[&str] = &[
     "properties",
     "patternProperties",
     "$defs",
     "definitions",
     "dependentSchemas",
+    "dependencies",
 ];
 
 /// Keywords whose value is a single subschema.
@@ -549,6 +553,34 @@ mod tests {
         let filtered = SchemaSubset::full("all").apply(&schema).unwrap();
         assert_eq!(filtered.schema, schema);
         assert_eq!(filtered.stripped, Vec::<StrippedKeyword>::new());
+    }
+
+    #[test]
+    fn subset_strips_inside_draft_07_dependencies() {
+        let schema = json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "dependencies": {
+                "trigger": {"properties": {"count": {"type": "integer", "minimum": 1}}},
+                "minimum": ["count"]
+            }
+        });
+        let filtered = SchemaSubset::new("t", ["minimum"]).apply(&schema).unwrap();
+        assert_eq!(
+            filtered.schema,
+            json!({
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "dependencies": {
+                    "trigger": {"properties": {"count": {"type": "integer"}}},
+                    // A property dependency lists names; nothing in it is a keyword.
+                    "minimum": ["count"]
+                }
+            })
+        );
+        assert_eq!(
+            filtered.stripped[0].location,
+            "/dependencies/trigger/properties/count/minimum"
+        );
+        assert_eq!(filtered.stripped.len(), 1);
     }
 
     #[test]
