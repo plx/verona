@@ -1650,7 +1650,12 @@ mod tests {
         assert!(result.is_error);
         assert!(result.joined_text().starts_with("Permission denied:"));
 
-        let result = run(&tool(), &repo, json!({"pattern": "add", "bogus_field": true})).await;
+        let result = run(
+            &tool(),
+            &repo,
+            json!({"pattern": "add", "bogus_field": true}),
+        )
+        .await;
         assert!(result.is_error);
         assert!(result.joined_text().starts_with("Invalid arguments:"));
 
