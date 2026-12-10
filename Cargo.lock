@@ -3072,6 +3072,7 @@ dependencies = [
  "thiserror",
  "verona-content",
  "verona-model",
+ "verona-provider",
  "verona-store",
  "verona-tokens",
  "verona-tools",
@@ -3258,6 +3259,7 @@ dependencies = [
  "tracing-subscriber",
  "verona-content",
  "verona-credentials",
+ "verona-model",
  "verona-provider",
  "wiremock",
 ]
