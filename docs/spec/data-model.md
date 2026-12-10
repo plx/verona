@@ -138,6 +138,49 @@ The canonical representation is **the journal plus its referenced immutable obje
 
 Before committing an event that references an object, make that object durably available. A crash may leave an unreferenced object that can later be collected; it must not leave an acknowledged event with missing required content.
 
+**Shared reference types.** Records throughout this document point at events, entries, actors, and sources. The reference types are declared once here.
+
+~~~ts
+type Timestamp = number;           // Milliseconds since the Unix epoch, in UTC.
+
+type EntryRef = {
+  session_id: SessionId;           // The session whose journal defines the entry.
+  entry_id: EntryId;
+};
+
+type ActorRef =
+  | { type: "user" }
+  | { type: "model"; invocation_id?: InvocationId }  // The session's model, or a reviewing model.
+  | { type: "harness" }                              // The engine, or a host rule it applies.
+  | { type: "command"; template_ref: ObjectRef }     // A command or other template (11.4).
+  | { type: "session"; session_id: SessionId }       // Another session: a parent, a child, or a peer.
+  | { type: "external"; name: string };              // A hook, a client, or another outside party.
+
+type SourceRef =
+  | { type: "event"; event: EventRef }
+  | { type: "entry"; entry: EntryRef }
+  | { type: "object"; object: ObjectRef }
+  | { type: "operation"; operation_id: OperationId }
+  | { type: "message"; message_id: MessageId }
+  | { type: "invocation"; invocation_id: InvocationId }
+  | { type: "session"; session_id: SessionId }       // For example a predecessor session.
+  | { type: "external"; locator: string; digest?: ObjectRef };
+                                   // A file path, URL, or command, with a digest of what was read.
+
+type NoteRef = {
+  session_id: SessionId;
+  note_id: NoteId;
+};
+
+type ExportRef = {
+  id: ExportId;
+  kind: string;                    // "script" | "tool_manifest" | "dataset" | "runtime_object"; an open set.
+  descriptor_ref: ObjectRef;       // States the export's dependencies and lifetime (9.5).
+};
+~~~
+
+`ActorRef` and `SourceRef` are open sets. A reader that meets a variant it does not know keeps it as it is, the same way it keeps an event of an unknown kind. A policy that made or informed a decision is named by the `policy_id` beside the actor, not inside it.
+
 ### 3.3 Meaningful event families
 
 An initial vocabulary can cover:
