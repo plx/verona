@@ -1,1 +1,598 @@
-//! Stub owned by #55: Model catalog types and bundled snapshot.
+//! Catalog types: provider and model ids, limits, pricing, modalities, feature
+//! flags, dates, and the [`Catalog`] that looks models up.
+//!
+//! Owned by #55: Model catalog types and bundled snapshot.
+
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// A provider identifier, such as `anthropic` or `openai`.
+///
+/// This is the key the provider has in the models.dev catalog.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProviderId(String);
+
+impl ProviderId {
+    /// Creates a provider id from any string.
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// Returns the id as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ProviderId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Borrow<str> for ProviderId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for ProviderId {
+    fn from(id: &str) -> Self {
+        Self::new(id)
+    }
+}
+
+/// A model identifier, as the provider's API expects it, such as
+/// `claude-opus-5-5` or `gpt-6.2-sol`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ModelId(String);
+
+impl ModelId {
+    /// Creates a model id from any string.
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// Returns the id as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ModelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Borrow<str> for ModelId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for ModelId {
+    fn from(id: &str) -> Self {
+        Self::new(id)
+    }
+}
+
+/// What a model is used for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelKind {
+    /// A general language model that drives the agent loop.
+    #[default]
+    Llm,
+    /// A decision model: a model used to make a narrow decision, such as a
+    /// classification, rather than to drive the loop.
+    Decision,
+}
+
+/// A kind of input or output a model accepts or produces.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum Modality {
+    /// Plain text.
+    Text,
+    /// Images.
+    Image,
+    /// Audio.
+    Audio,
+    /// Video.
+    Video,
+    /// PDF documents.
+    Pdf,
+    /// A modality this catalog does not know, kept by name.
+    Other(String),
+}
+
+impl Modality {
+    /// Returns the models.dev name of the modality.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Text => "text",
+            Self::Image => "image",
+            Self::Audio => "audio",
+            Self::Video => "video",
+            Self::Pdf => "pdf",
+            Self::Other(name) => name,
+        }
+    }
+}
+
+impl From<String> for Modality {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "text" => Self::Text,
+            "image" => Self::Image,
+            "audio" => Self::Audio,
+            "video" => Self::Video,
+            "pdf" => Self::Pdf,
+            _ => Self::Other(name),
+        }
+    }
+}
+
+impl From<Modality> for String {
+    fn from(modality: Modality) -> Self {
+        match modality {
+            Modality::Other(name) => name,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for Modality {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The modalities a model accepts and produces.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Modalities {
+    /// What the model accepts.
+    pub input: Vec<Modality>,
+    /// What the model produces.
+    pub output: Vec<Modality>,
+}
+
+impl Modalities {
+    /// Text in, text out.
+    #[must_use]
+    pub fn text() -> Self {
+        Self {
+            input: vec![Modality::Text],
+            output: vec![Modality::Text],
+        }
+    }
+
+    /// Whether the model accepts `modality` as input.
+    #[must_use]
+    pub fn accepts(&self, modality: &Modality) -> bool {
+        self.input.contains(modality)
+    }
+
+    /// Whether the model can produce `modality` as output.
+    #[must_use]
+    pub fn produces(&self, modality: &Modality) -> bool {
+        self.output.contains(modality)
+    }
+}
+
+/// Prices in US dollars per million tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pricing {
+    /// Price of uncached input tokens.
+    pub input: f64,
+    /// Price of output tokens, including reasoning tokens.
+    pub output: f64,
+    /// Price of input tokens read from the prompt cache, when the provider
+    /// prices them separately.
+    pub cache_read: Option<f64>,
+    /// Price of input tokens written to the prompt cache, when the provider
+    /// prices them separately.
+    pub cache_write: Option<f64>,
+}
+
+/// What a model supports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct Features {
+    /// The model can call tools.
+    pub tools: bool,
+    /// The model can reason before it answers.
+    pub reasoning: bool,
+    /// The provider offers prompt caching for the model.
+    pub caching: bool,
+    /// The model can be held to a JSON schema for its output.
+    pub structured_output: bool,
+}
+
+/// Where a model is in its lifecycle.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum ModelStatus {
+    /// Generally available. models.dev leaves the status out for these.
+    #[default]
+    Stable,
+    /// An alpha release.
+    Alpha,
+    /// A beta release.
+    Beta,
+    /// Deprecated by the provider.
+    Deprecated,
+    /// A status this catalog does not know, kept by name.
+    Other(String),
+}
+
+impl ModelStatus {
+    /// Returns the models.dev name of the status.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Stable => "stable",
+            Self::Alpha => "alpha",
+            Self::Beta => "beta",
+            Self::Deprecated => "deprecated",
+            Self::Other(name) => name,
+        }
+    }
+}
+
+impl From<String> for ModelStatus {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "stable" => Self::Stable,
+            "alpha" => Self::Alpha,
+            "beta" => Self::Beta,
+            "deprecated" => Self::Deprecated,
+            _ => Self::Other(name),
+        }
+    }
+}
+
+impl From<ModelStatus> for String {
+    fn from(status: ModelStatus) -> Self {
+        match status {
+            ModelStatus::Other(name) => name,
+            known => known.as_str().to_owned(),
+        }
+    }
+}
+
+/// One model of one provider.
+///
+/// Dates are strings as models.dev writes them: `YYYY-MM-DD`, or `YYYY-MM`
+/// where only the month is known.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Model {
+    /// The provider that serves the model.
+    pub provider: ProviderId,
+    /// The id sent to the provider's API.
+    pub id: ModelId,
+    /// Other names that resolve to this model within its provider.
+    pub aliases: Vec<String>,
+    /// A display name.
+    pub name: String,
+    /// What the model is used for.
+    pub kind: ModelKind,
+    /// The context window in tokens: input and output together.
+    pub context_window: u64,
+    /// The most input tokens, when the provider caps input below the context
+    /// window.
+    pub input_limit: Option<u64>,
+    /// The most output tokens in one response.
+    pub output_limit: u64,
+    /// Prices per million tokens, when known.
+    pub pricing: Option<Pricing>,
+    /// What the model accepts and produces.
+    pub modalities: Modalities,
+    /// What the model supports.
+    pub features: Features,
+    /// The training-data cutoff.
+    pub knowledge_cutoff: Option<String>,
+    /// When the model was released.
+    pub release_date: Option<String>,
+    /// When the provider retires or retired the model.
+    pub deprecation_date: Option<String>,
+    /// Where the model is in its lifecycle.
+    pub status: ModelStatus,
+}
+
+impl Model {
+    /// Whether the model answers to `name`, by id or by alias.
+    #[must_use]
+    pub fn answers_to(&self, name: &str) -> bool {
+        self.id.as_str() == name || self.aliases.iter().any(|alias| alias == name)
+    }
+
+    /// Whether the provider has deprecated the model.
+    #[must_use]
+    pub fn is_deprecated(&self) -> bool {
+        self.status == ModelStatus::Deprecated || self.deprecation_date.is_some()
+    }
+}
+
+/// Errors from building or loading a catalog.
+#[derive(Debug, thiserror::Error)]
+pub enum CatalogError {
+    /// The input is not valid JSON.
+    #[error("catalog JSON is invalid: {0}")]
+    Json(#[from] serde_json::Error),
+
+    /// The JSON is valid but not in the models.dev shape.
+    #[error("catalog JSON has the wrong shape: {0}")]
+    Shape(String),
+
+    /// One model entry could not be read.
+    #[error("model {provider}/{model} is invalid: {source}")]
+    InvalidModel {
+        /// The provider key.
+        provider: String,
+        /// The model key.
+        model: String,
+        /// What was wrong with the entry.
+        source: serde_json::Error,
+    },
+
+    /// Two entries have the same provider and model id.
+    #[error("model {provider}/{model} appears more than once")]
+    DuplicateModel {
+        /// The provider.
+        provider: ProviderId,
+        /// The repeated model id.
+        model: ModelId,
+    },
+
+    /// An alias names another model's id or another model's alias.
+    #[error("alias {alias} of {provider}/{model} is already taken")]
+    AliasConflict {
+        /// The provider.
+        provider: ProviderId,
+        /// The model that declared the alias.
+        model: ModelId,
+        /// The alias.
+        alias: String,
+    },
+
+    /// An override file could not be read.
+    #[error("cannot read catalog overrides from {}: {source}", path.display())]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
+    },
+}
+
+/// A set of models, looked up by provider and model id or alias.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Catalog {
+    snapshot_date: Option<String>,
+    models: BTreeMap<ProviderId, BTreeMap<ModelId, Model>>,
+    aliases: BTreeMap<ProviderId, BTreeMap<String, ModelId>>,
+}
+
+impl Catalog {
+    /// Builds a catalog from `models`.
+    ///
+    /// `snapshot_date` records when the data was taken, for a catalog built
+    /// from a snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::DuplicateModel`] if two models share a provider
+    /// and id, and [`CatalogError::AliasConflict`] if an alias names another
+    /// model of the same provider or another model's alias.
+    pub fn new(
+        snapshot_date: Option<String>,
+        models: impl IntoIterator<Item = Model>,
+    ) -> Result<Self, CatalogError> {
+        let mut catalog = Self {
+            snapshot_date,
+            ..Self::default()
+        };
+        for model in models {
+            let by_id = catalog.models.entry(model.provider.clone()).or_default();
+            if by_id.contains_key(&model.id) {
+                return Err(CatalogError::DuplicateModel {
+                    provider: model.provider,
+                    model: model.id,
+                });
+            }
+            by_id.insert(model.id.clone(), model);
+        }
+        catalog.index_aliases()?;
+        Ok(catalog)
+    }
+
+    fn index_aliases(&mut self) -> Result<(), CatalogError> {
+        for (provider, by_id) in &self.models {
+            let mut index = BTreeMap::new();
+            for model in by_id.values() {
+                for alias in &model.aliases {
+                    let taken_by_id =
+                        by_id.contains_key(alias.as_str()) && alias != model.id.as_str();
+                    if taken_by_id || index.insert(alias.clone(), model.id.clone()).is_some() {
+                        return Err(CatalogError::AliasConflict {
+                            provider: provider.clone(),
+                            model: model.id.clone(),
+                            alias: alias.clone(),
+                        });
+                    }
+                }
+            }
+            if !index.is_empty() {
+                self.aliases.insert(provider.clone(), index);
+            }
+        }
+        Ok(())
+    }
+
+    /// Looks up a model by provider and by model id or alias. An id match
+    /// wins over an alias.
+    #[must_use]
+    pub fn get(&self, provider: &str, model: &str) -> Option<&Model> {
+        let by_id = self.models.get(provider)?;
+        by_id.get(model).or_else(|| {
+            let id = self.aliases.get(provider)?.get(model)?;
+            by_id.get(id)
+        })
+    }
+
+    /// When the snapshot this catalog was built from was taken, if it was
+    /// built from one.
+    #[must_use]
+    pub fn snapshot_date(&self) -> Option<&str> {
+        self.snapshot_date.as_deref()
+    }
+
+    /// The providers with at least one model, in id order.
+    pub fn providers(&self) -> impl Iterator<Item = &ProviderId> {
+        self.models.keys()
+    }
+
+    /// Every model, ordered by provider and then id.
+    pub fn models(&self) -> impl Iterator<Item = &Model> {
+        self.models.values().flat_map(BTreeMap::values)
+    }
+
+    /// The models of one provider, in id order.
+    pub fn provider_models(&self, provider: &str) -> impl Iterator<Item = &Model> {
+        self.models
+            .get(provider)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+    }
+
+    /// The number of models.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.models.values().map(BTreeMap::len).sum()
+    }
+
+    /// Whether the catalog has no models.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.models.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(provider: &str, id: &str, aliases: &[&str]) -> Model {
+        Model {
+            provider: provider.into(),
+            id: id.into(),
+            aliases: aliases.iter().map(ToString::to_string).collect(),
+            name: id.to_owned(),
+            kind: ModelKind::Llm,
+            context_window: 1000,
+            input_limit: None,
+            output_limit: 100,
+            pricing: None,
+            modalities: Modalities::text(),
+            features: Features::default(),
+            knowledge_cutoff: None,
+            release_date: None,
+            deprecation_date: None,
+            status: ModelStatus::Stable,
+        }
+    }
+
+    #[test]
+    fn lookup_by_id_and_alias() {
+        let catalog = Catalog::new(
+            None,
+            [
+                model("p", "m-1", &["m"]),
+                model("p", "m-2", &[]),
+                model("q", "m", &[]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(catalog.len(), 3);
+        assert_eq!(catalog.get("p", "m-1").unwrap().id.as_str(), "m-1");
+        assert_eq!(catalog.get("p", "m").unwrap().id.as_str(), "m-1");
+        assert_eq!(catalog.get("q", "m").unwrap().id.as_str(), "m");
+        assert!(catalog.get("q", "m-1").is_none());
+        assert!(catalog.get("r", "m").is_none());
+        assert_eq!(catalog.provider_models("p").count(), 2);
+        assert_eq!(
+            catalog
+                .providers()
+                .map(ProviderId::as_str)
+                .collect::<Vec<_>>(),
+            ["p", "q"]
+        );
+    }
+
+    #[test]
+    fn duplicate_model_is_an_error() {
+        let err = Catalog::new(None, [model("p", "m", &[]), model("p", "m", &[])]).unwrap_err();
+        assert!(matches!(err, CatalogError::DuplicateModel { .. }));
+    }
+
+    #[test]
+    fn alias_conflicts_are_errors() {
+        let err = Catalog::new(None, [model("p", "a", &["b"]), model("p", "b", &[])]).unwrap_err();
+        assert!(matches!(err, CatalogError::AliasConflict { ref alias, .. } if alias == "b"));
+
+        let err =
+            Catalog::new(None, [model("p", "a", &["x"]), model("p", "b", &["x"])]).unwrap_err();
+        assert!(matches!(err, CatalogError::AliasConflict { ref alias, .. } if alias == "x"));
+
+        // A model may list its own id, and two providers may share an alias.
+        let catalog = Catalog::new(
+            None,
+            [model("p", "a", &["a", "x"]), model("q", "b", &["x"])],
+        )
+        .unwrap();
+        assert_eq!(catalog.get("q", "x").unwrap().id.as_str(), "b");
+    }
+
+    #[test]
+    fn modality_and_status_round_trip_unknown_names() {
+        let modalities: Vec<Modality> = serde_json::from_str(r#"["text","pdf","smell"]"#).unwrap();
+        assert_eq!(
+            modalities,
+            [
+                Modality::Text,
+                Modality::Pdf,
+                Modality::Other("smell".to_owned())
+            ]
+        );
+        assert_eq!(
+            serde_json::to_string(&modalities).unwrap(),
+            r#"["text","pdf","smell"]"#
+        );
+
+        let status: ModelStatus = serde_json::from_str(r#""deprecated""#).unwrap();
+        assert_eq!(status, ModelStatus::Deprecated);
+        let status: ModelStatus = serde_json::from_str(r#""sunset""#).unwrap();
+        assert_eq!(status, ModelStatus::Other("sunset".to_owned()));
+    }
+
+    #[test]
+    fn model_serializes_and_deserializes() {
+        let original = model("p", "m", &["alias"]);
+        let json = serde_json::to_string(&original).unwrap();
+        let back: Model = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, original);
+    }
+}
