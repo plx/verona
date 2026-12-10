@@ -3343,6 +3343,7 @@ name = "verona-tools"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "insta",
  "jsonschema",
  "schemars",
  "serde",
