@@ -171,17 +171,15 @@ impl PressureTier {
 
     /// The relief options this tier allows (spec 10.2).
     ///
-    /// A measurement that fits allows none as pressure relief. A soft
-    /// measurement allows the cut-and-extend options, the folds the model
-    /// can take at a natural boundary in its open attempt. A hard
-    /// measurement allows every option, rebuilds included. Which allowed
-    /// option to take, and in what order to try them, is policy (spec 17).
+    /// A measurement that fits calls for no pressure relief. A soft or a
+    /// hard measurement makes every option available. The data model does
+    /// not restrict them further: which option to take, and in what order
+    /// to try them, is policy (spec 10.2, 17).
     #[must_use]
     pub const fn relief_options(self) -> &'static [ReliefOption] {
         match self {
             Self::Fits => &[],
-            Self::Soft => &[ReliefOption::FoldTail, ReliefOption::ContinueFresh],
-            Self::Hard => ReliefOption::ALL,
+            Self::Soft | Self::Hard => ReliefOption::ALL,
         }
     }
 
@@ -560,13 +558,17 @@ mod tests {
     fn relief_options_by_tier() {
         assert_eq!(PressureTier::Fits.relief_options(), &[] as &[ReliefOption]);
         for option in ReliefOption::ALL {
+            assert!(!PressureTier::Fits.allows(*option));
+            assert!(PressureTier::Soft.allows(*option));
             assert!(PressureTier::Hard.allows(*option));
-            assert_eq!(
-                PressureTier::Soft.allows(*option),
-                option.class() == ReliefClass::CutAndExtend
-            );
         }
+        assert_eq!(ReliefOption::FoldTail.class(), ReliefClass::CutAndExtend);
+        assert_eq!(
+            ReliefOption::ContinueFresh.class(),
+            ReliefClass::CutAndExtend
+        );
         assert_eq!(ReliefOption::SelectiveEpoch.class(), ReliefClass::Rebuild);
+        assert_eq!(ReliefOption::HandoffEpoch.class(), ReliefClass::Rebuild);
     }
 
     #[test]
