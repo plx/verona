@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 185a6dec0baf4dd36445d4f4d7adf0405dd4c4c7832542730e5c837cdf2c6565 # shrinks to script = Script { bom: true, blocks: [[Data("a0ࠀ aࠀ"), Event("A0¡Aa")], [Data("\0Aa0 \u{b}\u{e}Aࠀ"), BareId, Id("\u{b}¡0a𐀀 0")]], closed: true, terminators: [0, 1, 2, 2, 1], spaces: [false, false, false, false] }, indexes = [Index(13645536712059120374)]

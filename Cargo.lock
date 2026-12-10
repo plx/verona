@@ -3221,6 +3221,7 @@ dependencies = [
  "futures",
  "http",
  "jiter",
+ "proptest",
  "reqwest",
  "serde",
  "serde_json",
