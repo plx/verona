@@ -320,7 +320,11 @@ impl InstructionLoader {
     /// Searches from `path` up to the project root and stops at the first
     /// directory with an instruction file that is not yet loaded. Returns
     /// `None` when there is nothing new, including for a path outside the
-    /// root. The cap applies to the new snapshot on its own.
+    /// root. Instruction files that exist but cannot be loaded, in the
+    /// directories searched, are reported in a snapshot's `skipped` list
+    /// unless `loaded` already reports them, so a snapshot may list skipped
+    /// files and no loaded ones. The cap applies to the new snapshot on its
+    /// own.
     ///
     /// # Errors
     ///
@@ -331,14 +335,13 @@ impl InstructionLoader {
         path: &Path,
         loaded: &InstructionSnapshot,
     ) -> Result<Option<InstructionSnapshot>, LoadError> {
-        let discovery = self
-            .plan()?
-            .discover_closest(path, &loaded.resolved_paths())?;
-        if discovery.files.is_empty() {
+        let mut exclude = loaded.resolved_paths();
+        exclude.extend(loaded.skipped.iter().map(|skipped| skipped.path.clone()));
+        let discovery = self.plan()?.discover_closest(path, &exclude)?;
+        if discovery.files.is_empty() && discovery.skipped.is_empty() {
             return Ok(None);
         }
-        let snapshot = read_discovery(discovery, self.cap_bytes);
-        Ok((!snapshot.is_empty()).then_some(snapshot))
+        Ok(Some(read_discovery(discovery, self.cap_bytes)))
     }
 }
 

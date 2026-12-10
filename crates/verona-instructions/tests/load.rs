@@ -393,3 +393,36 @@ fn load_closest_finds_new_files_for_a_touched_path() {
     assert!(session.contains(&root_agents));
     assert!(!session.contains(&deep));
 }
+
+#[cfg(unix)]
+#[test]
+fn load_closest_reports_broken_files_once() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new();
+    tmp.mkdir(".git");
+    tmp.write("AGENTS.md", "root\n");
+    tmp.mkdir("child");
+    let dangling = tmp.path().join("child/AGENTS.md");
+    symlink(tmp.path().join("missing"), &dangling).expect("symlink");
+    let loader = InstructionLoader::new(tmp.path());
+    let mut session = loader.load().expect("load");
+
+    let found = loader
+        .load_closest(Path::new("child/new.rs"), &session)
+        .expect("load closest")
+        .expect("a skipped record");
+    assert!(found.is_empty());
+    assert_eq!(found.skipped.len(), 1);
+    assert_eq!(found.skipped[0].path, dangling);
+    assert_eq!(found.skipped[0].reason, "dangling symbolic link");
+
+    // Once the session has reported it, it is not reported again.
+    session.skipped.extend(found.skipped);
+    assert_eq!(
+        loader
+            .load_closest(Path::new("child/new.rs"), &session)
+            .expect("load closest"),
+        None
+    );
+}

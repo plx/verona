@@ -191,6 +191,9 @@ impl SearchPlan {
     /// taken from the working directory. A path outside the root finds
     /// nothing. Only the closest directory with at least one instruction
     /// file is returned; files in `exclude` (resolved paths) are left out.
+    /// Files skipped in the directories searched on the way are reported,
+    /// except paths in `exclude`, so a broken instruction file is not
+    /// silently ignored.
     ///
     /// # Errors
     ///
@@ -215,18 +218,20 @@ impl SearchPlan {
         } else {
             resolved.parent().unwrap_or(&resolved)
         };
+        let mut seen = exclude.clone();
+        let mut found = Discovery::default();
         for dir in start.ancestors() {
             if !dir.starts_with(&self.root) {
                 break;
             }
-            let mut seen = exclude.clone();
-            let mut found = Discovery::default();
-            let any = probe_dir(dir, InstructionScope::Project, &mut seen, &mut found);
-            if any {
-                return Ok(found);
+            if probe_dir(dir, InstructionScope::Project, &mut seen, &mut found) {
+                break;
             }
         }
-        Ok(Discovery::default())
+        found
+            .skipped
+            .retain(|skipped| !exclude.contains(&skipped.path));
+        Ok(found)
     }
 }
 
