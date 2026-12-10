@@ -3027,6 +3027,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "insta",
  "tokio",
  "tracing",
  "verona-config",
