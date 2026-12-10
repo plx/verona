@@ -1493,6 +1493,7 @@ mod tests {
             call_id: "srv_1".into(),
             result_type: "web_search_tool_result".into(),
             content: json!([{"url": "https://example.com/"}]),
+            caller: None,
         };
         let provider = one(Turn::new().block(block.clone()));
         let events = events(&provider, &request()).await;
@@ -1529,7 +1530,10 @@ mod tests {
     async fn stop_reasons_can_be_set_or_left_out() {
         for reason in [
             StopReason::MaxOutputTokens,
-            StopReason::Refusal,
+            StopReason::Refusal {
+                category: Some("cyber".into()),
+                explanation: None,
+            },
             StopReason::StopSequence {
                 sequence: Some("END".into()),
             },

@@ -63,24 +63,9 @@
     },
     {
       "event": "usage",
-      "output_tokens": 40
-    },
-    {
-      "event": "passthrough",
-      "provider": "anthropic",
-      "event_type": "message_delta",
-      "data": {
-        "delta": {
-          "stop_reason": "pause_turn",
-          "stop_sequence": null
-        },
-        "type": "message_delta",
-        "usage": {
-          "output_tokens": 40,
-          "server_tool_use": {
-            "web_fetch_requests": 1
-          }
-        }
+      "output_tokens": 40,
+      "server_tool_requests": {
+        "web_fetch": 1
       }
     },
     {

@@ -1,0 +1,34 @@
+{
+  "id": "msg_01Vd8KfW3nQy6PzLb2Tc9HxR",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-5",
+  "content": [
+    {
+      "type": "tool_use",
+      "id": "toolu_01Jc5NbR8wTq2XmLv7Kd3PzS",
+      "name": "screenshot",
+      "input": {},
+      "caller": {"type": "direct"},
+      "toolset_name": "computer"
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_01Wm3HcY6rDp9KtNs4Bv2QxF",
+      "name": "left_click",
+      "input": {"coordinate": [640, 412]},
+      "caller": {"type": "direct"},
+      "toolset_name": "computer"
+    }
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 3310,
+    "output_tokens": 58,
+    "service_tier": "standard",
+    "speed": "fast",
+    "inference_geo": "us"
+  }
+}
