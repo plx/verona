@@ -1,1 +1,689 @@
-//! Stub owned by #82: Glob and list tools.
+//! The list tool: show a directory tree without drowning the context.
+//!
+//! Owned by #82: Glob and list tools.
+//!
+//! [`ListTool`] walks a directory to a capped depth with the shared ignore
+//! rules ([`IgnoreOptions`]) and reports each entry's path relative to the
+//! workspace root, in path order: a directory comes right before its
+//! contents, and siblings sort by name. Directories end in `/` and symbolic
+//! links in `@`; links are listed but not followed.
+//!
+//! When there are more entries than the entry cap allows, shallower entries
+//! are kept first, so a cut listing still shows the top of the tree. The
+//! result then ends with a notice naming the directories whose entries were
+//! left out, and how many each lost.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
+use std::fs::FileType;
+use std::path::{Path, PathBuf};
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use verona_exec::env::FileKind;
+use verona_tools::context::{CancellationToken, ToolContext};
+use verona_tools::meta::ToolMeta;
+use verona_tools::result::{ToolError, ToolResult};
+use verona_tools::tool::Tool;
+
+use crate::glob::{
+    display_path, environment, limit_arg, parse_args, refuse_agent_ignored, resolve_dir,
+    run_blocking, walk_errors_notice, walk_options,
+};
+use crate::ignore::IgnoreOptions;
+
+/// The most directories a truncation notice names.
+const MAX_NAMED_DIRS: usize = 8;
+
+/// Settings for [`ListTool`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListConfig {
+    /// The ignore rules applied unless a call sets `include_ignored`.
+    pub ignore: IgnoreOptions,
+    /// How many levels a call lists when it does not set `depth`.
+    pub default_depth: usize,
+    /// The most levels a call may ask for. Deeper requests are lowered to it.
+    pub max_depth: usize,
+    /// How many entries a call returns when it does not set `limit`.
+    pub default_limit: usize,
+    /// The most entries a call may ask for. Larger requests are lowered to
+    /// it.
+    pub max_limit: usize,
+    /// The most directory entries one call visits. A walk that reaches it
+    /// stops, and the result says the listing is incomplete.
+    pub max_scanned: usize,
+}
+
+impl Default for ListConfig {
+    fn default() -> Self {
+        Self {
+            ignore: IgnoreOptions::default(),
+            default_depth: 2,
+            max_depth: 10,
+            default_limit: 200,
+            max_limit: 1000,
+            max_scanned: 50_000,
+        }
+    }
+}
+
+/// Lists a directory's entries to a capped depth.
+///
+/// The call context must carry an `Arc<dyn Environment>` for a local
+/// environment, because the walk reads the local file system directly to
+/// apply ignore rules as it goes.
+#[derive(Clone, Debug, Default)]
+pub struct ListTool {
+    config: ListConfig,
+}
+
+impl ListTool {
+    /// A list tool with the default settings.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A list tool with these settings.
+    #[must_use]
+    pub const fn with_config(config: ListConfig) -> Self {
+        Self { config }
+    }
+
+    /// The tool's settings.
+    #[must_use]
+    pub const fn config(&self) -> &ListConfig {
+        &self.config
+    }
+}
+
+/// The arguments of one list call.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListArgs {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    depth: Option<usize>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    include_ignored: bool,
+}
+
+const LIST_DESCRIPTION: &str = "\
+Lists the files and directories in a directory, and in its subdirectories down to `depth` levels.
+
+Entries are shown one per line as paths relative to the workspace root, in path order: each directory \
+comes right before its contents. Directories end in `/` and symbolic links in `@`. Directories at the \
+deepest level are shown but not expanded.
+
+Hidden entries and entries excluded by .gitignore or .ignore files are skipped unless \
+`include_ignored` is true. Entries excluded by the agent ignore file are always skipped.
+
+At most `limit` entries are returned. When there are more, shallower entries are kept first and the \
+result names the directories whose entries were left out; list one of those directories to see them. \
+Use the glob tool to find files by name pattern.";
+
+#[async_trait]
+impl Tool for ListTool {
+    fn name(&self) -> &'static str {
+        "list"
+    }
+
+    fn description(&self) -> &'static str {
+        LIST_DESCRIPTION
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "The directory to list, absolute or relative to the workspace root. Defaults to the workspace root.",
+                },
+                "depth": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": self.config.max_depth,
+                    "description": format!(
+                        "How many levels to list; 1 lists only the directory's own entries. Defaults to {}.",
+                        self.config.default_depth
+                    ),
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": self.config.max_limit,
+                    "description": format!(
+                        "The most entries to return. Defaults to {}.",
+                        self.config.default_limit
+                    ),
+                },
+                "include_ignored": {
+                    "type": "boolean",
+                    "description": "Also list hidden entries and entries excluded by .gitignore or .ignore files. Defaults to false.",
+                },
+            },
+            "additionalProperties": false,
+        })
+    }
+
+    fn output_schema(&self) -> Option<Value> {
+        Some(json!({
+            "type": "object",
+            "properties": {
+                "entries": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "kind": {"type": "string", "enum": ["file", "dir", "symlink", "other"]},
+                            "depth": {"type": "integer", "minimum": 1},
+                        },
+                        "required": ["path", "kind", "depth"],
+                    },
+                    "description": "The entries returned, with paths relative to the workspace root, in path order.",
+                },
+                "total": {
+                    "type": "integer",
+                    "description": "How many entries were found, including those not returned.",
+                },
+                "truncated": {
+                    "type": "boolean",
+                    "description": "Whether some entries were left out.",
+                },
+                "incomplete": {
+                    "type": "boolean",
+                    "description": "Whether the walk stopped early, so `total` is a lower bound.",
+                },
+                "depth": {"type": "integer", "description": "The depth listed."},
+            },
+            "required": ["entries", "total", "truncated", "incomplete", "depth"],
+        }))
+    }
+
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        let args: ListArgs = parse_args(args)?;
+        let depth = match args.depth {
+            Some(0) => return Err(ToolError::invalid_arguments("`depth` must be at least 1")),
+            Some(depth) => depth.min(self.config.max_depth),
+            None => self.config.default_depth.min(self.config.max_depth),
+        };
+        let limit = limit_arg(args.limit, self.config.default_limit, self.config.max_limit)?;
+
+        let env = environment(ctx)?;
+        let path_arg = args.path.as_deref().unwrap_or(".");
+        let dir = resolve_dir(env.as_ref(), path_arg).await?;
+        let ignore = walk_options(&self.config.ignore, args.include_ignored);
+        refuse_agent_ignored(env.as_ref(), &dir, path_arg, &ignore).await?;
+        let root = env.roots().primary().to_path_buf();
+        ctx.check_cancelled()?;
+
+        let scan = ListScan {
+            dir: dir.clone(),
+            ignore,
+            depth,
+            max_scanned: self.config.max_scanned,
+        };
+        let cancel = ctx.cancellation().clone();
+        let walked = run_blocking(move || scan.run(&cancel)).await?;
+        let listing = select(&dir, walked.entries, limit);
+
+        let mut text = String::new();
+        if listing.shown.is_empty() {
+            let _ = write!(text, "`{}` is empty.", display_path(&root, &dir));
+            if !args.include_ignored {
+                text.push_str(
+                    " Hidden and ignored entries were skipped; set `include_ignored` to list them too.",
+                );
+            }
+        }
+        let mut lines = Vec::with_capacity(listing.shown.len());
+        let mut structured = Vec::with_capacity(listing.shown.len());
+        for entry in &listing.shown {
+            let path = display_path(&root, &entry.path);
+            lines.push(format!("{path}{}", marker(entry.kind)));
+            structured.push(json!({
+                "path": path,
+                "kind": kind_name(entry.kind),
+                "depth": entry.depth,
+            }));
+        }
+        text.push_str(&lines.join("\n"));
+
+        let truncated = listing.total > listing.shown.len();
+        if truncated {
+            let _ = write!(
+                text,
+                "\n\n[Showing {} of {} entries; deeper entries were cut first.",
+                listing.shown.len(),
+                listing.total,
+            );
+            if !listing.omitted.is_empty() {
+                text.push_str(" Not shown: ");
+                let named: Vec<String> = listing
+                    .omitted
+                    .iter()
+                    .take(MAX_NAMED_DIRS)
+                    .map(|(path, count)| format!("{count} in {}/", display_path(&root, path)))
+                    .collect();
+                text.push_str(&named.join(", "));
+                let rest = listing.omitted.len().saturating_sub(MAX_NAMED_DIRS);
+                if rest > 0 {
+                    let _ = write!(text, ", and more in {rest} other directories");
+                }
+                text.push('.');
+            }
+            text.push_str(" List a subdirectory or raise `limit` to see more.]");
+        }
+        if walked.incomplete {
+            let _ = write!(
+                text,
+                "\n\n[Stopped after visiting {} entries, so the listing is incomplete. List a subdirectory or lower `depth`.]",
+                self.config.max_scanned,
+            );
+        }
+        if let Some(notice) = walk_errors_notice(walked.errors, walked.first_error.as_deref()) {
+            let _ = write!(text, "\n\n{notice}");
+        }
+
+        Ok(ToolResult::text(text).with_structured(json!({
+            "entries": structured,
+            "total": listing.total,
+            "truncated": truncated,
+            "incomplete": walked.incomplete,
+            "depth": depth,
+        })))
+    }
+}
+
+/// The suffix that marks an entry's kind in the text listing.
+const fn marker(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::Dir => "/",
+        FileKind::Symlink => "@",
+        FileKind::File | FileKind::Other => "",
+    }
+}
+
+/// The kind's name in the structured result.
+const fn kind_name(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::File => "file",
+        FileKind::Dir => "dir",
+        FileKind::Symlink => "symlink",
+        FileKind::Other => "other",
+    }
+}
+
+/// The kind of a walked entry, without following links.
+fn file_kind(file_type: FileType) -> FileKind {
+    if file_type.is_symlink() {
+        FileKind::Symlink
+    } else if file_type.is_dir() {
+        FileKind::Dir
+    } else if file_type.is_file() {
+        FileKind::File
+    } else {
+        FileKind::Other
+    }
+}
+
+/// One entry found by a list walk.
+#[derive(Debug)]
+struct Entry {
+    path: PathBuf,
+    /// 1 for the listed directory's own entries.
+    depth: usize,
+    kind: FileKind,
+}
+
+/// One list walk, ready to run on a blocking thread.
+struct ListScan {
+    dir: PathBuf,
+    ignore: IgnoreOptions,
+    depth: usize,
+    max_scanned: usize,
+}
+
+/// What a list walk found.
+#[derive(Debug, Default)]
+struct Walked {
+    /// Every entry, in walk order.
+    entries: Vec<Entry>,
+    /// Whether the walk stopped at the scan limit.
+    incomplete: bool,
+    /// How many errors the walk met.
+    errors: usize,
+    /// The first error's message.
+    first_error: Option<String>,
+}
+
+impl ListScan {
+    fn run(self, cancel: &CancellationToken) -> Result<Walked, ToolError> {
+        let mut builder = self.ignore.walk_builder(&self.dir);
+        builder
+            .follow_links(false)
+            .max_depth(Some(self.depth))
+            .sort_by_file_name(Ord::cmp);
+
+        let mut walked = Walked::default();
+        for entry in builder.build() {
+            if cancel.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    walked.errors += 1;
+                    walked.first_error.get_or_insert_with(|| err.to_string());
+                    continue;
+                }
+            };
+            if entry.depth() == 0 {
+                continue;
+            }
+            if walked.entries.len() >= self.max_scanned {
+                walked.incomplete = true;
+                break;
+            }
+            let Some(file_type) = entry.file_type() else {
+                continue;
+            };
+            walked.entries.push(Entry {
+                depth: entry.depth(),
+                kind: file_kind(file_type),
+                path: entry.into_path(),
+            });
+        }
+        Ok(walked)
+    }
+}
+
+/// The entries chosen for display.
+#[derive(Debug)]
+struct Listing {
+    /// The entries shown, in walk order.
+    shown: Vec<Entry>,
+    /// How many entries were found.
+    total: usize,
+    /// For each shown directory (or the listed one) that lost entries, how
+    /// many entries below it were left out, sorted by path.
+    omitted: Vec<(PathBuf, usize)>,
+}
+
+/// Keeps at most `limit` entries, shallowest first and then in walk order,
+/// and counts what was left out under its nearest shown directory.
+fn select(dir: &Path, entries: Vec<Entry>, limit: usize) -> Listing {
+    let total = entries.len();
+    if total <= limit {
+        return Listing {
+            shown: entries,
+            total,
+            omitted: Vec::new(),
+        };
+    }
+
+    let mut order: Vec<usize> = (0..total).collect();
+    order.sort_by_key(|&index| (entries[index].depth, index));
+    let mut keep = vec![false; total];
+    for &index in &order[..limit] {
+        keep[index] = true;
+    }
+
+    let shown_dirs: HashSet<&Path> = entries
+        .iter()
+        .zip(&keep)
+        .filter(|(entry, kept)| **kept && entry.kind == FileKind::Dir)
+        .map(|(entry, _)| entry.path.as_path())
+        .collect();
+    let mut omitted: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    for (entry, _) in entries.iter().zip(&keep).filter(|(_, kept)| !**kept) {
+        let anchor = entry
+            .path
+            .ancestors()
+            .skip(1)
+            .find(|ancestor| *ancestor == dir || shown_dirs.contains(ancestor));
+        if let Some(anchor) = anchor {
+            *omitted.entry(anchor.to_path_buf()).or_default() += 1;
+        }
+    }
+
+    let shown = entries
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(entry, kept)| kept.then_some(entry))
+        .collect();
+    Listing {
+        shown,
+        total,
+        omitted: omitted.into_iter().collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::glob::tests::{TempDir, context, hermetic};
+
+    use super::*;
+
+    /// A repository with ignored, hidden, agent-ignored and nested entries.
+    fn sample_repo() -> TempDir {
+        let dir = TempDir::new();
+        dir.mkdir(".git");
+        dir.write(".gitignore", "target/\n*.log\n");
+        dir.write(".veronaignore", "secrets/\n");
+        dir.write("Cargo.toml", "\n");
+        dir.write("debug.log", "\n");
+        dir.write("src/lib.rs", "\n");
+        dir.write("src/tools/glob.rs", "\n");
+        dir.write("src/tools/list.rs", "\n");
+        dir.write("src/a-b.rs", "\n");
+        dir.write("target/debug/out", "\n");
+        dir.write("secrets/key", "\n");
+        dir.write("tests/one.rs", "\n");
+        dir.write("tests/two.rs", "\n");
+        dir.write("tests/three.rs", "\n");
+        dir
+    }
+
+    fn tool() -> ListTool {
+        ListTool::with_config(ListConfig {
+            ignore: hermetic(),
+            ..ListConfig::default()
+        })
+    }
+
+    async fn list(root: &Path, args: Value) -> ToolResult {
+        match tool().call(&context(root), args).await {
+            Ok(result) => result,
+            Err(err) => err.into_result(),
+        }
+    }
+
+    #[tokio::test]
+    async fn lists_two_levels_in_path_order_with_ignore_rules() {
+        let repo = sample_repo();
+        let result = list(&repo.0, json!({})).await;
+        assert!(!result.is_error, "{}", result.joined_text());
+        assert_eq!(
+            result.joined_text(),
+            [
+                "Cargo.toml",
+                "src/",
+                "src/a-b.rs",
+                "src/lib.rs",
+                "src/tools/",
+                "tests/",
+                "tests/one.rs",
+                "tests/three.rs",
+                "tests/two.rs",
+            ]
+            .join("\n")
+        );
+        let structured = result.structured.expect("structured");
+        assert_eq!(structured["total"], 9);
+        assert_eq!(structured["truncated"], false);
+        assert_eq!(structured["depth"], 2);
+        assert_eq!(
+            structured["entries"][1],
+            json!({"path": "src", "kind": "dir", "depth": 1})
+        );
+    }
+
+    #[tokio::test]
+    async fn depth_limits_the_walk() {
+        let repo = sample_repo();
+        let result = list(&repo.0, json!({"depth": 1})).await;
+        assert_eq!(result.joined_text(), "Cargo.toml\nsrc/\ntests/");
+        let result = list(&repo.0, json!({"path": "src", "depth": 5})).await;
+        assert_eq!(
+            result.joined_text(),
+            "src/a-b.rs\nsrc/lib.rs\nsrc/tools/\nsrc/tools/glob.rs\nsrc/tools/list.rs"
+        );
+    }
+
+    #[tokio::test]
+    async fn include_ignored_shows_hidden_and_gitignored_but_not_agent_ignored() {
+        let repo = sample_repo();
+        let result = list(&repo.0, json!({"depth": 1, "include_ignored": true})).await;
+        assert_eq!(
+            result.joined_text(),
+            ".gitignore\n.veronaignore\nCargo.toml\ndebug.log\nsrc/\ntarget/\ntests/"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ignored_directory_can_be_listed_by_name() {
+        let repo = sample_repo();
+        let result = list(&repo.0, json!({"path": "target"})).await;
+        assert_eq!(result.joined_text(), "target/debug/\ntarget/debug/out");
+    }
+
+    #[tokio::test]
+    async fn cap_keeps_shallow_entries_and_names_what_was_cut() {
+        let repo = sample_repo();
+        let result = list(&repo.0, json!({"depth": 3, "limit": 5})).await;
+        assert!(!result.is_error);
+        assert_eq!(
+            result.joined_text(),
+            "Cargo.toml\nsrc/\nsrc/a-b.rs\nsrc/lib.rs\ntests/\n\n\
+             [Showing 5 of 11 entries; deeper entries were cut first. \
+             Not shown: 3 in src/, 3 in tests/. \
+             List a subdirectory or raise `limit` to see more.]"
+        );
+        let structured = result.structured.expect("structured");
+        assert_eq!(structured["total"], 11);
+        assert_eq!(structured["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn cutting_the_top_level_counts_against_the_listed_directory() {
+        let repo = sample_repo();
+        let result = list(&repo.0, json!({"limit": 1})).await;
+        assert!(
+            result
+                .joined_text()
+                .starts_with("Cargo.toml\n\n[Showing 1 of 9 entries; deeper entries were cut first. Not shown: 8 in ./."),
+            "{}",
+            result.joined_text()
+        );
+    }
+
+    #[tokio::test]
+    async fn scan_limit_stops_the_walk_with_a_notice() {
+        let repo = sample_repo();
+        let tool = ListTool::with_config(ListConfig {
+            ignore: hermetic(),
+            max_scanned: 2,
+            ..ListConfig::default()
+        });
+        let result = tool.call(&context(&repo.0), json!({})).await.expect("runs");
+        assert_eq!(
+            result.joined_text(),
+            "Cargo.toml\nsrc/\n\n[Stopped after visiting 2 entries, so the listing is incomplete. \
+             List a subdirectory or lower `depth`.]"
+        );
+        assert_eq!(result.structured.expect("structured")["incomplete"], true);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symbolic_links_are_marked_and_not_followed() {
+        let repo = sample_repo();
+        std::os::unix::fs::symlink(repo.0.join("src"), repo.0.join("link")).expect("symlink");
+        let result = list(&repo.0, json!({"depth": 2})).await;
+        let text = result.joined_text();
+        assert!(text.contains("\nlink@\n"), "{text}");
+        assert!(!text.contains("link/"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn empty_directory_says_so() {
+        let repo = sample_repo();
+        repo.mkdir("empty");
+        let result = list(&repo.0, json!({"path": "empty"})).await;
+        assert!(!result.is_error);
+        assert_eq!(
+            result.joined_text(),
+            "`empty` is empty. Hidden and ignored entries were skipped; set `include_ignored` to list them too."
+        );
+    }
+
+    #[tokio::test]
+    async fn bad_arguments_and_paths_are_errors() {
+        let repo = sample_repo();
+        let cases = [
+            (
+                json!({"depth": 0}),
+                "Invalid arguments: `depth` must be at least 1",
+            ),
+            (
+                json!({"limit": 0}),
+                "Invalid arguments: `limit` must be at least 1",
+            ),
+            (
+                json!({"bogus": true}),
+                "Invalid arguments: unknown field `bogus`",
+            ),
+            (json!({"path": "missing"}), "`missing` does not exist."),
+            (
+                json!({"path": "Cargo.toml"}),
+                "`Cargo.toml` is a file, not a directory.",
+            ),
+            (
+                json!({"path": ".."}),
+                "Permission denied: `..` is outside the workspace",
+            ),
+        ];
+        for (args, expected) in cases {
+            let result = list(&repo.0, args.clone()).await;
+            assert!(result.is_error, "{args}");
+            assert!(
+                result.joined_text().starts_with(expected),
+                "{args}: {}",
+                result.joined_text()
+            );
+        }
+    }
+
+    #[test]
+    fn definition_is_read_only_and_schema_matches_config() {
+        let definition = tool().definition();
+        assert_eq!(definition.name, "list");
+        assert_eq!(definition.meta, ToolMeta::read_only());
+        assert_eq!(
+            definition.input_schema["properties"]["depth"]["maximum"],
+            10
+        );
+        assert!(definition.output_schema.is_some());
+    }
+}

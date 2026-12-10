@@ -3072,7 +3072,9 @@ dependencies = [
  "thiserror",
  "verona-content",
  "verona-model",
+ "verona-store",
  "verona-tokens",
+ "verona-tools",
 ]
 
 [[package]]
