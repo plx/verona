@@ -1,0 +1,395 @@
+//! Temp-directory tests for instruction discovery and loading (#60).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use verona_instructions::{
+    InstructionFile, InstructionLoader, InstructionScope, InstructionSnapshot, SkippedFile,
+    Truncation, digest_bytes,
+};
+
+/// A temporary directory removed on drop. Its path is resolved, so it
+/// matches the resolved paths the loader records (macOS `/var` is a link).
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "verona-instructions-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self(fs::canonicalize(&path).expect("resolve temp dir"))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn write(&self, rel: &str, text: &str) -> PathBuf {
+        let path = self.0.join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("create parents");
+        fs::write(&path, text).expect("write file");
+        path
+    }
+
+    fn mkdir(&self, rel: &str) -> PathBuf {
+        let path = self.0.join(rel);
+        fs::create_dir_all(&path).expect("create dir");
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn paths(snapshot: &InstructionSnapshot) -> Vec<PathBuf> {
+    snapshot
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect()
+}
+
+#[test]
+fn loads_outermost_first_and_closest_last() {
+    let tmp = TempDir::new();
+    tmp.write("outside/AGENTS.md", "outside the repo\n");
+    tmp.mkdir("outside/repo/.git");
+    let root_agents = tmp.write("outside/repo/AGENTS.md", "root agents\n");
+    let a_claude = tmp.write("outside/repo/a/CLAUDE.md", "a claude\n");
+    let b_agents = tmp.write("outside/repo/a/b/AGENTS.md", "b agents\n");
+    let b_claude = tmp.write("outside/repo/a/b/CLAUDE.md", "b claude\n");
+    tmp.write("outside/repo/a/b/c/AGENTS.md", "below cwd\n");
+    let user = tmp.write("config/AGENTS.md", "user agents\n");
+
+    let snapshot = InstructionLoader::new(tmp.path().join("outside/repo/a/b"))
+        .with_user_dir(tmp.path().join("config"))
+        .load()
+        .expect("load");
+
+    assert_eq!(
+        paths(&snapshot),
+        vec![user, root_agents, a_claude, b_agents.clone(), b_claude]
+    );
+    assert_eq!(snapshot.files[0].scope, InstructionScope::User);
+    assert!(
+        snapshot.files[1..]
+            .iter()
+            .all(|file| file.scope == InstructionScope::Project)
+    );
+    assert_eq!(snapshot.skipped, Vec::new());
+    assert!(snapshot.truncation.is_none());
+
+    let order = [
+        "user agents",
+        "root agents",
+        "a claude",
+        "b agents",
+        "b claude",
+    ];
+    let positions: Vec<usize> = order
+        .iter()
+        .map(|text| snapshot.text.find(text).expect("text present"))
+        .collect();
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(!snapshot.text.contains("outside the repo"));
+    assert!(!snapshot.text.contains("below cwd"));
+    assert!(snapshot.text.contains(&format!(
+        "<!-- source: {} (project) -->\nb agents\n",
+        b_agents.display()
+    )));
+}
+
+#[test]
+fn both_files_in_one_directory_are_loaded_agents_first() {
+    let tmp = TempDir::new();
+    tmp.mkdir(".git");
+    let agents = tmp.write("AGENTS.md", "agents\n");
+    let claude = tmp.write("CLAUDE.md", "claude\n");
+
+    let snapshot = InstructionLoader::new(tmp.path()).load().expect("load");
+
+    assert_eq!(paths(&snapshot), vec![agents.clone(), claude.clone()]);
+    assert_eq!(
+        snapshot.text,
+        format!(
+            "<!-- source: {} (project) -->\nagents\n\n<!-- source: {} (project) -->\nclaude\n",
+            agents.display(),
+            claude.display()
+        )
+    );
+    assert_eq!(snapshot.files[0].digest, digest_bytes(b"agents\n"));
+    assert_eq!(snapshot.files[0].size, 7);
+    assert_eq!(snapshot.files[0].included_bytes, 7);
+    assert!(!snapshot.files[0].truncated);
+}
+
+#[test]
+fn without_a_git_root_only_the_working_directory_is_searched() {
+    let tmp = TempDir::new();
+    tmp.write("AGENTS.md", "parent\n");
+    let own = tmp.write("work/AGENTS.md", "own\n");
+
+    let snapshot = InstructionLoader::new(tmp.path().join("work"))
+        .load()
+        .expect("load");
+
+    assert_eq!(paths(&snapshot), vec![own]);
+}
+
+#[test]
+fn an_explicit_root_overrides_the_git_root() {
+    let tmp = TempDir::new();
+    tmp.mkdir(".git");
+    tmp.write("AGENTS.md", "git root\n");
+    let ws = tmp.write("ws/AGENTS.md", "workspace\n");
+    let member = tmp.write("ws/member/AGENTS.md", "member\n");
+
+    let snapshot = InstructionLoader::new(tmp.path().join("ws/member"))
+        .with_root(tmp.path().join("ws"))
+        .load()
+        .expect("load");
+
+    assert_eq!(paths(&snapshot), vec![ws, member]);
+}
+
+#[test]
+fn the_cap_cuts_the_closest_files_and_records_it() {
+    let tmp = TempDir::new();
+    tmp.mkdir(".git");
+    let outer = "o".repeat(20);
+    let middle = "m".repeat(20);
+    tmp.write("AGENTS.md", &outer);
+    tmp.write("a/AGENTS.md", &middle);
+    tmp.write("a/b/AGENTS.md", "closest");
+
+    let snapshot = InstructionLoader::new(tmp.path().join("a/b"))
+        .with_cap_bytes(30)
+        .load()
+        .expect("load");
+
+    let summary: Vec<(u64, u64, bool)> = snapshot
+        .files
+        .iter()
+        .map(|file| (file.size, file.included_bytes, file.truncated))
+        .collect();
+    assert_eq!(summary, vec![(20, 20, false), (20, 10, true), (7, 0, true)]);
+    assert_eq!(
+        snapshot.truncation,
+        Some(Truncation {
+            cap_bytes: 30,
+            requested_bytes: 47,
+            included_bytes: 30,
+            omitted_bytes: 17,
+        })
+    );
+    assert_eq!(snapshot.cap_bytes, 30);
+    assert!(snapshot.text.contains(&format!("{outer}\n\n")));
+    assert!(snapshot.text.contains(&format!(
+        "{}\n<!-- truncated: included 10 of 20 bytes -->\n",
+        "m".repeat(10)
+    )));
+    assert!(!snapshot.text.contains("closest"));
+    // The full file is still digested, not just the included part.
+    assert_eq!(snapshot.files[1].digest, digest_bytes(middle.as_bytes()));
+}
+
+#[test]
+fn the_default_cap_is_32_kib() {
+    let tmp = TempDir::new();
+    tmp.write("AGENTS.md", &"x".repeat(40 * 1024));
+
+    let snapshot = InstructionLoader::new(tmp.path()).load().expect("load");
+
+    assert_eq!(snapshot.cap_bytes, 32 * 1024);
+    assert_eq!(snapshot.files[0].included_bytes, 32 * 1024);
+    assert_eq!(snapshot.truncation.map(|t| t.omitted_bytes), Some(8 * 1024));
+}
+
+#[test]
+fn the_cap_cuts_on_a_character_boundary() {
+    let tmp = TempDir::new();
+    // Each "é" is two bytes; a 5-byte cap must stop after two of them.
+    tmp.write("AGENTS.md", "ééé");
+
+    let snapshot = InstructionLoader::new(tmp.path())
+        .with_cap_bytes(5)
+        .load()
+        .expect("load");
+
+    assert_eq!(snapshot.files[0].included_bytes, 4);
+    assert!(snapshot.files[0].truncated);
+    assert!(snapshot.text.contains("éé\n<!-- truncated"));
+}
+
+#[test]
+fn the_snapshot_digest_is_stable() {
+    let tmp = TempDir::new();
+    tmp.mkdir(".git");
+    tmp.write("AGENTS.md", "one\n");
+    tmp.write("a/CLAUDE.md", "two\n");
+    let loader = InstructionLoader::new(tmp.path().join("a"));
+
+    let first = loader.load().expect("load");
+    let second = loader.load().expect("load");
+    assert_eq!(first, second);
+    assert_eq!(first.digest, first.compute_digest());
+    assert!(first.digest.starts_with("blake3:"));
+
+    tmp.write("a/CLAUDE.md", "changed\n");
+    let changed = loader.load().expect("load");
+    assert_ne!(changed.digest, first.digest);
+}
+
+#[test]
+fn the_snapshot_digest_encoding_does_not_drift() {
+    let file = |path: &str, text: &str| InstructionFile {
+        path: PathBuf::from(path),
+        scope: InstructionScope::Project,
+        digest: digest_bytes(text.as_bytes()),
+        size: u64::try_from(text.len()).expect("small"),
+        included_bytes: u64::try_from(text.len()).expect("small"),
+        truncated: false,
+    };
+    let snapshot = InstructionSnapshot {
+        files: vec![
+            file("/repo/AGENTS.md", "a\n"),
+            file("/repo/CLAUDE.md", "b\n"),
+        ],
+        skipped: vec![SkippedFile {
+            path: PathBuf::from("/repo/x/AGENTS.md"),
+            scope: InstructionScope::Project,
+            reason: "not a regular file".to_owned(),
+        }],
+        text: "<!-- source: /repo/AGENTS.md (project) -->\na\n".to_owned(),
+        cap_bytes: 32 * 1024,
+        truncation: None,
+        digest: String::new(),
+    };
+
+    // A golden value: if this changes, bump the digest domain version.
+    assert_eq!(snapshot.compute_digest(), GOLDEN_DIGEST);
+}
+
+const GOLDEN_DIGEST: &str =
+    "blake3:7914269ddba1b9a1a6ec3980a4c505ca10cb775bbe42d1bcd532d45b1d18add0";
+
+#[cfg(unix)]
+#[test]
+fn symlink_loops_are_skipped_without_hanging() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new();
+    tmp.mkdir(".git");
+    let root_agents = tmp.write("AGENTS.md", "root\n");
+    // A file that links to itself.
+    let looped = tmp.path().join("CLAUDE.md");
+    symlink(&looped, &looped).expect("symlink");
+    // A directory link back to its parent, used in the working directory.
+    tmp.mkdir("a");
+    symlink(tmp.path(), tmp.path().join("a/up")).expect("symlink");
+    // A dangling link.
+    symlink(tmp.path().join("missing"), tmp.path().join("a/AGENTS.md")).expect("symlink");
+
+    let snapshot = InstructionLoader::new(tmp.path().join("a/up/a/up/a"))
+        .load()
+        .expect("load");
+
+    assert_eq!(paths(&snapshot), vec![root_agents]);
+    let skipped: Vec<(&Path, &str)> = snapshot
+        .skipped
+        .iter()
+        .map(|s| (s.path.as_path(), s.reason.as_str()))
+        .collect();
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert_eq!(skipped[0].0, looped);
+    assert_eq!(skipped[1].0, tmp.path().join("a/AGENTS.md"));
+    assert_eq!(skipped[1].1, "dangling symbolic link");
+}
+
+#[cfg(unix)]
+#[test]
+fn two_names_for_one_file_load_once() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new();
+    let agents = tmp.write("AGENTS.md", "shared\n");
+    symlink(&agents, tmp.path().join("CLAUDE.md")).expect("symlink");
+
+    let snapshot = InstructionLoader::new(tmp.path()).load().expect("load");
+
+    assert_eq!(paths(&snapshot), vec![agents]);
+    assert_eq!(snapshot.text.matches("shared").count(), 1);
+}
+
+#[test]
+fn a_directory_named_agents_md_is_skipped() {
+    let tmp = TempDir::new();
+    tmp.mkdir("AGENTS.md");
+
+    let snapshot = InstructionLoader::new(tmp.path()).load().expect("load");
+
+    assert!(snapshot.is_empty());
+    assert_eq!(snapshot.skipped.len(), 1);
+    assert_eq!(snapshot.skipped[0].reason, "not a regular file");
+}
+
+#[test]
+fn a_missing_working_directory_is_an_error() {
+    let tmp = TempDir::new();
+    let result = InstructionLoader::new(tmp.path().join("nope")).load();
+    assert!(result.is_err());
+}
+
+#[test]
+fn load_closest_finds_new_files_for_a_touched_path() {
+    let tmp = TempDir::new();
+    tmp.mkdir(".git");
+    let root_agents = tmp.write("AGENTS.md", "root\n");
+    tmp.write("src/main.rs", "fn main() {}\n");
+    let deep = tmp.write("crates/x/AGENTS.md", "crate x\n");
+    tmp.write("crates/x/src/lib.rs", "\n");
+    let loader = InstructionLoader::new(tmp.path());
+    let session = loader.load().expect("load");
+    assert_eq!(paths(&session), vec![root_agents.clone()]);
+
+    // A file below a directory with its own instructions, including a file
+    // that does not exist yet.
+    for touched in ["crates/x/src/lib.rs", "crates/x/src/new.rs", "crates/x"] {
+        let found = loader
+            .load_closest(Path::new(touched), &session)
+            .expect("load closest")
+            .expect("new files");
+        assert_eq!(paths(&found), vec![deep.clone()], "{touched}");
+        assert!(found.text.contains("crate x"));
+    }
+
+    // Nothing new: the closest file is already loaded.
+    assert_eq!(
+        loader
+            .load_closest(&tmp.path().join("src/main.rs"), &session)
+            .expect("load closest"),
+        None
+    );
+
+    // Outside the root.
+    let other = TempDir::new();
+    other.write("AGENTS.md", "elsewhere\n");
+    assert_eq!(
+        loader
+            .load_closest(&other.path().join("AGENTS.md"), &session)
+            .expect("load closest"),
+        None
+    );
+    assert!(session.contains(&root_agents));
+    assert!(!session.contains(&deep));
+}
