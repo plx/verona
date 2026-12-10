@@ -439,8 +439,13 @@ pub async fn run(
         })?;
     let mut tree = TreeGuard::new(child);
 
+    // A process that left the tree could hold stdin open without reading
+    // it, so the feeder is aborted however `run` ends, including when its
+    // future is dropped.
     let stdin_task = match (&spec.stdin, tree.child.stdin().take()) {
-        (Stdin::Bytes(bytes), Some(pipe)) => Some(tokio::spawn(feed_stdin(pipe, bytes.clone()))),
+        (Stdin::Bytes(bytes), Some(pipe)) => {
+            Some(AbortOnDrop(tokio::spawn(feed_stdin(pipe, bytes.clone()))))
+        }
         _ => None,
     };
     let (stop_capture, stop) = oneshot::channel();
@@ -473,9 +478,7 @@ pub async fn run(
     let status = tree.child.wait().await.map_err(ProcessError::Wait)?;
     tree.disarm();
 
-    if let Some(task) = stdin_task {
-        task.abort();
-    }
+    drop(stdin_task);
     let joined = if let Ok(joined) = tokio::time::timeout(DRAIN_GRACE, &mut capture).await {
         joined
     } else {
@@ -506,6 +509,16 @@ async fn until(deadline: Option<Instant>) {
 async fn feed_stdin(mut pipe: ChildStdin, bytes: Vec<u8>) {
     if let Err(error) = pipe.write_all(&bytes).await {
         tracing::debug!(%error, "stopped writing stdin");
+    }
+}
+
+/// Aborts a spawned task when dropped.
+#[derive(Debug)]
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
