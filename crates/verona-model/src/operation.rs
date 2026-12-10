@@ -1,12 +1,188 @@
-//! Stub owned by #88: Records: controls, grants, operations, messages, invocations, policies.
+//! Operation records: tools, scripts, and background jobs. Owned by #88.
 //!
-//! [`OperationDisposition`] was added ahead of the rest by #353, because the
-//! attempt closure and unwind records of #87 need it. Everything else in
-//! this file belongs to #88.
+//! Spec 12.2: operations survive context changes. Every operation is
+//! anchored to the session or to an attempt, and closing that attempt
+//! requires a disposition for each of its outstanding operations. A late
+//! result is recorded against the original operation; it does not reopen
+//! the attempt that started it.
+//!
+//! [`OperationDisposition`] came first, from #353, because the attempt
+//! closure and unwind records of #87 need it.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
 
-use crate::id::{AttemptId, OperationId, SessionId};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::id::{AttemptId, InvocationId, ObjectRef, OperationId, SessionId};
+
+/// Whose closure must settle an operation. Spec 12.2.
+///
+/// The spec writes it as `"session" | AttemptId`, and serde follows that:
+/// the string `"session"` or the attempt's id.
+///
+/// ```
+/// use verona_model::operation::OperationAnchor;
+///
+/// let json = serde_json::to_string(&OperationAnchor::Session).unwrap();
+/// assert_eq!(json, r#""session""#);
+/// assert_eq!(serde_json::from_str::<OperationAnchor>(&json).unwrap(), OperationAnchor::Session);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OperationAnchor {
+    /// The session settles the operation. It outlives every attempt.
+    Session,
+    /// Closing this attempt requires a disposition for the operation.
+    Attempt(AttemptId),
+}
+
+impl OperationAnchor {
+    /// The text form of [`OperationAnchor::Session`].
+    pub const SESSION: &'static str = "session";
+}
+
+impl fmt::Display for OperationAnchor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Session => f.write_str(Self::SESSION),
+            Self::Attempt(id) => fmt::Display::fmt(id, f),
+        }
+    }
+}
+
+impl From<AttemptId> for OperationAnchor {
+    fn from(id: AttemptId) -> Self {
+        Self::Attempt(id)
+    }
+}
+
+impl Serialize for OperationAnchor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for OperationAnchor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        if s == Self::SESSION {
+            Ok(Self::Session)
+        } else {
+            s.parse()
+                .map(Self::Attempt)
+                .map_err(serde::de::Error::custom)
+        }
+    }
+}
+
+/// Where an operation's lifecycle stands, derived from its events. Spec
+/// 12.2 and 3.3.
+///
+/// Requesting cancellation is not proof of cancellation, and an unknown
+/// external-effect outcome is not a known failure, so each has its own
+/// state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationState {
+    /// Requested, and not yet known to have started.
+    Requested,
+    /// Known to be running.
+    Running,
+    /// Cancellation was requested and has not been confirmed.
+    CancellationRequested,
+    /// Finished with a result.
+    Completed,
+    /// Finished with a known failure.
+    Failed,
+    /// Confirmed cancelled.
+    Cancelled,
+    /// The outcome is not known, for example after a crash while the
+    /// operation was in flight. It may have had external effects.
+    Unknown,
+}
+
+impl OperationState {
+    /// True when the operation has a known end: completed, failed, or
+    /// confirmed cancelled.
+    #[must_use]
+    pub const fn is_settled(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+
+    /// True when closing the operation's anchor needs a disposition for it.
+    ///
+    /// An [`OperationState::Unknown`] operation is outstanding: its effects
+    /// may still be happening, and only reconciliation settles it.
+    #[must_use]
+    pub const fn is_outstanding(self) -> bool {
+        !self.is_settled()
+    }
+}
+
+/// One tool call, script, background job, or other execution. Spec 12.2.
+///
+/// The record survives every context change: a fold, rewind, or unwind
+/// never removes or reopens it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationRecord {
+    /// The operation's identity.
+    pub id: OperationId,
+    /// The session that owns the operation.
+    pub session_id: SessionId,
+    /// The attempt that was on top when the operation started, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_attempt_id: Option<AttemptId>,
+    /// The invocation whose output requested the operation, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_invocation_id: Option<InvocationId>,
+    /// Whose closure must settle the operation. It defaults to the origin
+    /// attempt and can be any attempt above it, or the session.
+    pub anchor: OperationAnchor,
+    /// The request, as an immutable object.
+    pub request_ref: ObjectRef,
+    /// The current state, derived from the operation's events.
+    pub state: OperationState,
+    /// The result, once there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_ref: Option<ObjectRef>,
+}
+
+impl OperationRecord {
+    /// A newly requested operation anchored where the spec puts it by
+    /// default: to the origin attempt, or to the session when there is none.
+    #[must_use]
+    pub const fn requested(
+        id: OperationId,
+        session_id: SessionId,
+        origin_attempt_id: Option<AttemptId>,
+        origin_invocation_id: Option<InvocationId>,
+        request_ref: ObjectRef,
+    ) -> Self {
+        let anchor = match origin_attempt_id {
+            Some(attempt) => OperationAnchor::Attempt(attempt),
+            None => OperationAnchor::Session,
+        };
+        Self {
+            id,
+            session_id,
+            origin_attempt_id,
+            origin_invocation_id,
+            anchor,
+            request_ref,
+            state: OperationState::Requested,
+            result_ref: None,
+        }
+    }
+
+    /// True when closing `attempt` must record a disposition for this
+    /// operation: it is anchored to that attempt and still outstanding
+    /// (invariant 18 in spec 18.1).
+    ///
+    /// Attempts below the anchor close freely while the operation runs.
+    #[must_use]
+    pub fn needs_disposition_on_close(&self, attempt: AttemptId) -> bool {
+        self.anchor == OperationAnchor::Attempt(attempt) && self.state.is_outstanding()
+    }
+}
 
 /// What happens to one operation when the attempt it is anchored to closes
 /// or is unwound (spec 12.2).
@@ -132,5 +308,117 @@ mod tests {
         let ids = SequentialIdGen::new();
         let scope: crate::id::ScopeId = ids.next_id();
         assert!(serde_json::from_value::<OperationOwner>(json!(scope.to_string())).is_err());
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+    use crate::id::{IdGen, SequentialIdGen};
+
+    fn round_trip<T>(value: &T) -> serde_json::Value
+    where
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+    {
+        let json = serde_json::to_value(value).unwrap();
+        let back: T = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(&back, value);
+        json
+    }
+
+    #[test]
+    fn anchor_serializes_as_the_spec_writes_it() {
+        let ids = SequentialIdGen::new();
+        let attempt: AttemptId = ids.next_id();
+        assert_eq!(round_trip(&OperationAnchor::Session), "session");
+        assert_eq!(
+            round_trip(&OperationAnchor::Attempt(attempt)),
+            attempt.to_string()
+        );
+        assert!(serde_json::from_str::<OperationAnchor>(r#""sessions""#).is_err());
+        assert!(
+            serde_json::from_str::<OperationAnchor>(r#""scp_00000000000070008000000000000000""#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn state_names_and_settlement() {
+        let all = [
+            (OperationState::Requested, "requested", false),
+            (OperationState::Running, "running", false),
+            (
+                OperationState::CancellationRequested,
+                "cancellation_requested",
+                false,
+            ),
+            (OperationState::Completed, "completed", true),
+            (OperationState::Failed, "failed", true),
+            (OperationState::Cancelled, "cancelled", true),
+            (OperationState::Unknown, "unknown", false),
+        ];
+        for (state, name, settled) in all {
+            assert_eq!(round_trip(&state), name);
+            assert_eq!(state.is_settled(), settled, "{name}");
+            assert_eq!(state.is_outstanding(), !settled, "{name}");
+        }
+    }
+
+    #[test]
+    fn record_round_trips_and_defaults_its_anchor() {
+        let ids = SequentialIdGen::new();
+        let session: SessionId = ids.next_id();
+        let attempt: AttemptId = ids.next_id();
+
+        let mut op = OperationRecord::requested(
+            ids.next_id(),
+            session,
+            Some(attempt),
+            Some(ids.next_id()),
+            ObjectRef::of(b"cargo build"),
+        );
+        assert_eq!(op.anchor, OperationAnchor::Attempt(attempt));
+        round_trip(&op);
+
+        op.state = OperationState::Completed;
+        op.result_ref = Some(ObjectRef::of(b"ok"));
+        round_trip(&op);
+
+        let detached =
+            OperationRecord::requested(ids.next_id(), session, None, None, ObjectRef::of(b"x"));
+        assert_eq!(detached.anchor, OperationAnchor::Session);
+        let json = round_trip(&detached);
+        assert_eq!(json["anchor"], "session");
+        assert!(json.get("origin_attempt_id").is_none());
+        assert!(json.get("result_ref").is_none());
+    }
+
+    #[test]
+    fn only_the_anchor_attempt_owes_a_disposition() {
+        let ids = SequentialIdGen::new();
+        let session: SessionId = ids.next_id();
+        let strategy: AttemptId = ids.next_id();
+        let discovery: AttemptId = ids.next_id();
+
+        // A build started inside a discovery attempt, anchored to the
+        // strategy above it (12.2).
+        let mut build = OperationRecord::requested(
+            ids.next_id(),
+            session,
+            Some(discovery),
+            None,
+            ObjectRef::of(b"cargo build"),
+        );
+        build.anchor = OperationAnchor::Attempt(strategy);
+        build.state = OperationState::Running;
+
+        assert!(!build.needs_disposition_on_close(discovery));
+        assert!(build.needs_disposition_on_close(strategy));
+
+        build.state = OperationState::Unknown;
+        assert!(build.needs_disposition_on_close(strategy));
+
+        build.state = OperationState::Failed;
+        assert!(!build.needs_disposition_on_close(strategy));
     }
 }
