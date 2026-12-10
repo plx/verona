@@ -1,1 +1,860 @@
-//! Stub owned by #51: Define canonical content blocks and the provider interface.
+//! Canonical streaming events, and an accumulator that rebuilds a response
+//! from them.
+//!
+//! Owned by #51: Define canonical content blocks and the provider interface.
+//!
+//! Every adapter decodes its provider's stream into [`ProviderEvent`]s:
+//!
+//! 1. [`ResponseStart`](ProviderEvent::ResponseStart) once, first. It is the
+//!    first evidence that the provider accepted the request; a lowered request
+//!    on its own is only prepared.
+//! 2. For each content block, a [`BlockStart`](ProviderEvent::BlockStart)
+//!    carrying the block's initial state, any number of
+//!    [`BlockDelta`](ProviderEvent::BlockDelta)s that extend it, and a
+//!    [`BlockStop`](ProviderEvent::BlockStop). Block indices count from zero
+//!    in the order blocks start. Blocks may interleave.
+//! 3. [`Usage`](ProviderEvent::Usage) whenever the provider reports it, and
+//!    [`Stop`](ProviderEvent::Stop) once, after every block has stopped.
+//!
+//! [`Passthrough`](ProviderEvent::Passthrough) carries provider events the
+//! adapter does not understand, so nothing is dropped silently.
+//!
+//! [`ResponseAccumulator`] applies events in order and yields a
+//! [`DecodedResponse`]: the finished blocks, usage and stop reason, or as much
+//! of them as arrived before a stream was interrupted.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use verona_content::block::{Citation, ContentBlock};
+
+use crate::error::EventSequenceError;
+
+/// One decoded event from a provider's response stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ProviderEvent {
+    /// The provider accepted the request and began its response.
+    ResponseStart {
+        /// The provider's id for the response.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        response_id: Option<String>,
+        /// The model that is answering, as the provider names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    /// A content block began.
+    BlockStart {
+        /// The block's index: zero for the first block to start, and so on.
+        index: usize,
+        /// The block's initial state. Text starts empty and a tool call starts
+        /// with its id and name; a block that arrives whole, such as a
+        /// server-tool result, starts complete.
+        block: ContentBlock,
+    },
+    /// More of a block arrived.
+    BlockDelta {
+        /// The block's index.
+        index: usize,
+        /// What arrived.
+        delta: Delta,
+    },
+    /// A block is complete.
+    BlockStop {
+        /// The block's index.
+        index: usize,
+    },
+    /// Token counts so far.
+    Usage(Usage),
+    /// The response is complete.
+    Stop {
+        /// Why the model stopped.
+        reason: StopReason,
+    },
+    /// A provider event the adapter does not model, kept verbatim.
+    Passthrough(RawEvent),
+}
+
+/// An increment to a content block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Delta {
+    /// Text to append to a text block.
+    Text {
+        /// The text.
+        text: String,
+    },
+    /// A citation to add to a text block.
+    Citation {
+        /// The citation.
+        citation: Citation,
+    },
+    /// Reasoning text to append to a reasoning block.
+    Reasoning {
+        /// The text.
+        text: String,
+    },
+    /// Text to append to one summary part of a reasoning block. Parts are
+    /// numbered from zero and start in order.
+    ReasoningSummary {
+        /// The part.
+        part: usize,
+        /// The text.
+        text: String,
+    },
+    /// Signature text to append to a reasoning block.
+    Signature {
+        /// The signature text.
+        signature: String,
+    },
+    /// Encrypted reasoning to append to a reasoning block.
+    Encrypted {
+        /// The encrypted text.
+        data: String,
+    },
+    /// A fragment of a tool call's JSON arguments, or of a server-tool call's
+    /// input. Fragments join into the complete JSON text.
+    ToolArguments {
+        /// The fragment.
+        json: String,
+    },
+}
+
+impl Delta {
+    /// The `kind` tag this delta serializes with, such as `"text"`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Text { .. } => "text",
+            Self::Citation { .. } => "citation",
+            Self::Reasoning { .. } => "reasoning",
+            Self::ReasoningSummary { .. } => "reasoning_summary",
+            Self::Signature { .. } => "signature",
+            Self::Encrypted { .. } => "encrypted",
+            Self::ToolArguments { .. } => "tool_arguments",
+        }
+    }
+}
+
+/// Token counts for one response.
+///
+/// Each report gives running totals for the response so far. A later report
+/// replaces the fields it carries and leaves the others as they were; see
+/// [`Usage::merge`]. Adapters normalize provider counts to these meanings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct Usage {
+    /// Input tokens processed without the cache: neither read from it nor
+    /// written to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    /// Generated tokens, reasoning included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    /// Input tokens read from the prompt cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    /// Input tokens written to the prompt cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    /// The part of `output_tokens` spent on reasoning, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// Take every field `newer` reports, keeping the rest.
+    pub fn merge(&mut self, newer: &Self) {
+        let take = |field: &mut Option<u64>, newer: Option<u64>| {
+            if newer.is_some() {
+                *field = newer;
+            }
+        };
+        take(&mut self.input_tokens, newer.input_tokens);
+        take(&mut self.output_tokens, newer.output_tokens);
+        take(&mut self.cache_read_tokens, newer.cache_read_tokens);
+        take(&mut self.cache_write_tokens, newer.cache_write_tokens);
+        take(&mut self.reasoning_tokens, newer.reasoning_tokens);
+    }
+
+    /// All input tokens: uncached, read from the cache, and written to it.
+    #[must_use]
+    pub fn total_input_tokens(&self) -> u64 {
+        [
+            self.input_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        ]
+        .into_iter()
+        .flatten()
+        .fold(0, u64::saturating_add)
+    }
+}
+
+/// Why the model stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// The model finished its turn.
+    EndTurn,
+    /// The model wants tool results before it continues.
+    ToolUse,
+    /// The output limit was reached.
+    MaxOutputTokens,
+    /// The model generated a stop sequence.
+    StopSequence {
+        /// The sequence, when the provider reports it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sequence: Option<String>,
+    },
+    /// The provider paused a long turn. Sending the response back continues
+    /// it.
+    Pause,
+    /// The model declined to continue.
+    Refusal,
+    /// A content filter stopped the response.
+    ContentFilter,
+    /// The response filled the model's context window.
+    ContextWindowExceeded,
+    /// A reason Verona does not model, as the provider spelled it.
+    Other(String),
+}
+
+/// A provider event kept verbatim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawEvent {
+    /// The provider that sent it.
+    pub provider: String,
+    /// The provider's name for the event, such as an SSE `event:` field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_type: Option<String>,
+    /// The event's data. Data that is not JSON is kept as a JSON string.
+    pub data: Value,
+}
+
+/// Everything decoded from a response stream.
+///
+/// The same shape describes a finished response and one cut short:
+/// [`is_complete`](Self::is_complete) tells them apart.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DecodedResponse {
+    /// Whether the provider started a response, accepting the request.
+    pub started: bool,
+    /// The provider's id for the response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_id: Option<String>,
+    /// The model that answered, as the provider names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The content blocks, by index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<ContentBlock>,
+    /// Indices of blocks that never stopped. Their content is what arrived.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete: Vec<usize>,
+    /// The latest token counts.
+    #[serde(default)]
+    pub usage: Usage,
+    /// Why the model stopped, if the stream got that far.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<StopReason>,
+    /// Provider events the adapter passed through, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passthrough: Vec<RawEvent>,
+}
+
+impl DecodedResponse {
+    /// Whether the response reached its stop with every block finished.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.stop.is_some() && self.incomplete.is_empty()
+    }
+}
+
+/// Rebuilds a [`DecodedResponse`] from [`ProviderEvent`]s.
+///
+/// Tool-call arguments arrive as JSON text fragments. When a call's block
+/// stops, the joined text is parsed; text that is not valid JSON is kept as a
+/// JSON string so nothing is lost.
+///
+/// ```
+/// use verona_content::block::ContentBlock;
+/// use verona_provider::event::{Delta, ProviderEvent, ResponseAccumulator, StopReason};
+///
+/// let mut accumulator = ResponseAccumulator::new();
+/// for event in [
+///     ProviderEvent::ResponseStart { response_id: None, model: None },
+///     ProviderEvent::BlockStart { index: 0, block: ContentBlock::text("") },
+///     ProviderEvent::BlockDelta { index: 0, delta: Delta::Text { text: "Hi".into() } },
+///     ProviderEvent::BlockStop { index: 0 },
+///     ProviderEvent::Stop { reason: StopReason::EndTurn },
+/// ] {
+///     accumulator.apply(&event)?;
+/// }
+/// let response = accumulator.finish();
+/// assert!(response.is_complete());
+/// assert_eq!(response.blocks, [ContentBlock::text("Hi")]);
+/// # Ok::<(), verona_provider::error::EventSequenceError>(())
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct ResponseAccumulator {
+    response: DecodedResponse,
+    slots: Vec<Slot>,
+}
+
+/// Per-block state the accumulator keeps beside the block itself.
+#[derive(Debug, Clone, Default)]
+struct Slot {
+    stopped: bool,
+    /// Joined argument fragments, for tool and server-tool calls.
+    arguments: Option<String>,
+}
+
+impl ResponseAccumulator {
+    /// An accumulator that has seen no events.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Apply the next event.
+    ///
+    /// # Errors
+    ///
+    /// When the event breaks the event contract: a block starts out of order,
+    /// an event names a block that never started or already stopped, or a
+    /// delta does not fit its block. The accumulator is unchanged.
+    pub fn apply(&mut self, event: &ProviderEvent) -> Result<(), EventSequenceError> {
+        match event {
+            ProviderEvent::ResponseStart { response_id, model } => {
+                self.response.started = true;
+                if response_id.is_some() {
+                    self.response.response_id.clone_from(response_id);
+                }
+                if model.is_some() {
+                    self.response.model.clone_from(model);
+                }
+            }
+            ProviderEvent::BlockStart { index, block } => {
+                let expected = self.response.blocks.len();
+                if *index != expected {
+                    return Err(EventSequenceError::UnexpectedIndex {
+                        expected,
+                        found: *index,
+                    });
+                }
+                self.response.blocks.push(block.clone());
+                self.slots.push(Slot::default());
+            }
+            ProviderEvent::BlockDelta { index, delta } => {
+                let (block, slot) = self.open_block(*index)?;
+                apply_delta(*index, block, slot, delta)?;
+            }
+            ProviderEvent::BlockStop { index } => {
+                let (block, slot) = self.open_block(*index)?;
+                finish_block(block, slot);
+                slot.stopped = true;
+            }
+            ProviderEvent::Usage(usage) => self.response.usage.merge(usage),
+            ProviderEvent::Stop { reason } => self.response.stop = Some(reason.clone()),
+            ProviderEvent::Passthrough(raw) => self.response.passthrough.push(raw.clone()),
+        }
+        Ok(())
+    }
+
+    /// What has been decoded so far. Blocks that have not stopped are
+    /// finished as far as possible and listed as incomplete.
+    #[must_use]
+    pub fn snapshot(&self) -> DecodedResponse {
+        self.clone().finish()
+    }
+
+    /// Everything decoded. Blocks that never stopped are finished as far as
+    /// possible and listed as incomplete.
+    #[must_use]
+    pub fn finish(mut self) -> DecodedResponse {
+        for (index, (block, slot)) in self
+            .response
+            .blocks
+            .iter_mut()
+            .zip(&mut self.slots)
+            .enumerate()
+        {
+            if !slot.stopped {
+                finish_block(block, slot);
+                self.response.incomplete.push(index);
+            }
+        }
+        self.response
+    }
+
+    fn open_block(
+        &mut self,
+        index: usize,
+    ) -> Result<(&mut ContentBlock, &mut Slot), EventSequenceError> {
+        let (Some(block), Some(slot)) = (
+            self.response.blocks.get_mut(index),
+            self.slots.get_mut(index),
+        ) else {
+            return Err(EventSequenceError::UnknownBlock { index });
+        };
+        if slot.stopped {
+            return Err(EventSequenceError::BlockStopped { index });
+        }
+        Ok((block, slot))
+    }
+}
+
+fn apply_delta(
+    index: usize,
+    block: &mut ContentBlock,
+    slot: &mut Slot,
+    delta: &Delta,
+) -> Result<(), EventSequenceError> {
+    match (&mut *block, delta) {
+        (ContentBlock::Text(text), Delta::Text { text: more }) => text.text.push_str(more),
+        (ContentBlock::Text(text), Delta::Citation { citation }) => {
+            text.citations.push(citation.clone());
+        }
+        (ContentBlock::Reasoning(reasoning), Delta::Reasoning { text }) => {
+            reasoning.text.push_str(text);
+        }
+        (ContentBlock::Reasoning(reasoning), Delta::ReasoningSummary { part, text }) => {
+            let parts = reasoning.summary.len();
+            if *part == parts {
+                reasoning.summary.push(String::new());
+            } else if *part > parts {
+                return Err(EventSequenceError::SummaryPartOutOfOrder {
+                    index,
+                    expected: parts,
+                    found: *part,
+                });
+            }
+            reasoning.summary[*part].push_str(text);
+        }
+        (ContentBlock::Reasoning(reasoning), Delta::Signature { signature }) => {
+            reasoning
+                .signature
+                .get_or_insert_with(String::new)
+                .push_str(signature);
+        }
+        (ContentBlock::Reasoning(reasoning), Delta::Encrypted { data }) => {
+            reasoning
+                .encrypted
+                .get_or_insert_with(String::new)
+                .push_str(data);
+        }
+        (
+            ContentBlock::ToolCall(_) | ContentBlock::ServerToolCall(_),
+            Delta::ToolArguments { json },
+        ) => slot
+            .arguments
+            .get_or_insert_with(String::new)
+            .push_str(json),
+        _ => {
+            return Err(EventSequenceError::DeltaMismatch {
+                index,
+                delta: delta.kind(),
+                block: block.kind(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Parse joined argument fragments into the call's arguments.
+fn finish_block(block: &mut ContentBlock, slot: &Slot) {
+    let Some(text) = slot.arguments.as_deref() else {
+        return;
+    };
+    // Some providers send an empty fragment for a call with no arguments.
+    // The block's initial arguments stand.
+    if text.trim().is_empty() {
+        return;
+    }
+    let parsed = serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()));
+    match block {
+        ContentBlock::ToolCall(call) => call.arguments = parsed,
+        ContentBlock::ServerToolCall(call) => call.input = parsed,
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use verona_content::block::{
+        CitationTarget, ReasoningBlock, ServerToolCallBlock, ServerToolResultBlock, TextBlock,
+        ToolCallBlock,
+    };
+
+    fn start(index: usize, block: impl Into<ContentBlock>) -> ProviderEvent {
+        ProviderEvent::BlockStart {
+            index,
+            block: block.into(),
+        }
+    }
+
+    fn delta(index: usize, delta: Delta) -> ProviderEvent {
+        ProviderEvent::BlockDelta { index, delta }
+    }
+
+    fn stop(index: usize) -> ProviderEvent {
+        ProviderEvent::BlockStop { index }
+    }
+
+    fn args(json: &str) -> Delta {
+        Delta::ToolArguments { json: json.into() }
+    }
+
+    fn accumulate(events: &[ProviderEvent]) -> DecodedResponse {
+        let mut accumulator = ResponseAccumulator::new();
+        for event in events {
+            accumulator.apply(event).expect("valid event");
+        }
+        accumulator.finish()
+    }
+
+    fn citation() -> Citation {
+        Citation {
+            target: CitationTarget::Url {
+                url: "https://example.com/".into(),
+            },
+            cited_text: None,
+            title: None,
+            native: None,
+        }
+    }
+
+    /// A response with interleaved blocks of every streamed kind.
+    fn full_stream() -> Vec<ProviderEvent> {
+        vec![
+            ProviderEvent::ResponseStart {
+                response_id: Some("msg_1".into()),
+                model: Some("claude-opus-5-5".into()),
+            },
+            ProviderEvent::Usage(Usage {
+                input_tokens: Some(10),
+                output_tokens: Some(1),
+                cache_read_tokens: Some(100),
+                ..Usage::default()
+            }),
+            start(0, ReasoningBlock::default()),
+            delta(
+                0,
+                Delta::Reasoning {
+                    text: "Look ".into(),
+                },
+            ),
+            delta(
+                0,
+                Delta::Reasoning {
+                    text: "first.".into(),
+                },
+            ),
+            delta(
+                0,
+                Delta::Signature {
+                    signature: "sig".into(),
+                },
+            ),
+            stop(0),
+            start(1, ContentBlock::text("")),
+            delta(
+                1,
+                Delta::Text {
+                    text: "See ".into(),
+                },
+            ),
+            delta(
+                1,
+                Delta::Citation {
+                    citation: citation(),
+                },
+            ),
+            start(2, ToolCallBlock::new("c1", "read", json!({}))),
+            delta(
+                1,
+                Delta::Text {
+                    text: "this.".into(),
+                },
+            ),
+            delta(2, args(r#"{"pa"#)),
+            delta(2, args(r#"th": "a.rs"}"#)),
+            stop(1),
+            stop(2),
+            start(
+                3,
+                ServerToolCallBlock {
+                    provider: "anthropic".into(),
+                    id: "s1".into(),
+                    name: "web_search".into(),
+                    input: json!({}),
+                },
+            ),
+            delta(3, args(r#"{"query": "x"}"#)),
+            stop(3),
+            start(
+                4,
+                ServerToolResultBlock {
+                    provider: "anthropic".into(),
+                    call_id: "s1".into(),
+                    result_type: "web_search_tool_result".into(),
+                    content: json!([]),
+                },
+            ),
+            stop(4),
+            ProviderEvent::Passthrough(RawEvent {
+                provider: "anthropic".into(),
+                event_type: Some("ping".into()),
+                data: json!({"type": "ping"}),
+            }),
+            ProviderEvent::Usage(Usage {
+                output_tokens: Some(42),
+                ..Usage::default()
+            }),
+            ProviderEvent::Stop {
+                reason: StopReason::ToolUse,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_full_stream_reassembles() {
+        let response = accumulate(&full_stream());
+        assert!(response.started);
+        assert!(response.is_complete());
+        assert_eq!(response.response_id.as_deref(), Some("msg_1"));
+        assert_eq!(response.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(
+            response.blocks,
+            [
+                ReasoningBlock {
+                    text: "Look first.".into(),
+                    signature: Some("sig".into()),
+                    ..ReasoningBlock::default()
+                }
+                .into(),
+                TextBlock {
+                    text: "See this.".into(),
+                    citations: vec![citation()],
+                }
+                .into(),
+                ToolCallBlock::new("c1", "read", json!({"path": "a.rs"})).into(),
+                ServerToolCallBlock {
+                    provider: "anthropic".into(),
+                    id: "s1".into(),
+                    name: "web_search".into(),
+                    input: json!({"query": "x"}),
+                }
+                .into(),
+                ServerToolResultBlock {
+                    provider: "anthropic".into(),
+                    call_id: "s1".into(),
+                    result_type: "web_search_tool_result".into(),
+                    content: json!([]),
+                }
+                .into(),
+            ]
+        );
+        assert_eq!(
+            response.usage,
+            Usage {
+                input_tokens: Some(10),
+                output_tokens: Some(42),
+                cache_read_tokens: Some(100),
+                ..Usage::default()
+            }
+        );
+        assert_eq!(response.usage.total_input_tokens(), 110);
+        assert_eq!(response.stop, Some(StopReason::ToolUse));
+        assert_eq!(response.passthrough.len(), 1);
+    }
+
+    #[test]
+    fn an_interrupted_stream_keeps_what_arrived() {
+        let events = full_stream();
+        // Cut the stream inside the tool call's arguments.
+        let cut = events
+            .iter()
+            .position(|event| *event == delta(2, args(r#"th": "a.rs"}"#)))
+            .expect("fixture has the fragment");
+        let mut accumulator = ResponseAccumulator::new();
+        for event in &events[..cut] {
+            accumulator.apply(event).expect("valid event");
+        }
+        let decoded = accumulator.snapshot();
+        assert!(!decoded.is_complete());
+        assert_eq!(decoded.incomplete, [1, 2]);
+        assert_eq!(
+            decoded.blocks[1],
+            TextBlock {
+                text: "See this.".into(),
+                citations: vec![citation()],
+            }
+            .into()
+        );
+        // The partial arguments are not valid JSON, so the text is kept.
+        assert_eq!(
+            decoded.blocks[2],
+            ToolCallBlock::new("c1", "read", json!(r#"{"pa"#)).into()
+        );
+        assert_eq!(decoded.stop, None);
+    }
+
+    #[test]
+    fn empty_argument_fragments_keep_the_initial_arguments() {
+        let response = accumulate(&[
+            start(0, ToolCallBlock::new("c1", "now", json!({}))),
+            delta(0, args("")),
+            stop(0),
+        ]);
+        assert_eq!(
+            response.blocks,
+            [ToolCallBlock::new("c1", "now", json!({})).into()]
+        );
+    }
+
+    #[test]
+    fn summary_parts_fill_in_order() {
+        let response = accumulate(&[
+            start(0, ReasoningBlock::default()),
+            delta(
+                0,
+                Delta::ReasoningSummary {
+                    part: 0,
+                    text: "One".into(),
+                },
+            ),
+            delta(
+                0,
+                Delta::ReasoningSummary {
+                    part: 1,
+                    text: "Two".into(),
+                },
+            ),
+            delta(
+                0,
+                Delta::ReasoningSummary {
+                    part: 1,
+                    text: "!".into(),
+                },
+            ),
+            delta(
+                0,
+                Delta::Encrypted {
+                    data: "gAAA".into(),
+                },
+            ),
+            stop(0),
+        ]);
+        assert_eq!(
+            response.blocks,
+            [ReasoningBlock {
+                summary: vec!["One".into(), "Two!".into()],
+                encrypted: Some("gAAA".into()),
+                ..ReasoningBlock::default()
+            }
+            .into()]
+        );
+    }
+
+    #[test]
+    fn contract_violations_are_reported() {
+        let mut accumulator = ResponseAccumulator::new();
+        assert_eq!(
+            accumulator.apply(&start(1, ContentBlock::text(""))),
+            Err(EventSequenceError::UnexpectedIndex {
+                expected: 0,
+                found: 1
+            })
+        );
+        assert_eq!(
+            accumulator.apply(&stop(0)),
+            Err(EventSequenceError::UnknownBlock { index: 0 })
+        );
+        accumulator
+            .apply(&start(0, ContentBlock::text("")))
+            .expect("valid start");
+        assert_eq!(
+            accumulator.apply(&delta(0, args("{}"))),
+            Err(EventSequenceError::DeltaMismatch {
+                index: 0,
+                delta: "tool_arguments",
+                block: "text",
+            })
+        );
+        accumulator.apply(&stop(0)).expect("valid stop");
+        assert_eq!(
+            accumulator.apply(&delta(0, Delta::Text { text: "x".into() })),
+            Err(EventSequenceError::BlockStopped { index: 0 })
+        );
+        accumulator
+            .apply(&start(1, ReasoningBlock::default()))
+            .expect("valid start");
+        assert_eq!(
+            accumulator.apply(&delta(
+                1,
+                Delta::ReasoningSummary {
+                    part: 3,
+                    text: "x".into()
+                }
+            )),
+            Err(EventSequenceError::SummaryPartOutOfOrder {
+                index: 1,
+                expected: 0,
+                found: 3
+            })
+        );
+        // The failed events left nothing behind.
+        let response = accumulator.finish();
+        assert_eq!(response.blocks.len(), 2);
+        assert_eq!(response.blocks[0], ContentBlock::text(""));
+        assert_eq!(response.blocks[1], ReasoningBlock::default().into());
+    }
+
+    #[test]
+    fn events_round_trip() {
+        let mut events = full_stream();
+        events.push(ProviderEvent::Stop {
+            reason: StopReason::StopSequence {
+                sequence: Some("END".into()),
+            },
+        });
+        events.push(ProviderEvent::Stop {
+            reason: StopReason::Other("model_context_window_exceeded_v2".into()),
+        });
+        let json = serde_json::to_string(&events).expect("serialize");
+        let back: Vec<ProviderEvent> = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, events);
+
+        let decoded = accumulate(&full_stream());
+        let json = serde_json::to_string(&decoded).expect("serialize");
+        assert_eq!(
+            serde_json::from_str::<DecodedResponse>(&json).expect("deserialize"),
+            decoded
+        );
+    }
+
+    #[test]
+    fn event_wire_shape_is_stable() {
+        assert_eq!(
+            serde_json::to_value(delta(0, Delta::Text { text: "a".into() })).expect("serialize"),
+            json!({"event": "block_delta", "index": 0, "delta": {"kind": "text", "text": "a"}})
+        );
+        assert_eq!(
+            serde_json::to_value(ProviderEvent::Stop {
+                reason: StopReason::EndTurn
+            })
+            .expect("serialize"),
+            json!({"event": "stop", "reason": "end_turn"})
+        );
+        assert_eq!(
+            serde_json::to_value(ProviderEvent::Usage(Usage {
+                output_tokens: Some(3),
+                ..Usage::default()
+            }))
+            .expect("serialize"),
+            json!({"event": "usage", "output_tokens": 3})
+        );
+    }
+}

@@ -1,1 +1,827 @@
-//! Stub owned by #51: Define canonical content blocks and the provider interface.
+//! The canonical request every adapter lowers.
+//!
+//! Owned by #51: Define canonical content blocks and the provider interface.
+//!
+//! A [`CanonicalRequest`] says what to send without saying how any provider
+//! spells it: a model id, a [`Preamble`] of system blocks and tool
+//! definitions, ordered [`RequestItem`]s, cache breakpoints, reasoning
+//! controls, output limits, a tool choice, and provider-specific extras.
+//!
+//! Every element (system block, tool definition, item) carries a
+//! [`SourceRef`] the caller assigns. Verona treats it as opaque; the engine
+//! uses it to name the context entry or source record the element came from.
+//! A lowered request maps its body back to these references (spec section 13).
+//!
+//! [`CanonicalRequest::validate`] checks the provider-neutral protocol rules,
+//! such as every tool call having exactly one result. Adapters run it before
+//! lowering and add their own provider-specific checks.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use verona_content::block::ContentBlock;
+use verona_content::item::{Item, Role};
+
+use crate::error::ProtocolError;
+
+/// An opaque reference from a request element back to where it came from.
+///
+/// The caller assigns it, typically from a context entry id. Adapters copy it
+/// into source maps and transformation records without interpreting it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SourceRef(String);
+
+impl SourceRef {
+    /// A reference with the given text.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The reference's text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SourceRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl PartialEq<str> for SourceRef {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl From<&str> for SourceRef {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<String> for SourceRef {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+/// A provider's model id, such as `claude-opus-5-5`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ModelId(String);
+
+impl ModelId {
+    /// A model id with the given text.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The id's text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ModelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for ModelId {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<String> for ModelId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+/// Everything needed to prepare one model invocation, in provider-neutral form.
+///
+/// ```
+/// use verona_content::item::{Item, Role};
+/// use verona_provider::request::{CanonicalRequest, RequestItem, SystemBlock};
+///
+/// let mut request = CanonicalRequest::new("claude-opus-5-5");
+/// request.preamble.system.push(SystemBlock::new("sys-1", "You are terse."));
+/// request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hi.")));
+/// assert!(request.validate().is_ok());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonicalRequest {
+    /// The model to invoke.
+    pub model: ModelId,
+    /// System instructions and tool definitions, fixed for an epoch.
+    pub preamble: Preamble,
+    /// The sequence, in order.
+    pub items: Vec<RequestItem>,
+    /// Reasoning controls. `None` leaves the provider's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningControls>,
+    /// Limits on the response.
+    #[serde(default)]
+    pub output: OutputLimits,
+    /// Whether and which tool the model must call.
+    #[serde(default)]
+    pub tool_choice: ToolChoice,
+    /// Whether the model may call several tools in one turn. `None` leaves
+    /// the provider's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_tool_calls: Option<bool>,
+    /// Provider-specific request fields, keyed by provider name, such as
+    /// `"anthropic"`. Each adapter reads only its own entry and records
+    /// anything it could not apply.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extras: BTreeMap<String, Map<String, Value>>,
+}
+
+impl CanonicalRequest {
+    /// An empty request for `model`, with provider defaults for everything
+    /// else.
+    #[must_use]
+    pub fn new(model: impl Into<ModelId>) -> Self {
+        Self {
+            model: model.into(),
+            preamble: Preamble::default(),
+            items: Vec::new(),
+            reasoning: None,
+            output: OutputLimits::default(),
+            tool_choice: ToolChoice::default(),
+            parallel_tool_calls: None,
+            extras: BTreeMap::new(),
+        }
+    }
+
+    /// Every source reference in the request, in request order: system
+    /// blocks, then tool definitions, then items.
+    pub fn sources(&self) -> impl Iterator<Item = &SourceRef> {
+        let system = self.preamble.system.iter().map(|block| &block.source);
+        let tools = self.preamble.tools.iter().map(|tool| &tool.source);
+        let items = self.items.iter().map(|item| &item.source);
+        system.chain(tools).chain(items)
+    }
+
+    /// The item with the given source reference.
+    #[must_use]
+    pub fn item(&self, source: &SourceRef) -> Option<&RequestItem> {
+        self.items.iter().find(|item| &item.source == source)
+    }
+
+    /// Check the provider-neutral protocol rules.
+    ///
+    /// The rules: source references are unique; tool names are unique; a
+    /// forced tool choice names a declared tool; no item is empty; tool calls
+    /// and reasoning appear only in assistant items and tool results only in
+    /// user items; and every tool call has exactly one result in a later item,
+    /// while every result answers exactly one earlier call. Adjacency rules
+    /// (whether a result must follow its call immediately) belong to the
+    /// provider and are checked by its adapter.
+    ///
+    /// # Errors
+    ///
+    /// Every violation found, in request order.
+    pub fn validate(&self) -> Result<(), Vec<ProtocolError>> {
+        let mut errors = Vec::new();
+        self.check_unique_sources(&mut errors);
+        self.check_tools(&mut errors);
+        self.check_items(&mut errors);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    fn check_unique_sources(&self, errors: &mut Vec<ProtocolError>) {
+        let mut seen = BTreeSet::new();
+        for source in self.sources() {
+            if !seen.insert(source) {
+                errors.push(ProtocolError::DuplicateSource { at: source.clone() });
+            }
+        }
+    }
+
+    fn check_tools(&self, errors: &mut Vec<ProtocolError>) {
+        let mut names = BTreeSet::new();
+        for tool in &self.preamble.tools {
+            if !names.insert(tool.spec.name()) {
+                errors.push(ProtocolError::DuplicateToolName {
+                    name: tool.spec.name().to_owned(),
+                    at: tool.source.clone(),
+                });
+            }
+        }
+        if let ToolChoice::Tool { name } = &self.tool_choice
+            && !names.contains(name.as_str())
+        {
+            errors.push(ProtocolError::UnknownToolChoice { name: name.clone() });
+        }
+    }
+
+    fn check_items(&self, errors: &mut Vec<ProtocolError>) {
+        /// What validation knows about one tool call.
+        struct CallState<'a> {
+            item: usize,
+            source: &'a SourceRef,
+            answered: bool,
+        }
+
+        let mut calls: HashMap<&str, CallState<'_>> = HashMap::new();
+        let mut call_order: Vec<&str> = Vec::new();
+
+        for (item_index, item) in self.items.iter().enumerate() {
+            let source = &item.source;
+            if item.item.content.is_empty() {
+                errors.push(ProtocolError::EmptyItem { at: source.clone() });
+            }
+            for (index, block) in item.item.content.iter().enumerate() {
+                let allowed = match block {
+                    ContentBlock::ToolCall(_)
+                    | ContentBlock::Reasoning(_)
+                    | ContentBlock::ServerToolCall(_)
+                    | ContentBlock::ServerToolResult(_) => item.item.role == Role::Assistant,
+                    ContentBlock::ToolResult(_) => item.item.role == Role::User,
+                    _ => true,
+                };
+                if !allowed {
+                    errors.push(ProtocolError::MisplacedBlock {
+                        at: source.clone(),
+                        block: index,
+                        kind: block.kind(),
+                        role: item.item.role,
+                    });
+                }
+                match block {
+                    ContentBlock::ToolCall(call) => {
+                        if calls.contains_key(call.id.as_str()) {
+                            errors.push(ProtocolError::DuplicateToolCall {
+                                call_id: call.id.clone(),
+                                at: source.clone(),
+                            });
+                        } else {
+                            calls.insert(
+                                &call.id,
+                                CallState {
+                                    item: item_index,
+                                    source,
+                                    answered: false,
+                                },
+                            );
+                            call_order.push(&call.id);
+                        }
+                    }
+                    ContentBlock::ToolResult(result) => {
+                        let call_id = result.call_id.clone();
+                        match calls.get_mut(result.call_id.as_str()) {
+                            // A result must come in a later item than its call.
+                            None => errors.push(ProtocolError::OrphanToolResult {
+                                call_id,
+                                at: source.clone(),
+                            }),
+                            Some(call) if call.item == item_index => {
+                                errors.push(ProtocolError::OrphanToolResult {
+                                    call_id,
+                                    at: source.clone(),
+                                });
+                            }
+                            Some(call) if call.answered => {
+                                errors.push(ProtocolError::DuplicateToolResult {
+                                    call_id,
+                                    at: source.clone(),
+                                });
+                            }
+                            Some(call) => call.answered = true,
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        for call_id in call_order {
+            if let Some(call) = calls.get(call_id)
+                && !call.answered
+            {
+                errors.push(ProtocolError::ToolCallWithoutResult {
+                    call_id: call_id.to_owned(),
+                    at: call.source.clone(),
+                });
+            }
+        }
+    }
+}
+
+/// The part of a request that precedes the sequence, fixed for an epoch
+/// (spec section 4.3).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Preamble {
+    /// System instruction blocks, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system: Vec<SystemBlock>,
+    /// Tools the model may call, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ToolDefinition>,
+}
+
+/// One block of system instructions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemBlock {
+    /// Where the block came from.
+    pub source: SourceRef,
+    /// The instructions.
+    pub text: String,
+    /// A cache breakpoint after this block, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_breakpoint: Option<CacheBreakpoint>,
+}
+
+impl SystemBlock {
+    /// A system block with no cache breakpoint.
+    #[must_use]
+    pub fn new(source: impl Into<SourceRef>, text: impl Into<String>) -> Self {
+        Self {
+            source: source.into(),
+            text: text.into(),
+            cache_breakpoint: None,
+        }
+    }
+}
+
+/// A tool the model may call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    /// Where the definition came from.
+    pub source: SourceRef,
+    /// What the tool is.
+    pub spec: ToolSpec,
+    /// A cache breakpoint after this definition, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_breakpoint: Option<CacheBreakpoint>,
+}
+
+impl ToolDefinition {
+    /// A tool the harness runs, described by a JSON Schema for its input.
+    #[must_use]
+    pub fn function(
+        source: impl Into<SourceRef>,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        input_schema: Value,
+    ) -> Self {
+        Self {
+            source: source.into(),
+            spec: ToolSpec::Function {
+                name: name.into(),
+                description: description.into(),
+                input_schema,
+            },
+            cache_breakpoint: None,
+        }
+    }
+}
+
+/// What a tool is and how to declare it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToolSpec {
+    /// A tool the harness runs.
+    Function {
+        /// The name the model calls it by.
+        name: String,
+        /// What it does, for the model.
+        description: String,
+        /// A JSON Schema for its input.
+        input_schema: Value,
+    },
+    /// A tool declared in a provider's own format, such as a server tool the
+    /// provider runs. Only that provider's adapter sends it.
+    Native {
+        /// The provider whose format `definition` is in.
+        provider: String,
+        /// The name the model calls it by.
+        name: String,
+        /// The provider's tool definition, sent verbatim.
+        definition: Value,
+    },
+}
+
+impl ToolSpec {
+    /// The name the model calls the tool by.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Function { name, .. } | Self::Native { name, .. } => name,
+        }
+    }
+}
+
+/// One item of the sequence, with what the adapter needs to know about it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestItem {
+    /// Where the item came from.
+    pub source: SourceRef,
+    /// Whether provider-bound blocks in this item may be replayed.
+    pub provenance: Provenance,
+    /// The role and blocks.
+    pub item: Item,
+    /// A cache breakpoint after this item, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_breakpoint: Option<CacheBreakpoint>,
+}
+
+impl RequestItem {
+    /// An item in its original entry and epoch, with no cache breakpoint.
+    #[must_use]
+    pub fn new(source: impl Into<SourceRef>, item: Item) -> Self {
+        Self {
+            source: source.into(),
+            provenance: Provenance::Original,
+            item,
+            cache_breakpoint: None,
+        }
+    }
+
+    /// An item that is a copy, or comes from an earlier epoch.
+    #[must_use]
+    pub fn copy(source: impl Into<SourceRef>, item: Item) -> Self {
+        Self {
+            provenance: Provenance::Copy,
+            ..Self::new(source, item)
+        }
+    }
+
+    /// This item with a cache breakpoint after it.
+    #[must_use]
+    pub fn with_cache_breakpoint(mut self, breakpoint: CacheBreakpoint) -> Self {
+        self.cache_breakpoint = Some(breakpoint);
+        self
+    }
+}
+
+/// Whether an item's provider-bound content may be replayed (spec 4.5).
+///
+/// The engine decides this from the entry's `derived_from` and epoch. The
+/// adapter then also checks that the target model can read each bound block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provenance {
+    /// The item is in its original entry, in the current epoch. Its bound
+    /// blocks are replayed to a model that can read them.
+    Original,
+    /// The item is a copy, or comes from another epoch. Its bound blocks are
+    /// omitted and the omission recorded; its text and tool calls remain.
+    Copy,
+}
+
+/// A prompt-cache breakpoint: cache everything up to and including the
+/// element that carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct CacheBreakpoint {
+    /// How long the cached prefix should live.
+    #[serde(default)]
+    pub ttl: CacheTtl,
+}
+
+/// How long a cached prefix should live. Adapters map these to the nearest
+/// lifetime the provider offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheTtl {
+    /// The provider's default lifetime, typically a few minutes.
+    #[default]
+    Default,
+    /// The provider's longer lifetime, typically about an hour, where offered.
+    Extended,
+}
+
+/// How much and how visibly the model reasons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct ReasoningControls {
+    /// How much effort to spend. `None` leaves the provider's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<ReasoningEffort>,
+    /// A token budget for reasoning, for models that take one instead of an
+    /// effort level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_tokens: Option<u32>,
+    /// How much of the reasoning to return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<ReasoningSummary>,
+}
+
+/// An effort level. Adapters map these to the nearest level the model
+/// supports and record the mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    /// No reasoning.
+    None,
+    /// The least reasoning short of none.
+    Minimal,
+    /// Low effort.
+    Low,
+    /// Medium effort.
+    Medium,
+    /// High effort.
+    High,
+    /// Extra-high effort, for long-horizon work.
+    Xhigh,
+    /// Maximum effort.
+    Max,
+}
+
+/// How much of the model's reasoning to return.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningSummary {
+    /// The most detailed form the model offers.
+    Auto,
+    /// A short summary.
+    Concise,
+    /// A detailed summary.
+    Detailed,
+    /// No reasoning text. Opaque reasoning state is still returned.
+    Omitted,
+}
+
+/// Limits on the response.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct OutputLimits {
+    /// The most tokens the model may generate, reasoning included. `None`
+    /// leaves the adapter's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+    /// Strings that end the response when generated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_sequences: Vec<String>,
+}
+
+/// Whether and which tool the model must call.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ToolChoice {
+    /// The model decides.
+    #[default]
+    Auto,
+    /// The model must not call a tool.
+    None,
+    /// The model must call some tool.
+    Required,
+    /// The model must call the named tool.
+    Tool {
+        /// The tool's name.
+        name: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use verona_content::block::{ReasoningBlock, ToolCallBlock, ToolResultBlock};
+
+    fn call(id: &str) -> ContentBlock {
+        ToolCallBlock::new(id, "read", json!({})).into()
+    }
+
+    fn result(id: &str) -> ContentBlock {
+        ToolResultBlock::new(id, vec![ContentBlock::text("ok")]).into()
+    }
+
+    fn request(items: Vec<RequestItem>) -> CanonicalRequest {
+        let mut request = CanonicalRequest::new("m");
+        request.preamble.tools.push(ToolDefinition::function(
+            "tool-read",
+            "read",
+            "Read a file.",
+            json!({"type": "object"}),
+        ));
+        request.items = items;
+        request
+    }
+
+    fn errors(request: &CanonicalRequest) -> Vec<ProtocolError> {
+        request.validate().expect_err("expected protocol errors")
+    }
+
+    #[test]
+    fn a_complete_tool_round_is_valid() {
+        let request = request(vec![
+            RequestItem::new("e1", Item::text(Role::User, "read a.rs")),
+            RequestItem::new("e2", Item::assistant(vec![call("c1"), call("c2")])),
+            RequestItem::new("e3", Item::user(vec![result("c1")])),
+            RequestItem::new("e4", Item::user(vec![result("c2")])),
+        ]);
+        assert_eq!(request.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_tool_call_without_a_result_is_rejected() {
+        let request = request(vec![
+            RequestItem::new("e1", Item::text(Role::User, "read a.rs")),
+            RequestItem::new("e2", Item::assistant(vec![call("c1"), call("c2")])),
+            RequestItem::new("e3", Item::user(vec![result("c2")])),
+        ]);
+        assert_eq!(
+            errors(&request),
+            [ProtocolError::ToolCallWithoutResult {
+                call_id: "c1".into(),
+                at: "e2".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn an_orphan_result_is_rejected() {
+        let request = request(vec![
+            RequestItem::new("e1", Item::user(vec![result("c9")])),
+            RequestItem::new("e2", Item::assistant(vec![call("c9")])),
+        ]);
+        assert_eq!(
+            errors(&request),
+            [
+                ProtocolError::OrphanToolResult {
+                    call_id: "c9".into(),
+                    at: "e1".into(),
+                },
+                ProtocolError::ToolCallWithoutResult {
+                    call_id: "c9".into(),
+                    at: "e2".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn duplicates_are_rejected() {
+        let mut request = request(vec![
+            RequestItem::new("e1", Item::assistant(vec![call("c1")])),
+            RequestItem::new("e2", Item::assistant(vec![call("c1")])),
+            RequestItem::new("e3", Item::user(vec![result("c1")])),
+            RequestItem::new("e3", Item::user(vec![result("c1")])),
+        ]);
+        request.preamble.tools.push(ToolDefinition::function(
+            "tool-read-2",
+            "read",
+            "Again.",
+            json!({}),
+        ));
+        assert_eq!(
+            errors(&request),
+            [
+                ProtocolError::DuplicateSource { at: "e3".into() },
+                ProtocolError::DuplicateToolName {
+                    name: "read".into(),
+                    at: "tool-read-2".into(),
+                },
+                ProtocolError::DuplicateToolCall {
+                    call_id: "c1".into(),
+                    at: "e2".into(),
+                },
+                ProtocolError::DuplicateToolResult {
+                    call_id: "c1".into(),
+                    at: "e3".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn blocks_must_suit_their_role() {
+        let request = request(vec![
+            RequestItem::new("e1", Item::user(vec![call("c1")])),
+            RequestItem::new(
+                "e2",
+                Item::system(vec![ReasoningBlock::default().into(), result("c1")]),
+            ),
+        ]);
+        let errors = errors(&request);
+        assert!(errors.contains(&ProtocolError::MisplacedBlock {
+            at: "e1".into(),
+            block: 0,
+            kind: "tool_call",
+            role: Role::User,
+        }));
+        assert!(errors.contains(&ProtocolError::MisplacedBlock {
+            at: "e2".into(),
+            block: 0,
+            kind: "reasoning",
+            role: Role::System,
+        }));
+        assert!(errors.contains(&ProtocolError::MisplacedBlock {
+            at: "e2".into(),
+            block: 1,
+            kind: "tool_result",
+            role: Role::System,
+        }));
+    }
+
+    #[test]
+    fn a_result_in_the_same_item_as_its_call_is_an_orphan() {
+        let request = request(vec![RequestItem::new(
+            "e1",
+            Item::assistant(vec![call("c1"), result("c1")]),
+        )]);
+        let errors = errors(&request);
+        assert!(errors.contains(&ProtocolError::OrphanToolResult {
+            call_id: "c1".into(),
+            at: "e1".into(),
+        }));
+        assert!(errors.contains(&ProtocolError::ToolCallWithoutResult {
+            call_id: "c1".into(),
+            at: "e1".into(),
+        }));
+    }
+
+    #[test]
+    fn empty_items_and_unknown_forced_tools_are_rejected() {
+        let mut request = request(vec![RequestItem::new("e1", Item::user(vec![]))]);
+        request.tool_choice = ToolChoice::Tool {
+            name: "write".into(),
+        };
+        assert_eq!(
+            errors(&request),
+            [
+                ProtocolError::UnknownToolChoice {
+                    name: "write".into()
+                },
+                ProtocolError::EmptyItem { at: "e1".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn requests_round_trip() {
+        let mut request = request(vec![
+            RequestItem::new("e1", Item::text(Role::User, "hi"))
+                .with_cache_breakpoint(CacheBreakpoint::default()),
+            RequestItem::copy("e2", Item::text(Role::Assistant, "hello")),
+        ]);
+        request.preamble.system.push(SystemBlock {
+            source: "sys".into(),
+            text: "Be brief.".into(),
+            cache_breakpoint: Some(CacheBreakpoint {
+                ttl: CacheTtl::Extended,
+            }),
+        });
+        request.preamble.tools.push(ToolDefinition {
+            source: "tool-search".into(),
+            spec: ToolSpec::Native {
+                provider: "anthropic".into(),
+                name: "web_search".into(),
+                definition: json!({"type": "web_search_20250305", "name": "web_search"}),
+            },
+            cache_breakpoint: None,
+        });
+        request.reasoning = Some(ReasoningControls {
+            effort: Some(ReasoningEffort::Xhigh),
+            budget_tokens: None,
+            summary: Some(ReasoningSummary::Auto),
+        });
+        request.output = OutputLimits {
+            max_output_tokens: Some(64_000),
+            stop_sequences: vec!["END".into()],
+        };
+        request.tool_choice = ToolChoice::Required;
+        request.parallel_tool_calls = Some(false);
+        request.extras.insert(
+            "anthropic".into(),
+            json!({"metadata": {"user_id": "u"}})
+                .as_object()
+                .cloned()
+                .expect("object"),
+        );
+
+        let json = serde_json::to_string(&request).expect("serialize");
+        let back: CanonicalRequest = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, request);
+        let sources: Vec<_> = back.sources().map(SourceRef::as_str).collect();
+        assert_eq!(sources, ["sys", "tool-read", "tool-search", "e1", "e2"]);
+        assert_eq!(
+            back.item(&"e2".into()).map(|item| item.provenance),
+            Some(Provenance::Copy)
+        );
+    }
+
+    #[test]
+    fn effort_levels_are_ordered_and_named_like_providers() {
+        assert!(ReasoningEffort::Minimal < ReasoningEffort::Xhigh);
+        assert_eq!(
+            serde_json::to_value(ReasoningEffort::Xhigh).expect("serialize"),
+            "xhigh"
+        );
+    }
+}
