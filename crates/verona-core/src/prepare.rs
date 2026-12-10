@@ -14,11 +14,17 @@
 //! 2. **Hooks.** [`PrepareHooks`] places cache breakpoints, given the resume
 //!    points of the open attempts, and checks that the request fits. A
 //!    request that does not fit is a preparation failure (spec 13.2).
+//!    [`CachePlacement`] places breakpoints with `verona_context::cache`, and
+//!    [`ContextFit`] measures the path with `verona_model::pressure` and
+//!    refuses a hard measurement. One [`ContextFit`] can wrap a
+//!    [`CachePlacement`], so a single hooks value does both.
 //! 3. **Lower.** The adapter's [`ProviderAdapter::lower`] produces the exact
 //!    body, a source map, and the transformations it made.
 //! 4. **Freeze.** [`prepare`] stores the body bytes, the source map, the
 //!    model configuration, and the transformations as objects, and builds
-//!    the [`InvocationInput`] that names them.
+//!    the [`InvocationInput`] that names them. Its `cache_marks` name the
+//!    entries whose breakpoints the adapter sent: a breakpoint the adapter
+//!    reports as [`Change::CacheBreakpointDropped`] is left out.
 //!
 //! The result is a [`PreparedInvocation`]. Its only journal payload is
 //! `invocation.prepared`: a prepared request is never recorded as received
@@ -52,8 +58,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use verona_content::block::{ContentBlock, ToolResultBlock};
+use verona_catalog::model::{Catalog, Model as CatalogModel};
+use verona_content::block::{ContentBlock, DocumentBlock, MediaSource, ToolResultBlock};
 use verona_content::item::Item;
+use verona_context::accounting::ModelLimits;
 use verona_context::cache::{CachePlan, CachePolicy, Placement};
 use verona_model::apply::Payload;
 use verona_model::entry::{CapabilityAction, ContextEntry, EntryBody};
@@ -63,6 +71,9 @@ use verona_model::id::{
     SessionId,
 };
 use verona_model::invocation::InvocationInput;
+use verona_model::pressure::{
+    Measurement, PressureThresholds, PressureTier, ThresholdError, TokenCosts, measure,
+};
 use verona_model::refs::{EntryRef, EventRef, SourceRef};
 use verona_model::tree::{Path, StackError};
 use verona_prompt::system::SystemPrompt;
@@ -70,9 +81,10 @@ use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAda
 use verona_provider::error::LowerError;
 use verona_provider::request::{
     CanonicalRequest, ModelId, OutputLimits, Preamble, ReasoningControls, RequestItem,
-    SourceRef as ProviderSourceRef, SystemBlock, ToolChoice, ToolDefinition,
+    SourceRef as ProviderSourceRef, SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
 };
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
+use verona_tokens::estimator::TokenEstimator;
 use verona_tools::registry::ToolRegistry;
 
 /// The request source reference for a context entry: the entry id's text
@@ -345,6 +357,20 @@ pub fn load_item(
 pub struct FitFailure {
     /// Why the request does not fit.
     pub reason: String,
+    /// The measurement that failed, when the check measured the path. Its
+    /// tier is [`PressureTier::Hard`].
+    pub measurement: Option<Measurement>,
+}
+
+impl FitFailure {
+    /// A failure with a reason and no measurement.
+    #[must_use]
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            measurement: None,
+        }
+    }
 }
 
 /// Hooks run on the built request before it is lowered.
@@ -366,17 +392,21 @@ pub trait PrepareHooks {
         let _ = (request, resume_points, capabilities);
     }
 
-    /// Checks that `request` fits the model.
+    /// Checks that `request`, built from `path`, fits the model.
+    ///
+    /// Runs after [`place_cache_breakpoints`](Self::place_cache_breakpoints)
+    /// and before the request is lowered.
     ///
     /// # Errors
     ///
     /// When it does not fit. Preparation then fails and nothing is stored.
     fn check_fit(
         &self,
+        path: &Path,
         request: &CanonicalRequest,
         capabilities: &Capabilities,
     ) -> Result<(), FitFailure> {
-        let _ = (request, capabilities);
+        let _ = (path, request, capabilities);
         Ok(())
     }
 }
@@ -443,6 +473,309 @@ impl PrepareHooks for CachePlacement<'_> {
         };
         plan.apply(request);
         *self.plan.borrow_mut() = Some(plan);
+    }
+}
+
+/// What text counting cannot see, such as an image, a binary document, or a
+/// file reference, is charged this many tokens. It is an allowance about the
+/// size of one large image; a long PDF can cost more.
+pub const MEDIA_TOKENS: u64 = 1_600;
+
+/// The share of the budget, in percent, at which [`ContextFit`] starts the
+/// soft tier unless told otherwise.
+pub const DEFAULT_SOFT_PERCENT: u8 = 80;
+
+/// The token costs of the entries of one built request, counted with a
+/// [`TokenEstimator`]: the [`TokenCosts`] that [`ContextFit`] measures with.
+///
+/// Each item is charged to the entry its source names ([`entry_of`]). The
+/// preamble, and any item that names no entry, are fixed tokens. Text is
+/// counted as the model reads it: block text, tool names, and the JSON of
+/// tool arguments and schemas. What text counting cannot see costs
+/// [`MEDIA_TOKENS`]. Provider-bound blocks are counted even on copies, where
+/// the adapter will omit them, so the estimate errs high.
+///
+/// Unlike `verona_context::accounting::PathAccount`, which counts content
+/// objects, this counts the built request, so scope results and
+/// capabilities are charged as they are materialized.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestCosts {
+    entries: BTreeMap<EntryId, u64>,
+    fixed: u64,
+}
+
+impl RequestCosts {
+    /// Counts `request` with `estimator`.
+    #[must_use]
+    pub fn count(request: &CanonicalRequest, estimator: &dyn TokenEstimator) -> Self {
+        let text = |text: &str| estimator.count_text(text).tokens;
+        let json = |value: &Value| text(&value.to_string());
+        let mut fixed = request
+            .preamble
+            .system
+            .iter()
+            .map(|block| text(&block.text))
+            .fold(0, u64::saturating_add);
+        for tool in &request.preamble.tools {
+            let tokens = match &tool.spec {
+                ToolSpec::Function {
+                    name,
+                    description,
+                    input_schema,
+                } => text(name)
+                    .saturating_add(text(description))
+                    .saturating_add(json(input_schema)),
+                ToolSpec::Native { definition, .. } => json(definition),
+            };
+            fixed = fixed.saturating_add(tokens);
+        }
+        let mut entries: BTreeMap<EntryId, u64> = BTreeMap::new();
+        for item in &request.items {
+            let tokens = item
+                .item
+                .content
+                .iter()
+                .map(|block| block_tokens(block, estimator))
+                .fold(0, u64::saturating_add);
+            match entry_of(&item.source) {
+                Some(entry) => {
+                    let total = entries.entry(entry).or_default();
+                    *total = total.saturating_add(tokens);
+                }
+                None => fixed = fixed.saturating_add(tokens),
+            }
+        }
+        Self { entries, fixed }
+    }
+}
+
+impl TokenCosts for RequestCosts {
+    fn entry_tokens(&self, entry: &ContextEntry) -> u64 {
+        self.entries.get(&entry.id()).copied().unwrap_or(0)
+    }
+
+    fn fixed_tokens(&self) -> u64 {
+        self.fixed
+    }
+}
+
+fn block_tokens(block: &ContentBlock, estimator: &dyn TokenEstimator) -> u64 {
+    let text = |text: &str| estimator.count_text(text).tokens;
+    let json = |value: &Value| text(&value.to_string());
+    match block {
+        ContentBlock::Text(block) => text(&block.text),
+        ContentBlock::Reasoning(block) => block
+            .summary
+            .iter()
+            .map(|summary| text(summary))
+            .fold(text(&block.text), u64::saturating_add),
+        ContentBlock::ToolCall(call) => text(&call.name).saturating_add(json(&call.arguments)),
+        ContentBlock::ToolResult(result) => result
+            .content
+            .iter()
+            .map(|block| block_tokens(block, estimator))
+            .fold(0, u64::saturating_add),
+        ContentBlock::Image(_) => MEDIA_TOKENS,
+        ContentBlock::Document(document) => document_tokens(document, estimator),
+        ContentBlock::ServerToolCall(call) => text(&call.name).saturating_add(json(&call.input)),
+        ContentBlock::ServerToolResult(result) => json(&result.content),
+        ContentBlock::Opaque(block) => json(&block.raw),
+    }
+}
+
+fn document_tokens(document: &DocumentBlock, estimator: &dyn TokenEstimator) -> u64 {
+    let text = |text: &str| estimator.count_text(text).tokens;
+    let body = match &document.source {
+        MediaSource::Text { text: body, .. } => text(body),
+        MediaSource::Base64 { .. } | MediaSource::Url { .. } | MediaSource::File { .. } => {
+            MEDIA_TOKENS
+        }
+    };
+    [document.title.as_deref(), document.context.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(text)
+        .fold(body, u64::saturating_add)
+}
+
+/// The pressure thresholds for a request to `model` from the model catalog
+/// (spec 10.1), through [`ModelLimits::thresholds`].
+///
+/// The output reserved is what the request may produce:
+/// `output.max_output_tokens`, or the model's output limit when the request
+/// sets none. The soft tier starts at `soft_percent` of the budget, capped
+/// at 100.
+///
+/// # Errors
+///
+/// None in practice: the soft threshold is never above the budget. The
+/// result is a `Result` because [`PressureThresholds::new`] is.
+pub fn fit_thresholds(
+    model: &CatalogModel,
+    output: &OutputLimits,
+    soft_percent: u8,
+) -> Result<PressureThresholds, ThresholdError> {
+    let reserve = output
+        .max_output_tokens
+        .map_or(model.output_limit, u64::from);
+    ModelLimits::of(model).thresholds(reserve, soft_percent)
+}
+
+/// Where [`ContextFit`] takes its thresholds from.
+#[derive(Debug, Clone)]
+enum ThresholdSource<'a> {
+    Fixed(PressureThresholds),
+    Catalog {
+        catalog: &'a Catalog,
+        provider: String,
+        soft_percent: u8,
+    },
+}
+
+/// Hooks that check the request fits with [`verona_model::pressure`] (#98).
+///
+/// The check measures the live path with [`RequestCosts`], counted by a
+/// [`TokenEstimator`], against [`PressureThresholds`] that are either given
+/// or derived from the model catalog with [`fit_thresholds`]. A
+/// [`PressureTier::Hard`] measurement fails preparation with a
+/// [`FitFailure`] that carries it, so nothing is stored or sent (spec 10.1,
+/// 13.2). A soft measurement prepares; acting on it is the caller's.
+///
+/// Thresholds come from the catalog entry for the request's model under the
+/// configured provider. A model the catalog does not list has no known
+/// window, so the check passes and records no measurement.
+///
+/// Cache placement is delegated to the wrapped hooks: wrap a
+/// [`CachePlacement`] with [`ContextFit::with_placement`] so one hooks value
+/// does both. The wrapped hooks' own fit check runs after this one.
+#[derive(Debug)]
+pub struct ContextFit<'a, H = NoHooks> {
+    estimator: &'a dyn TokenEstimator,
+    thresholds: ThresholdSource<'a>,
+    inner: H,
+    measurement: RefCell<Option<Measurement>>,
+}
+
+impl<'a> ContextFit<'a> {
+    /// A fit check with fixed thresholds.
+    #[must_use]
+    pub fn new(estimator: &'a dyn TokenEstimator, thresholds: PressureThresholds) -> Self {
+        Self {
+            estimator,
+            thresholds: ThresholdSource::Fixed(thresholds),
+            inner: NoHooks,
+            measurement: RefCell::new(None),
+        }
+    }
+
+    /// A fit check whose thresholds come from `catalog`'s entry for the
+    /// request's model under `provider`, with the soft tier at
+    /// [`DEFAULT_SOFT_PERCENT`] of the budget.
+    #[must_use]
+    pub fn from_catalog(
+        estimator: &'a dyn TokenEstimator,
+        catalog: &'a Catalog,
+        provider: impl Into<String>,
+    ) -> Self {
+        Self {
+            estimator,
+            thresholds: ThresholdSource::Catalog {
+                catalog,
+                provider: provider.into(),
+                soft_percent: DEFAULT_SOFT_PERCENT,
+            },
+            inner: NoHooks,
+            measurement: RefCell::new(None),
+        }
+    }
+}
+
+impl<'a, H> ContextFit<'a, H> {
+    /// Starts the soft tier at `percent` of the budget, for thresholds that
+    /// come from the catalog. Fixed thresholds are unchanged.
+    #[must_use]
+    pub fn with_soft_percent(mut self, percent: u8) -> Self {
+        if let ThresholdSource::Catalog { soft_percent, .. } = &mut self.thresholds {
+            *soft_percent = percent;
+        }
+        self
+    }
+
+    /// Wraps `inner`, which places cache breakpoints and may add its own
+    /// fit check.
+    #[must_use]
+    pub fn with_placement<I: PrepareHooks>(self, inner: I) -> ContextFit<'a, I> {
+        ContextFit {
+            estimator: self.estimator,
+            thresholds: self.thresholds,
+            inner,
+            measurement: self.measurement,
+        }
+    }
+
+    /// The last measurement, once preparation has run the check: what
+    /// `context.pressure_measured` records. `None` when the model's
+    /// thresholds were unknown.
+    #[must_use]
+    pub fn measurement(&self) -> Option<Measurement> {
+        *self.measurement.borrow()
+    }
+
+    /// The wrapped hooks, such as a [`CachePlacement`] whose plan the next
+    /// turn needs.
+    #[must_use]
+    pub fn into_inner(self) -> H {
+        self.inner
+    }
+
+    fn thresholds(&self, request: &CanonicalRequest) -> Option<PressureThresholds> {
+        match &self.thresholds {
+            ThresholdSource::Fixed(thresholds) => Some(*thresholds),
+            ThresholdSource::Catalog {
+                catalog,
+                provider,
+                soft_percent,
+            } => catalog
+                .get(provider, request.model.as_str())
+                .and_then(|model| fit_thresholds(model, &request.output, *soft_percent).ok()),
+        }
+    }
+}
+
+impl<H: PrepareHooks> PrepareHooks for ContextFit<'_, H> {
+    fn place_cache_breakpoints(
+        &self,
+        request: &mut CanonicalRequest,
+        resume_points: &[usize],
+        capabilities: &Capabilities,
+    ) {
+        self.inner
+            .place_cache_breakpoints(request, resume_points, capabilities);
+    }
+
+    fn check_fit(
+        &self,
+        path: &Path,
+        request: &CanonicalRequest,
+        capabilities: &Capabilities,
+    ) -> Result<(), FitFailure> {
+        let measured = self.thresholds(request).map(|thresholds| {
+            let costs = RequestCosts::count(request, self.estimator);
+            measure(path, &costs, thresholds)
+        });
+        *self.measurement.borrow_mut() = measured;
+        if let Some(measured) = measured
+            && measured.tier == PressureTier::Hard
+        {
+            return Err(FitFailure {
+                reason: format!(
+                    "an estimated {} tokens is over the budget of {} for {}",
+                    measured.estimated_tokens, measured.budget_tokens, request.model
+                ),
+                measurement: Some(measured),
+            });
+        }
+        self.inner.check_fit(path, request, capabilities)
     }
 }
 
@@ -707,7 +1040,7 @@ pub fn prepare(
 
     let capabilities = adapter.capabilities(&request.model);
     hooks.place_cache_breakpoints(&mut request, &resume_points, &capabilities);
-    hooks.check_fit(&request, &capabilities)?;
+    hooks.check_fit(input.path, &request, &capabilities)?;
 
     let lowered = adapter.lower(&request)?;
 
@@ -715,11 +1048,18 @@ pub fn prepare(
         session_id: input.session_id,
         entry_id,
     };
+    // A breakpoint the adapter dropped was never sent, so it is no mark.
+    let dropped: BTreeSet<&ProviderSourceRef> = lowered
+        .transformations
+        .iter()
+        .filter(|change| matches!(change.change, Change::CacheBreakpointDropped { .. }))
+        .map(|change| &change.source)
+        .collect();
     let cache_marks = request
         .items
         .iter()
         .zip(&item_entries)
-        .filter(|(item, _)| item.cache_breakpoint.is_some())
+        .filter(|(item, _)| item.cache_breakpoint.is_some() && !dropped.contains(&item.source))
         .map(|(_, entry)| entry_ref(*entry))
         .collect();
     let mut seen = BTreeSet::new();
@@ -802,6 +1142,7 @@ mod tests {
     use verona_provider::request::CacheBreakpoint;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Script, ScriptedProvider, Turn, collect};
+    use verona_tokens::estimator::{Precision, TokenEstimate, TokenizerFamily};
 
     use super::*;
 
@@ -1236,13 +1577,12 @@ mod tests {
 
         fn check_fit(
             &self,
+            _path: &Path,
             request: &CanonicalRequest,
             _capabilities: &Capabilities,
         ) -> Result<(), FitFailure> {
             if request.items.len() > self.max_items {
-                return Err(FitFailure {
-                    reason: "too many items".into(),
-                });
+                return Err(FitFailure::new("too many items"));
             }
             Ok(())
         }
@@ -1341,6 +1681,341 @@ mod tests {
             .prepare_with(&NoHooks, &scripted())
             .expect_err("call has no result");
         assert!(matches!(error, PrepareError::Lower(_)));
+    }
+
+    /// Counts one token per character.
+    #[derive(Debug)]
+    struct PerChar(TokenizerFamily);
+
+    impl PerChar {
+        fn new() -> Self {
+            Self(TokenizerFamily::new("per-char"))
+        }
+    }
+
+    impl TokenEstimator for PerChar {
+        fn family(&self) -> &TokenizerFamily {
+            &self.0
+        }
+
+        fn count_text(&self, text: &str) -> TokenEstimate {
+            TokenEstimate::new(text.chars().count() as u64, Precision::Offline)
+        }
+    }
+
+    /// What `open_scope` costs, one token per character: the preamble
+    /// ("You are terse.", "enter", "Open a scope.", `{"type":"object"}`)
+    /// and the four items ("Fix the bug.", `enter` with
+    /// `{"goal":"fix it"}`, "Scope s1 open.", "Looking.").
+    const OPEN_SCOPE_TOKENS: u64 = (14 + 5 + 13 + 17) + 12 + (5 + 17) + 14 + 8;
+
+    fn thresholds(soft: u64, budget: u64) -> PressureThresholds {
+        PressureThresholds::new(soft, budget).expect("valid thresholds")
+    }
+
+    fn catalog_model(context_window: u64, output_limit: u64) -> CatalogModel {
+        CatalogModel {
+            provider: verona_catalog::model::ProviderId::new("scripted"),
+            id: verona_catalog::model::ModelId::new("scripted-model"),
+            aliases: Vec::new(),
+            name: "Scripted".into(),
+            kind: verona_catalog::model::ModelKind::default(),
+            context_window,
+            input_limit: None,
+            output_limit,
+            pricing: None,
+            modalities: verona_catalog::model::Modalities::text(),
+            features: verona_catalog::model::Features::default(),
+            knowledge_cutoff: None,
+            release_date: None,
+            deprecation_date: None,
+            status: verona_catalog::model::ModelStatus::default(),
+        }
+    }
+
+    #[test]
+    fn request_costs_charge_items_to_entries_and_the_preamble_as_fixed() {
+        let (fixture, _, _) = open_scope();
+        let built = build_request(
+            &PrepareInput {
+                session_id: fixture.session_id,
+                invocation_id: fixture.ids.next_id(),
+                context_revision_id: fixture.ids.next_id(),
+                observed_through_seq: Seq::new(1),
+                control_revision_ref: &fixture.epoch.defined_by,
+                epoch: &fixture.epoch,
+                preamble: &fixture.preamble,
+                path: &fixture.path,
+                config: &ModelConfig::new("scripted-model"),
+            },
+            &fixture,
+        )
+        .expect("build");
+        let costs = RequestCosts::count(&built.request, &PerChar::new());
+        assert_eq!(costs.fixed_tokens(), 14 + 5 + 13 + 17);
+        let per_entry: Vec<u64> = fixture
+            .path
+            .entries()
+            .into_iter()
+            .map(|entry| costs.entry_tokens(entry))
+            .collect();
+        // The scope marker shows nothing, so it costs nothing.
+        assert_eq!(per_entry, [12, 5 + 17, 0, 14, 8]);
+        assert_eq!(
+            verona_model::pressure::estimate(&fixture.path, &costs),
+            OPEN_SCOPE_TOKENS
+        );
+    }
+
+    #[test]
+    fn media_costs_an_allowance() {
+        let estimator = PerChar::new();
+        let image = ContentBlock::Image(verona_content::block::ImageBlock {
+            source: MediaSource::Url {
+                url: "https://example.com/a.png".into(),
+            },
+        });
+        assert_eq!(block_tokens(&image, &estimator), MEDIA_TOKENS);
+        let document = ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Text {
+                media_type: "text/plain".into(),
+                text: "abc".into(),
+            },
+            title: Some("t".into()),
+            context: None,
+            enable_citations: false,
+        });
+        assert_eq!(block_tokens(&document, &estimator), 4);
+    }
+
+    #[test]
+    fn a_path_over_the_hard_threshold_fails_preparation() {
+        let (fixture, _, _) = open_scope();
+        let stored = fixture.store.len();
+        let estimator = PerChar::new();
+        let hooks = ContextFit::new(&estimator, thresholds(50, OPEN_SCOPE_TOKENS - 1));
+        let error = fixture
+            .prepare_with(&hooks, &scripted())
+            .expect_err("over budget");
+        let PrepareError::Fit(failure) = error else {
+            panic!("expected a fit failure, got {error:?}");
+        };
+        let measured = failure.measurement.expect("measured");
+        assert_eq!(measured.tier, PressureTier::Hard);
+        assert_eq!(measured.estimated_tokens, OPEN_SCOPE_TOKENS);
+        assert_eq!(measured.budget_tokens, OPEN_SCOPE_TOKENS - 1);
+        assert_eq!(hooks.measurement(), Some(measured));
+        assert_eq!(fixture.store.len(), stored, "nothing was stored");
+    }
+
+    #[test]
+    fn a_path_under_the_hard_threshold_prepares_as_before() {
+        let (fixture, _, _) = open_scope();
+        let estimator = PerChar::new();
+        let plain = fixture
+            .prepare_with(&NoHooks, &scripted())
+            .expect("prepare");
+        // Fits below the soft threshold; soft up to and at the budget.
+        for (soft, budget, tier) in [
+            (
+                OPEN_SCOPE_TOKENS + 1,
+                OPEN_SCOPE_TOKENS + 1,
+                PressureTier::Fits,
+            ),
+            (OPEN_SCOPE_TOKENS, OPEN_SCOPE_TOKENS, PressureTier::Soft),
+        ] {
+            let hooks = ContextFit::new(&estimator, thresholds(soft, budget));
+            let checked = fixture.prepare_with(&hooks, &scripted()).expect("fits");
+            assert_eq!(checked.request, plain.request);
+            assert_eq!(checked.lowered, plain.lowered);
+            assert_eq!(checked.input.request_ref, plain.input.request_ref);
+            assert_eq!(hooks.measurement().map(|m| m.tier), Some(tier));
+        }
+    }
+
+    #[test]
+    fn catalog_thresholds_reserve_the_output_and_respect_an_input_limit() {
+        let mut model = catalog_model(1_000, 200);
+        let defaults = OutputLimits::default();
+        let fit = fit_thresholds(&model, &defaults, 80).expect("thresholds");
+        assert_eq!((fit.soft_tokens(), fit.budget_tokens()), (640, 800));
+
+        let capped = OutputLimits {
+            max_output_tokens: Some(100),
+            ..OutputLimits::default()
+        };
+        let fit = fit_thresholds(&model, &capped, 50).expect("thresholds");
+        assert_eq!((fit.soft_tokens(), fit.budget_tokens()), (450, 900));
+
+        model.input_limit = Some(500);
+        let fit = fit_thresholds(&model, &capped, 200).expect("thresholds");
+        assert_eq!((fit.soft_tokens(), fit.budget_tokens()), (500, 500));
+    }
+
+    #[test]
+    fn the_catalog_decides_whether_the_request_fits() {
+        let (fixture, _, _) = open_scope();
+        let estimator = PerChar::new();
+        // The fixture sets no output limit, so the whole output limit is
+        // reserved.
+        let roomy =
+            Catalog::new(None, [catalog_model(OPEN_SCOPE_TOKENS + 100, 100)]).expect("catalog");
+        let hooks = ContextFit::from_catalog(&estimator, &roomy, "scripted");
+        fixture.prepare_with(&hooks, &scripted()).expect("fits");
+        assert_eq!(
+            hooks.measurement().map(|m| m.budget_tokens),
+            Some(OPEN_SCOPE_TOKENS)
+        );
+
+        let tight =
+            Catalog::new(None, [catalog_model(OPEN_SCOPE_TOKENS + 99, 100)]).expect("catalog");
+        let hooks = ContextFit::from_catalog(&estimator, &tight, "scripted");
+        let error = fixture
+            .prepare_with(&hooks, &scripted())
+            .expect_err("over budget");
+        assert!(matches!(error, PrepareError::Fit(_)));
+
+        let elsewhere = ContextFit::from_catalog(&estimator, &tight, "another-provider");
+        fixture
+            .prepare_with(&elsewhere, &scripted())
+            .expect("an unknown model is not checked");
+        assert_eq!(elsewhere.measurement(), None);
+    }
+
+    #[test]
+    fn one_hooks_value_places_cache_marks_and_checks_fit() {
+        let (fixture, call, _) = open_scope();
+        let provider = ScriptedProvider::new(
+            Script::new()
+                .capabilities(Capabilities {
+                    prompt_caching: true,
+                    max_cache_breakpoints: Some(4),
+                    ..Capabilities::default()
+                })
+                .turn(Turn::new().text("Done.")),
+        );
+        let estimator = PerChar::new();
+        let hooks = ContextFit::new(&estimator, thresholds(10_000, 20_000))
+            .with_placement(CachePlacement::new());
+        let prepared = fixture.prepare_with(&hooks, &provider).expect("prepare");
+        let marked: Vec<EntryId> = prepared
+            .input
+            .cache_marks
+            .expect("marks recorded")
+            .iter()
+            .map(|entry| entry.entry_id)
+            .collect();
+        assert!(marked.contains(&call), "the resume point is marked");
+        assert_eq!(
+            hooks.measurement().map(|m| m.tier),
+            Some(PressureTier::Fits)
+        );
+        assert!(
+            hooks.into_inner().into_plan().is_some(),
+            "a plan was placed"
+        );
+
+        let hooks =
+            ContextFit::new(&estimator, thresholds(1, 2)).with_placement(Hooks { max_items: 10 });
+        assert!(matches!(
+            fixture.prepare_with(&hooks, &provider),
+            Err(PrepareError::Fit(FitFailure {
+                measurement: Some(_),
+                ..
+            }))
+        ));
+        let hooks = ContextFit::new(&estimator, thresholds(10_000, 20_000))
+            .with_placement(Hooks { max_items: 2 });
+        assert!(matches!(
+            fixture.prepare_with(&hooks, &provider),
+            Err(PrepareError::Fit(FitFailure {
+                measurement: None,
+                ..
+            }))
+        ));
+    }
+
+    /// Lowers with the scripted provider, then reports the breakpoint on
+    /// one source as dropped, the way an adapter over its limit does.
+    #[derive(Debug)]
+    struct Dropping {
+        inner: ScriptedProvider,
+        source: ProviderSourceRef,
+    }
+
+    impl ProviderAdapter for Dropping {
+        fn info(&self) -> verona_provider::adapter::AdapterInfo {
+            self.inner.info()
+        }
+
+        fn capabilities(&self, model: &ModelId) -> Capabilities {
+            self.inner.capabilities(model)
+        }
+
+        fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
+            let mut lowered = self.inner.lower(request)?;
+            lowered
+                .transformations
+                .push(verona_provider::adapter::Transformation {
+                    source: self.source.clone(),
+                    block: None,
+                    change: Change::CacheBreakpointDropped {
+                        reason: "over the limit".into(),
+                    },
+                });
+            Ok(lowered)
+        }
+
+        fn stream(
+            &self,
+            request: LoweredRequest,
+            credentials: Credentials,
+            cancel: CancelToken,
+        ) -> verona_provider::adapter::ProviderStream {
+            self.inner.stream(request, credentials, cancel)
+        }
+    }
+
+    /// Marks every item.
+    struct MarkAll;
+
+    impl PrepareHooks for MarkAll {
+        fn place_cache_breakpoints(
+            &self,
+            request: &mut CanonicalRequest,
+            _resume_points: &[usize],
+            _capabilities: &Capabilities,
+        ) {
+            for item in &mut request.items {
+                item.cache_breakpoint = Some(CacheBreakpoint::default());
+            }
+        }
+    }
+
+    #[test]
+    fn a_breakpoint_the_adapter_dropped_is_not_a_cache_mark() {
+        let (fixture, call, _) = open_scope();
+        let adapter = Dropping {
+            inner: scripted(),
+            source: entry_source(call),
+        };
+        let prepared = fixture.prepare_with(&MarkAll, &adapter).expect("prepare");
+        let marked: Vec<EntryId> = prepared
+            .input
+            .cache_marks
+            .expect("marks recorded")
+            .iter()
+            .map(|entry| entry.entry_id)
+            .collect();
+        let expected: Vec<EntryId> = prepared
+            .request
+            .items
+            .iter()
+            .filter_map(|item| entry_of(&item.source))
+            .filter(|entry| *entry != call)
+            .collect();
+        assert_eq!(expected.len(), 3);
+        assert_eq!(marked, expected);
     }
 
     fn load_object(store: &MemoryObjectStore, object: &ObjectRef) -> Vec<u8> {

@@ -383,6 +383,14 @@ pub enum Change {
         /// Why.
         reason: String,
     },
+    /// A cache breakpoint the request asked for was not sent, for example
+    /// because no block of the element could carry it or the request
+    /// carried more than the provider allows. The element's content was
+    /// sent; only the breakpoint is missing.
+    CacheBreakpointDropped {
+        /// Why.
+        reason: String,
+    },
     /// Content was sent in a different form, such as a system item sent as
     /// user text.
     Converted {
@@ -517,10 +525,25 @@ mod tests {
                     reason: "system item sent as user text".into(),
                 },
             },
+            Transformation {
+                source: "e5".into(),
+                block: None,
+                change: Change::CacheBreakpointDropped {
+                    reason: "over the per-request limit".into(),
+                },
+            },
         ];
         assert_eq!(
             serde_json::to_value(&changes[0]).expect("serialize"),
             json!({"source": "e1", "block": 0, "change": "omitted_bound"})
+        );
+        assert_eq!(
+            serde_json::to_value(&changes[4]).expect("serialize"),
+            json!({
+                "source": "e5",
+                "change": "cache_breakpoint_dropped",
+                "reason": "over the per-request limit"
+            })
         );
         let json = serde_json::to_string(&changes).expect("serialize");
         let back: Vec<Transformation> = serde_json::from_str(&json).expect("deserialize");
