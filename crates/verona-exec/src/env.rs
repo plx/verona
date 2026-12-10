@@ -3,8 +3,9 @@
 //! Tools act on an [`Environment`], not on the host directly. The local
 //! machine is the first backend ([`LocalEnvironment`](crate::local::LocalEnvironment));
 //! container and remote backends can be added later without touching the
-//! tools. Process spawning joins the trait with the shell tool (#84), on top
-//! of the process manager (#65).
+//! tools. [`Environment::run`] runs commands there, through the process
+//! manager (#65) on the local machine; it joined the trait with the shell
+//! tool (#84).
 //!
 //! # The backend contract
 //!
@@ -59,6 +60,23 @@
 //!   error only for paths outside the roots or for failures that leave the
 //!   answer unknown.
 //!
+//! ## Running commands
+//!
+//! - [`Environment::run`] runs a [`CommandSpec`] to completion and returns
+//!   its [`ProcessOutput`]. The spec's working directory resolves like any
+//!   other path, and `None` means the primary root, not the harness's own
+//!   directory. A working directory outside the roots, missing, or not a
+//!   directory fails with the same error a file operation would give, before
+//!   anything starts.
+//! - Only the working directory is confined. What the command itself reads
+//!   and writes is not, because confining a process is the sandbox's job.
+//! - When the command ends, by exiting, timing out or being cancelled, every
+//!   process it started is stopped too, as the [process manager](crate::process)
+//!   describes. Dropping the future returned by `run` stops them as well.
+//! - [`Environment::shell`] names the shell that runs command lines there.
+//!   A backend that cannot run commands keeps the default `run`, which fails
+//!   with [`EnvError::Unsupported`].
+//!
 //! ## Errors and concurrency
 //!
 //! - Errors are typed. A backend maps its failures to the closest
@@ -74,13 +92,29 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::future::Future;
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
 
+use crate::process::{CommandSpec, ProcessError, ProcessOutput, Shell};
+
 /// The result type of every [`Environment`] operation.
 pub type EnvResult<T> = Result<T, EnvError>;
+
+/// A future that completes when a running command should stop, as
+/// [`Environment::run`] takes it.
+///
+/// Box any `Send` future, such as a cancellation token's `cancelled()`, or
+/// pass [`never_cancel`] for none.
+pub type CancelSignal<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// A [`CancelSignal`] that never fires.
+pub fn never_cancel() -> CancelSignal<'static> {
+    Box::pin(std::future::pending())
+}
 
 /// A stable identifier for an environment, such as `local`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -358,6 +392,9 @@ pub enum EnvError {
     /// A backend-specific failure, such as a lost connection to a container.
     #[error("environment backend failed: {0}")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A command could not be started or waited on.
+    #[error(transparent)]
+    Process(#[from] ProcessError),
 }
 
 impl EnvError {
@@ -429,6 +466,37 @@ pub trait Environment: Send + Sync + fmt::Debug {
 
     /// Whether anything exists at a path, following symbolic links.
     async fn exists(&self, path: &Path) -> EnvResult<bool>;
+
+    /// The shell that runs command lines in this environment.
+    ///
+    /// The default is the platform's standard shell, [`Shell::system`].
+    fn shell(&self) -> Shell {
+        Shell::system()
+    }
+
+    /// Runs a command to completion and returns its captured output.
+    ///
+    /// The working directory in `spec` resolves against the roots, and `None`
+    /// means the primary root. The command stops early if its timeout passes
+    /// or `cancel` completes; the result's
+    /// [`outcome`](ProcessOutput::outcome) says which.
+    ///
+    /// The default implementation fails with [`EnvError::Unsupported`], for
+    /// backends that cannot run commands.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Environment::resolve`] and [`EnvError::EscapesRoots`],
+    /// [`EnvError::NotFound`] or [`EnvError::NotADirectory`] for a working
+    /// directory that cannot be used, and [`EnvError::Process`] when the
+    /// command cannot be started or waited on.
+    async fn run(&self, spec: CommandSpec, cancel: CancelSignal<'_>) -> EnvResult<ProcessOutput> {
+        drop((spec, cancel));
+        Err(EnvError::Unsupported {
+            backend: self.kind(),
+            operation: "running commands",
+        })
+    }
 }
 
 #[cfg(test)]
