@@ -1,1 +1,504 @@
-//! Stub owned by #59: Template engine with versioned templates.
+//! The template engine: environment setup, digests, filters, and errors.
+//!
+//! Owned by #59: Template engine with versioned templates.
+//!
+//! Every piece of harness-authored text is rendered from a template whose
+//! identity can be written to the journal. A [`TemplateRef`] names the
+//! template by id and by the BLAKE3 digest of its exact source text, so a
+//! replay can tell whether the text that produced an entry has since changed.
+//!
+//! The environment built by [`new_environment`] is strict: printing,
+//! iterating, or filtering an undefined variable is an error rather than an
+//! empty string. Auto-escaping is off, since prompts are not HTML.
+//!
+//! Besides the minijinja builtins (including `indent`), every environment
+//! carries these filters:
+//!
+//! - `truncate_middle(max_chars, marker="…")` keeps the start and end of a
+//!   string and replaces the middle with `marker`, so the result is at most
+//!   `max_chars` characters long.
+//! - `json(indent=none)` serializes a value as JSON. With no indent it is
+//!   compact; with an indent it is pretty-printed with that many spaces.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use minijinja::syntax::SyntaxConfig;
+use minijinja::value::{Kwargs, StringInput};
+use minijinja::{AutoEscape, Environment, ErrorKind, UndefinedBehavior, Value};
+use serde::{Deserialize, Serialize};
+
+/// The prefix of a digest's text form, naming the hash function.
+const DIGEST_PREFIX: &str = "blake3:";
+
+/// The marker `truncate_middle` uses when none is given.
+pub const DEFAULT_TRUNCATION_MARKER: &str = "…";
+
+/// The BLAKE3 digest of a template's exact source text.
+///
+/// Its text form, used for serialization, is `blake3:` followed by 64
+/// lowercase hex digits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub struct TemplateDigest([u8; 32]);
+
+impl TemplateDigest {
+    /// Computes the digest of a template's source text.
+    #[must_use]
+    pub fn of(source: &str) -> Self {
+        Self(*blake3::hash(source.as_bytes()).as_bytes())
+    }
+
+    /// Returns the raw 32 digest bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Display for TemplateDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(DIGEST_PREFIX)?;
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for TemplateDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TemplateDigest({self})")
+    }
+}
+
+impl FromStr for TemplateDigest {
+    type Err = DigestParseError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = || DigestParseError(text.to_owned());
+        let hex = text.strip_prefix(DIGEST_PREFIX).ok_or_else(invalid)?;
+        if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(invalid());
+        }
+        // Every byte is a lowercase hex digit, checked above.
+        let nibble = |digit: u8| match digit {
+            b'0'..=b'9' => digit - b'0',
+            _ => digit - b'a' + 10,
+        };
+        let mut bytes = [0_u8; 32];
+        let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+            *byte = (nibble(*high) << 4) | nibble(*low);
+        }
+        Ok(Self(bytes))
+    }
+}
+
+impl From<TemplateDigest> for String {
+    fn from(digest: TemplateDigest) -> Self {
+        digest.to_string()
+    }
+}
+
+impl TryFrom<String> for TemplateDigest {
+    type Error = DigestParseError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+/// A string that is not the text form of a [`TemplateDigest`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid template digest {0:?}: expected `blake3:` and 64 lowercase hex digits")]
+pub struct DigestParseError(String);
+
+/// The identity of a template, as recorded in the journal.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TemplateRef {
+    /// The template's id in the registry, such as `system/base.md`.
+    pub id: String,
+    /// The digest of the template's source text.
+    pub digest: TemplateDigest,
+}
+
+/// Where a registered template's text came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemplateOrigin {
+    /// Compiled into the binary.
+    Embedded,
+    /// Read from a file in an override directory.
+    Override {
+        /// The file the text was read from.
+        path: PathBuf,
+    },
+}
+
+/// The output of rendering a template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rendered {
+    /// The rendered text.
+    pub text: String,
+    /// The template that was rendered.
+    pub template: TemplateRef,
+    /// Other templates whose text the render used, through `include`,
+    /// `extends`, or `import`, in the order they were first loaded.
+    pub dependencies: Vec<TemplateRef>,
+}
+
+/// An error from registering or rendering a template.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum TemplateError {
+    /// The id is empty, absolute, or has an empty, `.`, or `..` segment.
+    #[error("invalid template id {id:?}: {reason}")]
+    InvalidId {
+        /// The rejected id.
+        id: String,
+        /// Why it was rejected.
+        reason: &'static str,
+    },
+    /// No template with this id is registered.
+    #[error("unknown template {0:?}")]
+    Unknown(String),
+    /// The template's text does not parse.
+    #[error("template {id:?} does not parse: {source:#}")]
+    Syntax {
+        /// The template's id.
+        id: String,
+        /// The parser's error.
+        source: minijinja::Error,
+    },
+    /// Rendering failed, for example on an undefined variable.
+    #[error("rendering template {id:?} failed: {source:#}")]
+    Render {
+        /// The id of the template being rendered.
+        id: String,
+        /// The engine's error.
+        source: minijinja::Error,
+    },
+    /// An override directory or file could not be read.
+    #[error("reading template override {path}: {source}")]
+    Io {
+        /// The path that could not be read.
+        path: PathBuf,
+        /// The underlying error.
+        source: std::io::Error,
+    },
+}
+
+impl TemplateError {
+    /// Returns the engine's error kind for syntax and render errors.
+    #[must_use]
+    pub fn engine_kind(&self) -> Option<ErrorKind> {
+        match self {
+            Self::Syntax { source, .. } | Self::Render { source, .. } => Some(source.kind()),
+            _ => None,
+        }
+    }
+}
+
+/// Checks that `id` is a usable template id.
+///
+/// An id is a relative, `/`-separated path such as `system/base.md`, so
+/// that it maps onto a file in an override directory. Segments must be
+/// non-empty and must not be `.` or `..`, and backslashes are not allowed.
+///
+/// # Errors
+///
+/// Returns [`TemplateError::InvalidId`] if the id breaks any of these rules.
+pub fn validate_id(id: &str) -> Result<(), TemplateError> {
+    let invalid = |reason| TemplateError::InvalidId {
+        id: id.to_owned(),
+        reason,
+    };
+    if id.is_empty() {
+        return Err(invalid("it is empty"));
+    }
+    if id.contains('\\') {
+        return Err(invalid("it contains a backslash"));
+    }
+    if id.starts_with('/') {
+        return Err(invalid("it is absolute"));
+    }
+    for segment in id.split('/') {
+        match segment {
+            "" => return Err(invalid("it has an empty segment")),
+            "." | ".." => return Err(invalid("it has a `.` or `..` segment")),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Builds an environment configured the way every Verona template renders.
+///
+/// The environment has strict undefined behavior, no auto-escaping, the
+/// Verona filters, and whitespace control suited to prompt text: block tags
+/// on their own line leave no blank line behind (`trim_blocks` and
+/// `lstrip_blocks`), and a final newline is kept.
+#[must_use]
+pub fn new_environment() -> Environment<'static> {
+    let mut env = Environment::new();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    env.set_auto_escape_callback(|_| AutoEscape::None);
+    // The builder only fails on bad custom delimiters, which this sets none of.
+    let syntax = SyntaxConfig::builder()
+        .trim_blocks(true)
+        .lstrip_blocks(true)
+        .keep_trailing_newline(true)
+        .build()
+        .unwrap_or_default();
+    env.set_syntax(syntax);
+    env.add_filter("truncate_middle", truncate_middle_filter);
+    env.add_filter("json", json_filter);
+    env
+}
+
+/// Shortens `text` to at most `max_chars` characters by replacing its middle
+/// with `marker`.
+///
+/// Text that already fits is returned unchanged. Otherwise the start keeps
+/// the extra character when the remaining room is odd. If `marker` alone is
+/// longer than `max_chars`, the result is the marker cut to `max_chars`.
+/// Lengths count Unicode scalar values.
+#[must_use]
+pub fn truncate_middle(text: &str, max_chars: usize, marker: &str) -> String {
+    let len = text.chars().count();
+    if len <= max_chars {
+        return text.to_owned();
+    }
+    let marker_len = marker.chars().count();
+    if marker_len >= max_chars {
+        return marker.chars().take(max_chars).collect();
+    }
+    let room = max_chars - marker_len;
+    let tail = room / 2;
+    let head = room - tail;
+    let mut out: String = text.chars().take(head).collect();
+    out.push_str(marker);
+    out.extend(text.chars().skip(len - tail));
+    out
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "minijinja filters take their arguments by value"
+)]
+fn truncate_middle_filter(
+    value: StringInput<'_>,
+    max_chars: usize,
+    marker: Option<&str>,
+) -> String {
+    truncate_middle(
+        value.as_str(),
+        max_chars,
+        marker.unwrap_or(DEFAULT_TRUNCATION_MARKER),
+    )
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "minijinja filters take their arguments by value"
+)]
+fn json_filter(
+    value: &Value,
+    indent: Option<usize>,
+    kwargs: Kwargs,
+) -> Result<String, minijinja::Error> {
+    let indent = match indent {
+        Some(width) => Some(width),
+        None => kwargs.get::<Option<usize>>("indent")?,
+    };
+    kwargs.assert_all_used()?;
+    if value.is_undefined() {
+        return Err(minijinja::Error::new(
+            ErrorKind::UndefinedError,
+            "cannot serialize an undefined value to JSON",
+        ));
+    }
+    let to_error = |err: serde_json::Error| {
+        minijinja::Error::new(ErrorKind::InvalidOperation, "cannot serialize to JSON")
+            .with_source(err)
+    };
+    let Some(width) = indent else {
+        return serde_json::to_string(value).map_err(to_error);
+    };
+    let indent = " ".repeat(width);
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+    let mut out = Vec::new();
+    let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
+    value.serialize(&mut serializer).map_err(to_error)?;
+    String::from_utf8(out).map_err(|err| {
+        minijinja::Error::new(ErrorKind::InvalidOperation, "JSON output is not UTF-8")
+            .with_source(err)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use minijinja::context;
+
+    fn render(source: &str, ctx: Value) -> Result<String, minijinja::Error> {
+        new_environment().render_str(source, ctx)
+    }
+
+    #[test]
+    fn digest_round_trips_through_text() {
+        let digest = TemplateDigest::of("hello {{ name }}");
+        let text = digest.to_string();
+        assert!(text.starts_with("blake3:"));
+        assert_eq!(text.len(), "blake3:".len() + 64);
+        assert_eq!(text.parse::<TemplateDigest>(), Ok(digest));
+        assert_eq!(
+            digest.to_string(),
+            format!("blake3:{}", blake3::hash(b"hello {{ name }}").to_hex())
+        );
+    }
+
+    #[test]
+    fn digest_changes_with_text() {
+        assert_ne!(TemplateDigest::of("a"), TemplateDigest::of("a "));
+        assert_eq!(TemplateDigest::of("a"), TemplateDigest::of("a"));
+    }
+
+    #[test]
+    fn digest_rejects_malformed_text() {
+        for bad in [
+            "",
+            "blake3:",
+            "sha256:00",
+            &format!("blake3:{}", "0".repeat(63)),
+            &format!("blake3:{}", "A".repeat(64)),
+            &format!("blake3:{}g", "0".repeat(63)),
+        ] {
+            assert!(bad.parse::<TemplateDigest>().is_err(), "{bad:?} parsed");
+        }
+    }
+
+    #[test]
+    fn template_ref_serializes_digest_as_string() {
+        let template = TemplateRef {
+            id: "system/base.md".to_owned(),
+            digest: TemplateDigest::of("x"),
+        };
+        let json = serde_json::to_value(&template).expect("serialize");
+        assert_eq!(json["id"], "system/base.md");
+        assert_eq!(json["digest"], TemplateDigest::of("x").to_string());
+        let back: TemplateRef = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, template);
+    }
+
+    #[test]
+    fn ids_are_relative_slash_paths() {
+        for good in ["a", "system/base.md", "notices/tool-error.j2"] {
+            assert!(validate_id(good).is_ok(), "{good:?} rejected");
+        }
+        for bad in ["", "/abs", "a//b", "a/", "./a", "a/../b", "..", "a\\b"] {
+            assert!(
+                matches!(validate_id(bad), Err(TemplateError::InvalidId { .. })),
+                "{bad:?} accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn undefined_variable_is_an_error() {
+        let err = render("Hello {{ name }}!", context!()).expect_err("undefined");
+        assert_eq!(err.kind(), ErrorKind::UndefinedError);
+        let err =
+            render("{% for x in items %}{{ x }}{% endfor %}", context!()).expect_err("undefined");
+        assert_eq!(err.kind(), ErrorKind::UndefinedError);
+        let err = render("{{ name | truncate_middle(3) }}", context!()).expect_err("undefined");
+        assert_eq!(err.kind(), ErrorKind::UndefinedError);
+        let err = render("{{ name | json }}", context!()).expect_err("undefined");
+        assert_eq!(err.kind(), ErrorKind::UndefinedError);
+    }
+
+    #[test]
+    fn no_html_escaping() {
+        let out = render("{{ code }}", context!(code => "a < b && c > 'd'")).expect("render");
+        assert_eq!(out, "a < b && c > 'd'");
+    }
+
+    #[test]
+    fn block_tags_leave_no_blank_lines_and_final_newline_is_kept() {
+        let source = "Items:\n{% for x in xs %}\n- {{ x }}\n{% endfor %}\nDone.\n";
+        let out = render(source, context!(xs => vec!["a", "b"])).expect("render");
+        assert_eq!(out, "Items:\n- a\n- b\nDone.\n");
+    }
+
+    #[test]
+    fn truncate_middle_keeps_both_ends() {
+        assert_eq!(truncate_middle("abcdefghij", 20, "…"), "abcdefghij");
+        assert_eq!(truncate_middle("abcdefghij", 10, "…"), "abcdefghij");
+        assert_eq!(truncate_middle("abcdefghij", 5, "…"), "ab…ij");
+        assert_eq!(truncate_middle("abcdefghij", 6, "…"), "abc…ij");
+        assert_eq!(truncate_middle("abcdefghij", 7, "[...]"), "a[...]j");
+        assert_eq!(truncate_middle("abcdefghij", 3, "[...]"), "[..");
+        assert_eq!(truncate_middle("abcdefghij", 0, "…"), "");
+        assert_eq!(truncate_middle("ééééééé", 3, "…"), "é…é");
+    }
+
+    #[test]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "minijinja filters take their arguments by value"
+    )]
+    fn truncate_middle_filter() {
+        let ctx = context!(s => "abcdefghij", n => 1_234_567);
+        assert_eq!(
+            render("{{ s | truncate_middle(5) }}", ctx.clone()).expect("render"),
+            "ab…ij"
+        );
+        assert_eq!(
+            render("{{ s | truncate_middle(7, '...') }}", ctx.clone()).expect("render"),
+            "ab...ij"
+        );
+        assert_eq!(
+            render("{{ n | truncate_middle(5) }}", ctx).expect("render"),
+            "12…67"
+        );
+    }
+
+    #[test]
+    fn indent_filter() {
+        let ctx = context!(body => "one\ntwo\n\nthree");
+        assert_eq!(
+            render("x:\n{{ body | indent(2) }}", ctx.clone()).expect("render"),
+            "x:\none\n  two\n\n  three"
+        );
+        assert_eq!(
+            render("{{ body | indent(4, true) }}", ctx).expect("render"),
+            "    one\n    two\n\n    three"
+        );
+    }
+
+    #[test]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "minijinja filters take their arguments by value"
+    )]
+    fn json_filter() {
+        let ctx = context!(v => context!(name => "a\"b", tags => vec!["x", "<y>"], n => 3));
+        assert_eq!(
+            render("{{ v | json }}", ctx.clone()).expect("render"),
+            r#"{"name":"a\"b","tags":["x","<y>"],"n":3}"#
+        );
+        assert_eq!(
+            render("{{ v.tags | json(indent=2) }}", ctx.clone()).expect("render"),
+            "[\n  \"x\",\n  \"<y>\"\n]"
+        );
+        assert_eq!(
+            render("{{ v.tags | json(4) }}", ctx).expect("render"),
+            "[\n    \"x\",\n    \"<y>\"\n]"
+        );
+        assert_eq!(
+            render("{{ none | json }}", context!()).expect("render"),
+            "null"
+        );
+    }
+}
