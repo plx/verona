@@ -1,1 +1,396 @@
-//! Stub owned by #88: Records: controls, grants, operations, messages, invocations, policies.
+//! Invocation inputs and invocation records. Owned by #88.
+//!
+//! Spec 13.1: the working context is not a complete API request. The exact
+//! request also depends on the preamble, the model settings, rendering
+//! decisions, and the provider protocol, so each model call freezes its
+//! input as an [`InvocationInput`].
+//!
+//! Separate events record dispatch intent, any observed dispatch attempt,
+//! and acknowledgments or responses. A prepared request is not evidence
+//! that a model received it, and an attempted dispatch may have an unknown
+//! acceptance outcome. [`DispatchStatus`] keeps those apart, and
+//! [`InvocationRecord`] pairs a frozen input with what is known of its
+//! dispatch.
+
+use serde::{Deserialize, Serialize};
+
+use crate::id::{EpochId, InvocationId, ObjectRef, RevisionId, Seq};
+use crate::refs::{EntryRef, EventRef, SourceRef};
+
+/// The frozen input of one model invocation. Spec 13.1.
+///
+/// The frontier, `observed_through_seq`, says which events were available
+/// to the preparation step. It does not claim that every earlier event was
+/// selected: `included_source_refs` and the frozen request establish the
+/// exact content prepared for dispatch.
+///
+/// The model, effort, limits, and other request parameters, including the
+/// role the model was chosen for and how it was resolved, are in the object
+/// that `model_config_ref` names. The record holds no credentials or
+/// incidental transport secrets (3.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvocationInput {
+    /// The invocation this input belongs to.
+    pub invocation_id: InvocationId,
+    /// The context revision the input was materialized from.
+    pub context_revision_id: RevisionId,
+    /// The epoch whose preamble the input used.
+    pub epoch_id: EpochId,
+    /// The epoch's preamble.
+    pub preamble_ref: ObjectRef,
+
+    /// The last event available to the preparation step.
+    pub observed_through_seq: Seq,
+    /// The sources of the content the input included.
+    pub included_source_refs: Vec<SourceRef>,
+    /// The control revision the input was prepared under (12.1).
+    pub control_revision_ref: EventRef,
+
+    /// The provider adapter that lowered the request.
+    pub adapter_id: String,
+    /// The adapter's version. A changed adapter can produce a different
+    /// request from the same working context.
+    pub adapter_version: String,
+    /// Model, effort, limits, and other request parameters.
+    pub model_config_ref: ObjectRef,
+
+    /// The semantic request body.
+    pub request_ref: ObjectRef,
+    /// Maps output blocks to context entries and source records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_map_ref: Option<ObjectRef>,
+    /// Provider-bound content the adapter left out (4.5).
+    #[serde(default)]
+    pub omitted_bound_content: Vec<EntryRef>,
+    /// Where cache breakpoints were placed, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_marks: Option<Vec<EntryRef>>,
+    /// Anything the provider reports dropping or altering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_transformations_ref: Option<ObjectRef>,
+}
+
+/// What is known about an invocation's dispatch. Spec 13.1 and 13.3.
+///
+/// The states follow the separate invocation events. Intent is persisted
+/// before the network operation starts. After a crash the status stays
+/// [`DispatchStatus::Unknown`] rather than claiming that transmission or
+/// acceptance is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchStatus {
+    /// The input is frozen and nothing has been sent. A request in this
+    /// state is labeled as prepared, never as received by a model.
+    #[default]
+    Prepared,
+    /// The harness recorded its intent to send the request.
+    DispatchIntended,
+    /// A dispatch attempt was observed. Acceptance is not yet known.
+    DispatchAttempted,
+    /// The provider acknowledged the request.
+    Acknowledged,
+    /// A response arrived. It establishes the input used for the inference.
+    Responded,
+    /// The invocation failed with a known error.
+    Failed,
+    /// Whether the provider accepted the request is not known, for example
+    /// after a crash during dispatch.
+    Unknown,
+}
+
+impl DispatchStatus {
+    /// True when the record may say a model received this input: the
+    /// provider acknowledged it or responded to it.
+    #[must_use]
+    pub const fn model_received(self) -> bool {
+        matches!(self, Self::Acknowledged | Self::Responded)
+    }
+}
+
+/// One step in an invocation's dispatch, as recorded by an event. Spec 13.1
+/// and 3.3.
+///
+/// Model output is recorded against the invocation input that produced it,
+/// even if the current head has changed before the output is accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InvocationProgress {
+    /// The harness is about to send the request.
+    DispatchIntended,
+    /// A dispatch attempt was observed.
+    DispatchAttempted,
+    /// The provider acknowledged the request.
+    Acknowledged,
+    /// The model's output, as an immutable object.
+    OutputReceived {
+        /// The completed output.
+        output_ref: ObjectRef,
+    },
+    /// The invocation failed with a known error.
+    Failed {
+        /// The error, as an immutable object.
+        error_ref: ObjectRef,
+    },
+    /// Acceptance can no longer be determined.
+    OutcomeUnknown,
+}
+
+impl InvocationProgress {
+    /// The dispatch status this step leaves the invocation in.
+    #[must_use]
+    pub const fn status(&self) -> DispatchStatus {
+        match self {
+            Self::DispatchIntended => DispatchStatus::DispatchIntended,
+            Self::DispatchAttempted => DispatchStatus::DispatchAttempted,
+            Self::Acknowledged => DispatchStatus::Acknowledged,
+            Self::OutputReceived { .. } => DispatchStatus::Responded,
+            Self::Failed { .. } => DispatchStatus::Failed,
+            Self::OutcomeUnknown => DispatchStatus::Unknown,
+        }
+    }
+}
+
+/// The payload of an invocation progress event. Spec 13.1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvocationProgressed {
+    /// The invocation the step belongs to.
+    pub invocation_id: InvocationId,
+    /// The step.
+    pub progress: InvocationProgress,
+}
+
+/// A frozen input and what is known of its dispatch. Spec 13.1 and 13.3.
+///
+/// ```
+/// use verona_model::invocation::{DispatchStatus, InvocationProgress, InvocationRecord};
+/// # use verona_model::id::{IdGen, ObjectRef, Seq, SequentialIdGen};
+/// # use verona_model::invocation::InvocationInput;
+/// # use verona_model::refs::EventRef;
+/// # let ids = SequentialIdGen::new();
+/// # let input = InvocationInput {
+/// #     invocation_id: ids.next_id(),
+/// #     context_revision_id: ids.next_id(),
+/// #     epoch_id: ids.next_id(),
+/// #     preamble_ref: ObjectRef::of(b"preamble"),
+/// #     observed_through_seq: Seq::new(200),
+/// #     included_source_refs: vec![],
+/// #     control_revision_ref: EventRef { session_id: ids.next_id(), event_id: ids.next_id() },
+/// #     adapter_id: "anthropic".into(),
+/// #     adapter_version: "1".into(),
+/// #     model_config_ref: ObjectRef::of(b"config"),
+/// #     request_ref: ObjectRef::of(b"request"),
+/// #     source_map_ref: None,
+/// #     omitted_bound_content: vec![],
+/// #     cache_marks: None,
+/// #     reported_transformations_ref: None,
+/// # };
+///
+/// let mut record = InvocationRecord::prepared(input);
+/// assert!(!record.status.model_received());
+///
+/// record.record(&InvocationProgress::DispatchIntended);
+/// record.record(&InvocationProgress::OutputReceived { output_ref: ObjectRef::of(b"out") });
+/// assert_eq!(record.status, DispatchStatus::Responded);
+/// assert!(record.status.model_received());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvocationRecord {
+    /// The frozen input.
+    pub input: InvocationInput,
+    /// What is known of its dispatch.
+    pub status: DispatchStatus,
+    /// The model's output, once received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_ref: Option<ObjectRef>,
+    /// The error, if the invocation failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_ref: Option<ObjectRef>,
+}
+
+impl InvocationRecord {
+    /// A record for an input that has been prepared and not sent.
+    #[must_use]
+    pub const fn prepared(input: InvocationInput) -> Self {
+        Self {
+            input,
+            status: DispatchStatus::Prepared,
+            output_ref: None,
+            error_ref: None,
+        }
+    }
+
+    /// The invocation's id.
+    #[must_use]
+    pub const fn invocation_id(&self) -> InvocationId {
+        self.input.invocation_id
+    }
+
+    /// Records one dispatch step: sets the status and keeps any output or
+    /// error the step carries.
+    pub fn record(&mut self, progress: &InvocationProgress) {
+        self.status = progress.status();
+        match progress {
+            InvocationProgress::OutputReceived { output_ref } => {
+                self.output_ref = Some(*output_ref);
+            }
+            InvocationProgress::Failed { error_ref } => self.error_ref = Some(*error_ref),
+            InvocationProgress::DispatchIntended
+            | InvocationProgress::DispatchAttempted
+            | InvocationProgress::Acknowledged
+            | InvocationProgress::OutcomeUnknown => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::{EntryId, EventId, IdGen, SequentialIdGen, SessionId};
+
+    fn round_trip<T>(value: &T) -> serde_json::Value
+    where
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+    {
+        let json = serde_json::to_value(value).unwrap();
+        let back: T = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(&back, value);
+        json
+    }
+
+    fn input(ids: &SequentialIdGen) -> InvocationInput {
+        let session_id: SessionId = ids.next_id();
+        let entry = |ids: &SequentialIdGen| EntryRef {
+            session_id,
+            entry_id: ids.next_id::<EntryId>(),
+        };
+        InvocationInput {
+            invocation_id: ids.next_id(),
+            context_revision_id: ids.next_id(),
+            epoch_id: ids.next_id(),
+            preamble_ref: ObjectRef::of(b"preamble"),
+            observed_through_seq: Seq::new(200),
+            included_source_refs: vec![
+                SourceRef::Entry { entry: entry(ids) },
+                SourceRef::Message {
+                    message_id: ids.next_id(),
+                },
+            ],
+            control_revision_ref: EventRef {
+                session_id,
+                event_id: ids.next_id::<EventId>(),
+            },
+            adapter_id: "anthropic-messages".into(),
+            adapter_version: "0.1.0".into(),
+            model_config_ref: ObjectRef::of(br#"{"model":"claude-opus-5-5"}"#),
+            request_ref: ObjectRef::of(b"request"),
+            source_map_ref: Some(ObjectRef::of(b"map")),
+            omitted_bound_content: vec![entry(ids)],
+            cache_marks: Some(vec![entry(ids), entry(ids)]),
+            reported_transformations_ref: Some(ObjectRef::of(b"none")),
+        }
+    }
+
+    #[test]
+    fn input_round_trips_in_full_and_minimal_forms() {
+        let ids = SequentialIdGen::new();
+        let full = input(&ids);
+        let json = round_trip(&full);
+        assert_eq!(json["observed_through_seq"], 200);
+
+        let minimal = InvocationInput {
+            source_map_ref: None,
+            omitted_bound_content: vec![],
+            cache_marks: None,
+            reported_transformations_ref: None,
+            ..full
+        };
+        let json = round_trip(&minimal);
+        for absent in [
+            "source_map_ref",
+            "cache_marks",
+            "reported_transformations_ref",
+        ] {
+            assert!(json.get(absent).is_none(), "{absent}");
+        }
+        assert_eq!(json["omitted_bound_content"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn empty_cache_marks_differ_from_unrecorded_ones() {
+        let ids = SequentialIdGen::new();
+        let none_placed = InvocationInput {
+            cache_marks: Some(vec![]),
+            ..input(&ids)
+        };
+        let json = round_trip(&none_placed);
+        assert_eq!(json["cache_marks"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn dispatch_statuses_have_their_names() {
+        for (status, name, received) in [
+            (DispatchStatus::Prepared, "prepared", false),
+            (DispatchStatus::DispatchIntended, "dispatch_intended", false),
+            (
+                DispatchStatus::DispatchAttempted,
+                "dispatch_attempted",
+                false,
+            ),
+            (DispatchStatus::Acknowledged, "acknowledged", true),
+            (DispatchStatus::Responded, "responded", true),
+            (DispatchStatus::Failed, "failed", false),
+            (DispatchStatus::Unknown, "unknown", false),
+        ] {
+            assert_eq!(round_trip(&status), name);
+            assert_eq!(status.model_received(), received, "{name}");
+        }
+    }
+
+    #[test]
+    fn progress_round_trips_and_maps_to_status() {
+        let ids = SequentialIdGen::new();
+        let invocation_id: InvocationId = ids.next_id();
+        for progress in [
+            InvocationProgress::DispatchIntended,
+            InvocationProgress::DispatchAttempted,
+            InvocationProgress::Acknowledged,
+            InvocationProgress::OutputReceived {
+                output_ref: ObjectRef::of(b"out"),
+            },
+            InvocationProgress::Failed {
+                error_ref: ObjectRef::of(b"429"),
+            },
+            InvocationProgress::OutcomeUnknown,
+        ] {
+            round_trip(&InvocationProgressed {
+                invocation_id,
+                progress: progress.clone(),
+            });
+            let mut record = InvocationRecord::prepared(input(&ids));
+            record.record(&progress);
+            assert_eq!(record.status, progress.status());
+            round_trip(&record);
+        }
+        let json = round_trip(&InvocationProgress::OutcomeUnknown);
+        assert_eq!(json, serde_json::json!({ "type": "outcome_unknown" }));
+    }
+
+    #[test]
+    fn a_crash_after_intent_stays_unknown() {
+        let ids = SequentialIdGen::new();
+        let mut record = InvocationRecord::prepared(input(&ids));
+        assert_eq!(record.invocation_id(), record.input.invocation_id);
+        record.record(&InvocationProgress::DispatchIntended);
+        record.record(&InvocationProgress::OutcomeUnknown);
+        assert_eq!(record.status, DispatchStatus::Unknown);
+        assert!(!record.status.model_received());
+        assert_eq!(record.output_ref, None);
+
+        record.record(&InvocationProgress::Failed {
+            error_ref: ObjectRef::of(b"timeout"),
+        });
+        assert_eq!(record.error_ref, Some(ObjectRef::of(b"timeout")));
+        let json = round_trip(&record);
+        assert!(json.get("output_ref").is_none());
+    }
+}
