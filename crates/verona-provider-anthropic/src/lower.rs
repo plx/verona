@@ -201,6 +201,11 @@ pub enum Violation {
         /// The model.
         model: String,
     },
+    /// The tool choice is `Required` or names a tool while reasoning has a
+    /// token budget. The API rejects forced tool use with manual extended
+    /// thinking on every model; adaptive thinking does not block it.
+    #[error("a forced tool choice cannot be combined with a thinking budget")]
+    ForcedToolChoiceWithThinkingBudget,
     /// The conversation would end with an assistant message, and the model
     /// rejects prefill. A paused server-tool turn may end the conversation.
     #[error("{model} does not accept a conversation that ends with an assistant turn ({at})")]
@@ -254,6 +259,16 @@ pub enum Violation {
         block: usize,
         /// The block's kind, as [`ContentBlock::kind`] names it.
         kind: &'static str,
+    },
+    /// Content sent verbatim (native tools, raw blocks, a top-level
+    /// `cache_control` extra) already carries more cache breakpoints than the
+    /// API allows, so none of them can be dropped to fit.
+    #[error(
+        "verbatim content carries {count} cache breakpoints; the API allows {MAX_CACHE_BREAKPOINTS}"
+    )]
+    TooManyCacheBreakpoints {
+        /// How many it carries.
+        count: usize,
     },
     /// A thinking budget below [`MIN_THINKING_BUDGET`] or not below
     /// `max_tokens`.
@@ -446,6 +461,14 @@ impl<'a> Lowering<'a> {
         let mut drafts = self.lower_items();
         self.check_messages(&drafts);
         let (thinking, effort) = self.lower_reasoning(max_tokens);
+        let forced = matches!(
+            body.tool_choice,
+            Some(ToolChoiceParam::Any { .. } | ToolChoiceParam::Tool { .. })
+        );
+        if forced && matches!(thinking, Some(ThinkingParam::Enabled { .. })) {
+            self.violations
+                .push(Violation::ForcedToolChoiceWithThinkingBudget);
+        }
         body.thinking = thinking;
         body.output_config = effort.map(|effort| OutputConfigParam {
             effort: Some(effort),
@@ -455,7 +478,12 @@ impl<'a> Lowering<'a> {
             .clone_from(&request.output.stop_sequences);
         body.stream = true;
         let headers = self.apply_extras(&mut body);
-        let reserved = usize::from(body.extra.contains_key("cache_control"));
+        let reserved = usize::from(body.extra.contains_key("cache_control"))
+            + preset_cache_controls(&body, &drafts);
+        if reserved > MAX_CACHE_BREAKPOINTS {
+            self.violations
+                .push(Violation::TooManyCacheBreakpoints { count: reserved });
+        }
         self.place_cache_breakpoints(&mut body, &mut drafts, reserved);
 
         if !self.protocol.is_empty() {
@@ -1190,7 +1218,8 @@ impl<'a> Lowering<'a> {
     }
 
     /// Put `cache_control` on the queued slots, within the per-request limit
-    /// (less `reserved` slots) and with one-hour breakpoints first.
+    /// less the `reserved` slots that verbatim content already uses, and with
+    /// one-hour breakpoints first.
     fn place_cache_breakpoints(
         &mut self,
         body: &mut MessagesRequest,
@@ -1199,21 +1228,17 @@ impl<'a> Lowering<'a> {
     ) {
         let mut marks = std::mem::take(&mut self.marks);
         marks.sort_by_key(|mark| mark.slot);
-        let limit = MAX_CACHE_BREAKPOINTS.saturating_sub(reserved).max(1);
+        let limit = MAX_CACHE_BREAKPOINTS.saturating_sub(reserved);
         if marks.len() > limit {
             // Keep the first, which guards the stable preamble, and the
             // latest, which guard the most recent prefixes.
-            let dropped: Vec<_> = marks.drain(1..=marks.len() - limit).collect();
+            let dropped: Vec<_> = if limit == 0 {
+                std::mem::take(&mut marks)
+            } else {
+                marks.drain(1..=marks.len() - limit).collect()
+            };
             for mark in dropped {
-                self.omit(
-                    mark.source,
-                    None,
-                    format!(
-                        "cache breakpoint dropped: the API allows {MAX_CACHE_BREAKPOINTS} per \
-                         request, so the first and the last {} were kept",
-                        limit - 1
-                    ),
-                );
+                self.omit(mark.source, None, drop_reason(reserved, limit));
             }
         }
         let mut seen_default = false;
@@ -1261,6 +1286,47 @@ impl<'a> Lowering<'a> {
             }
         }
     }
+}
+
+/// Why a cache breakpoint was dropped to fit the per-request limit.
+fn drop_reason(reserved: usize, limit: usize) -> String {
+    let taken = match reserved {
+        0 => String::new(),
+        1 => " and 1 is taken by verbatim content or extras".to_owned(),
+        n => format!(" and {n} are taken by verbatim content or extras"),
+    };
+    let kept = match limit {
+        0 => "none could be placed".to_owned(),
+        1 => "only the first was kept".to_owned(),
+        n => format!("the first and the latest {} were kept", n - 1),
+    };
+    format!(
+        "cache breakpoint dropped: the API allows {MAX_CACHE_BREAKPOINTS} per request{taken}, so {kept}"
+    )
+}
+
+/// How many `cache_control` fields content sent verbatim already carries:
+/// native tool definitions, and raw blocks in messages or in tool results.
+fn preset_cache_controls(body: &MessagesRequest, drafts: &[Draft]) -> usize {
+    let carries = |value: &Value| value.get("cache_control").is_some();
+    let tools = body
+        .tools
+        .iter()
+        .filter(|tool| matches!(tool, ToolParam::Native(definition) if carries(definition)))
+        .count();
+    let raw =
+        |block: &ContentBlockParam| matches!(block, ContentBlockParam::Raw(raw) if carries(raw));
+    let blocks = drafts
+        .iter()
+        .flat_map(|draft| &draft.content)
+        .map(|block| match block {
+            ContentBlockParam::ToolResult(result) => {
+                result.content.iter().filter(|nested| raw(nested)).count()
+            }
+            other => usize::from(raw(other)),
+        })
+        .sum::<usize>();
+    tools + blocks
 }
 
 /// The tool calls in `draft`, with where each came from.
@@ -2184,6 +2250,121 @@ mod tests {
             .map(|change| change.source.as_str())
             .collect();
         assert_eq!(dropped, ["sys-1"]);
+    }
+
+    #[test]
+    fn cache_controls_in_verbatim_content_take_slots() {
+        let mut request = request(vec![
+            RequestItem::new(
+                "e1",
+                Item::user(vec![
+                    OpaqueBlock::new(
+                        PROVIDER,
+                        json!({"type": "search_result", "source": "s", "title": "t",
+                               "content": [], "cache_control": {"type": "ephemeral"}}),
+                    )
+                    .into(),
+                ]),
+            ),
+            assistant("e2", vec![call("toolu_1", "a.rs")]),
+            results(
+                "e3",
+                vec![
+                    ToolResultBlock::new(
+                        "toolu_1",
+                        vec![
+                            OpaqueBlock::new(
+                                PROVIDER,
+                                json!({"type": "tool_reference", "tool_name": "read",
+                                       "cache_control": {"type": "ephemeral"}}),
+                            )
+                            .into(),
+                        ],
+                    )
+                    .into(),
+                ],
+            )
+            .with_cache_breakpoint(CacheBreakpoint::default()),
+        ]);
+        request.preamble.tools.push(ToolDefinition {
+            source: "tool-search".into(),
+            spec: ToolSpec::Native {
+                provider: PROVIDER.into(),
+                name: "web_search".into(),
+                definition: json!({"type": "web_search_20260318", "name": "web_search",
+                                   "cache_control": {"type": "ephemeral"}}),
+            },
+            cache_breakpoint: None,
+        });
+        request.preamble.system = (1..=2)
+            .map(|n| SystemBlock {
+                source: format!("sys-{n}").into(),
+                text: format!("Rule {n}."),
+                cache_breakpoint: Some(CacheBreakpoint::default()),
+            })
+            .collect();
+        // Three slots are taken by verbatim content, so only the first of
+        // the three canonical breakpoints fits.
+        let lowered = checked(&request);
+        assert_eq!(
+            body(&lowered).to_string().matches("cache_control").count(),
+            MAX_CACHE_BREAKPOINTS
+        );
+        let dropped: Vec<_> = lowered
+            .transformations
+            .iter()
+            .map(|change| change.source.as_str())
+            .collect();
+        assert_eq!(dropped, ["sys-2", "e3"]);
+
+        // Verbatim content alone over the limit cannot be fixed by dropping.
+        request.extras.insert(
+            PROVIDER.into(),
+            json!({"cache_control": {"type": "ephemeral"}})
+                .as_object()
+                .cloned()
+                .expect("object"),
+        );
+        request.preamble.tools.push(ToolDefinition {
+            source: "tool-fetch".into(),
+            spec: ToolSpec::Native {
+                provider: PROVIDER.into(),
+                name: "web_fetch".into(),
+                definition: json!({"type": "web_fetch_20260318", "name": "web_fetch",
+                                   "cache_control": {"type": "ephemeral"}}),
+            },
+            cache_breakpoint: None,
+        });
+        assert_eq!(
+            violations(&request),
+            [Violation::TooManyCacheBreakpoints { count: 5 }]
+        );
+    }
+
+    #[test]
+    fn forced_tool_choice_cannot_take_a_thinking_budget() {
+        let mut request = request(vec![user("e1", "Read a.rs.")]);
+        request.model = "claude-sonnet-4-5".into();
+        request.tool_choice = ToolChoice::Required;
+        request.reasoning = Some(ReasoningControls {
+            effort: None,
+            budget_tokens: Some(2048),
+            summary: None,
+        });
+        assert_eq!(
+            violations(&request),
+            [Violation::ForcedToolChoiceWithThinkingBudget]
+        );
+
+        // Adaptive thinking does not block forced tool use.
+        request.model = "claude-opus-5".into();
+        request.reasoning = Some(ReasoningControls {
+            effort: Some(ReasoningEffort::High),
+            ..ReasoningControls::default()
+        });
+        let body = body(&checked(&request));
+        assert_eq!(body["tool_choice"], json!({"type": "any"}));
+        assert_eq!(body["thinking"], json!({"type": "adaptive"}));
     }
 
     #[test]

@@ -187,12 +187,12 @@ transformations: [
   {
     "source": "sys-1",
     "change": "omitted",
-    "reason": "cache breakpoint dropped: the API allows 4 per request, so the first and the last 3 were kept"
+    "reason": "cache breakpoint dropped: the API allows 4 per request, so the first and the latest 3 were kept"
   },
   {
     "source": "e1",
     "change": "omitted",
-    "reason": "cache breakpoint dropped: the API allows 4 per request, so the first and the last 3 were kept"
+    "reason": "cache breakpoint dropped: the API allows 4 per request, so the first and the latest 3 were kept"
   },
   {
     "source": "e5",
