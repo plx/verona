@@ -520,7 +520,8 @@ pub trait EventPayload: Sized {
         data: Value,
     ) -> Result<Self, serde_json::Error>;
 
-    /// Writes the payload as JSON.
+    /// Writes the payload as JSON, in the shape of the newest schema version
+    /// for its kind: the one [`Self::schema_version`] returns.
     ///
     /// # Errors
     ///
@@ -570,6 +571,10 @@ impl<P: EventPayload> JournalEvent<P> {
 
     /// The event with its payload as JSON.
     ///
+    /// A typed event read at an older schema version is written in the
+    /// newest shape, so its `schema_version` becomes the newest version this
+    /// version reads for the kind. The written event reads back the same.
+    ///
     /// # Errors
     ///
     /// Returns an error if a typed payload does not serialize.
@@ -577,6 +582,7 @@ impl<P: EventPayload> JournalEvent<P> {
         match self {
             Self::Known(event) => {
                 let data = event.data.encode()?;
+                let schema_version = P::schema_version(&event.kind).unwrap_or(event.schema_version);
                 Ok(SessionEvent {
                     id: event.id,
                     session_id: event.session_id,
@@ -584,7 +590,7 @@ impl<P: EventPayload> JournalEvent<P> {
                     recorded_at: event.recorded_at,
                     occurred_at: event.occurred_at,
                     kind: event.kind.clone(),
-                    schema_version: event.schema_version,
+                    schema_version,
                     actor: event.actor.clone(),
                     caused_by: event.caused_by.clone(),
                     attribution: event.attribution.clone(),
@@ -758,7 +764,8 @@ mod tests {
     #[test]
     fn older_schema_version_is_read() {
         let value = event("session.renamed", 1, json!({ "name": "Old form" }));
-        let JournalEvent::Known(typed) = read(&value) else {
+        let event = read(&value);
+        let JournalEvent::Known(typed) = &event else {
             panic!("expected a typed event");
         };
         assert_eq!(
@@ -767,6 +774,16 @@ mod tests {
                 title: "Old form".to_owned()
             }
         );
+
+        // Written back in the newest shape, with the newest version, so the
+        // copy reads back the same.
+        let written = serde_json::to_value(&event).unwrap();
+        assert_eq!(written["schema_version"], json!(2));
+        assert_eq!(written["data"], json!({ "title": "Old form" }));
+        let JournalEvent::Known(again) = read(&written) else {
+            panic!("expected a typed event");
+        };
+        assert_eq!(again.data, typed.data);
     }
 
     #[test]
