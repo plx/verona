@@ -2,6 +2,14 @@
 //!
 //! Part of the Verona coding-agent harness. See `AGENTS.md` at the repository
 //! root for the dependency-direction rule this crate follows.
+//!
+//! - [`init`](mod@init) sets up the tracing subscriber: human or JSON output on stderr,
+//!   an optional file sink, levels from flags and the environment, content
+//!   kept out by default, and a redaction hook for secrets (#74).
+//! - [`span`](mod@span) opens the session, attempt, invocation, and operation spans and
+//!   documents their names and fields (#74).
 
 pub mod init;
 pub mod span;
+
+pub use init::{LogConfig, init};
