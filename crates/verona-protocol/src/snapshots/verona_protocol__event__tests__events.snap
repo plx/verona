@@ -285,11 +285,19 @@ expression: samples(&ids)
     "session": "ses_00000000000070008000000000000000",
     "event": {
       "type": "error",
-      "command": "cmd-9",
       "error": {
-        "kind": "unknown_approval",
-        "message": "no pending approval `x`"
+        "kind": "storage",
+        "message": "the journal is read-only"
       }
+    }
+  },
+  {
+    "delivery": "rejected",
+    "command": "cmd-9",
+    "session": "ses_00000000000070008000000000000000",
+    "error": {
+      "kind": "unknown_approval",
+      "message": "no pending approval `x`"
     }
   },
   {

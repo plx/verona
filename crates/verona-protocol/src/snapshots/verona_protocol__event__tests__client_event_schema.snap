@@ -1042,19 +1042,8 @@ expression: event_schema()
           "type": "object"
         },
         {
-          "description": "Something failed that no durable event records, such as a command\nthe engine rejected.",
+          "description": "Something in the session failed that no durable event records and\nno command caused. A command's failure is a [`Rejection`] instead.",
           "properties": {
-            "command": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/CommandId"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "The command that failed, if a command did."
-            },
             "error": {
               "$ref": "#/$defs/ErrorInfo",
               "description": "What went wrong."
@@ -1470,6 +1459,35 @@ expression: event_schema()
           "type": "string"
         }
       ]
+    },
+    "Rejection": {
+      "description": "A command the engine did not carry out, and why.\n\nA rejected command changed nothing and recorded nothing. A command that\ncreates a session, such as a `start_session` with a working directory\nthat does not exist, is rejected before any session exists, so the\nrejection names no session.",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/CommandId",
+          "description": "The command."
+        },
+        "error": {
+          "$ref": "#/$defs/ErrorInfo",
+          "description": "Why the engine rejected it."
+        },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session the command named, if it named one."
+        }
+      },
+      "required": [
+        "command",
+        "error"
+      ],
+      "type": "object"
     },
     "RememberScope": {
       "description": "Where a remembered approval rule is kept.\n\nScopes are spelled as in configuration: `session`, `project`,\n`shared-project` and `user`.",
@@ -1957,7 +1975,7 @@ expression: event_schema()
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "One event a client receives: durable or ephemeral.\n\nSerialized with a `delivery` field of `\"durable\"` or `\"ephemeral\"`.",
+  "description": "One event a client receives: durable, ephemeral, or a rejected command.\n\nSerialized with a `delivery` field of `\"durable\"`, `\"ephemeral\"` or\n`\"rejected\"`.",
   "oneOf": [
     {
       "$ref": "#/$defs/DurableEvent",
@@ -1979,6 +1997,20 @@ expression: event_schema()
       "properties": {
         "delivery": {
           "const": "ephemeral",
+          "type": "string"
+        }
+      },
+      "required": [
+        "delivery"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/Rejection",
+      "description": "A command the engine did not carry out. Sent to the client that\nsubmitted it, and never replayed.",
+      "properties": {
+        "delivery": {
+          "const": "rejected",
           "type": "string"
         }
       },

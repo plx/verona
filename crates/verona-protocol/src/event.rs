@@ -1,6 +1,6 @@
 //! The events a client receives. Owned by #96: Client event model.
 //!
-//! A [`ClientEvent`] is either durable or ephemeral.
+//! A [`ClientEvent`] is durable, ephemeral, or a rejected command.
 //!
 //! - A **durable** event ([`DurableEvent`]) shows one journal event: a fact
 //!   the harness recorded, such as a tool call finishing. It carries the
@@ -11,6 +11,9 @@
 //!   channel: text and reasoning deltas, tool progress, running token counts,
 //!   transient notices and errors. It has no sequence number and is never
 //!   replayed (spec 3.6).
+//! - A **rejection** ([`Rejection`]) tells the client that submitted a
+//!   command that the engine did not carry it out. It changed nothing, so
+//!   there is nothing to record or replay.
 //!
 //! Nothing a client needs to rebuild the transcript is ephemeral. Deltas are
 //! a preview: [`Durable::InvocationFinished`] carries the complete output, so
@@ -34,7 +37,7 @@
 //! Every type here serializes with serde and describes itself with
 //! [`JsonSchema`], for the in-process API and the later wire protocol alike.
 //! Field names and type tags are `snake_case`. The `delivery` field tells the
-//! two kinds of event apart; the nested `event` object is tagged by `type`.
+//! three kinds apart; the nested `event` object is tagged by `type`.
 //!
 //! ```
 //! use serde_json::json;
@@ -262,9 +265,10 @@ string_id!(
     ApprovalId
 );
 
-/// One event a client receives: durable or ephemeral.
+/// One event a client receives: durable, ephemeral, or a rejected command.
 ///
-/// Serialized with a `delivery` field of `"durable"` or `"ephemeral"`.
+/// Serialized with a `delivery` field of `"durable"`, `"ephemeral"` or
+/// `"rejected"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "delivery", rename_all = "snake_case")]
 pub enum ClientEvent {
@@ -272,25 +276,29 @@ pub enum ClientEvent {
     Durable(DurableEvent),
     /// A live-only update. Never replayed.
     Ephemeral(EphemeralEvent),
+    /// A command the engine did not carry out. Sent to the client that
+    /// submitted it, and never replayed.
+    Rejected(Rejection),
 }
 
 impl ClientEvent {
-    /// The session the event belongs to.
+    /// The session the event belongs to. `None` only for the rejection of a
+    /// command that names no session, such as a `start_session`.
     #[must_use]
-    pub const fn session(&self) -> SessionId {
+    pub const fn session(&self) -> Option<SessionId> {
         match self {
-            Self::Durable(event) => event.session,
-            Self::Ephemeral(event) => event.session,
+            Self::Durable(event) => Some(event.session),
+            Self::Ephemeral(event) => Some(event.session),
+            Self::Rejected(rejection) => rejection.session,
         }
     }
 
-    /// The sequence number of a durable event, or `None` for an ephemeral
-    /// one.
+    /// The sequence number of a durable event, or `None` for any other.
     #[must_use]
     pub const fn seq(&self) -> Option<Seq> {
         match self {
             Self::Durable(event) => Some(event.seq),
-            Self::Ephemeral(_) => None,
+            Self::Ephemeral(_) | Self::Rejected(_) => None,
         }
     }
 
@@ -300,12 +308,14 @@ impl ClientEvent {
         matches!(self, Self::Durable(_))
     }
 
-    /// The `type` tag of the nested event, such as `"text_delta"`.
+    /// The `type` tag of the nested event, such as `"text_delta"`, or
+    /// `"rejected"` for a rejected command.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Durable(event) => event.event.kind(),
             Self::Ephemeral(event) => event.event.kind(),
+            Self::Rejected(_) => "rejected",
         }
     }
 }
@@ -319,6 +329,42 @@ impl From<DurableEvent> for ClientEvent {
 impl From<EphemeralEvent> for ClientEvent {
     fn from(event: EphemeralEvent) -> Self {
         Self::Ephemeral(event)
+    }
+}
+
+impl From<Rejection> for ClientEvent {
+    fn from(rejection: Rejection) -> Self {
+        Self::Rejected(rejection)
+    }
+}
+
+/// A command the engine did not carry out, and why.
+///
+/// A rejected command changed nothing and recorded nothing. A command that
+/// creates a session, such as a `start_session` with a working directory
+/// that does not exist, is rejected before any session exists, so the
+/// rejection names no session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Rejection {
+    /// The command.
+    pub command: CommandId,
+    /// The session the command named, if it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<SessionIdSchema>")]
+    pub session: Option<SessionId>,
+    /// Why the engine rejected it.
+    pub error: ErrorInfo,
+}
+
+impl Rejection {
+    /// A rejection of `command`, which named `session` if it named one.
+    #[must_use]
+    pub const fn new(command: CommandId, session: Option<SessionId>, error: ErrorInfo) -> Self {
+        Self {
+            command,
+            session,
+            error,
+        }
     }
 }
 
@@ -614,12 +660,9 @@ pub enum Ephemeral {
     /// A notice that is not recorded, such as "rate limited, retrying in 5
     /// seconds".
     Notice(Notice),
-    /// Something failed that no durable event records, such as a command
-    /// the engine rejected.
+    /// Something in the session failed that no durable event records and
+    /// no command caused. A command's failure is a [`Rejection`] instead.
     Error {
-        /// The command that failed, if a command did.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        command: Option<CommandId>,
         /// What went wrong.
         error: ErrorInfo,
     },
@@ -1184,11 +1227,12 @@ impl Cursor {
 
     /// Whether to show `event`, advancing past it if it is durable.
     ///
-    /// Accepts an ephemeral event of this session, and a durable one numbered
-    /// after the last seen. Rejects a durable event already seen, and any
-    /// event of another session.
+    /// Accepts an ephemeral event or a rejection for this session, and a
+    /// durable event numbered after the last seen. Turns down a durable event
+    /// already seen, and any event for another session or for none, such as
+    /// the rejection of a `start_session`; match those to commands by id.
     pub fn observe(&mut self, event: &ClientEvent) -> bool {
-        if event.session() != self.session {
+        if event.session() != Some(self.session) {
             return false;
         }
         match event.seq() {
@@ -1315,7 +1359,7 @@ mod tests {
         vec![
             match ids.durable(1, Durable::SessionStarted {}) {
                 ClientEvent::Durable(event) => event.with_command(CommandId::new("cmd-1")).into(),
-                ClientEvent::Ephemeral(_) => unreachable!(),
+                ClientEvent::Ephemeral(_) | ClientEvent::Rejected(_) => unreachable!(),
             },
             ids.durable(
                 2,
@@ -1473,9 +1517,14 @@ mod tests {
                 Durable::Notice(Notice::warning("Project instructions changed.")),
             ),
             ids.ephemeral(Ephemeral::Error {
-                command: Some(CommandId::new("cmd-9")),
-                error: ErrorInfo::new(ErrorKind::UnknownApproval, "no pending approval `x`"),
+                error: ErrorInfo::new(ErrorKind::Storage, "the journal is read-only"),
             }),
+            Rejection::new(
+                CommandId::new("cmd-9"),
+                Some(ids.session),
+                ErrorInfo::new(ErrorKind::UnknownApproval, "no pending approval `x`"),
+            )
+            .into(),
             ids.durable(14, Durable::SessionResumed {}),
             ids.durable(
                 15,
@@ -1612,6 +1661,12 @@ mod tests {
                     },
                 },
             ),
+            Rejection::new(
+                CommandId::new("cmd-30"),
+                None,
+                ErrorInfo::new(ErrorKind::InvalidCommand, "no such directory: /nope"),
+            )
+            .into(),
         ]
     }
 
@@ -1643,15 +1698,33 @@ mod tests {
         let schema = event_schema();
         let ids = Ids::new();
         let events = samples(&ids);
-        let seen = |durable: bool| -> BTreeSet<String> {
+        let seen = |delivery: &str| -> BTreeSet<String> {
             events
                 .iter()
-                .filter(|event| event.is_durable() == durable)
+                .filter(|event| {
+                    serde_json::to_value(event).expect("serializes")["delivery"] == delivery
+                })
                 .map(|event| event.kind().to_owned())
                 .collect()
         };
-        assert_eq!(seen(true), schema_tags(&schema, "Durable", "type"));
-        assert_eq!(seen(false), schema_tags(&schema, "Ephemeral", "type"));
+        assert_eq!(seen("durable"), schema_tags(&schema, "Durable", "type"));
+        assert_eq!(seen("ephemeral"), schema_tags(&schema, "Ephemeral", "type"));
+        assert_eq!(seen("rejected"), BTreeSet::from(["rejected".to_owned()]));
+        let deliveries: BTreeSet<String> = schema["oneOf"]
+            .as_array()
+            .expect("ClientEvent is a oneOf")
+            .iter()
+            .map(|variant| {
+                variant["properties"]["delivery"]["const"]
+                    .as_str()
+                    .expect("a delivery const")
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            deliveries,
+            BTreeSet::from(["durable", "ephemeral", "rejected"].map(str::to_owned))
+        );
     }
 
     #[test]
@@ -1659,7 +1732,11 @@ mod tests {
         let ids = Ids::new();
         for event in samples(&ids).into_iter().chain(more_samples(&ids)) {
             let json = serde_json::to_value(&event).expect("serializes");
-            assert_eq!(json["event"]["type"], event.kind(), "{json}");
+            let tag = match event {
+                ClientEvent::Rejected(_) => &json["delivery"],
+                _ => &json["event"]["type"],
+            };
+            assert_eq!(*tag, event.kind(), "{json}");
         }
     }
 
@@ -1671,7 +1748,7 @@ mod tests {
             assert_eq!(json["delivery"] == "durable", event.is_durable());
             assert_eq!(json.get("seq").is_some(), event.is_durable(), "{json}");
             assert_eq!(event.seq().is_some(), event.is_durable());
-            assert_eq!(event.session(), ids.session);
+            assert_eq!(event.session(), Some(ids.session));
         }
     }
 
@@ -1809,6 +1886,11 @@ mod tests {
             Durable::SessionResumed {},
         );
         assert!(!cursor.observe(&elsewhere.into()));
+        let error = || ErrorInfo::new(ErrorKind::InvalidCommand, "no");
+        let sessionless = Rejection::new(CommandId::new("cmd-1"), None, error());
+        assert!(!cursor.observe(&sessionless.into()));
+        let mine = Rejection::new(CommandId::new("cmd-2"), Some(ids.session), error());
+        assert!(cursor.observe(&mine.into()));
         assert!(!cursor.observe(&ids.durable(10, Durable::SessionResumed {})));
         assert!(cursor.observe(&ids.durable(11, Durable::SessionResumed {})));
         assert_eq!(cursor.session(), ids.session);

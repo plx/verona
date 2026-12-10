@@ -3,8 +3,8 @@
 //! A [`ClientCommand`] pairs a [`Command`] with a client-chosen
 //! [`CommandId`]. The engine deduplicates a command submitted twice under the
 //! same id (spec 3.2), and names the id on the durable events the command
-//! causes and on any error it reports, so a client can match its commands to
-//! their effects.
+//! causes, or on a [`Rejection`](crate::event::Rejection) if it does not carry
+//! the command out, so a client can match its commands to their effects.
 //!
 //! Commands that change the session are recorded as events before they take
 //! effect (spec 3.1): a [`Command::SetControl`] shows up as a
