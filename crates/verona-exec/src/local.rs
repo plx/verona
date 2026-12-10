@@ -2,7 +2,8 @@
 //!
 //! [`LocalEnvironment`] runs file operations on the machine the harness runs
 //! on, confined to a set of root directories. It meets the contract in
-//! [`crate::env`].
+//! [`crate::env`]. It runs commands through the user's shell with the process
+//! manager in [`crate::process`] (added by #84).
 
 use std::ffi::OsString;
 use std::fs::{FileType, Permissions};
@@ -14,9 +15,10 @@ use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 
 use crate::env::{
-    DirEntry, EnvError, EnvResult, Environment, EnvironmentId, EnvironmentKind, FileKind, Metadata,
-    Roots, normalize_lexically,
+    CancelSignal, DirEntry, EnvError, EnvResult, Environment, EnvironmentId, EnvironmentKind,
+    FileKind, Metadata, Roots, normalize_lexically,
 };
+use crate::process::{self, CommandSpec, ProcessOutput, Shell};
 
 /// Numbers temporary files so concurrent writes in one process never collide.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -27,6 +29,11 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// reports their real paths. Paths spelled with the roots as they were given
 /// (for example through a symbolic link such as `/tmp` on macOS) still
 /// resolve, to the same files.
+///
+/// Commands run through the user's shell, chosen when the environment is
+/// created: on Unix the shell in `SHELL` when it is a POSIX-style shell such
+/// as bash or zsh, and otherwise `/bin/bash` or `/bin/sh`; on Windows
+/// [`Shell::system`]. [`LocalEnvironment::with_shell`] overrides it.
 #[derive(Debug, Clone)]
 pub struct LocalEnvironment {
     id: EnvironmentId,
@@ -34,6 +41,8 @@ pub struct LocalEnvironment {
     /// Each root as it was given, paired with its canonical path, when the
     /// two differ.
     aliases: Vec<(PathBuf, PathBuf)>,
+    /// The shell that runs command lines.
+    shell: Shell,
 }
 
 impl LocalEnvironment {
@@ -53,6 +62,7 @@ impl LocalEnvironment {
             id: EnvironmentId::new("local"),
             roots: Roots::new(&canonical)?,
             aliases: Vec::new(),
+            shell: user_shell(),
         };
         env.add_alias(given, canonical);
         Ok(env)
@@ -75,6 +85,13 @@ impl LocalEnvironment {
     #[must_use]
     pub fn with_id(mut self, id: EnvironmentId) -> Self {
         self.id = id;
+        self
+    }
+
+    /// Replaces the shell that runs command lines.
+    #[must_use]
+    pub fn with_shell(mut self, shell: Shell) -> Self {
+        self.shell = shell;
         self
     }
 
@@ -145,6 +162,44 @@ impl LocalEnvironment {
 /// How many dangling links [`LocalEnvironment::confine`] follows before
 /// giving up, matching Linux's limit.
 const MAX_LINK_HOPS: usize = 40;
+
+/// Shells that accept the POSIX command language the model writes. A `SHELL`
+/// naming any other shell, such as fish or nushell, is passed over.
+#[cfg(not(windows))]
+const POSIX_SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash"];
+
+/// The user's shell on this machine.
+fn user_shell() -> Shell {
+    #[cfg(windows)]
+    {
+        Shell::system()
+    }
+    #[cfg(not(windows))]
+    {
+        choose_shell(std::env::var_os("SHELL"), Path::is_file)
+    }
+}
+
+/// Picks the shell from the value of `SHELL`: that shell when it is an
+/// absolute path to a POSIX-style shell that exists, otherwise `/bin/bash`,
+/// `/bin/sh`, or [`Shell::system`], the first that exists.
+#[cfg(not(windows))]
+fn choose_shell(shell_var: Option<OsString>, exists: impl Fn(&Path) -> bool) -> Shell {
+    if let Some(program) = shell_var.map(PathBuf::from)
+        && program.is_absolute()
+        && program
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| POSIX_SHELLS.contains(&name))
+        && exists(&program)
+    {
+        return Shell::new(program, ["-c"]);
+    }
+    ["/bin/bash", "/bin/sh"]
+        .into_iter()
+        .find(|fallback| exists(Path::new(fallback)))
+        .map_or_else(Shell::system, |fallback| Shell::new(fallback, ["-c"]))
+}
 
 /// If `path` is a symbolic link, returns where it points, made absolute
 /// against the link's real parent directory.
@@ -335,6 +390,27 @@ impl Environment for LocalEnvironment {
             Err(err) => Err(EnvError::from_io("check", &resolved, err)),
         }
     }
+
+    fn shell(&self) -> Shell {
+        self.shell.clone()
+    }
+
+    async fn run(
+        &self,
+        mut spec: CommandSpec,
+        cancel: CancelSignal<'_>,
+    ) -> EnvResult<ProcessOutput> {
+        let cwd = spec.cwd.take().unwrap_or_else(|| PathBuf::from("."));
+        let (resolved, real) = self.locate(&cwd).await?;
+        let meta = tokio::fs::metadata(&real)
+            .await
+            .map_err(|err| EnvError::from_io("run in", &resolved, err))?;
+        if !meta.is_dir() {
+            return Err(EnvError::NotADirectory { path: resolved });
+        }
+        spec.cwd = Some(real);
+        Ok(process::run(&spec, cancel).await?)
+    }
 }
 
 /// Writes `contents` to a new file at `temp`, flushes it to disk, and renames
@@ -410,6 +486,31 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_shell_comes_from_shell_when_it_is_posix() {
+        let only = |present: &'static [&'static str]| {
+            move |path: &Path| present.iter().any(|p| Path::new(p) == path)
+        };
+        let all = only(&["/bin/zsh", "/usr/bin/fish", "/bin/bash", "/bin/sh"]);
+        let pick = |var: Option<&str>, exists: &dyn Fn(&Path) -> bool| {
+            choose_shell(var.map(OsString::from), exists).program
+        };
+
+        assert_eq!(pick(Some("/bin/zsh"), &all), "/bin/zsh");
+        // Not POSIX, relative, missing, or unset: fall back.
+        assert_eq!(pick(Some("/usr/bin/fish"), &all), "/bin/bash");
+        assert_eq!(pick(Some("zsh"), &all), "/bin/bash");
+        assert_eq!(pick(Some("/opt/bin/zsh"), &all), "/bin/bash");
+        assert_eq!(pick(None, &all), "/bin/bash");
+        assert_eq!(pick(None, &only(&["/bin/sh"])), "/bin/sh");
+        assert_eq!(pick(None, &only(&[])), Shell::system().program);
+        assert_eq!(
+            choose_shell(Some("/bin/zsh".into()), all).args,
+            [OsString::from("-c")]
+        );
     }
 
     #[tokio::test]
