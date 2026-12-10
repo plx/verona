@@ -827,6 +827,23 @@ fn expected_steps(
     let mut stack = prefix.stack()?;
     for entry in live.after(&prefix).unwrap_or_default() {
         stack.apply(entry)?;
+        // A succession in place keeps the body (spec 8.4): the successor
+        // takes over the region, and what it loaded, from the attempt it
+        // replaces.
+        if let EntryBody::ScopeSuccession {
+            from_attempt_id,
+            to_attempt_id,
+        } = entry.body
+        {
+            for region in owner.values_mut() {
+                if *region == from_attempt_id {
+                    *region = to_attempt_id;
+                }
+            }
+            if let Some(loaded) = loads.remove(&from_attempt_id) {
+                loads.insert(to_attempt_id, loaded);
+            }
+        }
         let Some(top) = stack.top() else {
             continue;
         };
@@ -1092,7 +1109,7 @@ mod tests {
     };
     use crate::refs::Timestamp;
     use crate::scope::{Declaration, Scope, ScopeDraft};
-    use crate::transition::{Enter, enter};
+    use crate::transition::{Enter, Succeed, enter, succeed};
 
     fn id<T: Id>(n: u128) -> T {
         T::from_uuid(Uuid::from_u128(n))
@@ -1992,6 +2009,81 @@ mod tests {
         };
         let t = finish_through(&s.state, command, &Rules, &s.ids).unwrap();
         assert_eq!(t.unwind_steps, Vec::<UnwindStep>::new());
+        s.commit_transition(t);
+        assert_eq!(s.stack(), vec![task]);
+        assert_eq!(s.replay(), s.state);
+    }
+
+    /// A succession in place keeps the body (spec 8.4), so the successor's
+    /// step covers what the attempt it replaced loaded and received.
+    #[test]
+    fn steps_follow_a_succession_in_place() {
+        let mut s = Session::new();
+        let task = s.enter("task", &[]);
+        let strategy = s.enter("strategy", &[]);
+        let capability = obj("loaded before the succession");
+        s.append(vec![NewEntry::new(
+            s.ids.next_id(),
+            EntryBody::Capability {
+                action: CapabilityAction::Add,
+                capability_ref: capability,
+            },
+        )]);
+        let user = s.content("user message").with_retention(Retention::SESSION);
+        let user_id = user.id;
+        s.append(vec![user]);
+
+        let old_scope = s.state.attempts.get(strategy).unwrap().scope_id;
+        let successor = s
+            .state
+            .scopes
+            .get(old_scope)
+            .unwrap()
+            .successor(ScopeDraft {
+                id: s.ids.next_id(),
+                goal_ref: obj("revised strategy"),
+                goal_brief_ref: None,
+                outcome_contract_ref: None,
+                signal_hints: Vec::new(),
+                goal_authority: model(),
+                declared: Declaration::Upfront,
+                revises: None,
+                template_ref: None,
+                defined_by: s.next_at(),
+            });
+        let revised = s.ids.next_id();
+        let command = Succeed {
+            expected_head: s.head(),
+            revision_id: s.ids.next_id(),
+            successor,
+            attempt_id: revised,
+            marker_id: s.ids.next_id(),
+            revised_goal: s.content("revised goal"),
+            reason_ref: None,
+            operations: Vec::new(),
+            decision: s.accept(ProposalKind::Succeed, Some(strategy)),
+            trigger: None,
+            defined_by: s.next_at(),
+        };
+        let t = succeed(&s.state, command).unwrap();
+        s.commit_transition(t);
+        let discovery = s.enter("discovery", &[]);
+        assert_eq!(s.stack(), vec![task, revised, discovery]);
+
+        let (signal_id, _) = s.raise(discovery, SignalKind::GOAL_MOOT, Some(task));
+        let t = unwind(&s.state, s.unwind_command(signal_id), &Rules, &s.ids).unwrap();
+        let [_, revised_step] = t.unwind_steps.as_slice() else {
+            panic!("expected two steps, got {:?}", t.unwind_steps);
+        };
+        assert_eq!(revised_step.attempt_id, revised);
+        assert_eq!(revised_step.released.capabilities, vec![capability]);
+        assert_eq!(
+            revised_step.carried,
+            vec![EntryRef {
+                session_id: ses(),
+                entry_id: user_id
+            }]
+        );
         s.commit_transition(t);
         assert_eq!(s.stack(), vec![task]);
         assert_eq!(s.replay(), s.state);
