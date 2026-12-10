@@ -12,6 +12,7 @@ verona-model = { workspace = true }
 verona-provider = { workspace = true }
 verona-content = { workspace = true }
 verona-tokens = { workspace = true }
+verona-catalog = { workspace = true }
 verona-store = { workspace = true }
 verona-tools = { workspace = true }
 serde = { workspace = true }
