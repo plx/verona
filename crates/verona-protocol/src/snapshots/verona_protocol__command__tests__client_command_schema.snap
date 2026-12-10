@@ -1,0 +1,493 @@
+---
+source: crates/verona-protocol/src/command.rs
+expression: command_schema()
+---
+{
+  "$defs": {
+    "ApprovalAnswer": {
+      "description": "A person's answer to an approval request. Tagged by `kind`.",
+      "oneOf": [
+        {
+          "description": "Run this call, and ask again next time.",
+          "properties": {
+            "kind": {
+              "const": "allow_once",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Run this call, and keep the request's suggested rule so the next\nidentical call runs without asking. With no suggested rule, this is\nthe same as allowing once.",
+          "properties": {
+            "kind": {
+              "const": "allow_and_remember",
+              "type": "string"
+            },
+            "scope": {
+              "$ref": "#/$defs/RememberScope",
+              "description": "Where to keep the rule."
+            }
+          },
+          "required": [
+            "kind",
+            "scope"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Refuse this call.",
+          "properties": {
+            "kind": {
+              "const": "deny",
+              "type": "string"
+            },
+            "message": {
+              "description": "What to tell the model, if anything.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ApprovalId": {
+      "description": "Identifies one approval request. The answer names the same id.",
+      "type": "string"
+    },
+    "Command": {
+      "description": "What a client asks the engine to do. Tagged by `type`.",
+      "oneOf": [
+        {
+          "description": "Create a session and start it. The engine answers with a\n`session_started` event that names this command, then a\n`control_changed` event for each starting control.",
+          "properties": {
+            "controls": {
+              "description": "Controls to set before the first message, in order.",
+              "items": {
+                "$ref": "#/$defs/Control"
+              },
+              "type": "array"
+            },
+            "cwd": {
+              "description": "The working directory. The engine's own when absent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "start_session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Resume a session from its journal. The engine answers with a\n`session_resumed` event.",
+          "properties": {
+            "session": {
+              "$ref": "#/$defs/SessionId",
+              "description": "The session."
+            },
+            "type": {
+              "const": "resume_session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Send the person's message. A message sent while the agent is working\nis received at once and reaches the model at the next opportunity.",
+          "properties": {
+            "content": {
+              "description": "The message, in order.",
+              "items": {
+                "$ref": "#/$defs/InputPart"
+              },
+              "type": "array"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId",
+              "description": "The session."
+            },
+            "type": {
+              "const": "send_message",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stop the current model request and cancel running tool calls. The\nsession stays open and waits for the next message.",
+          "properties": {
+            "session": {
+              "$ref": "#/$defs/SessionId",
+              "description": "The session."
+            },
+            "type": {
+              "const": "interrupt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answer a pending approval request.",
+          "properties": {
+            "answer": {
+              "$ref": "#/$defs/ApprovalAnswer",
+              "description": "The answer."
+            },
+            "approval": {
+              "$ref": "#/$defs/ApprovalId",
+              "description": "The request being answered."
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId",
+              "description": "The session."
+            },
+            "type": {
+              "const": "answer_approval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session",
+            "approval",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Change a session control.",
+          "properties": {
+            "control": {
+              "$ref": "#/$defs/Control",
+              "description": "The control and its new value."
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId",
+              "description": "The session."
+            },
+            "type": {
+              "const": "set_control",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session",
+            "control"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stop a session, or with no session, stop every session and the\nengine. Each session that stops records a `session_ended` event.",
+          "properties": {
+            "session": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SessionId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The session to stop. Every session when absent."
+            },
+            "type": {
+              "const": "shutdown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CommandId": {
+      "description": "A client-chosen id for one command, unique among that client's\ncommands. Any string will do; a UUID is a good choice.",
+      "type": "string"
+    },
+    "Control": {
+      "description": "A session control: a setting a person can change while the session runs.\nTagged by `kind`.",
+      "oneOf": [
+        {
+          "description": "The role the session's main loop runs as, such as `main`.",
+          "properties": {
+            "kind": {
+              "const": "role",
+              "type": "string"
+            },
+            "role": {
+              "description": "The role's name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "role"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Pin a role to a provider and model for the rest of the session,\noverriding preferences.",
+          "properties": {
+            "effort": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Effort"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The reasoning effort, replacing any from preferences."
+            },
+            "kind": {
+              "const": "model_override",
+              "type": "string"
+            },
+            "model": {
+              "description": "The model, as the provider names it.",
+              "type": "string"
+            },
+            "provider": {
+              "description": "The provider, such as `anthropic`.",
+              "type": "string"
+            },
+            "role": {
+              "description": "The role to pin, such as `main` or `summarizer`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "role",
+            "provider",
+            "model"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Remove a role's model override, so preferences choose again.",
+          "properties": {
+            "kind": {
+              "const": "clear_model_override",
+              "type": "string"
+            },
+            "role": {
+              "description": "The role.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "role"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "How permissive the session is for tool calls no rule settles.",
+          "properties": {
+            "kind": {
+              "const": "permission_mode",
+              "type": "string"
+            },
+            "mode": {
+              "$ref": "#/$defs/PermissionMode",
+              "description": "The mode."
+            }
+          },
+          "required": [
+            "kind",
+            "mode"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Effort": {
+      "description": "How much reasoning effort to ask of a model. A provider adapter maps each\nlevel to the nearest one its API supports.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "No extended reasoning.",
+          "type": "string"
+        },
+        {
+          "const": "minimal",
+          "description": "The least reasoning a model offers while still reasoning.",
+          "type": "string"
+        },
+        {
+          "const": "low",
+          "description": "Low effort: fast and cheap.",
+          "type": "string"
+        },
+        {
+          "const": "medium",
+          "description": "Medium effort.",
+          "type": "string"
+        },
+        {
+          "const": "high",
+          "description": "High effort.",
+          "type": "string"
+        },
+        {
+          "const": "xhigh",
+          "description": "Extra-high effort for long-horizon work.",
+          "type": "string"
+        },
+        {
+          "const": "max",
+          "description": "The most effort a model offers.",
+          "type": "string"
+        }
+      ]
+    },
+    "InputPart": {
+      "description": "One part of a message from the person.",
+      "oneOf": [
+        {
+          "description": "Text.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An image.",
+          "properties": {
+            "data": {
+              "description": "The image bytes, base64-encoded.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "image",
+              "type": "string"
+            },
+            "media_type": {
+              "description": "The IANA media type, such as `image/png`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "media_type",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PermissionMode": {
+      "description": "How permissive a session is for tool calls that no rule settles.\n\nModes are spelled as in configuration: `default`, `accept-edits`, `plan`\nand `bypass`.",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "Read-only tools run, and anything else asks unless a rule allows it.",
+          "type": "string"
+        },
+        {
+          "const": "accept-edits",
+          "description": "Like `default`, and file edits inside the workspace run without\nasking.",
+          "type": "string"
+        },
+        {
+          "const": "plan",
+          "description": "Read-only planning: a tool that is not read-only is denied.",
+          "type": "string"
+        },
+        {
+          "const": "bypass",
+          "description": "Everything runs unless a deny or ask rule covers it.",
+          "type": "string"
+        }
+      ]
+    },
+    "RememberScope": {
+      "description": "Where a remembered approval rule is kept.",
+      "oneOf": [
+        {
+          "const": "session",
+          "description": "For the rest of this session.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "For this project.",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "For every project of this user.",
+          "type": "string"
+        }
+      ]
+    },
+    "SessionId": {
+      "description": "A `SessionId`: `ses_` followed by 32 lowercase hex digits.",
+      "pattern": "^ses_[0-9a-f]{32}$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One command from a client.",
+  "properties": {
+    "command": {
+      "$ref": "#/$defs/Command",
+      "description": "What to do."
+    },
+    "id": {
+      "$ref": "#/$defs/CommandId",
+      "description": "The command's id. Submitting the same id again does nothing more."
+    }
+  },
+  "required": [
+    "id",
+    "command"
+  ],
+  "title": "ClientCommand",
+  "type": "object"
+}
