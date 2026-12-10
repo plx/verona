@@ -1,0 +1,57 @@
+---
+source: crates/verona-testkit/src/golden.rs
+description: golden(lowered_request_json(&request))
+---
+{
+  "adapter": {
+    "id": "anthropic",
+    "version": "0.1.0"
+  },
+  "body": {
+    "max_tokens": 1024,
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Summarize [scp_1].",
+            "type": "text"
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "metadata": {
+      "scope": "[scp_1]",
+      "sent_at": "[timestamp]",
+      "user_id": "[ses_1]"
+    },
+    "model": "claude-opus-5-5",
+    "system": "You are terse."
+  },
+  "headers": [
+    [
+      "anthropic-version",
+      "2023-06-01"
+    ]
+  ],
+  "model": "claude-opus-5-5",
+  "source_map": [
+    {
+      "pointer": "/system",
+      "source": "sys-1"
+    },
+    {
+      "block": 0,
+      "pointer": "/messages/0/content/0",
+      "source": "entry-1"
+    }
+  ],
+  "transformations": [
+    {
+      "block": 1,
+      "change": "omitted",
+      "reason": "image input is not supported",
+      "source": "entry-2"
+    }
+  ]
+}
