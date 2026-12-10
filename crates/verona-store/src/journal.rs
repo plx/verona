@@ -13,9 +13,9 @@
 //! encoding; the journal stores the envelope fields it needs to order, find,
 //! and route events (spec 3.2 and 16.1).
 //!
-//! [`Journal`] is the interface. [`SqliteJournal`] keeps every session in one
-//! SQLite database; another layout, such as one database per session, can
-//! implement the same trait.
+//! [`Journal`] is the interface. [`SqliteJournal`] keeps sessions in one
+//! SQLite database. The project layout (`crate::layout`, #355) gives each
+//! session a database of its own and routes the same trait to it.
 
 use std::fmt;
 use std::path::Path;
@@ -140,6 +140,11 @@ pub enum JournalError {
         /// The repeated event ID.
         id: String,
     },
+
+    /// The session string does not name a session this journal can hold.
+    /// A per-session layout needs a valid session ID to name the file.
+    #[error("{0:?} is not a valid session ID")]
+    InvalidSession(String),
 
     /// A sequence number or schema version does not fit the journal's
     /// storage, or a stored value is outside its range.

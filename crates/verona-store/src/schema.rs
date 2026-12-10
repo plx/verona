@@ -113,6 +113,21 @@ pub fn open_in_memory(options: &StoreOptions) -> Result<Connection, SchemaError>
 /// Returns [`SchemaError`] if a pragma cannot be set, WAL cannot be enabled on
 /// a file-backed database, or a migration fails.
 pub fn prepare(conn: &mut Connection, options: &StoreOptions) -> Result<(), SchemaError> {
+    configure(conn, options)?;
+    migrations().to_latest(conn)?;
+    Ok(())
+}
+
+/// Sets the pragmas the module documentation lists, without migrating.
+///
+/// [`prepare`] calls this for journal databases. Other store databases with
+/// their own migrations, such as the project catalog, call it directly.
+///
+/// # Errors
+///
+/// Returns [`SchemaError`] if a pragma cannot be set or WAL cannot be enabled
+/// on a file-backed database.
+pub fn configure(conn: &Connection, options: &StoreOptions) -> Result<(), SchemaError> {
     conn.busy_timeout(options.busy_timeout)?;
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.pragma_update(None, "recursive_triggers", true)?;
@@ -123,7 +138,6 @@ pub fn prepare(conn: &mut Connection, options: &StoreOptions) -> Result<(), Sche
         return Err(SchemaError::JournalMode(mode));
     }
     conn.pragma_update(None, "synchronous", "FULL")?;
-    migrations().to_latest(conn)?;
     Ok(())
 }
 

@@ -25,17 +25,28 @@
 //! `<config>/projects/<key>/config.toml`, whose key every worktree of the
 //! project shares. [`crate::personal`] (#347) resolves that key and the file.
 //!
+//! Each project also has a data directory, `<data>/projects/<project_id>`,
+//! that holds its sessions, objects and catalog (spec 3.7, #355). The
+//! project id comes from the repository's normalized origin URL, then the
+//! repository root, then the working directory (see [`ProjectSource`]), so
+//! every clone of one repository shares a data directory.
+//! [`ProjectDataPaths`] names the files inside it.
+//!
 //! Everything here is a pure path computation except [`StorageLayout::from_env`]
 //! (which reads the environment and the home directory),
-//! [`StorageLayout::project`] (which canonicalizes the root), and the
-//! `ensure` methods (which create directories).
+//! [`StorageLayout::project`] (which canonicalizes the root),
+//! [`ProjectSource::infer`] and [`StorageLayout::project_data`] (which read
+//! the repository's git config), and the `ensure` methods (which create
+//! directories).
 
 use std::ffi::OsStr;
-use std::fs::DirBuilder;
+use std::fs::{self, DirBuilder};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use etcetera::BaseStrategy;
+
+use crate::personal::ProjectIdentity;
 
 /// The environment variable that moves every Verona root under one directory.
 pub const HOME_ENV: &str = "VERONA_HOME";
@@ -52,6 +63,21 @@ pub(crate) const PROJECTS_DIR: &str = "projects";
 
 /// The file name of the database, inside the data root.
 const DATABASE_FILE: &str = "verona.db";
+
+/// The directory, inside a project's data directory, that holds its session
+/// databases.
+pub const SESSIONS_DIR: &str = "sessions";
+
+/// The directory, inside a project's data directory, that holds its object
+/// store.
+pub const OBJECTS_DIR: &str = "objects";
+
+/// The file name of a project's catalog database, inside its data directory.
+pub const CATALOG_FILE: &str = "catalog.db";
+
+/// The domain-separation context for project ids derived from an origin URL.
+/// Changing it changes every such id, so it carries a version.
+const ORIGIN_KEY_CONTEXT: &str = "verona 2026-12-10 project origin key v1";
 
 /// The domain-separation context for project keys. Changing it changes every
 /// key, so it carries a version.
@@ -331,15 +357,22 @@ impl ProjectPaths {
 /// filesystem, so two spellings of one directory give two keys.
 #[must_use]
 pub fn project_key(canonical_root: &Path) -> String {
-    let mut hasher = blake3::Hasher::new_derive_key(PROJECT_KEY_CONTEXT);
-    hasher.update(&path_bytes(canonical_root));
+    let name = canonical_root
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    readable_key(PROJECT_KEY_CONTEXT, &path_bytes(canonical_root), &name)
+}
+
+/// A key of the form `<name>-<hash>`, as [`project_key`] describes, hashing
+/// `bytes` under `context` and taking the readable prefix from `name`.
+fn readable_key(context: &str, bytes: &[u8], name: &str) -> String {
+    let mut hasher = blake3::Hasher::new_derive_key(context);
+    hasher.update(bytes);
     let hex = hasher.finalize().to_hex();
     let hash = &hex[..PROJECT_KEY_HASH_HEX_LEN];
 
-    let name: String = canonical_root
-        .file_name()
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_default()
+    let name: String = name
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
@@ -357,6 +390,242 @@ pub fn project_key(canonical_root: &Path) -> String {
         hash.to_owned()
     } else {
         format!("{name}-{hash}")
+    }
+}
+
+/// What a project's identity comes from (spec 3.7), in the order inference
+/// tries them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ProjectSource {
+    /// The repository's origin URL, normalized by [`normalize_origin_url`].
+    /// Every clone of the repository shares it.
+    Origin(String),
+    /// The repository's root in its main checkout, for a repository without
+    /// a usable origin.
+    RepositoryRoot(PathBuf),
+    /// The working directory, outside any repository.
+    WorkingDirectory(PathBuf),
+}
+
+impl ProjectSource {
+    /// Infers the source for the project that `identity` names, reading the
+    /// repository's git config but never running git.
+    ///
+    /// The repository is the nearest directory at or above
+    /// [`ProjectIdentity::path`] with a `.git` directory. Its origin is the
+    /// first `url` of `[remote "origin"]` in `.git/config`, if it normalizes.
+    /// A `.git` file (a submodule, or a checkout made with
+    /// `--separate-git-dir`) is not followed, so that checkout is identified
+    /// by its root. A linked worktree's identity already points into its main
+    /// checkout, so it shares the main checkout's source. With no repository
+    /// at all, the source is the identity's path.
+    #[must_use]
+    pub fn infer(identity: &ProjectIdentity) -> Self {
+        let path = identity.path();
+        for dir in path.ancestors() {
+            let dot_git = dir.join(".git");
+            match fs::symlink_metadata(&dot_git) {
+                Ok(meta) if meta.is_dir() => {
+                    return fs::read_to_string(dot_git.join("config"))
+                        .ok()
+                        .and_then(|config| origin_url(&config))
+                        .and_then(|url| normalize_origin_url(&url))
+                        .map_or_else(|| Self::RepositoryRoot(dir.to_path_buf()), Self::Origin);
+                }
+                Ok(_) => return Self::RepositoryRoot(dir.to_path_buf()),
+                Err(_) => {}
+            }
+        }
+        Self::WorkingDirectory(path.to_path_buf())
+    }
+
+    /// The project id this source gives: a readable name, a dash, and 16 hex
+    /// digits of a keyed hash, as [`project_key`] describes. An origin's name
+    /// is the last segment of its path, and its hash covers the normalized
+    /// URL. A path's id is its [`project_key`].
+    #[must_use]
+    pub fn project_id(&self) -> String {
+        match self {
+            Self::Origin(url) => {
+                let name = url.rsplit('/').next().unwrap_or_default();
+                readable_key(ORIGIN_KEY_CONTEXT, url.as_bytes(), name)
+            }
+            Self::RepositoryRoot(path) | Self::WorkingDirectory(path) => project_key(path),
+        }
+    }
+}
+
+/// The `url` of `[remote "origin"]` in the text of a git config file, if it
+/// has one. Only the plain syntax git writes is read: includes, `insteadOf`
+/// rewrites and escapes inside quoted values are not applied.
+fn origin_url(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config.lines() {
+        let line = line.trim();
+        if let Some(header) = line.strip_prefix('[') {
+            let header = header.split(']').next().unwrap_or_default().trim();
+            in_origin = header
+                .split_once(char::is_whitespace)
+                .is_some_and(|(section, sub)| {
+                    section.eq_ignore_ascii_case("remote") && sub.trim() == "\"origin\""
+                });
+            continue;
+        }
+        if !in_origin {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("url") {
+            let value = value.trim();
+            let value = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(value);
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
+/// Normalizes a repository's origin URL so that every way of naming one
+/// repository gives one string: `<host>/<path>`, with the host in lower
+/// case, and without the scheme, credentials, port, trailing slashes or
+/// `.git` suffix. `https://user@GitHub.com/plx/verona.git`,
+/// `git@github.com:plx/verona` and `ssh://git@github.com:22/plx/verona/`
+/// all give `github.com/plx/verona`.
+///
+/// Returns `None` for a URL with no host, such as a local path or a
+/// `file://` URL, because such a path names a place on one machine rather
+/// than a repository.
+#[must_use]
+pub fn normalize_origin_url(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (authority, path) = if let Some((scheme, rest)) = url.split_once("://") {
+        if scheme.eq_ignore_ascii_case("file") {
+            return None;
+        }
+        rest.split_once('/').unwrap_or((rest, ""))
+    } else {
+        // The scp-like syntax, `[user@]host:path`. A colon after a slash, or
+        // none at all, makes it a local path.
+        let (authority, path) = url.split_once(':')?;
+        if authority.contains('/') || authority.contains('\\') || authority.len() < 2 {
+            // A single letter before the colon is a Windows drive.
+            return None;
+        }
+        (authority, path)
+    };
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    // Drop a port, but keep a bracketed IPv6 address whole.
+    let host = match host.rfind(':') {
+        Some(colon) if !host[colon..].contains(']') => &host[..colon],
+        _ => host,
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let path = path.trim_matches('/');
+    let path = path
+        .strip_suffix(".git")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    if path.is_empty() {
+        return None;
+    }
+    Some(format!("{}/{path}", host.to_ascii_lowercase()))
+}
+
+/// The data paths for one project: where its sessions, objects and catalog
+/// live (spec 3.7).
+///
+/// ```text
+/// <data>/projects/<project_id>/
+///   sessions/<session_id>.db
+///   objects/
+///   catalog.db
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDataPaths {
+    source: ProjectSource,
+    id: String,
+    dir: PathBuf,
+}
+
+impl ProjectDataPaths {
+    /// What the project's identity came from.
+    #[must_use]
+    pub fn source(&self) -> &ProjectSource {
+        &self.source
+    }
+
+    /// The project id, [`ProjectSource::project_id`] of the source.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The project's data directory, `<data>/projects/<project_id>`.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The directory that holds the project's session databases.
+    #[must_use]
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.dir.join(SESSIONS_DIR)
+    }
+
+    /// The directory that holds the project's object store.
+    #[must_use]
+    pub fn objects_dir(&self) -> PathBuf {
+        self.dir.join(OBJECTS_DIR)
+    }
+
+    /// The project's catalog database.
+    #[must_use]
+    pub fn catalog_file(&self) -> PathBuf {
+        self.dir.join(CATALOG_FILE)
+    }
+
+    /// Creates the project's data, sessions and objects directories if they
+    /// do not exist yet, with the same permissions as
+    /// [`StorageLayout::ensure`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathsError::Io`] for the first directory that cannot be
+    /// created.
+    pub fn ensure(&self) -> Result<(), PathsError> {
+        create_dir(&self.sessions_dir())?;
+        create_dir(&self.objects_dir())
+    }
+}
+
+impl StorageLayout {
+    /// The directory that holds every project's data directory,
+    /// `<data>/projects`.
+    #[must_use]
+    pub fn project_data_root(&self) -> PathBuf {
+        self.data.join(PROJECTS_DIR)
+    }
+
+    /// The data paths for the project that `identity` names, with its source
+    /// inferred by [`ProjectSource::infer`].
+    #[must_use]
+    pub fn project_data(&self, identity: &ProjectIdentity) -> ProjectDataPaths {
+        self.project_data_for(ProjectSource::infer(identity))
+    }
+
+    /// The data paths for a project with a known source, such as one the user
+    /// declared because inference gets it wrong.
+    #[must_use]
+    pub fn project_data_for(&self, source: ProjectSource) -> ProjectDataPaths {
+        let id = source.project_id();
+        let dir = self.project_data_root().join(&id);
+        ProjectDataPaths { source, id, dir }
     }
 }
 
@@ -750,5 +1019,164 @@ mod tests {
             matches!(&err, PathsError::Io { path, .. } if path.starts_with(&file)),
             "{err}"
         );
+    }
+
+    #[test]
+    fn origin_urls_normalize_to_host_and_path() {
+        for url in [
+            "https://github.com/plx/verona.git",
+            "https://user:token@GitHub.com/plx/verona/",
+            "git@github.com:plx/verona.git",
+            "github.com:plx/verona",
+            "ssh://git@github.com:22/plx/verona",
+            "git://github.com/plx/verona.git/",
+        ] {
+            assert_eq!(
+                normalize_origin_url(url).as_deref(),
+                Some("github.com/plx/verona"),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            normalize_origin_url("ssh://[::1]:2222/srv/repo.git").as_deref(),
+            Some("[::1]/srv/repo")
+        );
+        for local in [
+            "/srv/git/verona.git",
+            "../verona",
+            "file:///srv/git/verona.git",
+            "C:\\repos\\verona",
+            "C:/repos/verona",
+            "https://github.com/",
+            "",
+        ] {
+            assert_eq!(normalize_origin_url(local), None, "{local}");
+        }
+    }
+
+    #[test]
+    fn origin_url_reads_the_origin_remote_only() {
+        let config = "[core]\n\tbare = false\n\
+                      [remote \"upstream\"]\n\turl = https://example.com/up.git\n\
+                      [Remote \"origin\"]\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\
+                      \tURL = \"git@example.com:me/fork.git\"\n\
+                      [branch \"main\"]\n\tremote = origin\n";
+        assert_eq!(
+            origin_url(config).as_deref(),
+            Some("git@example.com:me/fork.git")
+        );
+        assert_eq!(origin_url("[remote \"upstream\"]\nurl = x\n"), None);
+    }
+
+    fn git_repo(root: &Path, origin: Option<&str>) {
+        std::fs::create_dir_all(root.join(".git")).expect("mkdir .git");
+        let mut config = String::from("[core]\n\tbare = false\n");
+        if let Some(url) = origin {
+            config.push_str("[remote \"origin\"]\n\turl = ");
+            config.push_str(url);
+            config.push('\n');
+        }
+        std::fs::write(root.join(".git/config"), config).expect("write config");
+    }
+
+    #[test]
+    fn project_source_prefers_origin_then_repository_then_directory() {
+        let tmp = TempDir::new("source");
+        let clone_a = tmp.0.join("a/verona");
+        let clone_b = tmp.0.join("b/verona-copy");
+        let local = tmp.0.join("local");
+        let plain = tmp.0.join("plain");
+        git_repo(&clone_a, Some("https://github.com/plx/verona.git"));
+        git_repo(&clone_b, Some("git@github.com:plx/verona"));
+        git_repo(&local, None);
+        std::fs::create_dir_all(local.join("sub/dir")).expect("mkdir sub");
+        std::fs::create_dir_all(&plain).expect("mkdir plain");
+
+        let identity = |dir: &Path| ProjectIdentity::resolve(dir).expect("identity");
+        let source_a = ProjectSource::infer(&identity(&clone_a));
+        assert_eq!(
+            source_a,
+            ProjectSource::Origin("github.com/plx/verona".to_owned())
+        );
+        assert_eq!(ProjectSource::infer(&identity(&clone_b)), source_a);
+
+        let local_root = local.canonicalize().expect("canonical");
+        assert_eq!(
+            ProjectSource::infer(&identity(&local.join("sub/dir"))),
+            ProjectSource::RepositoryRoot(local_root)
+        );
+
+        // The temp dir must not sit inside a repository for this case.
+        let plain_identity = identity(&plain);
+        if !plain_identity
+            .path()
+            .ancestors()
+            .any(|dir| dir.join(".git").exists())
+        {
+            assert_eq!(
+                ProjectSource::infer(&plain_identity),
+                ProjectSource::WorkingDirectory(plain_identity.path().to_path_buf())
+            );
+        }
+    }
+
+    #[test]
+    fn project_ids_are_stable_and_separate_sources() {
+        let origin = ProjectSource::Origin("github.com/plx/verona".to_owned());
+        let id = origin.project_id();
+        let (name, hash) = id.rsplit_once('-').expect("name-hash");
+        assert_eq!(name, "verona");
+        assert_eq!(hash.len(), PROJECT_KEY_HASH_HEX_LEN);
+        assert_eq!(origin.project_id(), id, "the id is deterministic");
+        assert_ne!(
+            ProjectSource::Origin("gitlab.com/plx/verona".to_owned()).project_id(),
+            id
+        );
+
+        let root = Path::new("/home/ada/src/verona");
+        assert_eq!(
+            ProjectSource::RepositoryRoot(root.to_path_buf()).project_id(),
+            project_key(root)
+        );
+        assert_eq!(
+            ProjectSource::WorkingDirectory(root.to_path_buf()).project_id(),
+            project_key(root)
+        );
+    }
+
+    #[test]
+    fn project_data_paths_follow_the_spec_layout() {
+        let layout = StorageLayout::under_home("/vh");
+        let source = ProjectSource::Origin("github.com/plx/verona".to_owned());
+        let paths = layout.project_data_for(source.clone());
+        let dir = Path::new("/vh/data/projects").join(source.project_id());
+        assert_eq!(layout.project_data_root(), Path::new("/vh/data/projects"));
+        assert_eq!(paths.source(), &source);
+        assert_eq!(paths.id(), source.project_id());
+        assert_eq!(paths.dir(), dir);
+        assert_eq!(paths.sessions_dir(), dir.join("sessions"));
+        assert_eq!(paths.objects_dir(), dir.join("objects"));
+        assert_eq!(paths.catalog_file(), dir.join("catalog.db"));
+    }
+
+    #[test]
+    fn project_data_ensure_creates_the_directories() {
+        let tmp = TempDir::new("data-ensure");
+        git_repo(
+            &tmp.0.join("repo"),
+            Some("https://example.com/team/app.git"),
+        );
+        let layout = StorageLayout::under_home(tmp.0.join("vh"));
+        let identity = ProjectIdentity::resolve(tmp.0.join("repo")).expect("identity");
+        let paths = layout.project_data(&identity);
+        assert_eq!(
+            paths.source(),
+            &ProjectSource::Origin("example.com/team/app".to_owned())
+        );
+        paths.ensure().expect("ensure");
+        paths.ensure().expect("ensure is idempotent");
+        assert!(paths.sessions_dir().is_dir());
+        assert!(paths.objects_dir().is_dir());
+        assert!(!paths.catalog_file().exists());
     }
 }
