@@ -1066,11 +1066,17 @@ mod tests {
         fx.dir.write("src/Main.rs", "fn main() {}\n");
         fx.dir.write("src/config.toml", "a = 1\n");
         let result = fx.read(json!({"path": "src/main.rs"})).await;
-        assert!(result.is_error);
-        assert_eq!(
-            result.joined_text(),
-            "src/main.rs does not exist. Did you mean src/Main.rs?"
-        );
+        if fx.resolved("src/main.rs").exists() {
+            // A case-insensitive file system, as macOS and Windows use by
+            // default, finds the file under the other spelling.
+            assert!(!result.is_error, "{}", result.joined_text());
+        } else {
+            assert!(result.is_error);
+            assert_eq!(
+                result.joined_text(),
+                "src/main.rs does not exist. Did you mean src/Main.rs?"
+            );
+        }
 
         let result = fx.read(json!({"path": "src/config.yaml"})).await;
         assert_eq!(
@@ -1080,7 +1086,8 @@ mod tests {
 
         let result = fx.read(json!({"path": "nowhere/x.rs"})).await;
         assert_eq!(result.joined_text(), "nowhere/x.rs does not exist.");
-        assert!(fx.tool.tracker().is_empty());
+        assert!(fx.record("src/config.yaml").is_none());
+        assert!(fx.record("nowhere/x.rs").is_none());
     }
 
     #[tokio::test]
