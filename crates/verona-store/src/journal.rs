@@ -26,44 +26,11 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 
 use crate::schema::{self, SchemaError, StoreOptions};
 
-/// A position in one session's journal.
+/// A position in one session's journal, as `verona-model` defines it.
 ///
 /// The first event of a session has sequence number 1. [`Seq::ZERO`] is the
 /// head of a session with no events.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct Seq(u64);
-
-impl Seq {
-    /// The head of an empty session, before its first event.
-    pub const ZERO: Self = Self(0);
-
-    /// Wraps a raw sequence number.
-    #[must_use]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
-    /// The raw sequence number.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-
-    /// The sequence number after this one, or `None` on overflow.
-    #[must_use]
-    pub const fn next(self) -> Option<Self> {
-        match self.0.checked_add(1) {
-            Some(value) => Some(Self(value)),
-            None => None,
-        }
-    }
-}
-
-impl fmt::Display for Seq {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
+pub use verona_model::id::Seq;
 
 /// A wall-clock time in whole milliseconds since the Unix epoch, as the
 /// journal stores it.
