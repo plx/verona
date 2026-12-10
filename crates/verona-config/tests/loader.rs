@@ -1,5 +1,6 @@
 //! End-to-end tests for the layered loader (#68): files on disk, the
-//! environment and flags, merged with provenance.
+//! environment and flags, merged with provenance. The personal layer is
+//! #347's.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,6 +41,7 @@ fn all_layers(dir: &Path) -> Loader {
 [roles.main]
 user = "user"
 project = "user"
+personal = "user"
 local = "user"
 env = "user"
 flags = "user"
@@ -51,10 +53,22 @@ tags = ["user-a", "user-b"]
         r#"
 [roles.main]
 project = "project"
+personal = "project"
 local = "project"
 env = "project"
 flags = "project"
 tags = ["project"]
+"#,
+    );
+    let personal = dir.join("personal.toml");
+    write(
+        &personal,
+        r#"
+[roles.main]
+personal = "personal"
+local = "personal"
+env = "personal"
+flags = "personal"
 "#,
     );
     write(
@@ -71,6 +85,7 @@ flags = "local"
         default = "default"
         user = "default"
         project = "default"
+        personal = "default"
         local = "default"
         env = "default"
         flags = "default"
@@ -79,6 +94,7 @@ flags = "local"
         .defaults(defaults)
         .user_file(user)
         .project_root(dir)
+        .personal_file(personal)
         .env([
             ("VERONA_ROLES__MAIN__ENV", "env"),
             ("VERONA_ROLES__MAIN__FLAGS", "env"),
@@ -96,6 +112,7 @@ fn every_layer_overrides_the_one_below() {
         ("default", Layer::Default),
         ("user", Layer::User),
         ("project", Layer::Project),
+        ("personal", Layer::Personal),
         ("local", Layer::Local),
         ("env", Layer::Env),
         ("flags", Layer::Flags),
@@ -115,7 +132,7 @@ fn every_layer_overrides_the_one_below() {
         config.get(&key("roles.main.tags")),
         Some(&Value::Array(vec![Value::from("project")]))
     );
-    assert_eq!(config.layers().len(), 6);
+    assert_eq!(config.layers().len(), 7);
     assert!(config.warnings().is_empty(), "{:?}", config.warnings());
 }
 
@@ -125,6 +142,7 @@ fn missing_files_are_absent_layers() {
     let config = Loader::new()
         .user_file(dir.join("nope.toml"))
         .project_root(&dir)
+        .personal_file(dir.join("personal/nope.toml"))
         .load()
         .expect("loads");
     assert!(config.values().is_empty());
@@ -150,7 +168,10 @@ fn provenance_names_the_file_line_and_overridden_layers() {
         }
     );
     let overridden: Vec<Layer> = local.overridden.iter().map(|s| s.layer).collect();
-    assert_eq!(overridden, [Layer::Default, Layer::User, Layer::Project]);
+    assert_eq!(
+        overridden,
+        [Layer::Default, Layer::User, Layer::Project, Layer::Personal]
+    );
 
     let env = config.provenance(&key("roles.main.env")).expect("set");
     assert_eq!(
@@ -174,7 +195,7 @@ fn provenance_names_the_file_line_and_overridden_layers() {
     );
 
     // Every leaf has provenance, and tables have none of their own.
-    assert_eq!(config.provenance_under(&KeyPath::root()).count(), 7);
+    assert_eq!(config.provenance_under(&KeyPath::root()).count(), 8);
     assert!(config.provenance(&key("roles.main")).is_none());
 }
 

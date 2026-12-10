@@ -1,0 +1,610 @@
+//! Personal project settings: one person's configuration for one project,
+//! shared by every worktree of it. Owned by #347.
+//!
+//! The personal file is the [`Layer::Personal`](crate::layer::Layer::Personal) layer. It sits between the
+//! project's shared file and the checkout's local file, so a narrower scope
+//! wins:
+//!
+//! | Layer | File | Applies to |
+//! | --- | --- | --- |
+//! | `user` | the user file | you, in every project |
+//! | `project` | `.verona/config.toml` | everyone, in this project |
+//! | `personal` | `<config>/projects/<key>/config.toml` | you, in this project and every worktree of it |
+//! | `local` | `.verona/config.local.toml` | you, in this checkout only |
+//!
+//! The file lives under Verona's config root (see [`crate::paths`]), never in
+//! the project, so it cannot be committed, survives `git clean`, and needs no
+//! ignore rules. Nothing in it comes from the repository, so it is the place
+//! for settings such as "this MCP server in this project, just for me", and
+//! its rules need no workspace trust.
+//!
+//! # Project identity
+//!
+//! The file's `<key>` is the [`project_key`] of the project's
+//! [`ProjectIdentity`]: the path the project root has in the repository's
+//! main checkout. For a main checkout, or a directory outside any git
+//! repository, that is the canonical root itself, so the key equals the
+//! project's state-directory key. For a linked worktree (`git worktree add`)
+//! it is the matching path in the main checkout, found without running git:
+//!
+//! 1. The nearest `.git` entry at or above the root is a regular file that
+//!    reads `gitdir: <admin>`.
+//! 2. The admin directory has a `commondir` file naming the repository's
+//!    common git directory, and the admin directory sits directly under that
+//!    directory's `worktrees/`.
+//! 3. The admin directory's `gitdir` file points back to this checkout's
+//!    `.git` file.
+//!
+//! The main checkout is the common directory's parent when the common
+//! directory is named `.git`. Otherwise, as for a bare repository, the
+//! common directory itself stands in for it.
+//!
+//! Step 3 means a checkout borrows a project's identity only when that
+//! project's repository lists the checkout as one of its worktrees. A
+//! directory that merely claims to be a worktree, such as an unpacked
+//! archive with a crafted `.git` file or a `.git` symlink into a real
+//! worktree, gets its own identity, so it cannot read another project's
+//! personal settings. Any other `.git` file (a submodule, or a checkout made
+//! with `--separate-git-dir`) also leaves the checkout with its own identity.
+//!
+//! The identity follows the main checkout's path, so moving a repository
+//! leaves its personal file behind. The header that
+//! [`StorageLayout::ensure_personal_file`] writes names the project's path,
+//! so a person can find the file and move it by hand.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use crate::paths::{PROJECTS_DIR, PathsError, StorageLayout, create_dir, project_key};
+
+/// The personal file's name, inside the project's personal directory.
+pub const PERSONAL_FILE: &str = "config.toml";
+
+/// The name of git's per-checkout entry.
+const DOT_GIT: &str = ".git";
+
+/// Which project a checkout belongs to, for personal settings.
+///
+/// Every linked worktree of a repository resolves to the same identity as the
+/// matching directory of its main checkout. See the module documentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectIdentity {
+    root: PathBuf,
+    path: PathBuf,
+    key: String,
+    linked: bool,
+}
+
+impl ProjectIdentity {
+    /// The identity of the project at `root`, which is canonicalized first.
+    ///
+    /// A `.git` file that cannot be read or does not describe a linked
+    /// worktree of a repository that lists this checkout is not an error: the
+    /// checkout keeps its own identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathsError::Io`] if `root` cannot be canonicalized, for
+    /// example because it does not exist.
+    pub fn resolve(root: impl AsRef<Path>) -> Result<Self, PathsError> {
+        let root = root.as_ref();
+        let canonical = root.canonicalize().map_err(|source| PathsError::Io {
+            action: "canonicalize project root",
+            path: root.to_path_buf(),
+            source,
+        })?;
+        Ok(Self::for_canonical_root(canonical))
+    }
+
+    /// The identity of the project whose root is already canonical.
+    ///
+    /// This reads `.git` entries at and above `canonical_root`, but does not
+    /// canonicalize the root itself. Use [`ProjectIdentity::resolve`] when the
+    /// root may be relative or contain symlinks.
+    #[must_use]
+    pub fn for_canonical_root(canonical_root: impl Into<PathBuf>) -> Self {
+        let root = canonical_root.into();
+        let main = main_checkout_path(&root);
+        let linked = main.is_some();
+        let path = main.unwrap_or_else(|| root.clone());
+        let key = project_key(&path);
+        Self {
+            root,
+            path,
+            key,
+            linked,
+        }
+    }
+
+    /// The canonical root this identity was resolved from.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The project's path in its main checkout. Equal to [`Self::root`]
+    /// except in a linked worktree.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The project's key, [`project_key`] of [`Self::path`].
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Whether the root is inside a linked worktree, so that the identity
+    /// came from the main checkout.
+    #[must_use]
+    pub fn is_linked_worktree(&self) -> bool {
+        self.linked
+    }
+
+    /// The comment Verona writes at the top of a new personal file. It names
+    /// the project's path and says what the file is for.
+    #[must_use]
+    pub fn header(&self) -> String {
+        // A TOML comment cannot hold control characters other than tab.
+        let path: String = self
+            .path
+            .display()
+            .to_string()
+            .chars()
+            .map(|c| if c.is_control() && c != '\t' { '?' } else { c })
+            .collect();
+        format!(
+            "# Verona personal settings for the project at:\n\
+             #   {path}\n\
+             #\n\
+             # These settings are yours alone. They apply in this project and in\n\
+             # every worktree of it, override the project's .verona/config.toml,\n\
+             # and are overridden in one checkout by its .verona/config.local.toml.\n"
+        )
+    }
+}
+
+impl StorageLayout {
+    /// The directory that holds every project's personal directory,
+    /// `<config>/projects`.
+    #[must_use]
+    pub fn personal_projects_dir(&self) -> PathBuf {
+        self.config_dir().join(PROJECTS_DIR)
+    }
+
+    /// The personal file for a project, `<config>/projects/<key>/config.toml`.
+    /// Pass it to [`crate::load::Loader::personal_file`].
+    #[must_use]
+    pub fn personal_file(&self, identity: &ProjectIdentity) -> PathBuf {
+        self.personal_projects_dir()
+            .join(identity.key())
+            .join(PERSONAL_FILE)
+    }
+
+    /// Creates the project's personal file if it does not exist yet, with
+    /// [`ProjectIdentity::header`] as its only content, and returns its path.
+    /// An existing file is left alone.
+    ///
+    /// The directories are created as [`StorageLayout::ensure`] creates the
+    /// roots. On Unix the file is readable only by its owner, because
+    /// personal settings can hold credentials, such as an MCP server's
+    /// environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathsError::Io`] if a directory or the file cannot be
+    /// created or written.
+    pub fn ensure_personal_file(&self, identity: &ProjectIdentity) -> Result<PathBuf, PathsError> {
+        let path = self.personal_file(identity);
+        if let Some(dir) = path.parent() {
+            create_dir(dir)?;
+        }
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let io_error = |action, source| PathsError::Io {
+            action,
+            path: path.clone(),
+            source,
+        };
+        match options.open(&path) {
+            Ok(mut file) => file
+                .write_all(identity.header().as_bytes())
+                .map_err(|source| io_error("write personal settings file", source))?,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => return Err(io_error("create personal settings file", source)),
+        }
+        Ok(path)
+    }
+}
+
+/// The path `root` has in its repository's main checkout, when `root` is in
+/// a linked worktree that the repository lists. `None` otherwise.
+fn main_checkout_path(root: &Path) -> Option<PathBuf> {
+    for checkout in root.ancestors() {
+        let dot_git = checkout.join(DOT_GIT);
+        // Do not follow a symlink: the back-link check compares against this
+        // checkout's own `.git` file.
+        match fs::symlink_metadata(&dot_git) {
+            Ok(meta) if meta.file_type().is_file() => {
+                let main = linked_worktree_main(&dot_git)?;
+                let rel = root.strip_prefix(checkout).ok()?;
+                return Some(if rel.as_os_str().is_empty() {
+                    main
+                } else {
+                    main.join(rel)
+                });
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            // A `.git` directory, a symlink, anything else, or an entry that
+            // cannot be read: the nearest repository is not a linked
+            // worktree.
+            Ok(_) | Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// The main checkout of the linked worktree whose `.git` file is `dot_git`,
+/// when the worktree's admin directory lists it. See the module docs.
+fn linked_worktree_main(dot_git: &Path) -> Option<PathBuf> {
+    let checkout = dot_git.parent()?;
+    let text = fs::read_to_string(dot_git).ok()?;
+    let gitdir = text
+        .lines()
+        .find_map(|line| line.strip_prefix("gitdir:"))?
+        .trim();
+    let admin = checkout.join(gitdir).canonicalize().ok()?;
+
+    let common = read_path(&admin, "commondir")?;
+    let worktrees = common.join("worktrees").canonicalize().ok()?;
+    if admin.parent() != Some(worktrees.as_path()) {
+        return None;
+    }
+    if read_path(&admin, "gitdir")? != dot_git {
+        return None;
+    }
+
+    if common.file_name() == Some(DOT_GIT.as_ref()) {
+        common.parent().map(Path::to_path_buf)
+    } else {
+        Some(common)
+    }
+}
+
+/// Reads the file `name` in `dir`, which holds one path, relative to `dir`
+/// when not absolute, and canonicalizes that path.
+fn read_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    let text = fs::read_to_string(dir.join(name)).ok()?;
+    let line = text.lines().next()?.trim();
+    if line.is_empty() {
+        return None;
+    }
+    // `canonicalize` also resolves the `..` segments these files usually hold.
+    dir.join(line).canonicalize().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A fresh, canonical directory under the system temp dir, removed on
+    /// drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "verona-personal-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir.canonicalize().expect("canonical temp dir"))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Lays out what `git init` and `git worktree add` leave on disk: a main
+    /// checkout at `main` and a linked worktree named `name` at `worktree`.
+    fn git_worktree(main: &Path, worktree: &Path, name: &str) {
+        let admin = main.join(".git/worktrees").join(name);
+        fs::create_dir_all(&admin).expect("admin dir");
+        fs::create_dir_all(worktree).expect("worktree dir");
+        fs::write(admin.join("commondir"), "../..\n").expect("commondir");
+        fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", worktree.join(".git").display()),
+        )
+        .expect("gitdir");
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .expect(".git file");
+    }
+
+    #[test]
+    fn a_plain_directory_is_its_own_project() {
+        let tmp = TempDir::new("plain");
+        let identity = ProjectIdentity::resolve(tmp.path()).expect("resolves");
+        assert_eq!(identity.root(), tmp.path());
+        assert_eq!(identity.path(), tmp.path());
+        assert_eq!(identity.key(), project_key(tmp.path()));
+        assert!(!identity.is_linked_worktree());
+    }
+
+    #[test]
+    fn a_main_checkout_keys_like_its_state_directory() {
+        let tmp = TempDir::new("main");
+        let main = tmp.path().join("repo");
+        fs::create_dir_all(main.join(".git")).expect("mkdir");
+        let identity = ProjectIdentity::resolve(&main).expect("resolves");
+        assert_eq!(identity.path(), main);
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
+        let state = layout.project(&main).expect("state paths");
+        assert_eq!(identity.key(), state.key());
+    }
+
+    #[test]
+    fn a_linked_worktree_shares_the_main_checkouts_identity() {
+        let tmp = TempDir::new("linked");
+        let main = tmp.path().join("repo");
+        let worktree = tmp.path().join("repo-feature");
+        git_worktree(&main, &worktree, "repo-feature");
+
+        let from_main = ProjectIdentity::resolve(&main).expect("main");
+        let from_worktree = ProjectIdentity::resolve(&worktree).expect("worktree");
+        assert_eq!(from_worktree.root(), worktree);
+        assert_eq!(from_worktree.path(), main);
+        assert_eq!(from_worktree.key(), from_main.key());
+        assert!(from_worktree.is_linked_worktree());
+        assert!(!from_main.is_linked_worktree());
+    }
+
+    #[test]
+    fn a_subdirectory_maps_to_the_same_subdirectory_of_the_main_checkout() {
+        let tmp = TempDir::new("subdir");
+        let main = tmp.path().join("repo");
+        let worktree = tmp.path().join("wt");
+        git_worktree(&main, &worktree, "wt");
+        fs::create_dir_all(main.join("crates/app")).expect("mkdir");
+        fs::create_dir_all(worktree.join("crates/app")).expect("mkdir");
+
+        let from_worktree = ProjectIdentity::resolve(worktree.join("crates/app")).expect("wt");
+        let from_main = ProjectIdentity::resolve(main.join("crates/app")).expect("main");
+        assert_eq!(from_worktree.path(), main.join("crates/app"));
+        assert_eq!(from_worktree.key(), from_main.key());
+        // A subproject is a different project from the repository root.
+        assert_ne!(
+            from_main.key(),
+            ProjectIdentity::resolve(&main).expect("root").key()
+        );
+    }
+
+    #[test]
+    fn relative_links_resolve_against_their_own_directories() {
+        // Git 2.48 and later can write relative links
+        // (`worktree.useRelativePaths`).
+        let tmp = TempDir::new("relative");
+        let main = tmp.path().join("repo");
+        let worktree = tmp.path().join("wt");
+        let admin = main.join(".git/worktrees/wt");
+        fs::create_dir_all(&admin).expect("admin");
+        fs::create_dir_all(&worktree).expect("worktree");
+        fs::write(admin.join("commondir"), "../..").expect("commondir");
+        fs::write(admin.join("gitdir"), "../../../../wt/.git").expect("gitdir");
+        fs::write(worktree.join(".git"), "gitdir: ../repo/.git/worktrees/wt").expect(".git");
+
+        let identity = ProjectIdentity::resolve(&worktree).expect("resolves");
+        assert_eq!(identity.path(), main);
+    }
+
+    #[test]
+    fn a_bare_repositorys_worktrees_share_the_git_directory() {
+        let tmp = TempDir::new("bare");
+        let bare = tmp.path().join("repo.git");
+        let one = tmp.path().join("one");
+        let two = tmp.path().join("two");
+        for (worktree, name) in [(&one, "one"), (&two, "two")] {
+            let admin = bare.join("worktrees").join(name);
+            fs::create_dir_all(&admin).expect("admin");
+            fs::create_dir_all(worktree).expect("worktree");
+            fs::write(admin.join("commondir"), "../..\n").expect("commondir");
+            fs::write(
+                admin.join("gitdir"),
+                format!("{}\n", worktree.join(".git").display()),
+            )
+            .expect("gitdir");
+            fs::write(
+                worktree.join(".git"),
+                format!("gitdir: {}\n", admin.display()),
+            )
+            .expect(".git");
+        }
+        let one = ProjectIdentity::resolve(&one).expect("one");
+        let two = ProjectIdentity::resolve(&two).expect("two");
+        assert_eq!(one.path(), bare);
+        assert_eq!(one.key(), two.key());
+    }
+
+    #[test]
+    fn a_claimed_worktree_that_the_repository_does_not_list_keeps_its_own_identity() {
+        let tmp = TempDir::new("claimed");
+        let main = tmp.path().join("repo");
+        let worktree = tmp.path().join("real");
+        git_worktree(&main, &worktree, "real");
+        let admin = main.join(".git/worktrees/real");
+
+        // An unpacked archive whose `.git` file points at the real worktree's
+        // admin directory.
+        let impostor = tmp.path().join("impostor");
+        fs::create_dir_all(&impostor).expect("mkdir");
+        fs::write(
+            impostor.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .expect(".git");
+        let identity = ProjectIdentity::resolve(&impostor).expect("resolves");
+        assert_eq!(identity.path(), impostor);
+        assert!(!identity.is_linked_worktree());
+
+        // One that brings its own admin directory, outside the repository's
+        // `worktrees/`, with a back-link to itself.
+        let forged = tmp.path().join("forged");
+        let forged_admin = forged.join("admin");
+        fs::create_dir_all(&forged_admin).expect("mkdir");
+        fs::write(
+            forged_admin.join("commondir"),
+            format!("{}\n", main.join(".git").display()),
+        )
+        .expect("commondir");
+        fs::write(
+            forged_admin.join("gitdir"),
+            format!("{}\n", forged.join(".git").display()),
+        )
+        .expect("gitdir");
+        fs::write(forged.join(".git"), "gitdir: admin\n").expect(".git");
+        assert_eq!(
+            ProjectIdentity::resolve(&forged).expect("resolves").path(),
+            forged
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_symlink_into_a_real_worktree_keeps_its_own_identity() {
+        let tmp = TempDir::new("symlink");
+        let main = tmp.path().join("repo");
+        let worktree = tmp.path().join("real");
+        git_worktree(&main, &worktree, "real");
+
+        let impostor = tmp.path().join("impostor");
+        fs::create_dir_all(&impostor).expect("mkdir");
+        std::os::unix::fs::symlink(worktree.join(".git"), impostor.join(".git")).expect("symlink");
+        assert_eq!(
+            ProjectIdentity::resolve(&impostor)
+                .expect("resolves")
+                .path(),
+            impostor
+        );
+    }
+
+    #[test]
+    fn other_git_files_keep_their_own_identity() {
+        let tmp = TempDir::new("other");
+        // A submodule: the `.git` file points at a git directory with no
+        // `commondir`.
+        let modules = tmp.path().join("super/.git/modules/sub");
+        let sub = tmp.path().join("super/sub");
+        fs::create_dir_all(&modules).expect("mkdir");
+        fs::create_dir_all(&sub).expect("mkdir");
+        fs::write(sub.join(".git"), format!("gitdir: {}\n", modules.display())).expect(".git");
+        assert_eq!(ProjectIdentity::resolve(&sub).expect("sub").path(), sub);
+
+        // Not a `gitdir:` file at all.
+        let odd = tmp.path().join("odd");
+        fs::create_dir_all(&odd).expect("mkdir");
+        fs::write(odd.join(".git"), "nonsense").expect(".git");
+        assert_eq!(ProjectIdentity::resolve(&odd).expect("odd").path(), odd);
+    }
+
+    #[test]
+    fn the_nearest_git_entry_decides() {
+        // A main checkout nested inside a linked worktree is its own project.
+        let tmp = TempDir::new("nested");
+        let main = tmp.path().join("repo");
+        let worktree = tmp.path().join("wt");
+        git_worktree(&main, &worktree, "wt");
+        let nested = worktree.join("vendor/lib");
+        fs::create_dir_all(nested.join(".git")).expect("mkdir");
+        assert_eq!(
+            ProjectIdentity::resolve(&nested).expect("nested").path(),
+            nested
+        );
+    }
+
+    #[test]
+    fn a_missing_root_is_an_error() {
+        let tmp = TempDir::new("missing");
+        let err = ProjectIdentity::resolve(tmp.path().join("nope")).expect_err("missing");
+        assert!(matches!(err, PathsError::Io { .. }), "{err}");
+    }
+
+    #[test]
+    fn the_personal_file_sits_under_the_config_root() {
+        let layout = StorageLayout::under_home("/vh");
+        let identity = ProjectIdentity {
+            root: "/w/wt".into(),
+            path: "/w/repo".into(),
+            key: "repo-0123456789abcdef".into(),
+            linked: true,
+        };
+        assert_eq!(
+            layout.personal_file(&identity),
+            Path::new("/vh/config/projects/repo-0123456789abcdef/config.toml")
+        );
+        assert_eq!(
+            layout.personal_projects_dir(),
+            Path::new("/vh/config/projects")
+        );
+    }
+
+    #[test]
+    fn ensure_personal_file_writes_a_header_once() {
+        let tmp = TempDir::new("ensure");
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
+        let identity = ProjectIdentity::resolve(tmp.path()).expect("resolves");
+
+        let path = layout.ensure_personal_file(&identity).expect("create");
+        assert_eq!(path, layout.personal_file(&identity));
+        let text = fs::read_to_string(&path).expect("read");
+        assert_eq!(text, identity.header());
+        assert!(text.contains(&tmp.path().display().to_string()), "{text}");
+        let parsed: toml::Table = toml::from_str(&text).expect("the header is valid TOML");
+        assert!(parsed.is_empty());
+
+        fs::write(&path, "[roles]\n").expect("edit");
+        layout.ensure_personal_file(&identity).expect("again");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "[roles]\n");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).expect("metadata").permissions().mode();
+            assert_eq!(mode & 0o077, 0, "personal file is owner-only: {mode:o}");
+        }
+    }
+
+    #[test]
+    fn the_header_is_valid_toml_whatever_the_path() {
+        let identity = ProjectIdentity {
+            root: "/w/a\nb".into(),
+            path: "/w/a\nb".into(),
+            key: "k".into(),
+            linked: false,
+        };
+        let header = identity.header();
+        assert!(header.contains("/w/a?b"), "{header}");
+        toml::from_str::<toml::Table>(&header).expect("valid TOML");
+    }
+}
