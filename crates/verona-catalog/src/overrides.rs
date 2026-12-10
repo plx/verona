@@ -100,6 +100,9 @@ pub fn merge_patch(target: &mut Value, patch: &Value) {
         *target = patch.clone();
         return;
     };
+    if !target.is_object() {
+        *target = Value::Object(Map::new());
+    }
     for (key, value) in patch {
         merge_into(target, key, value);
     }
@@ -254,6 +257,14 @@ mod tests {
     }
 
     #[test]
+    fn a_new_provider_with_no_models_is_allowed() {
+        let overrides = Overrides::from_json(r#"{"local": {"models": {}}}"#).unwrap();
+        let catalog = load_with_overrides(BASE, None, &overrides).unwrap();
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog.provider_models("local").count(), 0);
+    }
+
+    #[test]
     fn a_new_model_without_limits_is_an_error() {
         let overrides =
             Overrides::from_json(r#"{"acme": {"models": {"rocket-3": {"name": "R3"}}}}"#).unwrap();
@@ -341,6 +352,9 @@ mod tests {
                 json!({"a": {"bb": {"ccc": null}}}),
                 json!({"a": {"bb": {}}}),
             ),
+            // An empty object patch still turns a non-object target into `{}`.
+            (json!(null), json!({}), json!({})),
+            (json!({"a": 1}), json!({"a": {}}), json!({"a": {}})),
         ];
         for (mut target, patch, expected) in cases {
             merge_patch(&mut target, &patch);
