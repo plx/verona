@@ -1,0 +1,276 @@
+{
+  "events": [
+    {
+      "event": "response_start",
+      "response_id": "msg_01Q8cBQPAt9MGmKw7nwqeWYs",
+      "model": "claude-opus-5-5"
+    },
+    {
+      "event": "usage",
+      "input_tokens": 18,
+      "output_tokens": 1,
+      "cache_read_tokens": 3400,
+      "cache_write_tokens": 1200
+    },
+    {
+      "event": "passthrough",
+      "provider": "anthropic",
+      "event_type": "message_start",
+      "data": {
+        "message": {
+          "content": [],
+          "id": "msg_01Q8cBQPAt9MGmKw7nwqeWYs",
+          "model": "claude-opus-5-5",
+          "role": "assistant",
+          "stop_reason": null,
+          "stop_sequence": null,
+          "type": "message",
+          "usage": {
+            "cache_creation": {
+              "ephemeral_1h_input_tokens": 0,
+              "ephemeral_5m_input_tokens": 1200
+            },
+            "cache_creation_input_tokens": 1200,
+            "cache_read_input_tokens": 3400,
+            "input_tokens": 18,
+            "output_tokens": 1,
+            "service_tier": "standard"
+          }
+        },
+        "type": "message_start"
+      }
+    },
+    {
+      "event": "block_start",
+      "index": 0,
+      "block": {
+        "type": "text",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "text",
+        "text": "According to the documents, "
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 0
+    },
+    {
+      "event": "block_start",
+      "index": 1,
+      "block": {
+        "type": "text",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 1,
+      "delta": {
+        "kind": "citation",
+        "citation": {
+          "target": {
+            "kind": "document",
+            "index": 0,
+            "range": {
+              "unit": "chars",
+              "start": 0,
+              "end": 19
+            }
+          },
+          "cited_text": "The grass is green.",
+          "title": "Nature facts",
+          "native": {
+            "provider": "anthropic",
+            "value": {
+              "cited_text": "The grass is green.",
+              "document_index": 0,
+              "document_title": "Nature facts",
+              "end_char_index": 19,
+              "file_id": null,
+              "start_char_index": 0,
+              "type": "char_location"
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 1,
+      "delta": {
+        "kind": "text",
+        "text": "the grass is green"
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 1
+    },
+    {
+      "event": "block_start",
+      "index": 2,
+      "block": {
+        "type": "text",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 2,
+      "delta": {
+        "kind": "text",
+        "text": ", "
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 2
+    },
+    {
+      "event": "block_start",
+      "index": 3,
+      "block": {
+        "type": "text",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 3,
+      "delta": {
+        "kind": "citation",
+        "citation": {
+          "target": {
+            "kind": "document",
+            "index": 1,
+            "range": {
+              "unit": "pages",
+              "start": 2,
+              "end": 3
+            }
+          },
+          "cited_text": "The sky is blue.",
+          "title": "Sky report",
+          "native": {
+            "provider": "anthropic",
+            "value": {
+              "cited_text": "The sky is blue.",
+              "document_index": 1,
+              "document_title": "Sky report",
+              "end_page_number": 3,
+              "file_id": "file_011CNha8iCJcU1wXNR6q4V8w",
+              "start_page_number": 2,
+              "type": "page_location"
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 3,
+      "delta": {
+        "kind": "text",
+        "text": "the sky is blue"
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 3
+    },
+    {
+      "event": "block_start",
+      "index": 4,
+      "block": {
+        "type": "text",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 4,
+      "delta": {
+        "kind": "citation",
+        "citation": {
+          "target": {
+            "kind": "document",
+            "index": 2,
+            "range": {
+              "unit": "blocks",
+              "start": 0,
+              "end": 1
+            }
+          },
+          "cited_text": "Water is wet.",
+          "native": {
+            "provider": "anthropic",
+            "value": {
+              "cited_text": "Water is wet.",
+              "document_index": 2,
+              "document_title": null,
+              "end_block_index": 1,
+              "start_block_index": 0,
+              "type": "content_block_location"
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 4,
+      "delta": {
+        "kind": "citation",
+        "citation": {
+          "target": {
+            "kind": "other"
+          },
+          "cited_text": "Rain is water.",
+          "title": "Rain",
+          "native": {
+            "provider": "anthropic",
+            "value": {
+              "cited_text": "Rain is water.",
+              "end_block_index": 1,
+              "search_result_index": 0,
+              "source": "https://docs.example.com/rain",
+              "start_block_index": 0,
+              "title": "Rain",
+              "type": "search_result_location"
+            }
+          }
+        }
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 4,
+      "delta": {
+        "kind": "text",
+        "text": ", and water is wet"
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 4
+    },
+    {
+      "event": "usage",
+      "output_tokens": 64
+    },
+    {
+      "event": "stop",
+      "reason": {
+        "stop_sequence": {
+          "sequence": "END"
+        }
+      }
+    }
+  ]
+}

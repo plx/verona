@@ -1,0 +1,58 @@
+{
+  "id": "msg_01G4uTnq2mMa8pXrFxbF1fvU",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-opus-5-5",
+  "content": [
+    {"type": "text", "text": "I'll check the current weather in New York City for you."},
+    {
+      "type": "server_tool_use",
+      "id": "srvtoolu_014hJH82Qum7Td6UV8gDXThB",
+      "name": "web_search",
+      "input": {"query": "weather NYC today"}
+    },
+    {
+      "type": "web_search_tool_result",
+      "tool_use_id": "srvtoolu_014hJH82Qum7Td6UV8gDXThB",
+      "content": [
+        {
+          "type": "web_search_result",
+          "title": "Weather in New York City",
+          "url": "https://weather.example.com/new-york",
+          "encrypted_content": "Ev0DCioIAxgCIiQ3NmU4ZmI4OC1k",
+          "page_age": null
+        },
+        {
+          "type": "web_search_result",
+          "title": "NYC forecast",
+          "url": "https://forecast.example.org/nyc",
+          "encrypted_content": "EpMCCioIAxgCIiQ0YzE2ZTc3Ny1h",
+          "page_age": "2 hours ago"
+        }
+      ]
+    },
+    {"type": "text", "text": "Here's the current weather in New York City:\n\n"},
+    {
+      "type": "text",
+      "text": "It is sunny, with a high near 72°F.",
+      "citations": [
+        {
+          "type": "web_search_result_location",
+          "cited_text": "Sunny, with a high near 72. Light west wind.",
+          "url": "https://weather.example.com/new-york",
+          "title": "Weather in New York City",
+          "encrypted_index": "Eo8BCioIAxgCIiQ3NmU4"
+        }
+      ]
+    }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 10682,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 510,
+    "server_tool_use": {"web_search_requests": 1}
+  }
+}

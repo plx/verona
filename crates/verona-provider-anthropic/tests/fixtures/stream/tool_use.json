@@ -1,0 +1,112 @@
+{
+  "events": [
+    {
+      "event": "response_start",
+      "response_id": "msg_014p7gG3wDgGV9EUtLvnow3U",
+      "model": "claude-opus-5"
+    },
+    {
+      "event": "usage",
+      "input_tokens": 472,
+      "output_tokens": 2
+    },
+    {
+      "event": "block_start",
+      "index": 0,
+      "block": {
+        "type": "text",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "text",
+        "text": "Okay"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "text",
+        "text": ", let's check the weather for San Francisco, CA:"
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 0
+    },
+    {
+      "event": "block_start",
+      "index": 1,
+      "block": {
+        "type": "tool_call",
+        "id": "toolu_01T1x1fJ34qAmk2tNTrN7Up6",
+        "name": "get_weather",
+        "arguments": {}
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 1,
+      "delta": {
+        "kind": "tool_arguments",
+        "json": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 1,
+      "delta": {
+        "kind": "tool_arguments",
+        "json": "{\"location\":"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 1,
+      "delta": {
+        "kind": "tool_arguments",
+        "json": " \"San"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 1,
+      "delta": {
+        "kind": "tool_arguments",
+        "json": " Francisc"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 1,
+      "delta": {
+        "kind": "tool_arguments",
+        "json": "o,"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 1,
+      "delta": {
+        "kind": "tool_arguments",
+        "json": " CA\", \"unit\": \"fahrenheit\"}"
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 1
+    },
+    {
+      "event": "usage",
+      "output_tokens": 89
+    },
+    {
+      "event": "stop",
+      "reason": "tool_use"
+    }
+  ]
+}

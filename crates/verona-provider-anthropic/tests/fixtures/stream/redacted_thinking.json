@@ -1,0 +1,110 @@
+{
+  "events": [
+    {
+      "event": "response_start",
+      "response_id": "msg_01Hk2Yf6vX9pQe3TfJmR8aZc",
+      "model": "claude-opus-5-5"
+    },
+    {
+      "event": "usage",
+      "input_tokens": 912,
+      "output_tokens": 4
+    },
+    {
+      "event": "block_start",
+      "index": 0,
+      "block": {
+        "type": "reasoning",
+        "binding": {
+          "provider": "anthropic"
+        }
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "reasoning",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "signature",
+        "signature": "EuYBCkQYAiJAgCs1le6"
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 0
+    },
+    {
+      "event": "block_start",
+      "index": 1,
+      "block": {
+        "type": "opaque",
+        "provider": "anthropic",
+        "raw": {
+          "data": "EmwKAhgBEgy3va3pzix",
+          "type": "redacted_thinking"
+        },
+        "binding": {
+          "provider": "anthropic"
+        }
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 1
+    },
+    {
+      "event": "block_start",
+      "index": 2,
+      "block": {
+        "type": "tool_call",
+        "id": "toolu_01VqJ6dBcKz3wW7cYyRfG8Hs",
+        "name": "read_file",
+        "arguments": {}
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 2,
+      "delta": {
+        "kind": "tool_arguments",
+        "json": "{\"path\": \"src/ma"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 2,
+      "delta": {
+        "kind": "tool_arguments",
+        "json": "in.rs\", \"limit\": 4"
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 2,
+      "delta": {
+        "kind": "tool_arguments",
+        "json": "0}"
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 2
+    },
+    {
+      "event": "usage",
+      "output_tokens": 187,
+      "reasoning_tokens": 120
+    },
+    {
+      "event": "stop",
+      "reason": "tool_use"
+    }
+  ]
+}
