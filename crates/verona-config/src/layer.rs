@@ -506,12 +506,13 @@ impl LayerData {
         // as the leaves of an inline table, comes from this one override.
         self.key_origins
             .retain(|path, _| !path.starts_with(&key) && !key.starts_with(path));
-        let mut paths = vec![key.clone()];
+        let mut paths = Vec::new();
         collect_paths(&value, &key, &mut paths);
         for path in paths {
             self.key_origins.insert(path, origin.clone());
         }
         table.insert(last.clone(), value);
+        self.key_origins.insert(key, origin);
     }
 
     /// The layer this data belongs to.
