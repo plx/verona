@@ -1,11 +1,11 @@
 # Scoped Agent Harness: Core Data Model
-## Draft 0.3, revision 3: 10 December 2026
+## Draft 0.3, revision 4: 10 December 2026
 
 **Status:** Accepted as the basis for implementation on 10 December 2026. Type declarations and operations below are illustrative interfaces, not an implemented library. This draft supersedes 0.2. Changes from here on are made by editing this file, with the reason recorded in the change that makes them.
 
 ## 0. What changed since 0.2
 
-Draft 0.2 ended with a list of open questions. This draft records the answers given in discussion and what follows from them. Revision 2 also records the answers to the design questions that the first revision of 0.3 left open. Revision 3 records that the two proposals in 4.4 were accepted as drafted, which leaves no undiscussed proposal in the draft. The list of changes from 0.1 to 0.2 is in draft 0.2.
+Draft 0.2 ended with a list of open questions. This draft records the answers given in discussion and what follows from them. Revision 2 also records the answers to the design questions that the first revision of 0.3 left open. Revision 3 records that the two proposals in 4.4 were accepted as drafted, which leaves no undiscussed proposal in the draft, and declares the shared reference types (3.2). Revision 4 says what answers a scope's entering tool call while the scope is open (4.4, 4.7, 13.2). A review of revision 3 found that the text left that call unanswered until the scope closed. The list of changes from 0.1 to 0.2 is in draft 0.2.
 
 - **Decided:** answered in discussion.
 - **Trial:** adopted as the starting point, with a named fallback if it goes badly (18.3).
@@ -358,7 +358,7 @@ A sequence entry is not necessarily a provider message. One native response may 
 
 The harness therefore recognizes **legal cuts**. A transition must not divide a protocol group in a way that produces an invalid future request. For example, Claude documents tool-call/result matching and adjacency constraints. Other adapters must enforce their own requirements. [2]
 
-Legality is defined on protocol groups, so it does not depend on which adapter is active. It is judged on the sequence a transition produces, not on the cut alone: a cut may fall inside a protocol group when the added entries complete that group. The common case is a scope entered through a tool call, where the scope's result completes the call (13.2).
+Legality is defined on protocol groups, so it does not depend on which adapter is active. It is judged on the sequence a transition produces, not on the cut alone: a cut may fall inside a protocol group when the added entries complete that group. The common case is a scope entered through a tool call, where the scope's result completes the call. While that scope is open, its opening acknowledgment completes the call instead, so the request is valid at every step in between (13.2).
 
 An intermediate context may be inspectable while waiting for tool results, yet not ready for another model call. Record that execution state; do not invent placeholder tool results just to make an arbitrary cut legal.
 
@@ -450,6 +450,8 @@ P, open(A), work(A), succeed(A, A2), more work     stack: A2
 Here `P` is a retained parent path and may itself include an open root attempt, which the stacks above omit. A completed descendant can remain as a result entry while its ancestor is still open.
 
 The **resume point** of an open attempt is the entry immediately before its opening marker on the live path. An attempt that arrived by succession inherits the resume point of the attempt it replaced. The resume point is derived from where the marker is. It is not a stored checkpoint, so it stays correct when a rebuild emits the marker again in a new epoch (10.3).
+
+When an attempt was entered through a tool call, the call is on the retained side of the resume point and the entry that answers it is on the other side: the opening acknowledgment while the attempt is open, and the result entry once it has closed (13.2).
 
 The harness can cache an `active_frames` array and indexes of marker positions. Those are derived from the sequence and attempt records, not independently mutable sources of truth.
 
@@ -1344,7 +1346,22 @@ The adapter:
 
 Never silently truncate source context in a way that the stored request fails to reveal. When a valid request cannot be produced, return a preparation failure rather than manufacture a misleading history. A context that is over budget is a preparation failure of this kind, and is handled as in section 10.
 
-**What a result entry lowers to** depends on how its scope was entered. When the model entered the scope through a tool call, the result is the natural tool result for that call. The protocol stays valid, and the same holds after an unwind or a retry, because the call sits just before the resume point. A scope that the harness or the user opened has no such call, and its result needs a role chosen by policy. The entry records enough (attempt, goal authority, outcome) for the adapter to decide. A proposal that arrived as inline markup (section 7) has no call to answer, so its result is placed the same way.
+**What a result entry lowers to** depends on how its scope was entered. When the model entered the scope through a tool call, the result is the natural tool result for that call. A scope that the harness or the user opened has no such call, and its result needs a role chosen by policy. The entry records enough (attempt, goal authority, outcome) for the adapter to decide. A proposal that arrived as inline markup (section 7) has no call to answer, so its result is placed the same way.
+
+**A scope entered through a tool call** needs that call answered in every request sent while the scope is open, not only after it closes. A provider rejects a request in which a tool call has no result. Two entries take the role in turn.
+
+- While the attempt is open, the **opening acknowledgment** answers the call. It is an ordinary content entry, the first of the attempt's region, placed directly after the opening marker. It lowers as the tool result for the entering call, and it carries the attempt's handle (4.4) and the goal brief (6.1).
+- When the attempt closes, the acknowledgment leaves with the rest of the region, and the result entry answers the same call.
+
+~~~text
+While open:    ..., call(enter), open(A), ack(A), work(A)
+After finish:  ..., call(enter), result(A)
+After retry:   ..., call(enter), open(A'), ack(A'), work(A')
+~~~
+
+The call sits before the opening marker, on the retained side of the resume point (4.7). A finish, an unwind, or a retry removes one answer and adds the other in the same transition, so the call has exactly one result on every live path. This is the case 4.4 describes, in which a cut falls inside a protocol group and the added entries complete it.
+
+Two rules keep the round whole. If the response that entered the scope made other tool calls, their results are recorded before the opening marker, so they stay on the retained side. And one response can enter at most one scope: a second entering call in the same response gets an error result and opens nothing.
 
 **Traces** are lowered as native tool-call blocks (9.3). The adapter may cache a rendered-text form and use it where a native block would not be valid input.
 
