@@ -15,6 +15,7 @@
 //!    in the order blocks start. Blocks may interleave.
 //! 3. [`Usage`](ProviderEvent::Usage) whenever the provider reports it, and
 //!    [`Stop`](ProviderEvent::Stop) once, after every block has stopped.
+//!    Nothing follows `Stop`.
 //!
 //! [`Passthrough`](ProviderEvent::Passthrough) carries provider events the
 //! adapter does not understand, so nothing is dropped silently.
@@ -72,6 +73,22 @@ pub enum ProviderEvent {
     },
     /// A provider event the adapter does not model, kept verbatim.
     Passthrough(RawEvent),
+}
+
+impl ProviderEvent {
+    /// The `event` tag this event serializes with, such as `"block_delta"`.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::ResponseStart { .. } => "response_start",
+            Self::BlockStart { .. } => "block_start",
+            Self::BlockDelta { .. } => "block_delta",
+            Self::BlockStop { .. } => "block_stop",
+            Self::Usage(_) => "usage",
+            Self::Stop { .. } => "stop",
+            Self::Passthrough(_) => "passthrough",
+        }
+    }
 }
 
 /// An increment to a content block.
@@ -262,10 +279,11 @@ pub struct DecodedResponse {
 }
 
 impl DecodedResponse {
-    /// Whether the response reached its stop with every block finished.
+    /// Whether the response started, and reached its stop with every block
+    /// finished.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.stop.is_some() && self.incomplete.is_empty()
+        self.started && self.stop.is_some() && self.incomplete.is_empty()
     }
 }
 
@@ -319,10 +337,18 @@ impl ResponseAccumulator {
     ///
     /// # Errors
     ///
-    /// When the event breaks the event contract: a block starts out of order,
-    /// an event names a block that never started or already stopped, or a
-    /// delta does not fit its block. The accumulator is unchanged.
+    /// When the event breaks the event contract: any event arrives after
+    /// [`Stop`](ProviderEvent::Stop), `Stop` arrives before
+    /// [`ResponseStart`](ProviderEvent::ResponseStart) or while a block is
+    /// open, a block starts out of order, an event names a block that never
+    /// started or already stopped, or a delta does not fit its block. The
+    /// accumulator is unchanged.
     pub fn apply(&mut self, event: &ProviderEvent) -> Result<(), EventSequenceError> {
+        if self.response.stop.is_some() {
+            return Err(EventSequenceError::AfterStop {
+                event: event.kind(),
+            });
+        }
         match event {
             ProviderEvent::ResponseStart { response_id, model } => {
                 self.response.started = true;
@@ -354,7 +380,21 @@ impl ResponseAccumulator {
                 slot.stopped = true;
             }
             ProviderEvent::Usage(usage) => self.response.usage.merge(usage),
-            ProviderEvent::Stop { reason } => self.response.stop = Some(reason.clone()),
+            ProviderEvent::Stop { reason } => {
+                if !self.response.started {
+                    return Err(EventSequenceError::StopBeforeStart);
+                }
+                let open: Vec<usize> = self
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, slot)| (!slot.stopped).then_some(index))
+                    .collect();
+                if !open.is_empty() {
+                    return Err(EventSequenceError::StopWithOpenBlocks { open });
+                }
+                self.response.stop = Some(reason.clone());
+            }
             ProviderEvent::Passthrough(raw) => self.response.passthrough.push(raw.clone()),
         }
         Ok(())
@@ -810,6 +850,140 @@ mod tests {
         assert_eq!(response.blocks.len(), 2);
         assert_eq!(response.blocks[0], ContentBlock::text(""));
         assert_eq!(response.blocks[1], ReasoningBlock::default().into());
+    }
+
+    /// Applies `event`, expecting `error`, and checks the accumulator kept
+    /// its state.
+    fn rejects(
+        accumulator: &mut ResponseAccumulator,
+        event: &ProviderEvent,
+        error: &EventSequenceError,
+    ) {
+        let before = accumulator.snapshot();
+        assert_eq!(accumulator.apply(event).as_ref(), Err(error), "{event:?}");
+        assert_eq!(accumulator.snapshot(), before, "{event:?}");
+    }
+
+    fn end_turn() -> ProviderEvent {
+        ProviderEvent::Stop {
+            reason: StopReason::EndTurn,
+        }
+    }
+
+    #[test]
+    fn stop_before_the_response_starts_is_rejected() {
+        let mut accumulator = ResponseAccumulator::new();
+        rejects(
+            &mut accumulator,
+            &end_turn(),
+            &EventSequenceError::StopBeforeStart,
+        );
+
+        // Finished blocks do not stand in for the start.
+        accumulator
+            .apply(&start(0, ContentBlock::text("hi")))
+            .expect("valid start");
+        accumulator.apply(&stop(0)).expect("valid stop");
+        rejects(
+            &mut accumulator,
+            &end_turn(),
+            &EventSequenceError::StopBeforeStart,
+        );
+        assert!(!accumulator.finish().is_complete());
+    }
+
+    #[test]
+    fn stop_with_open_blocks_is_rejected() {
+        let mut accumulator = ResponseAccumulator::new();
+        for event in [
+            ProviderEvent::ResponseStart {
+                response_id: None,
+                model: None,
+            },
+            start(0, ContentBlock::text("")),
+            start(1, ToolCallBlock::new("c1", "read", json!({}))),
+            start(2, ContentBlock::text("")),
+            stop(1),
+        ] {
+            accumulator.apply(&event).expect("valid event");
+        }
+        rejects(
+            &mut accumulator,
+            &end_turn(),
+            &EventSequenceError::StopWithOpenBlocks { open: vec![0, 2] },
+        );
+        accumulator.apply(&stop(2)).expect("valid stop");
+        rejects(
+            &mut accumulator,
+            &end_turn(),
+            &EventSequenceError::StopWithOpenBlocks { open: vec![0] },
+        );
+        accumulator.apply(&stop(0)).expect("valid stop");
+        accumulator.apply(&end_turn()).expect("valid stop");
+        assert!(accumulator.finish().is_complete());
+    }
+
+    #[test]
+    fn every_event_after_stop_is_rejected() {
+        let mut accumulator = ResponseAccumulator::new();
+        for event in full_stream() {
+            accumulator.apply(&event).expect("valid event");
+        }
+        let complete = accumulator.snapshot();
+        assert!(complete.is_complete());
+        let late = [
+            ProviderEvent::ResponseStart {
+                response_id: Some("msg_2".into()),
+                model: None,
+            },
+            start(5, ContentBlock::text("")),
+            delta(1, Delta::Text { text: "x".into() }),
+            stop(0),
+            ProviderEvent::Usage(Usage {
+                output_tokens: Some(99),
+                ..Usage::default()
+            }),
+            end_turn(),
+            ProviderEvent::Passthrough(RawEvent {
+                provider: "anthropic".into(),
+                event_type: Some("ping".into()),
+                data: json!({"type": "ping"}),
+            }),
+        ];
+        for event in &late {
+            rejects(
+                &mut accumulator,
+                event,
+                &EventSequenceError::AfterStop {
+                    event: event.kind(),
+                },
+            );
+        }
+        assert_eq!(accumulator.finish(), complete);
+    }
+
+    #[test]
+    fn completeness_needs_a_start() {
+        let unstarted = DecodedResponse {
+            stop: Some(StopReason::EndTurn),
+            ..DecodedResponse::default()
+        };
+        assert!(!unstarted.is_complete());
+        let started = DecodedResponse {
+            started: true,
+            ..unstarted
+        };
+        assert!(started.is_complete());
+    }
+
+    #[test]
+    fn event_kinds_match_the_wire_tag() {
+        let mut events = full_stream();
+        events.push(delta(0, Delta::Text { text: "x".into() }));
+        for event in events {
+            let value = serde_json::to_value(&event).expect("serialize");
+            assert_eq!(value["event"], event.kind());
+        }
     }
 
     #[test]
