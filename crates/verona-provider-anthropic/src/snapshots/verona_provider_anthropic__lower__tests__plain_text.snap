@@ -1,0 +1,87 @@
+---
+source: crates/verona-provider-anthropic/src/lower.rs
+expression: snapshot(&request).1
+---
+headers: [
+  [
+    "anthropic-version",
+    "2026-10-21"
+  ]
+]
+
+body:
+{
+  "model": "claude-opus-5-5",
+  "max_tokens": 1024,
+  "system": [
+    {
+      "type": "text",
+      "text": "You are terse."
+    },
+    {
+      "type": "text",
+      "text": "Answer in English."
+    }
+  ],
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Hi."
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Hello."
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "What is 2 + 2?"
+        }
+      ]
+    }
+  ],
+  "stop_sequences": [
+    "END"
+  ],
+  "stream": true
+}
+
+source_map: [
+  {
+    "pointer": "/system/0",
+    "source": "sys-1"
+  },
+  {
+    "pointer": "/system/1",
+    "source": "sys-2"
+  },
+  {
+    "pointer": "/messages/0/content/0",
+    "source": "e1",
+    "block": 0
+  },
+  {
+    "pointer": "/messages/1/content/0",
+    "source": "e2",
+    "block": 0
+  },
+  {
+    "pointer": "/messages/2/content/0",
+    "source": "e3",
+    "block": 0
+  }
+]
+
+transformations: []
