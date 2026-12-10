@@ -3257,6 +3257,7 @@ dependencies = [
  "tracing-subscriber",
  "verona-content",
  "verona-credentials",
+ "verona-model",
  "verona-provider",
  "wiremock",
 ]
