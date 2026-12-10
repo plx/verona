@@ -7,15 +7,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::question::{DecisionQuestion, NO, YES};
 
-/// How far apart two probabilities may be and still count as equal when
-/// checking an answer read back from storage.
+/// How far apart two probabilities may be and still count as tied, and how
+/// far a stored answer's probabilities may sum from one.
 const TOLERANCE: f64 = 1e-9;
 
 /// A decision model's answer to one [`DecisionQuestion`].
 ///
 /// Probabilities are listed per option in the question's order and sum to
 /// one. The top option is the most probable one, the first in order on a
-/// tie. Its confidence defaults to its probability, and a backend that
+/// tie (probabilities within `1e-9` count as tied). Its confidence defaults to its probability, and a backend that
 /// reports a calibrated confidence of its own can set it with
 /// [`with_confidence`](Self::with_confidence).
 ///
@@ -80,8 +80,8 @@ pub enum AnswerError {
         /// The sum found.
         sum: f64,
     },
-    /// The top option was not a most probable option.
-    #[error("top option {top:?} is not a most probable option")]
+    /// The top option was not the first most probable option.
+    #[error("top option {top:?} is not the first most probable option")]
     BadTop {
         /// The top option given.
         top: String,
@@ -133,7 +133,7 @@ impl DecisionAnswer {
         for p in &mut probabilities {
             p.probability /= sum;
         }
-        let top = most_probable(&probabilities);
+        let top = most_probable(&probabilities).ok_or(AnswerError::NoOptions)?;
         Ok(Self {
             top: top.option.clone(),
             confidence: top.probability,
@@ -283,16 +283,17 @@ fn check_options(probabilities: &[OptionProbability]) -> Result<(), AnswerError>
     Ok(())
 }
 
-/// The first option with the highest probability. `probabilities` must not be
-/// empty.
-fn most_probable(probabilities: &[OptionProbability]) -> &OptionProbability {
-    let mut best = &probabilities[0];
-    for p in &probabilities[1..] {
-        if p.probability > best.probability {
-            best = p;
-        }
-    }
-    best
+/// The top option: the first whose probability is within [`TOLERANCE`] of
+/// the highest. Construction and deserialization both use this, so an answer
+/// names the same top option however it was made.
+fn most_probable(probabilities: &[OptionProbability]) -> Option<&OptionProbability> {
+    let max = probabilities
+        .iter()
+        .map(|p| p.probability)
+        .fold(f64::NEG_INFINITY, f64::max);
+    probabilities
+        .iter()
+        .find(|p| max - p.probability <= TOLERANCE)
 }
 
 #[derive(Deserialize)]
@@ -311,12 +312,8 @@ impl TryFrom<RawAnswer> for DecisionAnswer {
         if (sum - 1.0).abs() > TOLERANCE {
             return Err(AnswerError::NotNormalized { sum });
         }
-        let best = most_probable(&raw.probabilities).probability;
-        let top_ok = raw
-            .probabilities
-            .iter()
-            .any(|p| p.option == raw.top && best - p.probability <= TOLERANCE);
-        if !top_ok {
+        let top = most_probable(&raw.probabilities).map(|p| p.option.as_str());
+        if top != Some(raw.top.as_str()) {
             return Err(AnswerError::BadTop { top: raw.top });
         }
         if !(0.0..=1.0).contains(&raw.confidence) {
@@ -489,5 +486,31 @@ mod tests {
         });
         let err = serde_json::from_value::<DecisionAnswer>(bad_top).unwrap_err();
         assert!(err.to_string().contains("most probable"), "{err}");
+
+        // On a tie the first option is the top, as when constructing.
+        let tied_second = serde_json::json!({
+            "probabilities": [
+                {"option": "yes", "probability": 0.5},
+                {"option": "no", "probability": 0.5},
+            ],
+            "top": "no",
+            "confidence": 0.5,
+        });
+        assert!(serde_json::from_value::<DecisionAnswer>(tied_second).is_err());
+    }
+
+    #[test]
+    fn near_ties_pick_the_same_top_when_built_and_when_read_back() {
+        let answer = DecisionAnswer::new([
+            OptionProbability::new("a", 0.5 - 1e-12),
+            OptionProbability::new("b", 0.5 + 1e-12),
+        ])
+        .unwrap();
+        assert_eq!(answer.top(), "a");
+        let json = serde_json::to_value(&answer).unwrap();
+        assert_eq!(
+            serde_json::from_value::<DecisionAnswer>(json).unwrap(),
+            answer
+        );
     }
 }
