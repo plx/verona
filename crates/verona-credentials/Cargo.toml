@@ -1,0 +1,17 @@
+[package]
+name = "verona-credentials"
+description = "Secrets, key resolution, keychain, OAuth."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+verona-config = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

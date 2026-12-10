@@ -1,0 +1,9 @@
+//! Layered configuration and storage paths.
+//!
+//! Part of the Verona coding-agent harness. See `AGENTS.md` at the repository
+//! root for the dependency-direction rule this crate follows.
+
+pub mod layer;
+pub mod load;
+pub mod paths;
+pub mod schema;

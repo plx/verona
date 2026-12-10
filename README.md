@@ -5,7 +5,11 @@ Verona will be a novel coding agent harness.
 
 Verona is a Cargo workspace. Crates live under `crates/`:
 
-- `verona-core`: the headless core engine (placeholder for now).
+Every crate in the crate map exists, with empty, documented module stubs that
+the issues under the master epic fill in. `verona-core` is the engine and
+`verona-cli` builds the `verona` binary. See `AGENTS.md` for the crate map, the
+dependency-direction rule, and the working agreement for contributors and
+agent sessions.
 
 ## Development
 

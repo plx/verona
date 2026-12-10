@@ -1,0 +1,12 @@
+//! Decision model types and backends.
+//!
+//! Part of the Verona coding-agent harness. See `AGENTS.md` at the repository
+//! root for the dependency-direction rule this crate follows.
+
+pub mod answer;
+pub mod backend;
+pub mod jev;
+pub mod local;
+pub mod mode;
+pub mod question;
+pub mod rules;

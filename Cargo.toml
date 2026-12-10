@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.96"
 repository = "https://github.com/plx/verona"
 publish = false
 
@@ -13,6 +13,7 @@ publish = false
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
+missing_docs = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -20,3 +21,121 @@ pedantic = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
+
+# The scaffold (#49) declares each crate's dependencies before the code that
+# uses them, so later pull requests rarely touch a manifest or Cargo.lock.
+# Turn these back on once the MVP crates use what they declare.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+unused_workspace_dependencies = "allow"
+
+# Every dependency is declared here once and referenced from crate manifests
+# with `workspace = true`. Versions follow the epics (crates.io, 9 December
+# 2026). Heavy dependencies (cloud SDKs, tree-sitter grammars, rmcp, Monty)
+# are added by the issues that need them, not here.
+[workspace.dependencies]
+# Workspace crates.
+verona-acp = { path = "crates/verona-acp" }
+verona-catalog = { path = "crates/verona-catalog" }
+verona-checkpoint = { path = "crates/verona-checkpoint" }
+verona-cli = { path = "crates/verona-cli" }
+verona-commands = { path = "crates/verona-commands" }
+verona-config = { path = "crates/verona-config" }
+verona-content = { path = "crates/verona-content" }
+verona-context = { path = "crates/verona-context" }
+verona-core = { path = "crates/verona-core" }
+verona-credentials = { path = "crates/verona-credentials" }
+verona-decision = { path = "crates/verona-decision" }
+verona-exec = { path = "crates/verona-exec" }
+verona-hooks = { path = "crates/verona-hooks" }
+verona-instructions = { path = "crates/verona-instructions" }
+verona-lsp = { path = "crates/verona-lsp" }
+verona-mcp = { path = "crates/verona-mcp" }
+verona-model = { path = "crates/verona-model" }
+verona-permissions = { path = "crates/verona-permissions" }
+verona-prompt = { path = "crates/verona-prompt" }
+verona-protocol = { path = "crates/verona-protocol" }
+verona-provider = { path = "crates/verona-provider" }
+verona-provider-anthropic = { path = "crates/verona-provider-anthropic" }
+verona-provider-cloud = { path = "crates/verona-provider-cloud" }
+verona-provider-compat = { path = "crates/verona-provider-compat" }
+verona-provider-openai = { path = "crates/verona-provider-openai" }
+verona-roles = { path = "crates/verona-roles" }
+verona-sandbox = { path = "crates/verona-sandbox" }
+verona-script = { path = "crates/verona-script" }
+verona-skills = { path = "crates/verona-skills" }
+verona-store = { path = "crates/verona-store" }
+verona-syntax = { path = "crates/verona-syntax" }
+verona-telemetry = { path = "crates/verona-telemetry" }
+verona-testkit = { path = "crates/verona-testkit" }
+verona-tokens = { path = "crates/verona-tokens" }
+verona-tools = { path = "crates/verona-tools" }
+verona-tools-fs = { path = "crates/verona-tools-fs" }
+verona-tools-patch = { path = "crates/verona-tools-patch" }
+verona-tools-session = { path = "crates/verona-tools-session" }
+verona-tools-web = { path = "crates/verona-tools-web" }
+
+# Serialization and common types.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+bytes = "1.12"
+http = "1.6"
+uuid = { version = "1.29", features = ["v7", "serde"] }
+blake3 = "1.8.9"
+thiserror = "2.0"
+anyhow = "1.0"
+
+# Async runtime.
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs"] }
+futures = "0.3.34"
+async-trait = "0.1.92"
+
+# Storage (#6).
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite_migration = "2.9.0"
+
+# Provider plumbing (#8).
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset", "system-proxy", "json", "stream"] }
+jiter = "0.19.0"
+backon = "1.7.0"
+
+# Credentials (#16).
+secrecy = "0.10.3"
+
+# Prompt templates (#18).
+minijinja = "3.1.0"
+
+# Tool framework (#21).
+schemars = "1.2.3"
+jsonschema = { version = "0.65.0", default-features = false }
+
+# File and search tools (#20, #22, #34).
+ignore = "0.4.35"
+globset = "0.4.22"
+grep-searcher = "0.1.18"
+grep-regex = "0.1.15"
+encoding_rs = "0.8.44"
+chardetng = "1.0.0"
+infer = "0.22.0"
+atomic-write-file = "0.3.1"
+similar = "3.2.1"
+
+# Execution (#24).
+process-wrap = { version = "11.0.0", features = ["tokio1"] }
+
+# Configuration (#38).
+toml = "1.2"
+toml_edit = "0.25.21"
+etcetera = "0.11"
+
+# Telemetry (#42).
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+
+# CLI (#40).
+clap = { version = "4.6", features = ["derive"] }
+
+# Testing (#5, #44).
+proptest = "1.12.0"
+insta = { version = "1.49.0", features = ["json", "redactions"] }
+wiremock = "0.6.5"
