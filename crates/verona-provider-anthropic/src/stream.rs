@@ -55,8 +55,9 @@
 //! canonical events can hold, such as `stop_details` on a refusal, a
 //! `server_tool_use` count in the usage, or a tool call made by code
 //! execution, yields its canonical events followed by the whole event as a
-//! [`Passthrough`](ProviderEvent::Passthrough). Fields that are `null` count
-//! as absent.
+//! [`Passthrough`](ProviderEvent::Passthrough), or for `message_stop`, the
+//! passthrough and then [`Stop`](ProviderEvent::Stop), since nothing may
+//! follow `Stop`. Fields that are `null` count as absent.
 //!
 //! # Failures
 //!
@@ -376,7 +377,12 @@ impl StreamDecoder {
             EventKind::MessageStop => self.message_stop(&data, &mut events)?,
         };
         if !lossless {
-            events.push(raw(event, data));
+            // Nothing may follow `Stop`, so the event goes before it.
+            let at = match events.last() {
+                Some(ProviderEvent::Stop { .. }) => events.len() - 1,
+                _ => events.len(),
+            };
+            events.insert(at, raw(event, data));
         }
         Ok(events)
     }
@@ -1422,6 +1428,32 @@ mod tests {
             })
             .expect("the message_delta passes through");
         assert_eq!(delta["delta"]["stop_details"]["category"], "cyber");
+    }
+
+    #[test]
+    fn a_message_stop_that_carries_more_passes_through_before_the_stop() {
+        let body = concat!(
+            "event: message_start\n",
+            r#"data: {"type":"message_start","message":{"id":"msg_1","content":[]}}"#,
+            "\n\nevent: message_delta\n",
+            r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+            "\n\nevent: message_stop\n",
+            r#"data: {"type":"message_stop","trace":{"id":"t1"}}"#,
+            "\n\n",
+        );
+        let (events, error) = run_text(body);
+        assert!(error.is_none(), "{error:?}");
+        let [
+            ..,
+            ProviderEvent::Passthrough(raw),
+            ProviderEvent::Stop { reason },
+        ] = &events[..]
+        else {
+            panic!("expected a passthrough, then the stop: {events:?}");
+        };
+        assert_eq!(raw.data["trace"]["id"], "t1");
+        assert_eq!(*reason, StopReason::EndTurn);
+        assert!(accumulate(&events).is_complete());
     }
 
     fn body_events(name: &str) -> Vec<ProviderEvent> {
