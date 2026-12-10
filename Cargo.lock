@@ -3047,6 +3047,7 @@ version = "0.1.0"
 name = "verona-config"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "etcetera",
  "serde",
  "thiserror",
@@ -3151,6 +3152,7 @@ version = "0.1.0"
 name = "verona-instructions"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "ignore",
  "serde",
  "thiserror",
@@ -3227,6 +3229,7 @@ dependencies = [
  "tokio",
  "tracing",
  "verona-content",
+ "wiremock",
 ]
 
 [[package]]
@@ -3329,6 +3332,8 @@ name = "verona-tokens"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "blake3",
+ "futures",
  "serde",
  "thiserror",
  "verona-content",
