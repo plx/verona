@@ -361,8 +361,17 @@ impl ReadTool {
         } = *loaded;
 
         let normalized = decoded.normalized();
-        let lines: Vec<&str> = normalized.split_terminator('\n').collect();
-        let total = lines.len();
+        // Count every line but keep only the requested ones, so a file of
+        // many short lines does not need an index of the whole file.
+        let start = request.offset - 1;
+        let mut total = 0;
+        let mut selected = Vec::new();
+        for line in normalized.split_terminator('\n') {
+            if total >= start && selected.len() < request.limit {
+                selected.push(line);
+            }
+            total += 1;
+        }
         if total > 0 && request.offset > total {
             return Ok(ToolResult::error(format!(
                 "{shown} has {total} {}, so offset {} is past the end. Use an offset from 1 to \
@@ -372,7 +381,7 @@ impl ReadTool {
             )));
         }
 
-        let mut page = Page::render(&lines, request, &self.limits);
+        let mut page = Page::render(&selected, request.offset, &self.limits);
         let complete = page.is_complete(total);
         let range = if complete {
             ReadRange::Full
@@ -512,12 +521,10 @@ struct Page {
 }
 
 impl Page {
-    /// Formats `lines[offset - 1..]`, up to `limit` lines, within the caps.
-    fn render(lines: &[&str], request: Request, limits: &ReadLimits) -> Self {
-        let first = request.offset.max(1);
-        let start = (first - 1).min(lines.len());
-        let end = start.saturating_add(request.limit).min(lines.len());
-        let selected = &lines[start..end];
+    /// Formats `selected`, the requested lines starting at line `first`,
+    /// within the caps.
+    fn render(selected: &[&str], first: usize, limits: &ReadLimits) -> Self {
+        let start = first - 1;
         let width = digits(start + selected.len());
 
         let mut page = Self {
