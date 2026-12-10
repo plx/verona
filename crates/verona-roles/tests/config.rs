@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use verona_config::layer::{KeyPath, Layer, Location, Origin};
 use verona_config::load::{ConfigError, Loader, local_file, project_file};
 use verona_roles::config::{RolesConfig, RolesConfigError, load_roles};
+use verona_roles::defaults::{BUILTIN_ROLES, builtin_table};
 use verona_roles::prefs::{Effort, ModelId, ParamValue, ProviderId};
 use verona_roles::resolve::{ModelInfo, Resolver};
 use verona_roles::role::RoleId;
@@ -350,4 +351,20 @@ fn unknown_role_field_is_an_error() {
     let err = load(&dir).expect_err("unknown field");
     assert_eq!(err.key(), Some(KeyPath::new(["roles", "main", "backup"])));
     assert_eq!(err.source().map(|at| at.layer), Some(Layer::Local));
+}
+
+#[test]
+fn shipped_defaults_load_cleanly() {
+    let dir = scratch("shipped-defaults");
+    let config = Loader::new()
+        .defaults(builtin_table().expect("built-in data parses"))
+        .project_root(&dir)
+        .load()
+        .expect("config loads");
+    let roles = load_roles(&config).expect("built-in roles load");
+    assert!(roles.warnings.is_empty(), "{:?}", roles.warnings);
+    for id in BUILTIN_ROLES {
+        assert!(roles.input.roles.contains_key(*id), "missing role {id}");
+    }
+    assert_ne!(roles.input.priority.global, Vec::<ProviderId>::new());
 }

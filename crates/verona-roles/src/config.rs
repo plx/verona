@@ -80,9 +80,7 @@ use crate::prefs::{ProviderId, ProviderPreferences, ProviderPriority};
 use crate::resolve::ResolverInput;
 use crate::role::{RoleDef, RoleId};
 
-/// The reserved key in the `providers` section that holds the
-/// [`ProviderPriority`].
-pub const PRIORITY_KEY: &str = "priority";
+pub use crate::defaults::PRIORITY_KEY;
 
 /// The contents of the `roles` section: every role by name.
 pub type RolesSection = BTreeMap<RoleId, RoleDef>;
