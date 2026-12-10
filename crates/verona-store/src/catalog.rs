@@ -20,7 +20,8 @@
 //! Event payloads are opaque to the store. A [`CatalogIndexer`] reads the
 //! facts the catalog needs ([`CatalogFact`]) out of each event. The times and
 //! heads come from the envelope, so [`EnvelopeOnly`] still gives every
-//! session's file, head, creation and last use.
+//! session's file, head, creation and last use. [`ModelIndexer`] reads the
+//! data model's events (spec 3.8, 14.2, 16.3), and is from #365.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use rusqlite_migration::{M, Migrations};
+use serde::Deserialize;
+use verona_model::apply::Payload;
+use verona_model::event::{JournalEvent, RawEvent};
 use verona_model::id::SessionId;
+use verona_model::refs::{ActorRef, EventRef};
 
 use crate::journal::{Journal, JournalError, Seq, StoredEvent, UnixMillis};
 use crate::schema::{self, SchemaError, StoreOptions};
@@ -171,6 +176,121 @@ pub struct EnvelopeOnly;
 impl CatalogIndexer for EnvelopeOnly {
     fn facts(&self, _event: &StoredEvent) -> Result<Vec<CatalogFact>, IndexError> {
         Ok(Vec::new())
+    }
+}
+
+/// The indexer for the data model's events.
+///
+/// It reads each row in its stored form (spec 3.2) and records:
+///
+/// - status from `session.created` and `session.resumed` (`active`) and
+///   `session.sealed` (`sealed`), as spec 3.8 derives it;
+/// - the title from `session.renamed`, and the working directory from
+///   `session.project_assigned` when it records one;
+/// - [`LinkKind::ContinuedFrom`] from `session.continued_from`;
+/// - [`LinkKind::MessageSent`] from `message.sent`, to its target, and
+///   [`LinkKind::MessageReceived`] from `message.received`, to the sender:
+///   the origin event's session, or `from` when it is a session;
+/// - [`LinkKind::ParentOf`] from `session.child_started` and
+///   [`LinkKind::ChildOf`] from `session.child_of`. Those two kinds are
+///   deferred with detached attempts, so the model has no records for them
+///   yet; this reads the shapes spec 3.8 fixes for them;
+/// - [`LinkKind::Cites`] for each `caused_by` reference into another
+///   session (spec 16.3).
+///
+/// A kind this version does not read, or one at a newer schema version,
+/// records no facts and is not an error, so an older harness can index a
+/// newer journal. A corrupt row, or a payload that is invalid for a kind
+/// this version reads, is an error.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ModelIndexer;
+
+/// `session.child_started`, in the parent (spec 3.8).
+#[derive(Deserialize)]
+struct ChildStarted {
+    child_session_id: SessionId,
+}
+
+/// `session.child_of`, in the child (spec 3.8).
+#[derive(Deserialize)]
+struct ChildOf {
+    parent_session_id: SessionId,
+}
+
+/// The newest schema version of the deferred child kinds that this indexer
+/// reads.
+const CHILD_SCHEMA_VERSION: u32 = 1;
+
+impl ModelIndexer {
+    /// The facts a raw event of a kind the model has no record for records.
+    fn raw_facts(event: RawEvent) -> Result<Vec<CatalogFact>, IndexError> {
+        if event.schema_version > CHILD_SCHEMA_VERSION {
+            return Ok(Vec::new());
+        }
+        let link = match event.kind.as_str() {
+            "session.child_started" => CatalogFact::Link {
+                kind: LinkKind::ParentOf,
+                to: serde_json::from_value::<ChildStarted>(event.data)?.child_session_id,
+            },
+            "session.child_of" => CatalogFact::Link {
+                kind: LinkKind::ChildOf,
+                to: serde_json::from_value::<ChildOf>(event.data)?.parent_session_id,
+            },
+            _ => return Ok(Vec::new()),
+        };
+        Ok(vec![link])
+    }
+}
+
+impl CatalogIndexer for ModelIndexer {
+    fn facts(&self, event: &StoredEvent) -> Result<Vec<CatalogFact>, IndexError> {
+        let event = match JournalEvent::<Payload>::from_raw(event.to_raw()?)? {
+            JournalEvent::Known(event) => event,
+            JournalEvent::Raw(raw) => return Self::raw_facts(raw),
+        };
+        let link = |kind, to| CatalogFact::Link { kind, to };
+        let mut facts = match event.data {
+            Payload::SessionCreated(_) | Payload::SessionResumed(_) => {
+                vec![CatalogFact::Status("active".to_owned())]
+            }
+            Payload::SessionSealed(_) => vec![CatalogFact::Status("sealed".to_owned())],
+            Payload::SessionRenamed(renamed) => vec![CatalogFact::Title(renamed.title)],
+            Payload::SessionProjectAssigned(assigned) => assigned
+                .working_directory
+                .map(CatalogFact::WorkingDir)
+                .into_iter()
+                .collect(),
+            Payload::SessionContinuedFrom(continued) => {
+                vec![link(
+                    LinkKind::ContinuedFrom,
+                    continued.predecessor_session_id,
+                )]
+            }
+            Payload::MessageSent(sent) => vec![link(LinkKind::MessageSent, sent.target_session_id)],
+            Payload::MessageReceived(received) => {
+                let sender =
+                    received
+                        .origin
+                        .map(|origin| origin.session_id)
+                        .or(match received.from {
+                            ActorRef::Session { session_id } => Some(session_id),
+                            _ => None,
+                        });
+                sender
+                    .map(|sender| link(LinkKind::MessageReceived, sender))
+                    .into_iter()
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let mut cited: Vec<SessionId> = Vec::new();
+        for EventRef { session_id, .. } in &event.caused_by {
+            if *session_id != event.session_id && !cited.contains(session_id) {
+                cited.push(*session_id);
+            }
+        }
+        facts.extend(cited.into_iter().map(|to| link(LinkKind::Cites, to)));
+        Ok(facts)
     }
 }
 
@@ -872,5 +992,274 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].session_id, a);
         assert_eq!(sessions[0].title.as_deref(), Some("a"));
+    }
+
+    mod model {
+        use serde_json::{Value, json};
+        use verona_model::id::{EventId, IdGen, MessageId, ObjectRef, SequentialIdGen};
+
+        use super::super::*;
+        use crate::journal::SqliteJournal;
+
+        /// Builds a session's journal from `(kind, data)` pairs, stamping
+        /// each event with its session and sequence number.
+        struct Builder<'a> {
+            ids: &'a SequentialIdGen,
+            session: SessionId,
+            events: Vec<RawEvent>,
+        }
+
+        impl<'a> Builder<'a> {
+            fn new(ids: &'a SequentialIdGen) -> Self {
+                Self {
+                    ids,
+                    session: ids.next_id(),
+                    events: Vec::new(),
+                }
+            }
+
+            fn push(&mut self, kind: &str, version: u32, data: Value, caused_by: Value) -> EventId {
+                let id: EventId = self.ids.next_id();
+                let seq = self.events.len() + 1;
+                let mut event = json!({
+                    "id": id,
+                    "session_id": self.session,
+                    "seq": seq,
+                    "recorded_at": 1_000 + seq,
+                    "kind": kind,
+                    "schema_version": version,
+                    "actor": { "type": "harness" },
+                });
+                event["caused_by"] = caused_by;
+                event["data"] = data;
+                self.events
+                    .push(serde_json::from_value(event).expect("event"));
+                id
+            }
+
+            fn event(&mut self, kind: &str, data: Value) -> EventId {
+                self.push(kind, 1, data, json!([]))
+            }
+        }
+
+        fn object() -> String {
+            ObjectRef::from(blake3::hash(b"content")).to_string()
+        }
+
+        fn link(from: SessionId, event_id: EventId, kind: LinkKind, to: SessionId) -> SessionLink {
+            SessionLink {
+                from,
+                event_id: event_id.to_string(),
+                kind,
+                to,
+            }
+        }
+
+        #[test]
+        fn indexes_session_facts_and_links() {
+            let ids = SequentialIdGen::new();
+            let mut a = Builder::new(&ids);
+            let [peer, old, child, parent, cited]: [SessionId; 5] =
+                std::array::from_fn(|_| ids.next_id());
+            let other_event: EventId = ids.next_id();
+
+            a.event("session.created", json!({}));
+            a.event(
+                "session.project_assigned",
+                json!({ "project_id": "p", "basis": "working_directory", "working_directory": "/work" }),
+            );
+            let cont = a.event(
+                "session.continued_from",
+                json!({
+                    "predecessor_session_id": old,
+                    "frontier": { "session_id": old, "event_id": other_event },
+                    "handoff_ref": object(),
+                }),
+            );
+            a.event("session.renamed", json!({ "title": "Fix the build" }));
+            let sent = a.event(
+                "message.sent",
+                json!({ "message_id": ids.next_id::<MessageId>(), "target_session_id": peer, "content_ref": object() }),
+            );
+            let received = a.event(
+                "message.received",
+                json!({
+                    "message_id": ids.next_id::<MessageId>(),
+                    "from": { "type": "session", "session_id": peer },
+                    "target_session_id": a.session,
+                    "content_ref": object(),
+                }),
+            );
+            let child_started = a.event(
+                "session.child_started",
+                json!({ "child_session_id": child }),
+            );
+            let child_of = a.event(
+                "session.child_of",
+                json!({ "parent_session_id": parent, "cause": { "session_id": parent, "event_id": other_event } }),
+            );
+            let own = a.events[0].id;
+            let citing = a.push(
+                "session.renamed",
+                1,
+                json!({ "title": "Cited" }),
+                json!([
+                    { "session_id": cited, "event_id": other_event },
+                    { "session_id": a.session, "event_id": own },
+                    { "session_id": cited, "event_id": other_event },
+                ]),
+            );
+            // Kinds and versions this version does not read: no facts.
+            a.event("session.archived", json!({ "reason": "idle" }));
+            a.push(
+                "session.renamed",
+                99,
+                json!({ "headline": "newer" }),
+                json!([]),
+            );
+            a.push(
+                "session.child_of",
+                2,
+                json!({ "elsewhere": true }),
+                json!([]),
+            );
+            a.event("session.sealed", json!({ "reason": "ended" }));
+
+            let journal = SqliteJournal::open_in_memory().expect("journal");
+            let catalog = Catalog::open_in_memory().expect("catalog");
+            let file = Path::new("sessions/a.db");
+            // Append in two batches, catching up after each.
+            for (after, batch) in [(0, &a.events[..5]), (5, &a.events[5..])] {
+                journal
+                    .append_events(&a.session, Seq::new(after), batch)
+                    .expect("append");
+                catalog
+                    .catch_up(&a.session, file, &journal, &ModelIndexer)
+                    .expect("catch up");
+            }
+
+            let record = catalog.session(&a.session).expect("read").expect("present");
+            assert_eq!(record.status.as_deref(), Some("sealed"));
+            assert_eq!(record.title.as_deref(), Some("Cited"));
+            assert_eq!(record.working_dir.as_deref(), Some("/work"));
+            assert_eq!(record.head, Seq::new(13));
+
+            let mut expected = vec![
+                link(a.session, cont, LinkKind::ContinuedFrom, old),
+                link(a.session, sent, LinkKind::MessageSent, peer),
+                link(a.session, received, LinkKind::MessageReceived, peer),
+                link(a.session, child_started, LinkKind::ParentOf, child),
+                link(a.session, child_of, LinkKind::ChildOf, parent),
+                link(a.session, citing, LinkKind::Cites, cited),
+            ];
+            expected.sort();
+            assert_eq!(catalog.links_from(&a.session).expect("links"), expected);
+
+            assert_rebuild_matches(&catalog, a.session, file, &journal);
+        }
+
+        /// A rebuild gives the same catalog as the incremental updates did.
+        fn assert_rebuild_matches(
+            catalog: &Catalog,
+            session_id: SessionId,
+            file: &Path,
+            journal: &SqliteJournal,
+        ) {
+            let sessions = catalog.sessions().expect("sessions");
+            let links = catalog.links().expect("links");
+            catalog
+                .rebuild(
+                    [CatalogSource {
+                        session_id,
+                        file,
+                        journal,
+                    }],
+                    &ModelIndexer,
+                )
+                .expect("rebuild");
+            assert_eq!(catalog.sessions().expect("sessions"), sessions);
+            assert_eq!(catalog.links().expect("links"), links);
+        }
+
+        #[test]
+        fn a_received_message_links_to_its_origin_first() {
+            let ids = SequentialIdGen::new();
+            let mut a = Builder::new(&ids);
+            let (origin, actor): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
+            let origin_event: EventId = ids.next_id();
+            let with_origin = a.event(
+                "message.received",
+                json!({
+                    "message_id": ids.next_id::<MessageId>(),
+                    "from": { "type": "session", "session_id": actor },
+                    "target_session_id": a.session,
+                    "origin": { "session_id": origin, "event_id": origin_event },
+                    "content_ref": object(),
+                }),
+            );
+            // From the user, with no origin: no link.
+            a.event(
+                "message.received",
+                json!({
+                    "message_id": ids.next_id::<MessageId>(),
+                    "from": { "type": "user" },
+                    "target_session_id": a.session,
+                    "content_ref": object(),
+                }),
+            );
+            let journal = SqliteJournal::open_in_memory().expect("journal");
+            let catalog = Catalog::open_in_memory().expect("catalog");
+            journal
+                .append_events(&a.session, Seq::ZERO, &a.events)
+                .expect("append");
+            catalog
+                .catch_up(&a.session, Path::new("a.db"), &journal, &ModelIndexer)
+                .expect("catch up");
+            assert_eq!(
+                catalog.links_from(&a.session).expect("links"),
+                [link(
+                    a.session,
+                    with_origin,
+                    LinkKind::MessageReceived,
+                    origin
+                )]
+            );
+        }
+
+        #[test]
+        fn a_corrupt_row_or_bad_payload_is_an_error() {
+            let ids = SequentialIdGen::new();
+            let mut a = Builder::new(&ids);
+            a.event("session.renamed", json!({ "no_title": true }));
+            let journal = SqliteJournal::open_in_memory().expect("journal");
+            let catalog = Catalog::open_in_memory().expect("catalog");
+            journal
+                .append_events(&a.session, Seq::ZERO, &a.events)
+                .expect("append");
+            let err = catalog
+                .catch_up(&a.session, Path::new("a.db"), &journal, &ModelIndexer)
+                .expect_err("invalid payload for a known kind");
+            assert!(matches!(err, CatalogError::Index { .. }));
+
+            // A row whose payload is not the stored event is corrupt.
+            let b: SessionId = ids.next_id();
+            journal
+                .append(
+                    &b.to_string(),
+                    Seq::ZERO,
+                    &[crate::journal::NewEvent {
+                        id: ids.next_id::<EventId>().to_string(),
+                        kind: "session.created".to_owned(),
+                        schema_version: 1,
+                        recorded_at: crate::journal::UnixMillis(1),
+                        payload: b"{}".to_vec(),
+                    }],
+                )
+                .expect("append");
+            let err = catalog
+                .catch_up(&b, Path::new("b.db"), &journal, &ModelIndexer)
+                .expect_err("corrupt row");
+            assert!(matches!(err, CatalogError::Index { .. }));
+        }
     }
 }

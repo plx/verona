@@ -84,6 +84,9 @@ struct Node {
 /// The tree only grows. It never removes or edits an entry, so a [`Path`]
 /// taken from it stays valid for as long as anyone holds it, whatever
 /// transitions happen afterward (invariant 3).
+///
+/// Cloning a tree copies its index of shared nodes, not the entries.
+#[derive(Clone)]
 pub struct EntryTree {
     epoch_id: EpochId,
     nodes: HashMap<EntryId, Arc<Node>>,

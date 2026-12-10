@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 verona-model = { workspace = true }
+verona-provider = { workspace = true }
 verona-content = { workspace = true }
 verona-tokens = { workspace = true }
 verona-catalog = { workspace = true }

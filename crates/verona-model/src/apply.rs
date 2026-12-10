@@ -28,12 +28,12 @@
 //!
 //! # Extension points
 //!
-//! Kinds whose records exist but whose state belongs to later work decode to
-//! a typed payload and are applied as no-ops here: proposals, verdicts,
-//! signals, notes, and exports belong to the transitions work. Kinds whose
-//! records do not exist yet stay raw until their owning issue adds a variant:
-//! snapshots, context transitions, artifacts, rule candidates,
-//! relationships, and workspace references.
+//! Proposals, verdicts, and context transitions are applied by
+//! [`crate::transition`] (#97). Kinds whose records exist but whose state
+//! belongs to later work decode to a typed payload and are applied as no-ops
+//! here: signals, notes, and exports. Kinds whose records do not exist yet
+//! stay raw until their owning issue adds a variant: snapshots, artifacts,
+//! rule candidates, relationships, and workspace references.
 //!
 //! # Session and operation lifecycles
 //!
@@ -85,6 +85,7 @@ use crate::session::{
     SessionSealed,
 };
 use crate::state::{HandledMessage, ProjectAssignment, SealedSession, SessionState, SessionStatus};
+use crate::transition::{ContextTransition, TransitionError, apply_transition, start_epoch};
 
 /// The schema version this version reads and writes for every typed kind.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -216,11 +217,9 @@ payloads! {
     OperationOutcomeUnknown(OperationOutcomeUnknown) = OperationOutcomeUnknown,
     /// `operation.transferred`: an operation's anchor moved (spec 12.2).
     OperationTransferred(OperationDisposition) = OperationTransferred,
-    /// `proposal.recorded`: a lifecycle proposal (spec 7). Applied by the
-    /// transitions work.
+    /// `proposal.recorded`: a lifecycle proposal (spec 7).
     ProposalRecorded(Proposal) = ProposalRecorded,
     /// `proposal.verdict_recorded`: a verdict on a proposal (spec 7).
-    /// Applied by the transitions work.
     VerdictRecorded(Verdict) = ProposalVerdictRecorded,
     /// `signal.raised`: a signal was raised (spec 8.3). Applied by the
     /// transitions work.
@@ -235,6 +234,9 @@ payloads! {
     NoteRecorded(Note) = NoteRecorded,
     /// `export.recorded`: an export (spec 9.5). Indexed by later work.
     ExportRecorded(ExportRef) = ExportRecorded,
+    /// `context.transition_committed`: one atomic context transition
+    /// (spec 8.1).
+    ContextTransitionCommitted(Box<ContextTransition>) = ContextTransitionCommitted,
 }
 
 /// Why the reducer refused an event. The state is unchanged.
@@ -307,6 +309,9 @@ pub enum ApplyError {
     /// The session already records a predecessor.
     #[error("the session already continues from session {0}")]
     AlreadyContinued(SessionId),
+    /// A context transition, proposal, or verdict was refused (spec 7, 8.1).
+    #[error(transparent)]
+    Transition(#[from] TransitionError),
 }
 
 /// An event that [`SessionState::replay`] refused.
@@ -499,7 +504,7 @@ fn apply_payload(
                 handled_by: at,
             });
         }
-        Payload::EpochStarted(epoch) => state.epoch_id = Some(epoch.id),
+        Payload::EpochStarted(epoch) => start_epoch(state, epoch.id),
         Payload::PressureMeasured(measured) => state.pressure = Some(*measured),
         Payload::InvocationPrepared(input) => prepare_invocation(state, input)?,
         Payload::InvocationDispatched(progressed)
@@ -540,11 +545,12 @@ fn apply_payload(
             let record = operation_mut(state, disposition.operation_id)?;
             apply_disposition(record, disposition);
         }
-        // Extension points: the transitions work and later issues apply
-        // these. They decode here so that a journal holding them is typed.
-        Payload::ProposalRecorded(_)
-        | Payload::VerdictRecorded(_)
-        | Payload::SignalRaised(_)
+        Payload::ProposalRecorded(proposal) => state.context.record_proposal(proposal)?,
+        Payload::VerdictRecorded(verdict) => state.context.record_verdict(verdict)?,
+        Payload::ContextTransitionCommitted(t) => apply_transition(state, t, at)?,
+        // Extension points: later issues apply these. They decode here so
+        // that a journal holding them is typed.
+        Payload::SignalRaised(_)
         | Payload::SignalResolved(_)
         | Payload::NoteRecorded(_)
         | Payload::ExportRecorded(_) => {}
@@ -676,7 +682,10 @@ fn settle_operation(
 /// Applies an operation disposition (spec 12.2). Retaining or transferring
 /// an operation to a new owner moves its anchor; requesting cancellation
 /// marks an outstanding operation; awaiting it changes nothing.
-const fn apply_disposition(record: &mut OperationRecord, disposition: &OperationDisposition) {
+pub(crate) const fn apply_disposition(
+    record: &mut OperationRecord,
+    disposition: &OperationDisposition,
+) {
     match disposition.disposition {
         OperationDispositionKind::Retained | OperationDispositionKind::Transferred => {
             match disposition.new_owner {

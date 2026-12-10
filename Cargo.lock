@@ -3073,6 +3073,7 @@ dependencies = [
  "verona-catalog",
  "verona-content",
  "verona-model",
+ "verona-provider",
  "verona-store",
  "verona-tokens",
  "verona-tools",

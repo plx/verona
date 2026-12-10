@@ -151,7 +151,7 @@ impl<C: EntryContent + ?Sized> ProtocolRules for MessagesRules<'_, C> {
             .map(|entry| {
                 self.content
                     .item(entry)
-                    .filter(|item| !item.content.is_empty())
+                    .filter(|item| !item.content.iter().all(lowers_to_nothing))
             })
             .collect();
         let members = || {
@@ -190,11 +190,19 @@ impl<C: EntryContent + ?Sized> ProtocolRules for MessagesRules<'_, C> {
     }
 }
 
+/// Whether lowering always drops `block`, wherever it stands: empty text,
+/// which the API rejects (`crate::lower`). Adjacency is judged on the blocks
+/// that are sent, so a dropped block neither starts a message nor counts as
+/// content ahead of a `tool_result`.
+fn lowers_to_nothing(block: &ContentBlock) -> bool {
+    matches!(block, ContentBlock::Text(text) if text.text.is_empty())
+}
+
 /// The call ids answered, validly placed, by the user message that follows
 /// the assistant message holding the item at `call_at`.
 ///
-/// Consecutive items with the same role lower to one message, and items that
-/// lower to nothing are skipped (`crate::lower`). A `tool_result` that comes
+/// Consecutive items with the same role lower to one message, and items and
+/// blocks that lower to nothing are skipped (`crate::lower`). A `tool_result` that comes
 /// after other content in its message does not count, and neither does
 /// anything after a system item, which ends the assistant message without a
 /// user message to answer it.
@@ -208,7 +216,11 @@ fn answered_next<'a>(items: &'a [Option<Cow<'_, Item>>], call_at: usize) -> Vec<
             Role::Assistant | Role::System => break,
             Role::User => {
                 in_results = true;
-                for block in &item.content {
+                for block in item
+                    .content
+                    .iter()
+                    .filter(|block| !lowers_to_nothing(block))
+                {
                     match block {
                         ContentBlock::ToolResult(result) if !after_other => {
                             answered.push(result.call_id.as_str());
@@ -645,6 +657,44 @@ mod tests {
         // And the result cannot then be cut away on its own.
         assert_eq!(
             f.cut(&after, Some(read_id), vec![]).unwrap_err(),
+            CutError::DividesProtocolGroup { group: g }
+        );
+    }
+
+    #[test]
+    fn blocks_that_lowering_drops_do_not_break_adjacency() {
+        // Empty text lowers to nothing, so a result after it still answers
+        // the call. Judging otherwise would call this group incomplete, and
+        // a cut that removes only its answer would then pass unchecked.
+        let mut f = Fixture::new();
+        let (g, a) = (f.group(), f.attempt());
+        let call = f.calls(g, &["toolu_enter"]);
+        let call_id = call.id();
+        let empty = f.content(Item::user(vec![ContentBlock::text("")]), None);
+        let result = f.result(a, "toolu_enter");
+        let live = f.grow(&Path::empty(f.epoch), vec![call, empty, result]);
+        assert!(lower(&f.request(&live)).is_ok(), "the live context lowers");
+        assert_eq!(
+            f.cut(&live, Some(call_id), vec![]).unwrap_err(),
+            CutError::DividesProtocolGroup { group: g }
+        );
+
+        // The same holds for empty text inside the answering item.
+        let mut f = Fixture::new();
+        let g = f.group();
+        let call = f.calls(g, &["toolu_1"]);
+        let call_id = call.id();
+        let answer = f.content(
+            Item::user(vec![
+                ContentBlock::text(""),
+                ToolResultBlock::new("toolu_1", vec![ContentBlock::text("ok")]).into(),
+            ]),
+            None,
+        );
+        let live = f.grow(&Path::empty(f.epoch), vec![call, answer]);
+        assert!(lower(&f.request(&live)).is_ok(), "the live context lowers");
+        assert_eq!(
+            f.cut(&live, Some(call_id), vec![]).unwrap_err(),
             CutError::DividesProtocolGroup { group: g }
         );
     }
