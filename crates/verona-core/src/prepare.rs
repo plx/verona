@@ -85,6 +85,7 @@ use verona_provider::request::{
 };
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
+use verona_tokens::heuristic::{MESSAGE_OVERHEAD_TOKENS, REQUEST_OVERHEAD_TOKENS};
 use verona_tools::registry::ToolRegistry;
 
 /// The request source reference for a context entry: the entry id's text
@@ -488,8 +489,10 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 /// The token costs of the entries of one built request, counted with a
 /// [`TokenEstimator`]: the [`TokenCosts`] that [`ContextFit`] measures with.
 ///
-/// Each item is charged to the entry its source names ([`entry_of`]). The
-/// preamble, and any item that names no entry, are fixed tokens. Text is
+/// Each item is charged to the entry its source names ([`entry_of`]), plus
+/// [`MESSAGE_OVERHEAD_TOKENS`] for its role and message framing. The
+/// preamble, [`REQUEST_OVERHEAD_TOKENS`] for the request's own framing, and
+/// any item that names no entry are fixed tokens. Text is
 /// counted as the model reads it: block text, tool names, and the JSON of
 /// tool arguments and schemas. What text counting cannot see costs
 /// [`MEDIA_TOKENS`]. Provider-bound blocks are counted even on copies, where
@@ -515,7 +518,7 @@ impl RequestCosts {
             .system
             .iter()
             .map(|block| text(&block.text))
-            .fold(0, u64::saturating_add);
+            .fold(REQUEST_OVERHEAD_TOKENS, u64::saturating_add);
         for tool in &request.preamble.tools {
             let tokens = match &tool.spec {
                 ToolSpec::Function {
@@ -536,7 +539,7 @@ impl RequestCosts {
                 .content
                 .iter()
                 .map(|block| block_tokens(block, estimator))
-                .fold(0, u64::saturating_add);
+                .fold(MESSAGE_OVERHEAD_TOKENS, u64::saturating_add);
             match entry_of(&item.source) {
                 Some(entry) => {
                     let total = entries.entry(entry).or_default();
@@ -1703,11 +1706,18 @@ mod tests {
         }
     }
 
-    /// What `open_scope` costs, one token per character: the preamble
-    /// ("You are terse.", "enter", "Open a scope.", `{"type":"object"}`)
-    /// and the four items ("Fix the bug.", `enter` with
-    /// `{"goal":"fix it"}`, "Scope s1 open.", "Looking.").
-    const OPEN_SCOPE_TOKENS: u64 = (14 + 5 + 13 + 17) + 12 + (5 + 17) + 14 + 8;
+    /// The fixed cost of the fixture, one token per character: the request
+    /// framing and the preamble ("You are terse.", "enter", "Open a
+    /// scope.", `{"type":"object"}`).
+    const FIXED_TOKENS: u64 = REQUEST_OVERHEAD_TOKENS + 14 + 5 + 13 + 17;
+
+    /// Message framing, charged once per item.
+    const M: u64 = MESSAGE_OVERHEAD_TOKENS;
+
+    /// What `open_scope` costs: the fixed cost and the four items ("Fix the
+    /// bug.", `enter` with `{"goal":"fix it"}`, "Scope s1 open.",
+    /// "Looking."), each with its framing.
+    const OPEN_SCOPE_TOKENS: u64 = FIXED_TOKENS + (M + 12) + (M + 5 + 17) + (M + 14) + (M + 8);
 
     fn thresholds(soft: u64, budget: u64) -> PressureThresholds {
         PressureThresholds::new(soft, budget).expect("valid thresholds")
@@ -1752,7 +1762,7 @@ mod tests {
         )
         .expect("build");
         let costs = RequestCosts::count(&built.request, &PerChar::new());
-        assert_eq!(costs.fixed_tokens(), 14 + 5 + 13 + 17);
+        assert_eq!(costs.fixed_tokens(), FIXED_TOKENS);
         let per_entry: Vec<u64> = fixture
             .path
             .entries()
@@ -1760,7 +1770,7 @@ mod tests {
             .map(|entry| costs.entry_tokens(entry))
             .collect();
         // The scope marker shows nothing, so it costs nothing.
-        assert_eq!(per_entry, [12, 5 + 17, 0, 14, 8]);
+        assert_eq!(per_entry, [M + 12, M + 5 + 17, 0, M + 14, M + 8]);
         assert_eq!(
             verona_model::pressure::estimate(&fixture.path, &costs),
             OPEN_SCOPE_TOKENS
