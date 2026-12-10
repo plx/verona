@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::BuildHasher;
 use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -313,11 +314,23 @@ pub trait CredentialCheck {
 /// assert_eq!(resolved.source, KeySource::Env("ANTHROPIC_API_KEY".into()));
 /// # Ok::<(), verona_credentials::resolve::CredentialError>(())
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CredentialResolver<E = ProcessEnv> {
     config: CredentialsConfig,
     env: E,
     overrides: BTreeMap<String, ApiKey>,
+}
+
+/// Shows the configuration and which providers have overrides. The
+/// environment source is omitted, because a map source holds plain values.
+impl<E> fmt::Debug for CredentialResolver<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialResolver")
+            .field("config", &self.config)
+            .field("env", &format_args!("<omitted>"))
+            .field("overrides", &self.overrides.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl CredentialResolver<ProcessEnv> {
@@ -509,6 +522,8 @@ fn run_helper(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        // Its own process group, so a timeout can kill anything it started.
+        .process_group(0)
         .spawn()
         .map_err(io_err)?;
 
@@ -569,7 +584,15 @@ fn run_helper(
     })
 }
 
+/// Kills the helper's whole process group, then the helper itself in case
+/// the group kill could not run, and reaps it.
 fn kill(child: &mut std::process::Child) {
+    let _ = Command::new("kill")
+        .args(["-s", "KILL", "--", &format!("-{}", child.id())])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -915,6 +938,28 @@ mod tests {
     }
 
     #[test]
+    fn helper_timeout_kills_descendants() {
+        let marker = std::env::temp_dir().join(format!(
+            "verona-credentials-grandchild-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&marker);
+        let script = format!("(sleep 1; touch '{}') & wait", marker.display());
+        let settings = ProviderCredentials {
+            helper: Some(sh(&script)),
+            helper_timeout_secs: Some(0),
+            ..ProviderCredentials::default()
+        };
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        assert!(matches!(
+            resolver.resolve("anthropic"),
+            Err(CredentialError::HelperTimeout { .. })
+        ));
+        thread::sleep(Duration::from_millis(1500));
+        assert!(!marker.exists(), "grandchild outlived the timeout");
+    }
+
+    #[test]
     fn helper_errors() {
         let empty = ProviderCredentials {
             helper: Some(Vec::new()),
@@ -950,6 +995,8 @@ mod tests {
         assert!(!debug.contains("sk-ant-visible"));
         let resolver_debug = format!("{resolver:?}");
         assert!(!resolver_debug.contains("sk-openai-visible"));
+        assert!(!resolver_debug.contains("sk-ant-visible"));
+        assert!(resolver_debug.contains("overrides: [\"openai\"]"));
     }
 
     #[test]
