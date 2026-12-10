@@ -252,7 +252,7 @@ fn unknown_fallback_names_the_file_line_and_key() {
         r#"
 [roles.reviewer]
 description = "Reviews a diff."
-fallback = "mian"
+fallback = "primary"
 "#,
     );
     let err = load(&dir).expect_err("unknown fallback");
@@ -265,7 +265,7 @@ fallback = "mian"
         panic!("expected an unknown fallback, got {err}");
     };
     assert_eq!(from, &role("reviewer"));
-    assert_eq!(fallback, &role("mian"));
+    assert_eq!(fallback, &role("primary"));
     assert_eq!(
         err.key(),
         Some(KeyPath::new(["roles", "reviewer", "fallback"]))
@@ -283,7 +283,7 @@ fallback = "mian"
     let message = err.to_string();
     assert!(message.contains("config.toml:4:1"), "{message}");
     assert!(message.contains("roles.reviewer.fallback"), "{message}");
-    assert!(message.contains("`mian`"), "{message}");
+    assert!(message.contains("`primary`"), "{message}");
 }
 
 #[test]
