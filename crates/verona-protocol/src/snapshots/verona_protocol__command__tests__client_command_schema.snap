@@ -447,7 +447,7 @@ expression: command_schema()
       ]
     },
     "RememberScope": {
-      "description": "Where a remembered approval rule is kept.",
+      "description": "Where a remembered approval rule is kept.\n\nScopes are spelled as in configuration: `session`, `project`,\n`shared-project` and `user`.",
       "oneOf": [
         {
           "const": "session",
@@ -456,12 +456,17 @@ expression: command_schema()
         },
         {
           "const": "project",
-          "description": "For this project.",
+          "description": "For this project, for this person only: in their personal settings\nfor the project, which every worktree of it shares and which are\nnever committed.",
+          "type": "string"
+        },
+        {
+          "const": "shared-project",
+          "description": "For everyone who works on this project: in the project's shared\nconfiguration, which is usually committed.",
           "type": "string"
         },
         {
           "const": "user",
-          "description": "For every project of this user.",
+          "description": "For every project of this person.",
           "type": "string"
         }
       ]

@@ -1472,7 +1472,7 @@ expression: event_schema()
       ]
     },
     "RememberScope": {
-      "description": "Where a remembered approval rule is kept.",
+      "description": "Where a remembered approval rule is kept.\n\nScopes are spelled as in configuration: `session`, `project`,\n`shared-project` and `user`.",
       "oneOf": [
         {
           "const": "session",
@@ -1481,12 +1481,17 @@ expression: event_schema()
         },
         {
           "const": "project",
-          "description": "For this project.",
+          "description": "For this project, for this person only: in their personal settings\nfor the project, which every worktree of it shares and which are\nnever committed.",
+          "type": "string"
+        },
+        {
+          "const": "shared-project",
+          "description": "For everyone who works on this project: in the project's shared\nconfiguration, which is usually committed.",
           "type": "string"
         },
         {
           "const": "user",
-          "description": "For every project of this user.",
+          "description": "For every project of this person.",
           "type": "string"
         }
       ]
@@ -1572,7 +1577,7 @@ expression: event_schema()
       ]
     },
     "RuleLayer": {
-      "description": "The configuration layer a permission rule came from.",
+      "description": "The configuration layer a permission rule came from, spelled as in\nconfiguration.",
       "oneOf": [
         {
           "const": "managed",
@@ -1591,7 +1596,12 @@ expression: event_schema()
         },
         {
           "const": "local",
-          "description": "The project's local, uncommitted configuration.",
+          "description": "The project's local, uncommitted configuration, for one checkout.",
+          "type": "string"
+        },
+        {
+          "const": "personal",
+          "description": "The person's own configuration for this project, kept outside it and\nshared by every worktree of it.",
           "type": "string"
         },
         {

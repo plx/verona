@@ -933,9 +933,10 @@ pub enum ApprovalReason {
     NotReadOnly,
 }
 
-/// The configuration layer a permission rule came from.
+/// The configuration layer a permission rule came from, spelled as in
+/// configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum RuleLayer {
     /// Policy set by an administrator.
@@ -944,8 +945,11 @@ pub enum RuleLayer {
     Flags,
     /// Rules remembered from approvals in this session.
     Session,
-    /// The project's local, uncommitted configuration.
+    /// The project's local, uncommitted configuration, for one checkout.
     Local,
+    /// The person's own configuration for this project, kept outside it and
+    /// shared by every worktree of it.
+    Personal,
     /// The project's shared configuration.
     Project,
     /// The user's own configuration.
@@ -1573,9 +1577,9 @@ mod tests {
                     summary: "rm -rf target".into(),
                     reason: ApprovalReason::Rule {
                         rule: "ask Bash(command \"rm *\")".into(),
-                        layer: RuleLayer::Project,
+                        layer: RuleLayer::Personal,
                     },
-                    explanation: "ask: rule 0 of the project layer".into(),
+                    explanation: "ask: rule 0 of the personal layer".into(),
                     suggested_rule: None,
                 }),
             ),

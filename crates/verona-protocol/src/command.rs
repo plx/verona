@@ -300,15 +300,23 @@ pub enum ApprovalAnswer {
 }
 
 /// Where a remembered approval rule is kept.
+///
+/// Scopes are spelled as in configuration: `session`, `project`,
+/// `shared-project` and `user`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum RememberScope {
     /// For the rest of this session.
     Session,
-    /// For this project.
+    /// For this project, for this person only: in their personal settings
+    /// for the project, which every worktree of it shares and which are
+    /// never committed.
     Project,
-    /// For every project of this user.
+    /// For everyone who works on this project: in the project's shared
+    /// configuration, which is usually committed.
+    SharedProject,
+    /// For every project of this person.
     User,
 }
 
@@ -412,6 +420,12 @@ mod tests {
             ),
             ClientCommand::new("cmd-21", Command::Shutdown { session: None }),
             answer("cmd-22", ApprovalAnswer::AllowOnce),
+            answer(
+                "cmd-25",
+                ApprovalAnswer::AllowAndRemember {
+                    scope: RememberScope::SharedProject,
+                },
+            ),
             answer("cmd-23", ApprovalAnswer::Deny { message: None }),
             answer(
                 "cmd-24",
@@ -510,6 +524,28 @@ mod tests {
             ]
         );
         assert_eq!(PermissionMode::default(), PermissionMode::Default);
+    }
+
+    #[test]
+    fn remember_scopes_are_spelled_as_in_configuration() {
+        let names: Vec<Value> = [
+            RememberScope::Session,
+            RememberScope::Project,
+            RememberScope::SharedProject,
+            RememberScope::User,
+        ]
+        .iter()
+        .map(|scope| serde_json::to_value(scope).expect("serializes"))
+        .collect();
+        assert_eq!(
+            names,
+            vec![
+                json!("session"),
+                json!("project"),
+                json!("shared-project"),
+                json!("user")
+            ]
+        );
     }
 
     #[test]
