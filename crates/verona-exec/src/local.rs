@@ -1,1 +1,730 @@
-//! Stub owned by #64: Execution environment trait and local implementation.
+//! The local execution environment (#64).
+//!
+//! [`LocalEnvironment`] runs file operations on the machine the harness runs
+//! on, confined to a set of root directories. It meets the contract in
+//! [`crate::env`].
+
+use std::ffi::OsString;
+use std::fs::{FileType, Permissions};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use async_trait::async_trait;
+use tokio::io::AsyncWriteExt;
+
+use crate::env::{
+    DirEntry, EnvError, EnvResult, Environment, EnvironmentId, EnvironmentKind, FileKind, Metadata,
+    Roots, normalize_lexically,
+};
+
+/// Numbers temporary files so concurrent writes in one process never collide.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// The machine the harness runs on, confined to a set of root directories.
+///
+/// The roots are canonicalized when they are added, so [`Environment::roots`]
+/// reports their real paths. Paths spelled with the roots as they were given
+/// (for example through a symbolic link such as `/tmp` on macOS) still
+/// resolve, to the same files.
+#[derive(Debug, Clone)]
+pub struct LocalEnvironment {
+    id: EnvironmentId,
+    roots: Roots,
+    /// Each root as it was given, paired with its canonical path, when the
+    /// two differ.
+    aliases: Vec<(PathBuf, PathBuf)>,
+}
+
+impl LocalEnvironment {
+    /// Creates a local environment whose primary root is `primary`.
+    ///
+    /// A relative `primary` is taken relative to the process's current
+    /// directory. The environment's id is `local`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EnvError::NotFound`] if the directory does not exist,
+    /// [`EnvError::NotADirectory`] if it is not a directory, or another
+    /// error if it cannot be canonicalized.
+    pub fn new(primary: impl AsRef<Path>) -> EnvResult<Self> {
+        let (given, canonical) = canonical_root(primary.as_ref())?;
+        let mut env = Self {
+            id: EnvironmentId::new("local"),
+            roots: Roots::new(&canonical)?,
+            aliases: Vec::new(),
+        };
+        env.add_alias(given, canonical);
+        Ok(env)
+    }
+
+    /// Adds another root directory that operations may reach by absolute
+    /// path.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`LocalEnvironment::new`] does.
+    pub fn with_additional_root(mut self, root: impl AsRef<Path>) -> EnvResult<Self> {
+        let (given, canonical) = canonical_root(root.as_ref())?;
+        self.roots = self.roots.with_additional(&canonical)?;
+        self.add_alias(given, canonical);
+        Ok(self)
+    }
+
+    /// Replaces the environment's id.
+    #[must_use]
+    pub fn with_id(mut self, id: EnvironmentId) -> Self {
+        self.id = id;
+        self
+    }
+
+    fn add_alias(&mut self, given: PathBuf, canonical: PathBuf) {
+        if given != canonical && !self.aliases.iter().any(|(alias, _)| *alias == given) {
+            self.aliases.push((given, canonical));
+        }
+    }
+
+    /// Resolves `path` and then checks, following symbolic links, that it
+    /// really leads somewhere within the roots.
+    ///
+    /// Returns the resolved path, for error messages and listings, and the
+    /// real path to operate on.
+    async fn locate(&self, path: &Path) -> EnvResult<(PathBuf, PathBuf)> {
+        let resolved = self.resolve(path)?;
+        let real = self.confine(&resolved).await?;
+        Ok((resolved, real))
+    }
+
+    /// Canonicalizes the longest existing prefix of `resolved`, appends the
+    /// rest, and checks the result is within the roots.
+    async fn confine(&self, resolved: &Path) -> EnvResult<PathBuf> {
+        let mut existing = resolved.to_path_buf();
+        let mut missing: Vec<OsString> = Vec::new();
+        let real = loop {
+            match tokio::fs::canonicalize(&existing).await {
+                Ok(real) => break real,
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    match (existing.file_name(), existing.parent()) {
+                        (Some(name), Some(parent)) => {
+                            missing.push(name.to_os_string());
+                            existing = parent.to_path_buf();
+                        }
+                        _ => return Err(EnvError::from_io("resolve", resolved, err)),
+                    }
+                }
+                Err(err) => return Err(EnvError::from_io("resolve", resolved, err)),
+            }
+        };
+        let target = missing.iter().rev().fold(real, |acc, name| acc.join(name));
+        if self.roots.contains(&target) {
+            Ok(target)
+        } else {
+            Err(EnvError::EscapesRoots {
+                path: resolved.to_path_buf(),
+                target,
+            })
+        }
+    }
+}
+
+/// Makes a root absolute and normalized, then canonicalizes it.
+fn canonical_root(root: &Path) -> EnvResult<(PathBuf, PathBuf)> {
+    let given = std::path::absolute(root)
+        .map(|path| normalize_lexically(&path))
+        .map_err(|err| EnvError::from_io("resolve root", root, err))?;
+    let canonical = std::fs::canonicalize(&given)
+        .map_err(|err| EnvError::from_io("resolve root", &given, err))?;
+    if !canonical.is_dir() {
+        return Err(EnvError::NotADirectory { path: given });
+    }
+    Ok((given, canonical))
+}
+
+fn file_kind(file_type: FileType) -> FileKind {
+    if file_type.is_symlink() {
+        FileKind::Symlink
+    } else if file_type.is_dir() {
+        FileKind::Dir
+    } else if file_type.is_file() {
+        FileKind::File
+    } else {
+        FileKind::Other
+    }
+}
+
+/// Whether an error means nothing is at the path.
+fn means_absent(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+#[async_trait]
+impl Environment for LocalEnvironment {
+    fn id(&self) -> &EnvironmentId {
+        &self.id
+    }
+
+    fn kind(&self) -> EnvironmentKind {
+        EnvironmentKind::Local
+    }
+
+    fn roots(&self) -> &Roots {
+        &self.roots
+    }
+
+    /// Resolves against the canonical roots, and also accepts absolute paths
+    /// spelled with a root as it was given.
+    fn resolve(&self, path: &Path) -> EnvResult<PathBuf> {
+        match self.roots.resolve(path) {
+            Err(EnvError::OutsideRoots { path: resolved }) => {
+                for (alias, canonical) in &self.aliases {
+                    if let Ok(rest) = resolved.strip_prefix(alias) {
+                        return Ok(if rest.as_os_str().is_empty() {
+                            canonical.clone()
+                        } else {
+                            canonical.join(rest)
+                        });
+                    }
+                }
+                Err(EnvError::OutsideRoots { path: resolved })
+            }
+            other => other,
+        }
+    }
+
+    async fn read(&self, path: &Path) -> EnvResult<Vec<u8>> {
+        let (resolved, real) = self.locate(path).await?;
+        tokio::fs::read(&real)
+            .await
+            .map_err(|err| EnvError::from_io("read", &resolved, err))
+    }
+
+    async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()> {
+        let (resolved, real) = self.locate(path).await?;
+        let fail = |operation, err| EnvError::from_io(operation, &resolved, err);
+
+        let permissions = match tokio::fs::metadata(&real).await {
+            Ok(meta) if meta.is_dir() => {
+                return Err(EnvError::IsADirectory {
+                    path: resolved.clone(),
+                });
+            }
+            Ok(meta) if meta.permissions().readonly() => {
+                return Err(EnvError::PermissionDenied {
+                    path: resolved.clone(),
+                });
+            }
+            Ok(meta) => Some(meta.permissions()),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(err) => return Err(fail("write", err)),
+        };
+
+        let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
+            return Err(EnvError::IsADirectory {
+                path: resolved.clone(),
+            });
+        };
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|err| fail("create parent directories for", err))?;
+
+        let mut temp_name = OsString::from(".");
+        temp_name.push(name);
+        temp_name.push(format!(
+            ".{}.{}.verona-tmp",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temp = parent.join(temp_name);
+
+        let written = write_then_rename(&temp, &real, contents, permissions).await;
+        if written.is_err() {
+            // Best effort: the temporary file may not exist, and the original
+            // error is the one worth reporting.
+            let _ = tokio::fs::remove_file(&temp).await;
+        }
+        written.map_err(|err| fail("write", err))?;
+
+        #[cfg(unix)]
+        {
+            // Best effort: persist the rename. Some file systems refuse to
+            // sync a directory, and the write itself has already succeeded.
+            if let Ok(dir) = tokio::fs::File::open(parent).await {
+                let _ = dir.sync_all().await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn metadata(&self, path: &Path) -> EnvResult<Metadata> {
+        let (resolved, real) = self.locate(path).await?;
+        let meta = tokio::fs::metadata(&real)
+            .await
+            .map_err(|err| EnvError::from_io("read metadata of", &resolved, err))?;
+        let is_symlink = tokio::fs::symlink_metadata(&resolved)
+            .await
+            .map_err(|err| EnvError::from_io("read metadata of", &resolved, err))?
+            .file_type()
+            .is_symlink();
+        Ok(Metadata {
+            kind: file_kind(meta.file_type()),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            readonly: meta.permissions().readonly(),
+            is_symlink,
+        })
+    }
+
+    async fn read_dir(&self, path: &Path) -> EnvResult<Vec<DirEntry>> {
+        let (resolved, real) = self.locate(path).await?;
+        let io_err = |err| EnvError::from_io("list", &resolved, err);
+        let mut reader = tokio::fs::read_dir(&real).await.map_err(io_err)?;
+        let mut entries = Vec::new();
+        while let Some(entry) = reader.next_entry().await.map_err(io_err)? {
+            let name = entry.file_name();
+            let kind = file_kind(entry.file_type().await.map_err(io_err)?);
+            entries.push(DirEntry {
+                path: resolved.join(&name),
+                name,
+                kind,
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    async fn exists(&self, path: &Path) -> EnvResult<bool> {
+        let resolved = self.resolve(path)?;
+        let real = match self.confine(&resolved).await {
+            Ok(real) => real,
+            Err(EnvError::NotFound { .. } | EnvError::NotADirectory { .. }) => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        match tokio::fs::metadata(&real).await {
+            Ok(_) => Ok(true),
+            Err(err) if means_absent(err.kind()) => Ok(false),
+            Err(err) => Err(EnvError::from_io("check", &resolved, err)),
+        }
+    }
+}
+
+/// Writes `contents` to a new file at `temp`, flushes it to disk, and renames
+/// it over `target`.
+async fn write_then_rename(
+    temp: &Path,
+    target: &Path,
+    contents: &[u8],
+    permissions: Option<Permissions>,
+) -> std::io::Result<()> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)
+        .await?;
+    file.write_all(contents).await?;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions).await?;
+    }
+    file.sync_all().await?;
+    drop(file);
+    tokio::fs::rename(temp, target).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// A directory under the system temp directory, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "verona-exec-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn child(&self, name: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn file_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn identity_and_roots() {
+        let tmp = TempDir::new();
+        let work = tmp.child("work");
+        let extra = tmp.child("extra");
+        let env = LocalEnvironment::new(&work)
+            .unwrap()
+            .with_additional_root(&extra)
+            .unwrap();
+        assert_eq!(env.id().as_str(), "local");
+        assert_eq!(env.kind(), EnvironmentKind::Local);
+        assert_eq!(env.roots().primary(), std::fs::canonicalize(&work).unwrap());
+        assert_eq!(
+            env.roots().additional(),
+            [std::fs::canonicalize(&extra).unwrap()]
+        );
+
+        let env = env.with_id(EnvironmentId::new("other"));
+        assert_eq!(env.id().to_string(), "other");
+    }
+
+    #[tokio::test]
+    async fn roots_must_be_existing_directories() {
+        let tmp = TempDir::new();
+        let err = LocalEnvironment::new(tmp.path().join("missing")).unwrap_err();
+        assert!(err.is_not_found(), "{err}");
+        std::fs::write(tmp.path().join("file"), b"x").unwrap();
+        let err = LocalEnvironment::new(tmp.path().join("file")).unwrap_err();
+        assert!(matches!(err, EnvError::NotADirectory { .. }), "{err}");
+    }
+
+    #[tokio::test]
+    async fn write_then_read_round_trips_and_creates_parents() {
+        let tmp = TempDir::new();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        env.write_atomic(Path::new("a/b/c.txt"), b"hello")
+            .await
+            .unwrap();
+        assert_eq!(env.read(Path::new("a/b/c.txt")).await.unwrap(), b"hello");
+        assert_eq!(
+            std::fs::read(tmp.path().join("a/b/c.txt")).unwrap(),
+            b"hello"
+        );
+
+        env.write_atomic(Path::new("a/b/c.txt"), b"bye")
+            .await
+            .unwrap();
+        assert_eq!(
+            env.read(Path::new("a/./b/../b/c.txt")).await.unwrap(),
+            b"bye"
+        );
+
+        // No temporary files are left behind.
+        assert_eq!(file_names(&tmp.path().join("a/b")), ["c.txt"]);
+    }
+
+    #[tokio::test]
+    async fn absolute_paths_and_additional_roots_work() {
+        let tmp = TempDir::new();
+        let work = tmp.child("work");
+        let extra = tmp.child("extra");
+        let env = LocalEnvironment::new(&work)
+            .unwrap()
+            .with_additional_root(&extra)
+            .unwrap();
+
+        // `tmp` may be spelled through a link (macOS), so this also covers
+        // root aliases.
+        env.write_atomic(&extra.join("x.txt"), b"x").await.unwrap();
+        assert_eq!(std::fs::read(extra.join("x.txt")).unwrap(), b"x");
+        assert_eq!(env.read(Path::new("../extra/x.txt")).await.unwrap(), b"x");
+        assert!(env.exists(&work).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn missing_files_and_directories_have_typed_errors() {
+        let tmp = TempDir::new();
+        std::fs::create_dir(tmp.path().join("dir")).unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        let err = env.read(Path::new("missing.txt")).await.unwrap_err();
+        assert!(err.is_not_found(), "{err}");
+        let err = env.metadata(Path::new("missing.txt")).await.unwrap_err();
+        assert!(err.is_not_found(), "{err}");
+        let err = env.read(Path::new("dir")).await.unwrap_err();
+        assert!(matches!(err, EnvError::IsADirectory { .. }), "{err}");
+        let err = env.write_atomic(Path::new("dir"), b"x").await.unwrap_err();
+        assert!(matches!(err, EnvError::IsADirectory { .. }), "{err}");
+        let err = env.write_atomic(Path::new("."), b"x").await.unwrap_err();
+        assert!(matches!(err, EnvError::IsADirectory { .. }), "{err}");
+
+        std::fs::write(tmp.path().join("file"), b"x").unwrap();
+        let err = env.read_dir(Path::new("file")).await.unwrap_err();
+        assert!(matches!(err, EnvError::NotADirectory { .. }), "{err}");
+    }
+
+    #[tokio::test]
+    async fn errors_name_the_resolved_path() {
+        let tmp = TempDir::new();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+        let err = env.read(Path::new("sub/../missing.txt")).await.unwrap_err();
+        let EnvError::NotFound { path } = err else {
+            panic!("unexpected error: {err}");
+        };
+        assert_eq!(path, env.roots().primary().join("missing.txt"));
+    }
+
+    #[tokio::test]
+    async fn metadata_reports_kind_size_and_links() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.path().join("f.txt"), b"12345").unwrap();
+        std::fs::create_dir(tmp.path().join("d")).unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        let meta = env.metadata(Path::new("f.txt")).await.unwrap();
+        assert_eq!(meta.kind, FileKind::File);
+        assert_eq!(meta.len, 5);
+        assert!(!meta.readonly);
+        assert!(!meta.is_symlink);
+        assert!(meta.modified.is_some());
+
+        let meta = env.metadata(Path::new("d")).await.unwrap();
+        assert_eq!(meta.kind, FileKind::Dir);
+    }
+
+    #[tokio::test]
+    async fn read_dir_lists_children_sorted() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.path().join("b.txt"), b"").unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"").unwrap();
+        std::fs::create_dir(tmp.path().join("c")).unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        let entries = env.read_dir(Path::new(".")).await.unwrap();
+        let summary: Vec<(String, FileKind)> = entries
+            .iter()
+            .map(|entry| (entry.name.to_string_lossy().into_owned(), entry.kind))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("a.txt".to_owned(), FileKind::File),
+                ("b.txt".to_owned(), FileKind::File),
+                ("c".to_owned(), FileKind::Dir),
+            ]
+        );
+        assert_eq!(entries[0].path, env.roots().primary().join("a.txt"));
+    }
+
+    #[tokio::test]
+    async fn exists_answers_without_erroring_on_absence() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.path().join("file"), b"x").unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        assert!(env.exists(Path::new("file")).await.unwrap());
+        assert!(env.exists(Path::new(".")).await.unwrap());
+        assert!(!env.exists(Path::new("missing")).await.unwrap());
+        assert!(!env.exists(Path::new("missing/deeper")).await.unwrap());
+        assert!(!env.exists(Path::new("file/child")).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn paths_outside_the_roots_are_refused_before_any_io() {
+        let tmp = TempDir::new();
+        let work = tmp.child("work");
+        let env = LocalEnvironment::new(&work).unwrap();
+
+        let outside = tmp.path().join("outside.txt");
+        let err = env.write_atomic(&outside, b"x").await.unwrap_err();
+        assert!(matches!(err, EnvError::OutsideRoots { .. }), "{err}");
+        let err = env
+            .write_atomic(Path::new("../outside.txt"), b"x")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EnvError::OutsideRoots { .. }), "{err}");
+        assert!(!outside.exists());
+
+        for result in [
+            env.read(Path::new("../x")).await.map(drop),
+            env.metadata(Path::new("../x")).await.map(drop),
+            env.read_dir(Path::new("..")).await.map(drop),
+            env.exists(Path::new("../x")).await.map(drop),
+        ] {
+            assert!(matches!(result, Err(EnvError::OutsideRoots { .. })));
+        }
+        assert!(matches!(
+            env.read(Path::new("")).await,
+            Err(EnvError::InvalidPath { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinks_out_of_the_roots_are_refused() {
+        let tmp = TempDir::new();
+        let work = tmp.child("work");
+        let outside = tmp.child("outside");
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, work.join("link")).unwrap();
+        let env = LocalEnvironment::new(&work).unwrap();
+
+        let escapes = |result: EnvResult<()>| matches!(result, Err(EnvError::EscapesRoots { .. }));
+        assert!(escapes(
+            env.read(Path::new("link/secret.txt")).await.map(drop)
+        ));
+        assert!(escapes(
+            env.write_atomic(Path::new("link/secret.txt"), b"x").await
+        ));
+        assert!(escapes(
+            env.write_atomic(Path::new("link/new.txt"), b"x").await
+        ));
+        assert!(escapes(env.metadata(Path::new("link")).await.map(drop)));
+        assert!(escapes(env.read_dir(Path::new("link")).await.map(drop)));
+        assert!(escapes(
+            env.exists(Path::new("link/secret.txt")).await.map(drop)
+        ));
+
+        assert_eq!(
+            std::fs::read(outside.join("secret.txt")).unwrap(),
+            b"secret"
+        );
+        assert!(!outside.join("new.txt").exists());
+
+        // The link itself is still listed.
+        let entries = env.read_dir(Path::new(".")).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].kind, FileKind::Symlink);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinks_within_the_roots_are_followed() {
+        let tmp = TempDir::new();
+        std::fs::write(tmp.path().join("target.txt"), b"old").unwrap();
+        std::os::unix::fs::symlink("target.txt", tmp.path().join("link.txt")).unwrap();
+        std::os::unix::fs::symlink("nowhere.txt", tmp.path().join("dangling.txt")).unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        assert_eq!(env.read(Path::new("link.txt")).await.unwrap(), b"old");
+        let meta = env.metadata(Path::new("link.txt")).await.unwrap();
+        assert_eq!(meta.kind, FileKind::File);
+        assert!(meta.is_symlink);
+
+        // Writing through a link replaces the target and keeps the link.
+        env.write_atomic(Path::new("link.txt"), b"new")
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(tmp.path().join("target.txt")).unwrap(),
+            b"new"
+        );
+        assert!(
+            std::fs::symlink_metadata(tmp.path().join("link.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        assert!(!env.exists(Path::new("dangling.txt")).await.unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn writes_keep_permissions_and_respect_read_only_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new();
+        let script = tmp.path().join("run.sh");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&script, Permissions::from_mode(0o750)).unwrap();
+        let locked = tmp.path().join("locked.txt");
+        std::fs::write(&locked, b"keep").unwrap();
+        std::fs::set_permissions(&locked, Permissions::from_mode(0o444)).unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        env.write_atomic(Path::new("run.sh"), b"#!/bin/sh\necho hi\n")
+            .await
+            .unwrap();
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
+
+        let err = env
+            .write_atomic(Path::new("locked.txt"), b"x")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EnvError::PermissionDenied { .. }), "{err}");
+        assert_eq!(std::fs::read(&locked).unwrap(), b"keep");
+        assert!(
+            env.metadata(Path::new("locked.txt"))
+                .await
+                .unwrap()
+                .readonly
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn roots_given_through_a_link_resolve_to_their_real_paths() {
+        let tmp = TempDir::new();
+        let real = tmp.child("real");
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let env = LocalEnvironment::new(&alias).unwrap();
+
+        assert_eq!(env.roots().primary(), std::fs::canonicalize(&real).unwrap());
+        env.write_atomic(&alias.join("x.txt"), b"x").await.unwrap();
+        assert_eq!(std::fs::read(real.join("x.txt")).unwrap(), b"x");
+        assert_eq!(
+            env.resolve(&alias).unwrap(),
+            std::fs::canonicalize(&real).unwrap()
+        );
+        assert!(matches!(
+            env.resolve(&alias.join("../x")),
+            Err(EnvError::OutsideRoots { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn concurrent_readers_never_see_a_partial_write() {
+        let tmp = TempDir::new();
+        let env: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(tmp.path()).unwrap());
+        let a = vec![b'a'; 256 * 1024];
+        let b = vec![b'b'; 256 * 1024];
+        env.write_atomic(Path::new("f"), &a).await.unwrap();
+
+        let writer = {
+            let env = Arc::clone(&env);
+            let (a, b) = (a.clone(), b.clone());
+            tokio::spawn(async move {
+                for i in 0..40 {
+                    let contents = if i % 2 == 0 { &b } else { &a };
+                    env.write_atomic(Path::new("f"), contents).await.unwrap();
+                }
+            })
+        };
+        let reader = {
+            let env = Arc::clone(&env);
+            tokio::spawn(async move {
+                for _ in 0..200 {
+                    let contents = env.read(Path::new("f")).await.unwrap();
+                    assert!(contents == a || contents == b, "saw a partial write");
+                }
+            })
+        };
+        writer.await.unwrap();
+        reader.await.unwrap();
+        assert_eq!(file_names(tmp.path()), ["f"]);
+    }
+}
