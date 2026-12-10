@@ -533,7 +533,13 @@ fn parse_http_date(value: &str) -> Option<SystemTime> {
     let day: u32 = parts.next()?.parse().ok()?;
     let month = parts.next()?;
     let month = u32::try_from(MONTHS.iter().position(|m| *m == month)? + 1).ok()?;
-    let year: i64 = parts.next()?.parse().ok()?;
+    let year = parts.next()?;
+    // IMF-fixdate years are exactly four digits, which also keeps the date
+    // arithmetic below far from overflow.
+    if year.len() != 4 {
+        return None;
+    }
+    let year: i64 = year.parse().ok()?;
     let mut clock = parts.next()?.split(':');
     let hour: u64 = clock.next()?.parse().ok()?;
     let minute: u64 = clock.next()?.parse().ok()?;
@@ -610,7 +616,15 @@ mod tests {
 
     #[test]
     fn retry_after_garbage_is_ignored() {
-        for value in ["soon", "-3", "Sun, 32 Nov 1994 08:49:37 GMT", ""] {
+        for value in [
+            "soon",
+            "-3",
+            "Sun, 32 Nov 1994 08:49:37 GMT",
+            "Thu, 01 Jan 1000000000000 00:00:00 GMT",
+            "Thu, 01 Jan -9999999999999999 00:00:00 GMT",
+            "Thu, 01 Jan 1969 00:00:00 GMT",
+            "",
+        ] {
             let mut h = HeaderMap::new();
             h.insert(RETRY_AFTER, HeaderValue::from_str(value).expect("valid"));
             assert_eq!(parse_retry_after(&h, SystemTime::now()), None, "{value}");
