@@ -34,7 +34,7 @@
 //!
 //! The text form is a type prefix, an underscore, and the 32 lowercase hex
 //! digits of the UUID, for example
-//! `ses_019b76daa80070008000000000000000`. Parsing checks the prefix, so a
+//! `ses_00000000000070008000000000000000`. Parsing checks the prefix, so a
 //! scope id string does not parse as an attempt id. Serde uses the same text
 //! form.
 //!
@@ -345,8 +345,9 @@ pub struct SequentialIdGen {
 }
 
 impl SequentialIdGen {
-    /// The default start time: 2026-01-01T00:00:00Z in Unix milliseconds.
-    pub const DEFAULT_START_MILLIS: u64 = 1_767_225_600_000;
+    /// The default start time: the Unix epoch, so generated ids are plainly
+    /// test values.
+    pub const DEFAULT_START_MILLIS: u64 = 0;
 
     /// A generator starting at [`Self::DEFAULT_START_MILLIS`].
     #[must_use]
@@ -792,7 +793,7 @@ mod tests {
         assert_eq!(from_a, from_b);
 
         let first: SessionId = SequentialIdGen::new().next_id();
-        assert_eq!(first.to_string(), "ses_019b76daa80070008000000000000000");
+        assert_eq!(first.to_string(), "ses_00000000000070008000000000000000");
     }
 
     #[test]
