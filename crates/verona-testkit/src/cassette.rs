@@ -89,6 +89,10 @@ pub const CI_ENV: &str = "CI";
 /// request, and `upstream-error` when recording could not reach the upstream.
 pub const CASSETTE_HEADER: &str = "x-verona-cassette";
 
+/// The [`CASSETTE_HEADER`] value on a `502` the recorder returns, and
+/// records, when it could not get a response from the upstream.
+pub const UPSTREAM_ERROR: &str = "upstream-error";
+
 /// Request headers redacted by [`Redactor::default`].
 pub const DEFAULT_REDACTED_HEADERS: [&str; 10] = [
     "authorization",
@@ -487,8 +491,11 @@ impl Redactor {
         let query: Vec<String> = query
             .split('&')
             .map(|pair| match pair.split_once('=') {
-                Some((key, value)) if self.redacts_query_param(key) => {
+                // Names are compared decoded, so `%61pi_key` is `api_key`, and
+                // both spellings of the value are scrubbed elsewhere.
+                Some((key, value)) if self.redacts_query_param(&percent_decode(key)) => {
                     learn_secret(learned, value);
+                    learn_secret(learned, &percent_decode(value));
                     format!("{key}={REDACTED}")
                 }
                 _ => pair.to_owned(),
@@ -496,6 +503,33 @@ impl Redactor {
             .collect();
         format!("{path}?{}", query.join("&"))
     }
+}
+
+/// Decodes `%XX` escapes and `+` (a space in query strings), leaving
+/// malformed escapes as they are.
+fn percent_decode(input: &str) -> String {
+    fn hex(digit: u8) -> Option<u8> {
+        char::from(digit)
+            .to_digit(16)
+            .and_then(|value| u8::try_from(value).ok())
+    }
+    let bytes = input.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        let escaped = match (byte, bytes.get(index + 1), bytes.get(index + 2)) {
+            (b'%', Some(&high), Some(&low)) => hex(high).zip(hex(low)),
+            _ => None,
+        };
+        if let Some((high, low)) = escaped {
+            output.push(high << 4 | low);
+            index += 3;
+        } else {
+            output.push(if byte == b'+' { b' ' } else { byte });
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&output).into_owned()
 }
 
 /// Remembers a redacted value, and the token after its scheme, so they can
@@ -785,6 +819,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Requests go through the given [`HttpClient`]'s connection pool, with its
 /// proxy and TLS settings. The client receives the upstream's response
 /// unchanged and streamed as it arrives; only the recorded copy is redacted.
+/// Interactions are kept in the order their requests arrived. When the
+/// upstream cannot be reached, the client gets a `502` marked
+/// [`UPSTREAM_ERROR`], and that `502` is recorded too, so replay fails the
+/// same way.
 ///
 /// This type records whenever it is started. Tests against a real provider
 /// should go through [`CassetteSession`], which refuses to record in CI.
@@ -857,7 +895,7 @@ impl Handler for RecordState {
         Box::pin(async move {
             match self.record(request).await {
                 Ok(response) => response,
-                Err(message) => own_response(StatusCode::BAD_GATEWAY, "upstream-error", message),
+                Err(message) => own_response(StatusCode::BAD_GATEWAY, UPSTREAM_ERROR, message),
             }
         })
     }
@@ -876,38 +914,46 @@ impl RecordState {
         let (recorded_request, scrubber) =
             self.redactor
                 .request(&parts.method, &path, &parts.headers, &body);
-
-        let mut forward = self
-            .client
-            .request(parts.method.clone(), format!("{}{path}", self.upstream));
-        for (name, value) in &parts.headers {
-            if !SKIPPED_REQUEST_HEADERS.contains(&name.as_str())
-                && name.as_str() != "proxy-authorization"
-            {
-                forward = forward.header(name, value);
-            }
-        }
-        let forward = forward
-            .body(body)
-            .build()
-            .map_err(|error| format!("could not build the upstream request: {error}"))?;
-        let upstream = self
-            .client
-            .reqwest()
-            .execute(forward)
-            .await
-            .map_err(|error| format!("could not reach the upstream: {error}"))?;
-
-        let status = upstream.status();
-        let headers = upstream.headers().clone();
+        // Take the next slot now, so the recording keeps the order requests
+        // arrived in however long each upstream takes to answer.
         let index = {
             let mut interactions = lock(&self.interactions);
             interactions.push(Interaction {
                 request: recorded_request,
-                response: self.redactor.response(status, &headers, &scrubber),
+                response: RecordedResponse {
+                    status: StatusCode::BAD_GATEWAY.as_u16(),
+                    headers: Vec::new(),
+                    chunks: Vec::new(),
+                    error: None,
+                },
             });
             interactions.len() - 1
         };
+
+        let upstream = match self.forward(&parts, &path, body).await {
+            Ok(upstream) => upstream,
+            Err(message) => {
+                // Record the 502 the client saw, so replay fails the same
+                // way and a retry that followed still lines up.
+                let message = scrubber.text(&message);
+                lock(&self.interactions)[index].response = RecordedResponse {
+                    status: StatusCode::BAD_GATEWAY.as_u16(),
+                    headers: vec![(CASSETTE_HEADER.to_owned(), UPSTREAM_ERROR.to_owned())],
+                    chunks: vec![Body::Text(message.clone())],
+                    error: None,
+                };
+                return Ok(own_response(
+                    StatusCode::BAD_GATEWAY,
+                    UPSTREAM_ERROR,
+                    message,
+                ));
+            }
+        };
+
+        let status = upstream.status();
+        let headers = upstream.headers().clone();
+        lock(&self.interactions)[index].response =
+            self.redactor.response(status, &headers, &scrubber);
 
         let state = Arc::clone(&self);
         let chunks = upstream.bytes_stream().map(move |chunk| {
@@ -935,6 +981,36 @@ impl RecordState {
             }
         }
         Ok(response)
+    }
+}
+
+impl RecordState {
+    /// Sends the request on to the upstream and waits for its headers.
+    async fn forward(
+        &self,
+        parts: &http::request::Parts,
+        path: &str,
+        body: Bytes,
+    ) -> Result<reqwest::Response, String> {
+        let mut forward = self
+            .client
+            .request(parts.method.clone(), format!("{}{path}", self.upstream));
+        for (name, value) in &parts.headers {
+            if !SKIPPED_REQUEST_HEADERS.contains(&name.as_str())
+                && name.as_str() != "proxy-authorization"
+            {
+                forward = forward.header(name, value);
+            }
+        }
+        let forward = forward
+            .body(body)
+            .build()
+            .map_err(|error| format!("could not build the upstream request: {error}"))?;
+        self.client
+            .reqwest()
+            .execute(forward)
+            .await
+            .map_err(|error| format!("could not reach the upstream: {error}"))
     }
 }
 
@@ -1745,6 +1821,127 @@ mod tests {
             [("x-api-key".to_owned(), REDACTED.to_owned())]
         );
         assert_eq!(request.body, Body::Text("abc abc".to_owned()));
+    }
+
+    #[test]
+    fn encoded_query_params_are_recognised_and_scrubbed() {
+        let (request, _) = Redactor::new().request(
+            &Method::POST,
+            "/v1/x?alt=sse&%61pi_key=secret%2Fvalue-12345",
+            &HeaderMap::new(),
+            b"{\"error\":\"bad key secret/value-12345\"}",
+        );
+        assert_eq!(request.path, format!("/v1/x?alt=sse&%61pi_key={REDACTED}"));
+        assert_eq!(
+            request.body,
+            Body::Text(format!("{{\"error\":\"bad key {REDACTED}\"}}"))
+        );
+    }
+
+    #[test]
+    fn percent_decode_handles_edges() {
+        assert_eq!(percent_decode("a%2Fb+c"), "a/b c");
+        assert_eq!(percent_decode("%61pi_key"), "api_key");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz%4"), "%zz%4");
+    }
+
+    #[tokio::test]
+    async fn recording_keeps_request_arrival_order() {
+        let upstream = MockServer::start().await;
+        Mock::given(path("/slow"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("slow")
+                    .set_delay(std::time::Duration::from_millis(300)),
+            )
+            .mount(&upstream)
+            .await;
+        Mock::given(path("/fast"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("fast"))
+            .mount(&upstream)
+            .await;
+        let recorder = RecordingServer::start(upstream.uri(), client(), &CassetteConfig::default())
+            .await
+            .expect("recorder starts");
+        let client = client();
+
+        let slow = tokio::spawn({
+            let client = client.clone();
+            let url = format!("{}/slow", recorder.uri());
+            async move { post(&client, url, &[], "").await?.text().await }
+        });
+        // Send the fast request only once the slow one has arrived.
+        while recorder.cassette().interactions.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let fast = post(&client, format!("{}/fast", recorder.uri()), &[], "")
+            .await
+            .expect("fast")
+            .text()
+            .await
+            .expect("fast body");
+        assert_eq!(fast, "fast");
+        let slow = slow.await.expect("joins").expect("slow");
+        assert_eq!(slow, "slow");
+
+        let tape = recorder.finish();
+        let paths: Vec<&str> = tape
+            .interactions
+            .iter()
+            .map(|interaction| interaction.request.path.as_str())
+            .collect();
+        assert_eq!(paths, ["/slow", "/fast"]);
+        assert_eq!(tape.interactions[0].response.body(), b"slow");
+    }
+
+    #[tokio::test]
+    async fn upstream_failures_are_recorded_and_replayed() {
+        // A port nothing listens on.
+        let closed = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("binds")
+            .local_addr()
+            .expect("address");
+        let recorder = RecordingServer::start(
+            format!("http://{closed}"),
+            client(),
+            &CassetteConfig::default(),
+        )
+        .await
+        .expect("recorder starts");
+        let error = post(
+            &client(),
+            format!("{}/v1/messages", recorder.uri()),
+            &[],
+            "",
+        )
+        .await
+        .expect_err("upstream unreachable");
+        assert_eq!(error.status(), Some(StatusCode::BAD_GATEWAY));
+        let tape = recorder.finish();
+        assert_eq!(tape.interactions.len(), 1);
+        assert_eq!(tape.interactions[0].response.status, 502);
+
+        let server = ReplayServer::start(tape, &config(MatchMode::Strict))
+            .await
+            .expect("starts");
+        let HttpError::Status(status) =
+            post(&client(), format!("{}/v1/messages", server.uri()), &[], "")
+                .await
+                .expect_err("replays the failure")
+        else {
+            panic!("expected a status error");
+        };
+        assert_eq!(status.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            status
+                .headers
+                .get(CASSETTE_HEADER)
+                .map(HeaderValue::as_bytes),
+            Some(UPSTREAM_ERROR.as_bytes())
+        );
+        server.finish().expect("played");
     }
 
     #[test]
