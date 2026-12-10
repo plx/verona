@@ -1,0 +1,159 @@
+{
+  "events": [
+    {
+      "event": "response_start",
+      "response_id": "msg_01Uk5Tz9Wq3Ld7Xc2Nv8RbJm",
+      "model": "claude-opus-5-5"
+    },
+    {
+      "event": "usage",
+      "input_tokens": 64,
+      "output_tokens": 1
+    },
+    {
+      "event": "passthrough",
+      "provider": "anthropic",
+      "event_type": "future_event",
+      "data": {
+        "detail": {
+          "level": 3
+        },
+        "type": "future_event"
+      }
+    },
+    {
+      "event": "block_start",
+      "index": 0,
+      "block": {
+        "type": "text",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 0,
+      "delta": {
+        "kind": "text",
+        "text": "Partly"
+      }
+    },
+    {
+      "event": "passthrough",
+      "provider": "anthropic",
+      "event_type": "content_block_delta",
+      "data": {
+        "delta": {
+          "annotation": {
+            "end": 6,
+            "kind": "emphasis",
+            "start": 0
+          },
+          "type": "text_annotation_delta"
+        },
+        "index": 0,
+        "type": "content_block_delta"
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 0
+    },
+    {
+      "event": "block_start",
+      "index": 1,
+      "block": {
+        "type": "opaque",
+        "provider": "anthropic",
+        "raw": {
+          "from": {
+            "model": "claude-opus-5-5"
+          },
+          "to": {
+            "model": "claude-opus-4-8"
+          },
+          "trigger": {
+            "category": "cyber",
+            "type": "refusal"
+          },
+          "type": "fallback"
+        }
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 1
+    },
+    {
+      "event": "passthrough",
+      "provider": "anthropic",
+      "event_type": "content_block_start",
+      "data": {
+        "content_block": {
+          "id": "mcptoolu_01Rz8Kp4",
+          "input": {},
+          "name": "lookup",
+          "server_name": "docs",
+          "type": "mcp_tool_use"
+        },
+        "index": 2,
+        "type": "content_block_start"
+      }
+    },
+    {
+      "event": "passthrough",
+      "provider": "anthropic",
+      "event_type": "content_block_delta",
+      "data": {
+        "delta": {
+          "partial_json": "{\"term\": \"sse\"}",
+          "type": "input_json_delta"
+        },
+        "index": 2,
+        "type": "content_block_delta"
+      }
+    },
+    {
+      "event": "passthrough",
+      "provider": "anthropic",
+      "event_type": "content_block_stop",
+      "data": {
+        "index": 2,
+        "type": "content_block_stop"
+      }
+    },
+    {
+      "event": "block_start",
+      "index": 2,
+      "block": {
+        "type": "text",
+        "text": ""
+      }
+    },
+    {
+      "event": "block_delta",
+      "index": 2,
+      "delta": {
+        "kind": "text",
+        "text": " done."
+      }
+    },
+    {
+      "event": "block_stop",
+      "index": 2
+    },
+    {
+      "event": "passthrough",
+      "provider": "anthropic",
+      "event_type": "telemetry",
+      "data": "not JSON at all"
+    },
+    {
+      "event": "usage",
+      "output_tokens": 21
+    },
+    {
+      "event": "stop",
+      "reason": "end_turn"
+    }
+  ]
+}
