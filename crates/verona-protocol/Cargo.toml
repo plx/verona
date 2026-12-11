@@ -26,6 +26,7 @@ interprocess = { workspace = true }
 rustix = { workspace = true }
 
 [dev-dependencies]
+ts-rs = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 insta = { workspace = true }

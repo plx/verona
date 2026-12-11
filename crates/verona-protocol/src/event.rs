@@ -94,6 +94,7 @@ use crate::command::{ApprovalAnswer, CommandId, Control, Effort, InputPart, Reme
 macro_rules! string_id {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
+        #[cfg_attr(test, derive(ts_rs::TS))]
         #[derive(
             Debug,
             Clone,
@@ -269,6 +270,7 @@ string_id!(
 ///
 /// Serialized with a `delivery` field of `"durable"`, `"ephemeral"` or
 /// `"rejected"`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "delivery", rename_all = "snake_case")]
 pub enum ClientEvent {
@@ -344,12 +346,14 @@ impl From<Rejection> for ClientEvent {
 /// creates a session, such as a `start_session` with a working directory
 /// that does not exist, is rejected before any session exists, so the
 /// rejection names no session.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Rejection {
     /// The command.
     pub command: CommandId,
     /// The session the command named, if it named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(as = "Option<String>"))]
     #[schemars(with = "Option<SessionIdSchema>")]
     pub session: Option<SessionId>,
     /// Why the engine rejected it.
@@ -373,15 +377,19 @@ impl Rejection {
 /// The envelope fields follow the journal's (spec 3.2): the session, the
 /// sequence number, the event id, when it was recorded, and the client
 /// command that caused it.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DurableEvent {
     /// The session the event belongs to.
+    #[cfg_attr(test, ts(as = "String"))]
     #[schemars(with = "SessionIdSchema")]
     pub session: SessionId,
     /// The sequence number of the journal event this shows. Resume after it.
+    #[cfg_attr(test, ts(as = "u64"))]
     #[schemars(with = "SeqSchema")]
     pub seq: Seq,
     /// The id of the journal event this shows.
+    #[cfg_attr(test, ts(as = "String"))]
     #[schemars(with = "EventIdSchema")]
     pub id: EventId,
     /// When the harness recorded the event, in milliseconds since the Unix
@@ -424,9 +432,11 @@ impl DurableEvent {
 }
 
 /// An ephemeral event: a live-only update.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EphemeralEvent {
     /// The session the event belongs to.
+    #[cfg_attr(test, ts(as = "String"))]
     #[schemars(with = "SessionIdSchema")]
     pub session: SessionId,
     /// What happened.
@@ -442,6 +452,7 @@ impl EphemeralEvent {
 }
 
 /// A recorded fact, as a client sees it. Tagged by `type`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -462,6 +473,7 @@ pub enum Durable {
     /// it are separate facts (spec 12.3).
     MessageReceived {
         /// The message's id.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "MessageIdSchema")]
         message: MessageId,
         /// The message, in order.
@@ -470,17 +482,21 @@ pub enum Durable {
     /// A message arrived from a peer session with the sender's original stable ID.
     PeerMessageReceived {
         /// The message ID shared by both journals.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "MessageIdSchema")]
         message: MessageId,
         /// The sending session.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "SessionIdSchema")]
         sender: SessionId,
         /// Its message.sent event when the source was recorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(as = "Option<String>"))]
         #[schemars(with = "Option<EventIdSchema>")]
         origin: Option<EventId>,
         /// The message this answers.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(as = "Option<String>"))]
         #[schemars(with = "Option<MessageIdSchema>")]
         in_reply_to: Option<MessageId>,
         /// The received message in order.
@@ -495,10 +511,12 @@ pub enum Durable {
     /// The harness sent a request to a model.
     InvocationStarted {
         /// The invocation's id. Deltas and the finished event name it.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The scope attempt the invocation works for, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(as = "Option<String>"))]
         #[schemars(with = "Option<AttemptIdSchema>")]
         attempt: Option<AttemptId>,
         /// The role the model serves, such as `main`.
@@ -515,6 +533,7 @@ pub enum Durable {
     /// coalesced: after an interruption or a failure, what arrived before it.
     InvocationFinished {
         /// The invocation's id.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// How it ended.
@@ -524,15 +543,18 @@ pub enum Durable {
         output: Vec<OutputPart>,
         /// The invocation's token counts.
         #[serde(default)]
+        #[cfg_attr(test, ts(optional, as = "Option<_>"))]
         usage: Usage,
     },
     /// The harness took up a tool call: it will check permissions, perhaps
     /// ask for approval, and run it.
     ToolCallStarted {
         /// The operation that tracks the call.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "OperationIdSchema")]
         operation: OperationId,
         /// The invocation whose output made the call.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The provider's id for the call.
@@ -547,6 +569,7 @@ pub enum Durable {
     /// should show.
     ToolCallFinished {
         /// The operation that tracked the call.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "OperationIdSchema")]
         operation: OperationId,
         /// How it ended.
@@ -562,17 +585,21 @@ pub enum Durable {
     /// A scope attempt opened: a goal the agent is now working on.
     ScopeEntered {
         /// The scope: the goal.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "ScopeIdSchema")]
         scope: ScopeId,
         /// The attempt: this execution of the goal.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "AttemptIdSchema")]
         attempt: AttemptId,
         /// The attempt this one runs inside, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(as = "Option<String>"))]
         #[schemars(with = "Option<AttemptIdSchema>")]
         parent_attempt: Option<AttemptId>,
         /// The earlier attempt of the same scope this one retries, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(as = "Option<String>"))]
         #[schemars(with = "Option<AttemptIdSchema>")]
         retry_of: Option<AttemptId>,
         /// The goal's text.
@@ -582,15 +609,18 @@ pub enum Durable {
     /// once, each closure is its own journal event and its own client event.
     ScopeClosed {
         /// The attempt's scope.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "ScopeIdSchema")]
         scope: ScopeId,
         /// The attempt that closed.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "AttemptIdSchema")]
         attempt: AttemptId,
         /// How it ended.
         disposition: Disposition,
         /// The outcome it produced, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(as = "Option<String>"))]
         #[schemars(with = "Option<OutcomeIdSchema>")]
         outcome: Option<OutcomeId>,
         /// A one-line summary of the outcome, if any.
@@ -627,6 +657,7 @@ impl Durable {
 }
 
 /// A live-only update, as a client sees it. Tagged by `type`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -635,6 +666,7 @@ pub enum Ephemeral {
     /// as a tool call's id and name, before its first delta.
     BlockStarted {
         /// The invocation producing the block.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The block's position in the finished output.
@@ -645,6 +677,7 @@ pub enum Ephemeral {
     /// An output block closed. Other blocks can still be open.
     BlockStopped {
         /// The invocation producing the block.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The block's position in the finished output.
@@ -653,6 +686,7 @@ pub enum Ephemeral {
     /// A fragment of the JSON arguments for a tool call.
     ToolArgumentsDelta {
         /// The invocation producing the call.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The tool call's block.
@@ -663,6 +697,7 @@ pub enum Ephemeral {
     /// More text for a numbered part of a provider's reasoning summary.
     ReasoningSummaryDelta {
         /// The invocation producing the summary.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The reasoning block.
@@ -675,6 +710,7 @@ pub enum Ephemeral {
     /// More text for an output part.
     TextDelta {
         /// The invocation producing it.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The output part the text extends: its index in the finished
@@ -686,6 +722,7 @@ pub enum Ephemeral {
     /// More reasoning text for an output part.
     ReasoningDelta {
         /// The invocation producing it.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// The output part the text extends: its index in the finished
@@ -698,6 +735,7 @@ pub enum Ephemeral {
     /// notifications.
     ToolCallProgress {
         /// The operation running the call.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "OperationIdSchema")]
         operation: OperationId,
         /// How much is done. It increases with each update.
@@ -713,6 +751,7 @@ pub enum Ephemeral {
     /// carries the final counts.
     UsageUpdated {
         /// The invocation.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "InvocationIdSchema")]
         invocation: InvocationId,
         /// Its counts so far.
@@ -749,6 +788,7 @@ impl Ephemeral {
 }
 
 /// Why a session stopped running.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -763,6 +803,7 @@ pub enum EndReason {
 }
 
 /// How a model request ended.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -782,6 +823,7 @@ pub enum InvocationOutcome {
 }
 
 /// Why a model stopped.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -816,6 +858,7 @@ pub enum StopReason {
 /// One part of a model's output, complete.
 ///
 /// The parts are in output order, and the deltas' `index` counts them.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -863,6 +906,7 @@ const fn is_false(value: &bool) -> bool {
 ///
 /// A count is absent when the provider did not report it, which is not the
 /// same as zero.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Usage {
     /// Input tokens processed without the cache: neither read from it nor
@@ -899,6 +943,7 @@ impl Usage {
 }
 
 /// How a tool call ended.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -919,6 +964,7 @@ pub enum ToolCallStatus {
 
 /// What a tool call returned: the content the model saw, and what a client
 /// should show.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ToolOutput {
     /// The model-facing content, in order.
@@ -953,6 +999,7 @@ impl ToolOutput {
 }
 
 /// One block of the model-facing content of a tool result.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -981,6 +1028,7 @@ pub enum ToolContent {
 }
 
 /// A client-facing rendering of a tool result.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -1003,6 +1051,7 @@ pub enum Rendering {
 }
 
 /// The change to one file, as a unified diff.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FileDiff {
     /// The file's path as the tool reported it.
@@ -1012,11 +1061,13 @@ pub struct FileDiff {
 }
 
 /// The question a client puts to a person about one tool call.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ApprovalRequest {
     /// The request's id. The answer names it.
     pub approval: ApprovalId,
     /// The operation the call runs as.
+    #[cfg_attr(test, ts(as = "String"))]
     #[schemars(with = "OperationIdSchema")]
     pub operation: OperationId,
     /// The tool's full name.
@@ -1038,6 +1089,7 @@ pub struct ApprovalRequest {
 }
 
 /// Why the harness asked for approval.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -1055,6 +1107,7 @@ pub enum ApprovalReason {
 
 /// The configuration layer a permission rule came from, spelled as in
 /// configuration.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
@@ -1079,6 +1132,7 @@ pub enum RuleLayer {
 }
 
 /// The settled answer to an approval request.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ApprovalResolution {
     /// The request's id.
@@ -1094,6 +1148,7 @@ pub struct ApprovalResolution {
 }
 
 /// Who settled an approval request.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -1115,6 +1170,7 @@ pub enum ApprovalSource {
 }
 
 /// A rule added because a person chose to remember an approval.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RememberedRule {
     /// Where the rule is kept.
@@ -1125,6 +1181,7 @@ pub struct RememberedRule {
 
 /// How a scope attempt ended (spec 6.1). This describes execution and
 /// control flow, not whether the goal's answer was good news.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -1144,6 +1201,7 @@ pub enum Disposition {
 }
 
 /// A notice for the person.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Notice {
     /// How prominent it is.
@@ -1173,6 +1231,7 @@ impl Notice {
 }
 
 /// How prominent a notice is.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeLevel {
@@ -1183,6 +1242,7 @@ pub enum NoticeLevel {
 }
 
 /// What went wrong.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorInfo {
     /// The kind of failure.
@@ -1214,6 +1274,7 @@ impl ErrorInfo {
 }
 
 /// The kind of a failure.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]

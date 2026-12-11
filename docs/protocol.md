@@ -69,3 +69,9 @@ The `scope_entered.goal` field contains the display text of the scope’s brief,
 The Rust protocol types and their JSON Schema exports define the fields and variants. The session reader exposes committed state, immutable objects and the event subscription. [Commands](../crates/verona-protocol/src/command.rs) · [Events](../crates/verona-protocol/src/event.rs) · [Session reader](../crates/verona-core/src/api.rs)
 
 A `peer_message_received` event reports a message from another session. Its `sender` and `origin` identify the sending session and its journal event. Its stable `message` and optional `in_reply_to` link the two sides of a task or reply. The event records receipt. The receiving session's frozen invocation records show when it presented that input to the model.
+
+## Client bindings
+
+Validate a JSON-RPC line with the checked-in JSON Schema, or import `Frame`, `Request`, `Reply`, `Notification` and the domain types from the TypeScript module. `Request` includes notifications sent by clients when the RPC ID is omitted. Generated numeric fields use JavaScript numbers. Keep sequence numbers and numeric request IDs within JavaScript's safe integer range in a JavaScript client. String RPC IDs can cover a larger range. [JSON Schema](../crates/verona-protocol/bindings/protocol.schema.json) · [TypeScript](../crates/verona-protocol/bindings/protocol.ts) · [Client example](../crates/verona-protocol/tests/typescript/client.ts)
+
+After changing a Rust protocol type or wire method, run `just protocol-bindings` and commit both artifacts. The workspace tests regenerate them in memory and compare their contents. CI also type-checks a client that constructs requests and narrows events by their delivery type.
