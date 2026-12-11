@@ -672,31 +672,32 @@ async fn structured_cli_emits_no_invalid_result_on_exhaustion_and_rejects_bad_se
     }
 }
 
+fn responses_reply(body: &Value) -> ResponseTemplate {
+    let created = json!({"type":"response.created","sequence_number":0,"response":{
+        "id":"resp-fixture","object":"response","status":"in_progress","model":"gpt-6.2-astra","output":[]
+    }});
+    let completed = json!({"type":"response.completed","sequence_number":1,"response":{
+        "id":"resp-fixture","object":"response","status":"completed","model":"gpt-6.2-astra",
+        "output":[body],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}
+    }});
+    ResponseTemplate::new(200).set_body_raw(
+        format!("data: {created}\n\ndata: {completed}\n\n"),
+        "text/event-stream",
+    )
+}
+
 #[tokio::test]
 async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
     let server = MockServer::start().await;
     let file_value = "contents from the executed fixture tool";
     let fixture = Fixture::new();
     std::fs::write(fixture.0.join("greeting.txt"), file_value).unwrap();
-    let configure = |body: Value| {
-        let created = json!({"type":"response.created","sequence_number":0,"response":{
-            "id":"resp-fixture","object":"response","status":"in_progress","model":"gpt-6.2-astra","output":[]
-        }});
-        let completed = json!({"type":"response.completed","sequence_number":1,"response":{
-            "id":"resp-fixture","object":"response","status":"completed","model":"gpt-6.2-astra",
-            "output":[body],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}
-        }});
-        ResponseTemplate::new(200).set_body_raw(
-            format!("data: {created}\n\ndata: {completed}\n\n"),
-            "text/event-stream",
-        )
-    };
-    let first = configure(
-        json!({"type":"function_call","id":"fc_fixture","call_id":"call-read",
+    let first = responses_reply(
+        &json!({"type":"function_call","id":"fc_fixture","call_id":"call-read",
         "name":"read","arguments":r#"{"path":"greeting.txt"}"#,"status":"completed"}),
     );
-    let second = configure(
-        json!({"type":"message","id":"msg_fixture","role":"assistant","status":"completed",
+    let second = responses_reply(
+        &json!({"type":"message","id":"msg_fixture","role":"assistant","status":"completed",
         "content":[{"type":"output_text","text":"Read the file.","annotations":[]}]}),
     );
     Mock::given(method("POST"))
@@ -795,4 +796,98 @@ async fn explicit_model_replaces_a_stale_preference_before_transport_selection()
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("Hello."));
+}
+
+#[tokio::test]
+async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt() {
+    use verona_protocol::{command::InputPart, event::Durable};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(responses_reply(
+            &json!({"type":"message","id":"msg_inputs","role":"assistant","status":"completed",
+            "content":[{"type":"output_text","text":"Accepted.","annotations":[]}]}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.0.join("input.txt"),
+        "excluded before\nselected line\nexcluded after\n",
+    )
+    .unwrap();
+    std::fs::write(fixture.0.join("image.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(fixture.0.join("file.pdf"), b"%PDF-1.4\n").unwrap();
+    let refs = ["input.txt#L2-L2", "image.png", "file.pdf"];
+    let configured = || {
+        let mut command = fixture.command("http://127.0.0.1:1");
+        command
+            .env_remove("ANTHROPIC_API_KEY")
+            .env("OPENAI_API_KEY", "fixture-openai-key")
+            .env("OPENAI_BASE_URL", format!("{}/v1", server.uri()))
+            .args(["--model", "gpt-6.2-astra"]);
+        command
+    };
+    let mut command = configured();
+    command.args(["Compare the inputs.", "-o", "stream-json"]);
+    for reference in refs {
+        command.args(["--attach", reference]);
+    }
+    let out = command.output().await.unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events: Vec<ClientEvent> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let content = events
+        .iter()
+        .find_map(|e| match e {
+            ClientEvent::Durable(e) => match &e.event {
+                Durable::MessageReceived { content, .. } => Some(content),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    let expected = std::iter::once(InputPart::text("Compare the inputs."))
+        .chain(refs.iter().map(|r| InputPart::Attachment {
+            reference: (*r).into(),
+        }))
+        .collect::<Vec<_>>();
+    assert_eq!(content, &expected);
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = requests[0].body_json().unwrap();
+    let user_message = body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["role"] == "user")
+        .unwrap();
+    let blocks = user_message["content"].as_array().unwrap();
+    assert_eq!(blocks[0]["text"], "Compare the inputs.");
+    assert_eq!(blocks[2]["text"].as_str().unwrap().trim(), "selected line");
+    assert_eq!(
+        blocks[4],
+        json!({"type":"input_image","detail":"auto","image_url":"data:image/png;base64,iVBORw0KGgo="})
+    );
+    assert_eq!(
+        blocks[6],
+        json!({"type":"input_file","filename":"document.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQK"})
+    );
+    assert!(!user_message.to_string().contains("excluded"));
+
+    let failed = configured()
+        .args(["Try missing input.", "--attach", "absent.txt"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("absent.txt"));
 }

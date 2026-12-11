@@ -37,6 +37,10 @@ impl Fixture {
         )))
     }
     fn builder(&self, script: Script) -> EngineBuilder {
+        self.builder_with_provider(ScriptedProvider::new(script))
+    }
+
+    fn builder_with_provider(&self, provider: ScriptedProvider) -> EngineBuilder {
         let store = Arc::new(
             ProjectStore::open(self.0.join("data"), Arc::new(ModelIndexer)).expect("open project"),
         );
@@ -45,11 +49,14 @@ impl Fixture {
             .register(ToolOrigin::Builtin, Arc::new(Change(self.0.clone())))
             .expect("register tool");
         let setup = LoopSetup {
-            adapter: Arc::new(ScriptedProvider::new(script)),
+            adapter: Arc::new(provider),
             credentials: Credentials::None,
             preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools),
             tools: Arc::new(tools),
-            environment: None,
+            environment: Some(verona_tools::context::EnvironmentHandle::new(Arc::new(
+                verona_exec::local::LocalEnvironment::new(&self.0).expect("open fixture workspace"),
+            )
+                as Arc<dyn verona_exec::env::Environment>)),
             config: LoopConfig::new(ModelConfig::new("scripted")),
         };
         EngineBuilder::new(
@@ -573,4 +580,260 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
         } if *operation == unknown)
     });
     assert_eq!(unknown_receipts.count(), 1);
+}
+
+#[tokio::test]
+async fn file_change_waits_for_both_tool_results_before_the_next_invocation() {
+    use verona_model::{entry::EntryBody, refs::ActorRef};
+    use verona_prompt::notices::{FileChange, Notice};
+
+    let f = Fixture::new();
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(
+                Turn::new()
+                    .tool_call("first", "change", json!({}))
+                    .tool_call("second", "change", json!({})),
+            )
+            .turn(Turn::new().text("settled")),
+    );
+    let engine = f
+        .builder_with_provider(provider.clone())
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).unwrap();
+    let mut questions = handle.approvals();
+    handle.submit(message(&handle)).await.unwrap();
+    let mut previous = None;
+    let notice = Notice::FileChanged {
+        path: "module.rs".into(),
+        change: FileChange::Created,
+    };
+    for i in 0..2 {
+        let question = tokio::time::timeout(
+            Duration::from_secs(5),
+            questions.wait_for(|pending| pending.iter().any(|q| Some(&q.id) != previous.as_ref())),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .iter()
+        .find(|q| Some(&q.id) != previous.as_ref())
+        .unwrap()
+        .clone();
+        if i == 0 {
+            handle
+                .submit(ClientCommand::new(
+                    "during-tools",
+                    Command::SendMessage {
+                        session: handle.id(),
+                        content: vec![InputPart::text("A user follow-up.")],
+                    },
+                ))
+                .await
+                .unwrap();
+            std::fs::write(f.0.join("module.rs"), b"fn added() {}").unwrap();
+            handle.notify(notice.clone()).await.unwrap();
+        }
+        let state = handle.reader().state().unwrap();
+        let queued = state
+            .inbox
+            .messages()
+            .find(|m| m.received.from == ActorRef::Harness)
+            .unwrap();
+        assert_eq!(
+            queued.presented_in,
+            [] as [verona_model::id::InvocationId; 0]
+        );
+        assert!(!state.context.head().unwrap().entries().iter().any(|e|
+            matches!(&e.body, EntryBody::Content { content_ref, .. } if *content_ref == queued.received.content_ref)));
+        previous = Some(question.id.clone());
+        handle
+            .submit(ClientCommand::new(
+                format!("answer-{i}"),
+                Command::AnswerApproval {
+                    session: handle.id(),
+                    approval: question.id.as_str().into(),
+                    answer: ApprovalAnswer::AllowOnce,
+                },
+            ))
+            .await
+            .unwrap();
+    }
+    handle.wait_idle().await.unwrap();
+    assert_presented_notice(&handle, &provider, &notice);
+}
+
+#[track_caller]
+fn assert_presented_notice(
+    handle: &SessionHandle,
+    provider: &ScriptedProvider,
+    notice: &verona_prompt::notices::Notice,
+) {
+    use verona_model::{
+        entry::{EntryBody, Retention},
+        refs::{ActorRef, SourceRef},
+    };
+    use verona_prompt::notices::{AUTHORITY_LABEL, notice_registry};
+    let expected = notice
+        .render(&notice_registry().expect("notice templates"))
+        .expect("expected notice");
+    let requests = provider.canonical_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].preamble, requests[1].preamble);
+    let added = &requests[1].items[requests[0].items.len()..];
+    let results: Vec<_> = added
+        .iter()
+        .flat_map(|i| i.item.tool_results().map(|r| r.call_id.as_str()))
+        .collect();
+    assert_eq!(results, ["first", "second"]);
+    assert_eq!(
+        added[added.len() - 2].item,
+        verona_content::item::Item::text(verona_content::item::Role::User, "A user follow-up.",)
+    );
+    assert_eq!(added.last().expect("fixture notice").item, expected.item);
+    assert_eq!(
+        added
+            .iter()
+            .filter(|i| serde_json::to_string(&i.item)
+                .expect("fixture notice")
+                .contains(AUTHORITY_LABEL))
+            .count(),
+        1
+    );
+    let state = handle.reader().state().expect("fixture notice");
+    let receipt = state
+        .inbox
+        .messages()
+        .find(|m| m.received.from == ActorRef::Harness)
+        .expect("fixture notice");
+    assert_eq!(receipt.presented_in.len(), 1);
+    let (entry, source) = state
+        .context
+        .head()
+        .expect("fixture notice")
+        .entries()
+        .into_iter()
+        .find_map(|entry| match &entry.body {
+            EntryBody::Content {
+                content_ref,
+                source_refs,
+                ..
+            } if *content_ref == receipt.received.content_ref => {
+                let [
+                    SourceRef::Message { message_id },
+                    SourceRef::Object { object },
+                ] = source_refs.as_slice()
+                else {
+                    panic!("missing notice sources: {source_refs:?}")
+                };
+                assert_eq!(*message_id, receipt.received.message_id);
+                Some((entry, *object))
+            }
+            _ => None,
+        })
+        .expect("fixture notice");
+    assert_eq!(entry.base.retention, Retention::SESSION);
+    let source: Value = serde_json::from_slice(
+        &handle
+            .reader()
+            .object(source)
+            .expect("fixture notice")
+            .bytes,
+    )
+    .expect("fixture notice");
+    assert_eq!(
+        source["notice"],
+        serde_json::to_value(notice).expect("fixture notice")
+    );
+    assert_eq!(
+        source["template"],
+        serde_json::to_value(expected.template).expect("fixture notice")
+    );
+    assert_eq!(
+        source["dependencies"],
+        serde_json::to_value(expected.dependencies).expect("fixture notice")
+    );
+}
+
+#[tokio::test]
+async fn attachments_and_idle_notices_replay_without_reading_the_original_file() {
+    use verona_model::{entry::EntryBody, refs::SourceRef};
+    use verona_prompt::{
+        attachments::Attachment,
+        notices::{FileChange, Notice},
+    };
+
+    let f = Fixture::new();
+    let engine = f
+        .builder(Script::new().turn(Turn::new().text("read")))
+        .build();
+    let handle = engine.open(start()).unwrap();
+    let path = f.0.join("readme");
+    std::fs::write(&path, "original bytes").unwrap();
+    let input = ClientCommand::new(
+        "attached",
+        Command::SendMessage {
+            session: handle.id(),
+            content: vec![InputPart::Attachment {
+                reference: "readme".into(),
+            }],
+        },
+    );
+    handle.submit(input.clone()).await.unwrap();
+    handle.wait_idle().await.unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let notice = Notice::FileChanged {
+        path: "readme".into(),
+        change: FileChange::Removed,
+    };
+    handle.notify(notice).await.unwrap();
+    assert_eq!(
+        handle
+            .reader()
+            .state()
+            .unwrap()
+            .invocations
+            .records()
+            .count(),
+        1
+    );
+    drop(handle);
+    drop(engine);
+    let provider = ScriptedProvider::new(Script::new().turn(Turn::new().text("continued")));
+    let engine = f.builder_with_provider(provider.clone()).build();
+    let handle = engine.open(start()).unwrap();
+    handle.submit(input).await.unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    handle.wait_idle().await.unwrap();
+    let requests = provider.canonical_requests();
+    assert_eq!(requests.len(), 1);
+    let text = serde_json::to_string(&requests[0].items).unwrap();
+    assert!(text.find("original bytes").unwrap() < text.find("was removed").unwrap());
+    assert!(text.find("was removed").unwrap() < text.find("Hello.").unwrap());
+    let state = handle.reader().state().unwrap();
+    let attachment = state
+        .context
+        .head()
+        .unwrap()
+        .entries()
+        .into_iter()
+        .find_map(|e| {
+            let EntryBody::Content { source_refs, .. } = &e.body else {
+                return None;
+            };
+            source_refs.iter().find_map(|source| match source {
+                SourceRef::Object { object } => serde_json::from_slice::<Attachment>(
+                    &handle.reader().object(*object).unwrap().bytes,
+                )
+                .ok(),
+                _ => None,
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        attachment.source_digest.unwrap(),
+        verona_store::objects::Digest::of(b"original bytes").to_string()
+    );
+    assert_eq!(attachment.mention, "readme".parse().unwrap());
 }

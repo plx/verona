@@ -1341,6 +1341,24 @@ expression: event_schema()
           "type": "object"
         },
         {
+          "description": "An explicit filesystem path, URL or file line selection to resolve in the session environment.",
+          "properties": {
+            "kind": {
+              "const": "attachment",
+              "type": "string"
+            },
+            "reference": {
+              "description": "The user's reference, for example `src/lib.rs#L2-L7`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reference"
+          ],
+          "type": "object"
+        },
+        {
           "description": "An image.",
           "properties": {
             "data": {

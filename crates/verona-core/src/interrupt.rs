@@ -36,7 +36,7 @@ type Reply<T> = oneshot::Sender<Result<T, SteeringError>>;
 
 #[derive(Debug)]
 enum Action {
-    Message(Item, Reply<MessageId>),
+    Message(std::sync::Arc<crate::inputs::Incoming>, Reply<MessageId>),
     Interrupt(Reply<EventRef>),
     SetControl(Control, Reply<EventRef>),
 }
@@ -63,7 +63,20 @@ impl Steering {
         item: Item,
         id: Option<CommandId>,
     ) -> Result<MessageId, SteeringError> {
-        self.request(id, |reply| Action::Message(item, reply)).await
+        self.send_input(
+            std::sync::Arc::new(crate::inputs::Incoming::plain(item)),
+            id,
+        )
+        .await
+    }
+
+    pub(crate) async fn send_input(
+        &self,
+        input: std::sync::Arc<crate::inputs::Incoming>,
+        id: Option<CommandId>,
+    ) -> Result<MessageId, SteeringError> {
+        self.request(id, |reply| Action::Message(input, reply))
+            .await
     }
 
     /// Requests interruption. The return value identifies the journaled
@@ -189,7 +202,7 @@ impl RunInput {
     fn apply(&mut self, session: &mut Session, invocation: Option<InvocationId>, command: Command) {
         let apply = |session: &mut Session| match command.action {
             Action::Message(item, reply) => {
-                let _ = reply.send(session.queue_user_message(&item).map_err(Into::into));
+                let _ = reply.send(session.queue_input(&item).map_err(Into::into));
             }
             Action::SetControl(control, reply) => {
                 let _ = reply.send(session.set_control(control).map_err(Into::into));

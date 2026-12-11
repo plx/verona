@@ -30,6 +30,9 @@ Options:
       --output-schema <FILE>
           Require a final JSON value matching the JSON Schema in this file
 
+      --attach <REFERENCE>
+          Attach a file, directory, URL or file#L2-L7 selection. Repeatable
+
       --schema-retries <COUNT>
           Maximum correction requests after a schema mismatch (default 2)
 

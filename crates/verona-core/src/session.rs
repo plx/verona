@@ -216,6 +216,24 @@ pub enum SessionError {
     /// A context transition was refused.
     #[error("the transition was refused: {0}")]
     Transition(#[from] TransitionError),
+    /// The selected history could not be checked for notice placement.
+    #[error("could not check entry {entry} for notice placement: {source}")]
+    NoticeHistory {
+        /// The unreadable entry.
+        entry: verona_model::id::EntryId,
+        /// The materialization error.
+        #[source]
+        source: crate::prepare::MaterializeError,
+    },
+    /// The recorded message object could not be decoded.
+    #[error("could not read message object {object}: {source}")]
+    InputObject {
+        /// The frozen object.
+        object: ObjectRef,
+        /// The decoding error.
+        #[source]
+        source: serde_json::Error,
+    },
     /// A value could not be encoded.
     #[error("could not encode: {0}")]
     Encode(#[source] serde_json::Error),
@@ -502,36 +520,49 @@ impl Session {
     /// [`SessionError::NoEpoch`] before the first epoch, and otherwise when
     /// the item cannot be stored or the events committed.
     pub fn receive_user_message(&mut self, item: &Item) -> Result<MessageId, SessionError> {
+        self.receive_input(&crate::inputs::Incoming::plain(item.clone()))
+    }
+
+    pub(crate) fn receive_input(
+        &mut self,
+        input: &crate::inputs::Incoming,
+    ) -> Result<MessageId, SessionError> {
         // An earlier run may have stopped after acknowledging queued input.
         self.include_queued_messages()?;
-        let (message, receipt) = self.receipt(item)?;
-        let entry = self.message_entries(&[(&message, self.event_ref(receipt.id))])?;
+        let (message, receipt) = self.receipt(input)?;
+        let entry = self.message_entries(&[(message.clone(), self.event_ref(receipt.id))])?;
         self.commit(vec![receipt, entry])?;
         Ok(message.message_id)
     }
 
-    pub(crate) fn queue_user_message(&mut self, item: &Item) -> Result<MessageId, SessionError> {
-        let (message, draft) = self.receipt(item)?;
+    pub(crate) fn queue_input(
+        &mut self,
+        input: &crate::inputs::Incoming,
+    ) -> Result<MessageId, SessionError> {
+        let (message, draft) = self.receipt(input)?;
         self.commit(vec![draft])?;
         Ok(message.message_id)
     }
 
-    fn receipt(&self, item: &Item) -> Result<(MessageReceived, EventDraft), SessionError> {
+    fn receipt(
+        &self,
+        input: &crate::inputs::Incoming,
+    ) -> Result<(MessageReceived, EventDraft), SessionError> {
         if self.epoch.is_none() {
             return Err(SessionError::NoEpoch);
         }
         let message = MessageReceived {
             message_id: self.next_id(),
-            from: ActorRef::User,
+            from: input.actor.clone(),
             target_session_id: self.id,
             target_attempt_id: None,
             origin: None,
             in_reply_to: None,
-            content_ref: self.put_json(item)?,
+            content_ref: input.freeze(self)?,
         };
         let receipt = EventDraft::new(
             self.next_id(),
-            ActorRef::User,
+            input.actor.clone(),
             Payload::MessageReceived(message.clone()),
         );
         Ok((message, receipt))
@@ -570,40 +601,57 @@ impl Session {
         if pending.is_empty() {
             return Ok(false);
         }
+        if pending.iter().any(|m| m.received.from == ActorRef::Harness)
+            && !crate::inputs::ready_for_notice(self)?
+        {
+            return Ok(false);
+        }
         pending.sort_unstable_by_key(|message| message.received_seq);
         let entries: Vec<_> = pending
             .iter()
-            .map(|m| (&m.received, m.received_by))
+            .map(|m| (m.received.clone(), m.received_by))
             .collect();
-        let draft = self.message_entries(&entries)?;
-        self.commit(vec![draft])?;
+        // The defining transition supplies an entry's actor. Keep adjacent
+        // messages from the same actor together without relabelling a user
+        // message that arrived beside a host notice.
+        for group in entries.chunk_by(|left, right| left.0.from == right.0.from) {
+            let draft = self.message_entries(group)?;
+            self.commit(vec![draft])?;
+        }
         Ok(true)
     }
 
     fn message_entries(
         &self,
-        messages: &[(&MessageReceived, EventRef)],
+        messages: &[(MessageReceived, EventRef)],
     ) -> Result<EventDraft, SessionError> {
         let committed = self.next_id();
         let added = messages
             .iter()
             .map(|(message, _)| {
-                NewEntry::new(
+                let mut sources = vec![SourceRef::Message {
+                    message_id: message.message_id,
+                }];
+                sources.extend(
+                    crate::inputs::metadata(self, message.content_ref)?
+                        .input_sources
+                        .into_iter()
+                        .map(|object| SourceRef::Object { object }),
+                );
+                Ok(NewEntry::new(
                     self.next_id(),
                     EntryBody::Content {
                         content_ref: message.content_ref,
-                        source_refs: vec![SourceRef::Message {
-                            message_id: message.message_id,
-                        }],
+                        source_refs: sources,
                         origin_attempt_id: None,
                         protocol_group_id: None,
                     },
                 )
                 .with_retention(Retention::Anchored {
                     anchor: Anchor::Session,
-                })
+                }))
             })
-            .collect();
+            .collect::<Result<_, SessionError>>()?;
         let transition = append(
             &self.state,
             Append {
@@ -615,7 +663,7 @@ impl Session {
         )?;
         let mut draft = EventDraft::new(
             committed,
-            ActorRef::User,
+            messages[0].0.from.clone(),
             Payload::ContextTransitionCommitted(Box::new(transition)),
         );
         draft
@@ -784,7 +832,7 @@ mod tests {
             for (i, step) in steps.into_iter().enumerate() {
                 let item = Item::text(Role::User, i.to_string());
                 match step {
-                    0 => expected.push(session.queue_user_message(&item).unwrap()),
+                    0 => expected.push(session.queue_input(&crate::inputs::Incoming::plain(item)).unwrap()),
                     1 => expected.push(session.receive_user_message(&item).unwrap()),
                     2 => { session.include_queued_messages().unwrap(); }
                     _ => session = Session::open(env.clone(), session.id()).unwrap(),

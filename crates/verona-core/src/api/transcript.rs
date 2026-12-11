@@ -45,8 +45,24 @@ pub(super) fn client_id(row: &RawEvent) -> Option<CommandId> {
         .map(Into::into)
 }
 
-fn received(item: Item) -> Option<Vec<InputPart>> {
-    item.content
+fn received(
+    store: &dyn ObjectStore,
+    reference: ObjectRef,
+) -> Result<Option<Vec<InputPart>>, ApiError> {
+    #[derive(serde::Deserialize)]
+    struct Recorded {
+        #[serde(flatten)]
+        item: Item,
+        #[serde(default)]
+        submitted_parts: Option<Vec<InputPart>>,
+    }
+    let record: Recorded = read_object(store, reference)?;
+    if let Some(parts) = record.submitted_parts {
+        return Ok(Some(parts));
+    }
+    Ok(record
+        .item
+        .content
         .into_iter()
         .map(|block| match block {
             ContentBlock::Text(part) => Some(InputPart::text(part.text)),
@@ -58,7 +74,7 @@ fn received(item: Item) -> Option<Vec<InputPart>> {
             },
             _ => None,
         })
-        .collect()
+        .collect())
 }
 
 fn output(result: ToolResult) -> Result<ToolOutput, ApiError> {
@@ -113,8 +129,7 @@ pub(super) fn project(
             Durable::ControlChanged { control }
         }
         Payload::MessageReceived(recv) if recv.from == ActorRef::User => {
-            let item = read_object(store, recv.content_ref)?;
-            let Some(content) = received(item) else {
+            let Some(content) = received(store, recv.content_ref)? else {
                 return Ok(None);
             };
             Durable::MessageReceived {
