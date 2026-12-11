@@ -66,6 +66,38 @@ fn linear(source: &str, pattern: bool) -> Option<Vec<SimpleCommand<'_>>> {
     parser
         .set_language(&tree_sitter_bash::LANGUAGE.into())
         .ok()?;
+    let mut pending = vec![source];
+    let mut commands = Vec::new();
+    let mut breaks = Vec::new();
+    while let Some(fragment) = pending.pop() {
+        breaks.clear();
+        let parsed = parse_commands(&mut parser, fragment, pattern, &mut breaks)?;
+        if breaks.is_empty() {
+            commands.extend(parsed);
+            continue;
+        }
+        // tree-sitter-bash can absorb a newline into the whitespace between
+        // arguments after a pipeline. Reparse the smaller programs on both
+        // sides: a reserved word after a break must pass the grammar checks
+        // for the start of a command. Preserve original order on the stack.
+        breaks.sort_unstable();
+        breaks.dedup();
+        let mut end = fragment.len();
+        for &at in breaks.iter().rev() {
+            pending.push(&fragment[at + 1..end]);
+            end = at;
+        }
+        pending.push(&fragment[..end]);
+    }
+    Some(commands)
+}
+
+fn parse_commands<'a>(
+    parser: &mut Parser,
+    source: &'a str,
+    pattern: bool,
+    line_breaks: &mut Vec<usize>,
+) -> Option<Vec<SimpleCommand<'a>>> {
     let tree = parser.parse(source, None)?;
     let root = tree.root_node();
     if root.has_error()
@@ -94,7 +126,10 @@ fn linear(source: &str, pattern: bool) -> Option<Vec<SimpleCommand<'_>>> {
                 }
                 nodes[start..].reverse();
             }
-            "command" => commands.push(simple(node, source, node, pattern)?),
+            "command" => {
+                command_breaks(node, source, line_breaks);
+                commands.push(simple(node, source, node, pattern)?);
+            }
             "redirected_statement" if !pattern => {
                 let body = node.child_by_field_name("body")?;
                 if body.kind() != "command" {
@@ -105,12 +140,26 @@ fn linear(source: &str, pattern: bool) -> Option<Vec<SimpleCommand<'_>>> {
                         return None;
                     }
                 }
+                command_breaks(node, source, line_breaks);
+                command_breaks(body, source, line_breaks);
                 commands.push(simple(body, source, node, pattern)?);
             }
             _ => return None,
         }
     }
     (!commands.is_empty()).then_some(commands)
+}
+
+// Only inspect gaps between complete arguments or redirects. Newlines in a
+// quoted word and newlines continuing a pipe or conditional are not gaps here.
+fn command_breaks(command: Node<'_>, source: &str, breaks: &mut Vec<usize>) {
+    let mut end = command.start_byte();
+    for child in command.children(&mut command.walk()) {
+        if let Some(offset) = source[end..child.start_byte()].find('\n') {
+            breaks.push(end + offset);
+        }
+        end = child.end_byte();
+    }
 }
 
 fn simple<'a>(
@@ -249,11 +298,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_member_of_pipelines_on_adjacent_lines_is_preserved() {
+        let input = "git status | git status | git log\ngit status && printf ok";
+        let CommandLine::Linear(members) = parse(input) else {
+            panic!("valid literal chain")
+        };
+        assert_eq!(
+            members.iter().map(|m| m.source).collect::<Vec<_>>(),
+            [
+                "git status",
+                "git status",
+                "git log",
+                "git status",
+                "printf ok"
+            ]
+        );
+    }
+
+    #[test]
     fn literal_words_and_foreground_chains() {
         let cases: &[(&str, &[&[&str]])] = &[
             (
                 r#"printf "a\q" "a\$b" 'can'\''t'"#,
                 &[&["printf", r"a\q", "a$b", "can't"]],
+            ),
+            (
+                "printf 'first\nsecond' |\n git status | git log\n git status && printf done",
+                &[
+                    &["printf", "first\nsecond"],
+                    &["git", "status"],
+                    &["git", "log"],
+                    &["git", "status"],
+                    &["printf", "done"],
+                ],
             ),
             ("git status", &[&["git", "status"]]),
             (
@@ -330,6 +407,23 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn literal_commands_remain_distinct_across_mixed_separators(
+            separators in prop::collection::vec(0_usize..6, 1..18)
+        ) {
+            let joins = [" && ", " || ", " | ", "; ", "\n", " |\n "];
+            let members: Vec<_> = (0..=separators.len()).map(|n| format!("printf 'line {n}\ncontinued'")).collect();
+            let mut source = members[0].clone();
+            for (index, separator) in separators.iter().enumerate() {
+                source.push_str(joins[*separator]);
+                source.push_str(&members[index + 1]);
+            }
+            let CommandLine::Linear(parsed) = parse(&source) else {
+                return Err(TestCaseError::fail(format!("opaque: {source}")));
+            };
+            prop_assert_eq!(parsed.iter().map(|command| command.source).collect::<Vec<_>>(), members);
+        }
+
         #[test]
         fn quoted_arguments_and_chain_members_survive_in_order(
             inputs in prop::collection::vec(prop::collection::vec("[^'\\x00\\r\\n]{0,12}", 0..5), 1..6)

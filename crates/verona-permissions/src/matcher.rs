@@ -1388,6 +1388,40 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_pipeline_ending_at_a_newline_keeps_its_last_members_permission() {
+        let m = matcher(
+            &RuleSet::new()
+                .with(
+                    Layer::User,
+                    Rule::allow(named("Bash")).with_arg(ArgPattern::command("git status")),
+                )
+                .with(
+                    Layer::User,
+                    Rule::ask(named("Bash")).with_arg(ArgPattern::command("git log")),
+                )
+                .with(
+                    Layer::User,
+                    Rule::deny(named("Bash")).with_arg(ArgPattern::command("false")),
+                ),
+        );
+        let asked = command("git status | git status | git log\ngit status && printf ok");
+        let denied = command(
+            "git status && git status && git status | git status | false\ngit status && git status",
+        );
+        for mode in [Mode::Default, Mode::AcceptEdits, Mode::Bypass, Mode::Plan] {
+            assert_eq!(
+                m.decide(&bash(), &asked, mode).effect,
+                if mode == Mode::Plan {
+                    Effect::Deny
+                } else {
+                    Effect::Ask
+                }
+            );
+            assert_eq!(m.decide(&bash(), &denied, mode).effect, Effect::Deny);
+        }
+    }
+
     proptest::proptest! {
         #[test]
         fn chain_decisions_take_the_strictest_member(
