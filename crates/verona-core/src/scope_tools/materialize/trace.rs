@@ -63,9 +63,20 @@ impl StoreMaterializer<'_> {
                         "cached trace must contain user text, images or documents".into(),
                     ));
                 }
-                item.content.push(ContentBlock::text(&seam));
+                // The scope tool records its facts and elision as a complete
+                // footer. Preserve it verbatim when consuming its own rendering.
+                let includes_metadata = cached_metadata(&item, &facts, projection.elided);
+                if !includes_metadata {
+                    item.content.push(ContentBlock::text(&seam));
+                }
                 let mut placed = place(item.content);
                 placed.sources.push(SourceRef::Object { object: reference });
+                if includes_metadata {
+                    placed
+                        .sources
+                        .extend(facts.iter().flat_map(|fact| fact.sources.iter().cloned()));
+                    return Ok(vec![placed]);
+                }
                 let mut cached = vec![placed];
                 cached.extend(facts.clone());
                 Ok(cached)
@@ -263,4 +274,26 @@ impl StoreMaterializer<'_> {
             .map(|id| tree.get(id).expect("entry was on the archived path"))
             .collect())
     }
+}
+
+fn cached_metadata(
+    item: &Item,
+    facts: &[MaterializedItem],
+    elided: verona_model::outcome::Elided,
+) -> bool {
+    let Some(ContentBlock::Text(last)) = item.content.last() else {
+        return false;
+    };
+    let mut lines: Vec<_> = facts
+        .iter()
+        .filter_map(|fact| match &fact.request.item.content[..] {
+            [ContentBlock::Text(text)] => Some(format!("Stated fact: {}", text.text)),
+            _ => None,
+        })
+        .collect();
+    lines.push(crate::scope_tools::trace::elision_text(elided));
+    let footer = lines.join("\n");
+    last.text
+        .strip_suffix(&footer)
+        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('\n'))
 }

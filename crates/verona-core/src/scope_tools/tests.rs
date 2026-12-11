@@ -78,7 +78,16 @@ fn configured(
     .with_scope_tools()
     .unwrap();
     let mut agent = AgentLoop::start(session, setup).unwrap();
-    for name in ["scope_enter", "scope_finish"] {
+    for name in [
+        "scope_enter",
+        "scope_finish",
+        "scope_retry",
+        "scope_rewind",
+        "scope_fold",
+        "scope_raise",
+        "scope_note",
+        "scope_export",
+    ] {
         agent
             .scheduler
             .rules
@@ -248,6 +257,262 @@ async fn manual_acceptance_records_the_user_and_exact_pressure_measurement() {
     assert_eq!(s.state().context.stack().unwrap().len(), 0);
 }
 
+fn one_turn(script: Script) -> (AgentLoop, Arc<ScriptedProvider>) {
+    let config = LoopConfig::new(ModelConfig::new("scripted"))
+        .with_max_iterations(std::num::NonZeroUsize::MIN);
+    configured(script, ApprovalMode::AcceptAll, config)
+}
+
+fn recorded(agent: &AgentLoop, op: verona_model::id::OperationId) -> Value {
+    let reference = agent
+        .session()
+        .state()
+        .operations
+        .get(op)
+        .unwrap()
+        .result_ref
+        .unwrap();
+    crate::controls::read_object(agent.session(), reference).unwrap()
+}
+
+#[tokio::test]
+async fn retry_of_an_open_attempt_reanswers_the_original_call_and_preserves_lessons() {
+    let (mut agent, provider) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "first",
+        "scope_enter",
+        json!({"goal":"Check the branch"}),
+    )));
+    agent.run().await.unwrap();
+    let first = agent
+        .session()
+        .state()
+        .context
+        .stack()
+        .unwrap()
+        .top()
+        .unwrap()
+        .attempt_id;
+    provider.push(Turn::new().tool_call(
+        "restart",
+        "scope_retry",
+        json!({"lessons":"Skip the red herring."}),
+    ));
+    let retry = agent.run().await.unwrap();
+    assert_ne!(recorded(&agent, retry.operations[0])["is_error"], true);
+    let s = agent.session();
+    let second = s.state().context.stack().unwrap().top().unwrap().attempt_id;
+    assert_ne!(first, second);
+    assert_eq!(
+        s.state().attempts.get(second).unwrap().retry_of,
+        Some(first)
+    );
+    provider.push(
+        Turn::new()
+            .expect(Matcher::tool_result("first"))
+            .expect(Matcher::contains_text("Skip the red herring."))
+            .tool_call("done", "scope_finish", json!({"narrative":"passed"})),
+    );
+    agent.run().await.unwrap();
+    provider.push(
+        Turn::new()
+            .expect(Matcher::tool_result("first"))
+            .expect(Matcher::contains_text("passed"))
+            .text("ok"),
+    );
+    agent.run().await.unwrap();
+}
+
+#[tokio::test]
+async fn retry_of_a_closed_child_targets_its_handle_and_preserves_parent_work() {
+    for (placement, parent_work, succeeds) in [
+        ("result", false, true),
+        ("result", true, false),
+        ("head", true, true),
+    ] {
+        let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+            "parent",
+            "scope_enter",
+            json!({"goal":"parent work"}),
+        )));
+        agent.run().await.unwrap();
+        p.push(Turn::new().tool_call("child", "scope_enter", json!({"goal":"child work"})));
+        agent.run().await.unwrap();
+        let state = agent.session().state();
+        let child = state.context.stack().unwrap().top().unwrap().attempt_id;
+        let handle = format!("a{}", state.context.revisions().count());
+        p.push(Turn::new().tool_call(
+            "close",
+            "scope_finish",
+            json!({"narrative":"old return value"}),
+        ));
+        agent.run().await.unwrap();
+        if parent_work {
+            p.push(Turn::new().tool_call("work", "lookup", json!({"text":"parent's progress"})));
+            agent.run().await.unwrap();
+        }
+        p.push(Turn::new().tool_call(
+            "replace",
+            "scope_retry",
+            json!({"attempt":handle,"placement":placement}),
+        ));
+        let run = agent.run().await.unwrap();
+        let receipt = recorded(&agent, run.operations[0]);
+        assert_eq!(
+            receipt["is_error"] == true,
+            !succeeds,
+            "{placement} {parent_work}: {receipt}"
+        );
+        if succeeds {
+            let state = agent.session().state();
+            let successor = state.context.stack().unwrap().top().unwrap().attempt_id;
+            assert_eq!(state.attempts.get(successor).unwrap().retry_of, Some(child));
+            p.push(
+                Turn::new()
+                    .expect(Matcher::tool_result(if placement == "head" {
+                        "replace"
+                    } else {
+                        "child"
+                    }))
+                    .text("ok"),
+            );
+            agent.run().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn rewind_and_fold_accept_only_issued_live_cut_handles() {
+    for name in ["scope_rewind", "scope_fold"] {
+        let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+            "work",
+            "lookup",
+            json!({"text":"abandoned search path"}),
+        )));
+        agent.run().await.unwrap();
+        p.push(Turn::new().tool_call(
+            "forged",
+            name,
+            json!({"cut":"c0.4","goal":"Fold the lookup"}),
+        ));
+        let run = agent.run().await.unwrap();
+        assert_eq!(recorded(&agent, run.operations[0])["is_error"], true);
+        p.push(Turn::new().tool_call("positions", name, json!({})));
+        let run = agent.run().await.unwrap();
+        let output = recorded(&agent, run.operations[0]);
+        let offered = output["structured"]["scope_cut_offers"].as_array().unwrap();
+        let cut = offered
+            .iter()
+            .find(|o| o["label"] == "Start of the current user request")
+            .unwrap()["handle"]
+            .as_str()
+            .unwrap();
+        let args = if name == "scope_rewind" {
+            json!({"cut":cut,"lessons":"read the new logs"})
+        } else {
+            json!({"cut":cut,"goal":"Look up the finding","narrative":"read the new logs"})
+        };
+        p.push(Turn::new().tool_call("choose", name, args));
+        let run = agent.run().await.unwrap();
+        let outcome = recorded(&agent, run.operations[0]);
+        assert_ne!(outcome["is_error"], true, "{outcome}");
+        p.push(
+            Turn::new()
+                .expect(Matcher::contains_text("read the new logs"))
+                .text("done"),
+        );
+        agent.run().await.unwrap();
+        let requests = p.canonical_requests();
+        let after = serde_json::to_string(&requests.last().unwrap().items).unwrap();
+        assert!(!after.contains("abandoned search path"));
+        assert!(!after.contains("positions"));
+        if name == "scope_fold" {
+            assert!(
+                agent
+                    .session()
+                    .state()
+                    .attempts
+                    .attempts()
+                    .any(|a| a.covers.is_some())
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn raise_chooses_a_hinted_ancestor_and_escalates_at_root() {
+    let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "outer",
+        "scope_enter",
+        json!({"goal":"direct the investigation","signal_hints":["premise_invalid"]}),
+    )));
+    let s = &mut agent.session;
+    s.commit(vec![EventDraft::new(
+        s.next_id(),
+        ActorRef::User,
+        Payload::ControlChanged(ControlChange::ApprovalMode {
+            decision: DecisionKind::SignalResolution,
+            mode: ApprovalMode::AcceptAll,
+        }),
+    )])
+    .unwrap();
+    agent.run().await.unwrap();
+    let receiver = agent
+        .session()
+        .state()
+        .context
+        .stack()
+        .unwrap()
+        .top()
+        .unwrap()
+        .attempt_id;
+    p.push(Turn::new().tool_call("middle", "scope_enter", json!({"goal":"read the reports"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("inner", "scope_enter", json!({"goal":"check the data"})));
+    agent.run().await.unwrap();
+    let own = format!("a{}", agent.session().state().context.revisions().count());
+    p.push(Turn::new().tool_call(
+        "self",
+        "scope_raise",
+        json!({"kind":"premise_invalid","finding":"test","requested_receiver":own}),
+    ));
+    let refused = agent.run().await.unwrap();
+    assert_eq!(recorded(&agent, refused.operations[0])["is_error"], true);
+    assert!(agent.session().state().signals.is_empty());
+    p.push(Turn::new().tool_call(
+        "bad",
+        "scope_raise",
+        json!({"kind":"premise_invalid","finding":"the input was stale"}),
+    ));
+    let run = agent.run().await.unwrap();
+    let result = recorded(&agent, run.operations[0]);
+    assert_ne!(result["is_error"], true, "{result}");
+    let state = agent.session().state();
+    assert_eq!(state.context.stack().unwrap().attempt_ids(), [receiver]);
+    assert_eq!(state.signals.len(), 1);
+    p.push(
+        Turn::new()
+            .expect(Matcher::tool_result("middle"))
+            .expect(Matcher::contains_text("the input was stale"))
+            .tool_call(
+                "root",
+                "scope_raise",
+                json!({"kind":"needs_decision","finding":"Which dataset?"}),
+            ),
+    );
+    agent.run().await.unwrap();
+    assert_eq!(agent.session().state().signals.escalated().count(), 1);
+    assert_eq!(
+        agent
+            .session()
+            .state()
+            .context
+            .stack()
+            .unwrap()
+            .attempt_ids(),
+        [receiver]
+    );
+}
+
 #[tokio::test]
 async fn interrupt_before_scope_dispatch_or_during_lifecycle_approval_cannot_open_an_attempt() {
     use verona_model::operation::OperationState;
@@ -316,4 +581,194 @@ async fn interrupt_before_scope_dispatch_or_during_lifecycle_approval_cannot_ope
             .count();
         assert_eq!(starts, usize::from(during_lifecycle));
     }
+}
+
+#[tokio::test]
+async fn notes_and_exports_record_original_artifacts_before_a_sibling_finish() {
+    let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "open",
+        "scope_enter",
+        json!({"goal":"Investigate"}),
+    )));
+    agent.run().await.unwrap();
+    p.push(
+        Turn::new()
+            .tool_call("finish", "scope_finish", json!({"narrative":"found it"}))
+            .tool_call(
+                "note",
+                "scope_note",
+                json!({"text":"The issue starts at row 8.","metadata":{"kind":"limitation"}}),
+            )
+            .tool_call(
+                "export",
+                "scope_export",
+                json!({"kind":"dataset","descriptor":{"path":"rows.csv","lifetime":"workspace"}}),
+            ),
+    );
+    let run = agent.run().await.unwrap();
+    for op in run.operations {
+        let result = recorded(&agent, op);
+        assert_ne!(result["is_error"], true, "{result}");
+    }
+    let s = agent.session();
+    let EntryBody::ScopeResult { outcome_id, .. } =
+        s.state().context.head().unwrap().head().unwrap().body
+    else {
+        panic!("expected a scope result")
+    };
+    let outcome = s.state().context.outcome(outcome_id).unwrap();
+    assert_eq!(outcome.notes.len(), 1);
+    assert_eq!(outcome.exports.len(), 1);
+    assert_eq!(outcome.notes[0].session_id, s.id());
+    assert_eq!(outcome.exports[0].kind, "dataset");
+    let descriptor: Value =
+        crate::controls::read_object(s, outcome.exports[0].descriptor_ref).unwrap();
+    assert_eq!(descriptor["path"], "rows.csv");
+    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    assert_eq!(reopened.state().context.outcome(outcome_id), Some(outcome));
+}
+
+#[tokio::test]
+async fn cut_offers_include_labeled_live_checkpoints_and_a_corrected_call() {
+    use verona_model::revision::ContextCheckpoint;
+    let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "wrong",
+        "scope_finish",
+        json!({"unknown":true}),
+    )));
+    agent.run().await.unwrap();
+    let s = agent.session();
+    let root = s.state().context.head().unwrap().entries()[0].id();
+    let cp = ContextCheckpoint {
+        id: s.next_id(),
+        epoch_id: s.epoch().unwrap().id,
+        after: Some(root),
+        label: Some("Saved request".into()),
+        defined_by: s.state().session.created_by.unwrap(),
+    };
+    agent.scheduler.scope_checkpoints.push(cp);
+    p.push(Turn::new().tool_call("enter", "scope_enter", json!({"goal":"test"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("bad-note", "scope_note", json!({"mismatch":true})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("good-note", "scope_note", json!({"text":"corrected"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("offers", "scope_rewind", json!({})));
+    let run = agent.run().await.unwrap();
+    let receipt = recorded(&agent, run.operations[0]);
+    let labels = receipt["structured"]["scope_cut_offers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["label"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(labels.contains(&"Saved request"));
+    assert!(
+        labels.contains(&"Before a failed call that was corrected"),
+        "{labels:?}"
+    );
+}
+
+#[tokio::test]
+async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
+    let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "mistake",
+        "scope_note",
+        json!({"missing":true}),
+    )));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("scope", "scope_enter", json!({"goal":"Check the report"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call(
+        "finished",
+        "scope_finish",
+        json!({"narrative":"Earlier outcome retained"}),
+    ));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("lookup", "lookup", json!({"text":"keep this result"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call(
+        "note",
+        "scope_note",
+        json!({"text":"The old report was stale."}),
+    ));
+    agent.run().await.unwrap();
+    let s = agent.session();
+    let note = s
+        .env()
+        .journal
+        .read_events(&s.id(), Seq::ZERO)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind.as_str() == "note.recorded")
+        .unwrap()
+        .data["id"]
+        .clone();
+    p.push(Turn::new().tool_call("options", "scope_fold", json!({})));
+    let run = agent.run().await.unwrap();
+    let receipt = recorded(&agent, run.operations[0]);
+    let cut = receipt["structured"]["scope_cut_offers"][0]["handle"].clone();
+    p.push(Turn::new().tool_call(
+        "bad",
+        "scope_fold",
+        json!({"cut":cut,"goal":"Find the report","rung":"trace","trace_calls":["missing_call"]}),
+    ));
+    let bad = agent.run().await.unwrap();
+    assert_eq!(recorded(&agent, bad.operations[0])["is_error"], true);
+    p.push(Turn::new().tool_call("choose","scope_fold",json!({"cut":cut,"goal":"Find the report","rung":"trace","trace_calls":["lookup","scope"],"stated_notes":[note]})));
+    let run = agent.run().await.unwrap();
+    let result = recorded(&agent, run.operations[0]);
+    assert_ne!(result["is_error"], true, "{result}");
+    let s = agent.session();
+    let EntryBody::ScopeResult {
+        outcome_id,
+        projection_id,
+        ..
+    } = s.state().context.head().unwrap().head().unwrap().body
+    else {
+        panic!("expected fold result")
+    };
+    let trace = s
+        .state()
+        .context
+        .outcome(outcome_id)
+        .unwrap()
+        .projection(&verona_model::outcome::Rung::TRACE)
+        .unwrap();
+    assert_eq!(trace.id, projection_id);
+    assert_eq!(trace.selected_entries.len(), 4);
+    assert_eq!(trace.stated_facts.len(), 1);
+    assert_eq!(trace.elided.failed_operations, 2);
+    let fallback: Item = crate::controls::read_object(s, trace.content_ref.unwrap()).unwrap();
+    let text = serde_json::to_string(&fallback).unwrap();
+    assert!(text.contains("keep this result"));
+    assert!(text.contains("Earlier outcome retained"));
+    assert!(text.contains("The old report was stale."));
+    assert!(text.contains("omitted"));
+    p.push(Turn::new().text("Done."));
+    agent.run().await.unwrap();
+    let requests = p.canonical_requests();
+    let sent = &requests.last().unwrap().items;
+    let calls: Vec<_> = sent
+        .iter()
+        .flat_map(|item| item.item.tool_calls())
+        .map(|call| call.id.as_str())
+        .collect();
+    assert!(calls.contains(&"lookup") && calls.contains(&"scope"));
+    assert_eq!(
+        sent.iter()
+            .flat_map(|item| item.item.tool_results())
+            .filter(|result| result.call_id == "scope")
+            .count(),
+        1
+    );
+    assert_eq!(
+        sent.iter()
+            .flat_map(|item| &item.item.content)
+            .filter(|block| {
+                matches!(block, verona_content::block::ContentBlock::Text(t) if t.text == "The old report was stale.")
+            })
+            .count(),
+        1
+    );
 }

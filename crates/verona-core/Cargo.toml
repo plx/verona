@@ -45,3 +45,9 @@ verona-testkit = { workspace = true }
 
 [lints]
 workspace = true
+
+# The full-engine scenarios live with the test kit. Compile them from core
+# so that a leaf crate never depends on the engine.
+[[test]]
+name = "e2e"
+path = "../verona-testkit/tests/e2e/scenarios.rs"

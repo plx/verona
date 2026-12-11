@@ -31,6 +31,19 @@ Call `scope_enter` with a goal that includes its success criteria. An optional b
 
 When a scope result selects a trace, subsequent requests show its archived calls and observations in their original order. The trace also shows any stated facts and how many entries and failed operations were elided. The source map links native items to their original entries. Copied provider-bound reasoning is omitted. A trace that would split a tool round or repeat an earlier call ID uses its cached rendering when one exists. A later call leaves earlier trace placements intact.
 
+Use the other scope tools when the next step changes the direction of the work.
+
+| Tool | When to call it |
+| --- | --- |
+| `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. A signal from the root attempt goes to the user. |
+| `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. |
+| `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
+| `scope_fold` | Request the offered positions, then give a cut, the retroactive goal and an optional outcome. To show a trace, select tool call IDs from the covered work and note IDs for stated facts. |
+| `scope_note` | Save a finding with optional metadata. Its ID remains available after a fold or unwind. |
+| `scope_export` | Register an artifact by kind and describe its contents, dependencies, and lifetime. The closing outcome links the attempt's own exports. |
+
+Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
+
 ## Inspect a recorded session
 
 From the project that owns the session, use the context view to see the current sequence of entries and estimated token costs. The scopes view shows the attempt tree and recorded outcomes.

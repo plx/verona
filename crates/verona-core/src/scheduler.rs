@@ -65,6 +65,8 @@ pub struct SchedulerConfig {
     pub timeout: Duration,
     /// Output limits, including per-tool overrides.
     pub spill: SpillPolicy,
+    /// Named checkpoints the scope cut policy may offer when they belong to the live epoch.
+    pub scope_checkpoints: Vec<verona_model::revision::ContextCheckpoint>,
 }
 
 impl Default for SchedulerConfig {
@@ -76,6 +78,7 @@ impl Default for SchedulerConfig {
             home: None,
             timeout: verona_exec::shell_tool::DEFAULT_MAX_TIMEOUT,
             spill: SpillPolicy::default(),
+            scope_checkpoints: Vec::new(),
         }
     }
 }
@@ -198,9 +201,10 @@ impl AgentLoop {
         );
         // A transition may remove this whole tool round. Settle its siblings
         // first, so their results have the same fate as their original calls.
-        let lifecycle = calls
-            .iter()
-            .position(|call| scope_tools::command(&self.setup, &call.name).is_some());
+        let lifecycle = calls.iter().position(|call| {
+            scope_tools::command(&self.setup, &call.name)
+                .is_some_and(|c| c.changes_context(&call.arguments))
+        });
         let ordered: Vec<_> = calls
             .iter()
             .enumerate()
@@ -253,7 +257,9 @@ impl AgentLoop {
                 if let [(index, call)] = batch
                     && let Some(command) = scope_tools::command(&self.setup, &call.name)
                 {
-                    let first = lifecycle.filter(|i| *i != *index).map(|i| &calls[i]);
+                    let first = lifecycle
+                        .filter(|i| *i != *index && command.changes_context(&call.arguments))
+                        .map(|i| &calls[i]);
                     cause = self
                         .run_scope_call(&pending[0], command, invocation, group, first)
                         .await?;
@@ -319,6 +325,7 @@ impl AgentLoop {
             invocation,
             operation: op.id,
             group,
+            checkpoints: &self.scheduler.scope_checkpoints,
         };
         let mut refusal = refusal.map(str::to_owned);
         let mut answer = None;

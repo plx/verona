@@ -1,0 +1,357 @@
+---
+source: crates/verona-core/../verona-testkit/tests/e2e/scenarios.rs
+description: golden(events)
+---
+[
+  {
+    "delivery": "durable",
+    "event": {
+      "type": "session_started"
+    },
+    "id": "[evt_1]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 1,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "content": [
+        {
+          "kind": "text",
+          "text": "Change the answer and verify it."
+        }
+      ],
+      "message": "[msg_1]",
+      "type": "message_received"
+    },
+    "id": "[evt_2]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 4,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_1]",
+      "model": "scripted",
+      "provider": "scripted",
+      "role": "main",
+      "type": "invocation_started"
+    },
+    "id": "[evt_3]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 6,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_1]",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "tool_use"
+        }
+      },
+      "output": [
+        {
+          "arguments": {
+            "path": "answer.txt"
+          },
+          "call": "read-file",
+          "kind": "tool_call",
+          "tool": "read"
+        }
+      ],
+      "type": "invocation_finished",
+      "usage": {}
+    },
+    "id": "[evt_4]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 9,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "arguments": {
+        "path": "answer.txt"
+      },
+      "call": "read-file",
+      "invocation": "[inv_1]",
+      "operation": "[opn_1]",
+      "tool": "read",
+      "type": "tool_call_started"
+    },
+    "id": "[evt_5]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 11,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "operation": "[opn_1]",
+      "result": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "1\tbefore"
+          }
+        ],
+        "rendering": {
+          "kind": "text",
+          "text": "Read 1 line from answer.txt"
+        },
+        "structured": {
+          "complete": true,
+          "encoding": "UTF-8",
+          "first_line": 1,
+          "lines_cut": 0,
+          "lines_returned": 1,
+          "lossy": false,
+          "path": "[workspace]/answer.txt",
+          "total_lines": 1
+        }
+      },
+      "status": {
+        "kind": "succeeded"
+      },
+      "type": "tool_call_finished"
+    },
+    "id": "[evt_6]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 13,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_2]",
+      "model": "scripted",
+      "provider": "scripted",
+      "role": "main",
+      "type": "invocation_started"
+    },
+    "id": "[evt_7]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 15,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_2]",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "tool_use"
+        }
+      },
+      "output": [
+        {
+          "arguments": {
+            "new_string": "after",
+            "old_string": "before",
+            "path": "answer.txt"
+          },
+          "call": "edit-file",
+          "kind": "tool_call",
+          "tool": "edit"
+        }
+      ],
+      "type": "invocation_finished",
+      "usage": {}
+    },
+    "id": "[evt_8]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 18,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "arguments": {
+        "new_string": "after",
+        "old_string": "before",
+        "path": "answer.txt"
+      },
+      "call": "edit-file",
+      "invocation": "[inv_2]",
+      "operation": "[opn_2]",
+      "tool": "edit",
+      "type": "tool_call_started"
+    },
+    "id": "[evt_9]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 20,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "operation": "[opn_2]",
+      "result": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Edited answer.txt: replaced 1 occurrence at line 1."
+          }
+        ],
+        "rendering": {
+          "files": [
+            {
+              "path": "answer.txt",
+              "unified": "--- answer.txt\n+++ answer.txt\n@@ -1 +1 @@\n-before\n+after\n"
+            }
+          ],
+          "kind": "diff"
+        },
+        "structured": {
+          "lines": [
+            1
+          ],
+          "path": "answer.txt",
+          "replacements": 1
+        }
+      },
+      "status": {
+        "kind": "succeeded"
+      },
+      "type": "tool_call_finished"
+    },
+    "id": "[evt_10]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 22,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_3]",
+      "model": "scripted",
+      "provider": "scripted",
+      "role": "main",
+      "type": "invocation_started"
+    },
+    "id": "[evt_11]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 24,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_3]",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "tool_use"
+        }
+      },
+      "output": [
+        {
+          "arguments": {
+            "command": "cat answer.txt"
+          },
+          "call": "verify",
+          "kind": "tool_call",
+          "tool": "shell"
+        }
+      ],
+      "type": "invocation_finished",
+      "usage": {}
+    },
+    "id": "[evt_12]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 27,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "arguments": {
+        "command": "cat answer.txt"
+      },
+      "call": "verify",
+      "invocation": "[inv_3]",
+      "operation": "[opn_3]",
+      "tool": "shell",
+      "type": "tool_call_started"
+    },
+    "id": "[evt_13]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 29,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "operation": "[opn_3]",
+      "result": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Exit code: 0\nDuration: [duration]\nOutput:\nafter"
+          }
+        ],
+        "structured": {
+          "duration_ms": "[duration]",
+          "exit_code": 0,
+          "omitted_bytes": 0,
+          "outcome": "completed",
+          "output": "after\n",
+          "output_bytes": 6,
+          "signal": null
+        }
+      },
+      "status": {
+        "kind": "succeeded"
+      },
+      "type": "tool_call_finished"
+    },
+    "id": "[evt_14]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 31,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_4]",
+      "model": "scripted",
+      "provider": "scripted",
+      "role": "main",
+      "type": "invocation_started"
+    },
+    "id": "[evt_15]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 33,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_4]",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "end_turn"
+        }
+      },
+      "output": [
+        {
+          "kind": "text",
+          "text": "Changed and verified."
+        }
+      ],
+      "type": "invocation_finished",
+      "usage": {}
+    },
+    "id": "[evt_16]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 36,
+    "session": "[ses_1]"
+  }
+]
