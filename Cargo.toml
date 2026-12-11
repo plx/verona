@@ -38,6 +38,8 @@ unused_workspace_dependencies = "allow"
 # Parsing and grammar bindings.
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
 
 # Workspace crates.
 verona-acp = { path = "crates/verona-acp" }

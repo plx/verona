@@ -1,0 +1,362 @@
+---
+source: crates/verona-core/../verona-testkit/tests/e2e/scenarios.rs
+description: golden(events)
+---
+[
+  {
+    "delivery": "durable",
+    "event": {
+      "type": "session_started"
+    },
+    "id": "[evt_1]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 1,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "content": [
+        {
+          "kind": "text",
+          "text": "Inspect the fixture in a scope."
+        }
+      ],
+      "message": "[msg_1]",
+      "type": "message_received"
+    },
+    "id": "[evt_2]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 5,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_1]",
+      "model": "scripted",
+      "provider": "scripted",
+      "role": "main",
+      "type": "invocation_started"
+    },
+    "id": "[evt_3]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 7,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_1]",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "tool_use"
+        }
+      },
+      "output": [
+        {
+          "arguments": {
+            "brief": "Inspect fixture",
+            "goal": "Inspect the fixture"
+          },
+          "call": "inspect",
+          "kind": "tool_call",
+          "tool": "scope_enter"
+        }
+      ],
+      "type": "invocation_finished",
+      "usage": {}
+    },
+    "id": "[evt_4]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 10,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "arguments": {
+        "brief": "Inspect fixture",
+        "goal": "Inspect the fixture"
+      },
+      "call": "inspect",
+      "invocation": "[inv_1]",
+      "operation": "[opn_1]",
+      "tool": "scope_enter",
+      "type": "tool_call_started"
+    },
+    "id": "[evt_5]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 12,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "operation": "[opn_1]",
+      "result": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Opened a3. Inspect fixture"
+          }
+        ]
+      },
+      "status": {
+        "kind": "succeeded"
+      },
+      "type": "tool_call_finished"
+    },
+    "id": "[evt_6]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 14,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "attempt": "[att_1]",
+      "goal": "Inspect fixture",
+      "scope": "[scp_1]",
+      "type": "scope_entered"
+    },
+    "id": "[evt_7]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 15,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "attempt": "[att_1]",
+      "invocation": "[inv_2]",
+      "model": "scripted",
+      "provider": "scripted",
+      "role": "main",
+      "type": "invocation_started"
+    },
+    "id": "[evt_8]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 17,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_2]",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "tool_use"
+        }
+      },
+      "output": [
+        {
+          "arguments": {
+            "path": "evidence.txt"
+          },
+          "call": "read-evidence",
+          "kind": "tool_call",
+          "tool": "read"
+        }
+      ],
+      "type": "invocation_finished",
+      "usage": {}
+    },
+    "id": "[evt_9]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 20,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "arguments": {
+        "path": "evidence.txt"
+      },
+      "call": "read-evidence",
+      "invocation": "[inv_2]",
+      "operation": "[opn_2]",
+      "tool": "read",
+      "type": "tool_call_started"
+    },
+    "id": "[evt_10]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 22,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "operation": "[opn_2]",
+      "result": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "1\tattempt-specific evidence"
+          }
+        ],
+        "rendering": {
+          "kind": "text",
+          "text": "Read 1 line from evidence.txt"
+        },
+        "structured": {
+          "complete": true,
+          "encoding": "UTF-8",
+          "first_line": 1,
+          "lines_cut": 0,
+          "lines_returned": 1,
+          "lossy": false,
+          "path": "[workspace]/evidence.txt",
+          "total_lines": 1
+        }
+      },
+      "status": {
+        "kind": "succeeded"
+      },
+      "type": "tool_call_finished"
+    },
+    "id": "[evt_11]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 24,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "attempt": "[att_1]",
+      "invocation": "[inv_3]",
+      "model": "scripted",
+      "provider": "scripted",
+      "role": "main",
+      "type": "invocation_started"
+    },
+    "id": "[evt_12]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 26,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_3]",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "tool_use"
+        }
+      },
+      "output": [
+        {
+          "arguments": {
+            "narrative": "Fixture verified"
+          },
+          "call": "report",
+          "kind": "tool_call",
+          "tool": "scope_finish"
+        }
+      ],
+      "type": "invocation_finished",
+      "usage": {}
+    },
+    "id": "[evt_13]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 29,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "arguments": {
+        "narrative": "Fixture verified"
+      },
+      "call": "report",
+      "invocation": "[inv_3]",
+      "operation": "[opn_3]",
+      "tool": "scope_finish",
+      "type": "tool_call_started"
+    },
+    "id": "[evt_14]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 31,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "operation": "[opn_3]",
+      "result": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Scope finished."
+          }
+        ],
+        "structured": {
+          "outcome": "[out_1]"
+        }
+      },
+      "status": {
+        "kind": "succeeded"
+      },
+      "type": "tool_call_finished"
+    },
+    "id": "[evt_15]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 33,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "attempt": "[att_1]",
+      "disposition": "completed",
+      "outcome": "[out_1]",
+      "scope": "[scp_1]",
+      "type": "scope_closed"
+    },
+    "id": "[evt_16]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 34,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_4]",
+      "model": "scripted",
+      "provider": "scripted",
+      "role": "main",
+      "type": "invocation_started"
+    },
+    "id": "[evt_17]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 35,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_4]",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "end_turn"
+        }
+      },
+      "output": [
+        {
+          "kind": "text",
+          "text": "Inspection complete."
+        }
+      ],
+      "type": "invocation_finished",
+      "usage": {}
+    },
+    "id": "[evt_18]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 38,
+    "session": "[ses_1]"
+  }
+]
