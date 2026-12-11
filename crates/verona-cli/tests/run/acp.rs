@@ -295,3 +295,48 @@ async fn pinned_official_editor() {
         "hello\n"
     );
 }
+
+#[tokio::test]
+async fn denied_and_unrecognized_permission_choices_leave_the_workspace_untouched() {
+    let provider = write_provider(4).await;
+    for option in ["deny", "unknown"] {
+        let fixture = Fixture::new();
+        policy(&fixture.0);
+        let cwd = fixture.0.canonicalize().unwrap();
+        let mut editor = Editor::start(&fixture, &provider.uri());
+        editor.init().await;
+        let session = editor
+            .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+            .await["sessionId"]
+            .clone();
+        editor
+            .send(
+                json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{
+                    "sessionId":session,"prompt":[{"type":"text","text":"Write the fixture file."}]
+                }}),
+            )
+            .await;
+        let permission = editor
+            .until(|f| f["method"] == "session/request_permission")
+            .await;
+        editor
+            .send(json!({"jsonrpc":"2.0","id":permission["id"],"result":{
+                "outcome":{"outcome":"selected","optionId":option}
+            }}))
+            .await;
+        let reply = editor
+            .until(|f| f["id"] == 3 && f.get("method").is_none())
+            .await;
+        assert_eq!(reply["result"]["stopReason"], "end_turn");
+        assert!(!cwd.join("hello.txt").exists());
+        assert!(
+            editor
+                .updates
+                .iter()
+                .any(|update| update["sessionUpdate"] == "tool_call_update"
+                    && update["toolCallId"] == permission["params"]["toolCall"]["toolCallId"]
+                    && update["status"] == "failed")
+        );
+        editor.close().await;
+    }
+}
