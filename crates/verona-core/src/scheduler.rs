@@ -24,7 +24,10 @@ use verona_model::control::{Grant, GrantScope};
 use verona_model::entry::EntryBody;
 use verona_model::event::Attribution;
 use verona_model::id::{InvocationId, OperationId, ProtocolGroupId};
-use verona_model::operation::{OperationRecord, OperationSettled, OperationStarted};
+use verona_model::operation::{
+    OperationCancellationRequested, OperationOutcomeUnknown, OperationRecord, OperationSettled,
+    OperationStarted,
+};
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::transition::{Append, NewEntry, append};
 use verona_permissions::approval::{
@@ -39,7 +42,7 @@ use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::context::{ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
 use verona_tools::registry::ToolRegistry;
-use verona_tools::result::{ToolContent, ToolResult};
+use verona_tools::result::{ToolContent, ToolError, ToolResult};
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::session::{EventDraft, SessionError};
@@ -241,14 +244,21 @@ impl AgentLoop {
                 operations.push(op.id);
                 pending.push(op);
             }
-            self.start_operations(&mut pending)?;
-            let results = join_all(
-                pending
-                    .iter()
-                    .map(|op| execute(&self.setup.tools, op, self.scheduler.timeout)),
-            )
-            .await;
-            for (op, result) in pending.into_iter().zip(results) {
+            self.steering.drain(&mut self.session, Some(invocation));
+            let interrupted = self.steering.interrupted();
+            let current_mode = self.permission_mode()?;
+            for op in &mut pending {
+                if op.decision.requested_mode != current_mode {
+                    op.denied = Some("permission mode changed before dispatch".into());
+                }
+            }
+            if !interrupted {
+                self.start_operations(&mut pending)?;
+            }
+            let results = self
+                .execute_batch(&pending, invocation, interrupted)
+                .await?;
+            for (op, (result, end)) in pending.into_iter().zip(results) {
                 let spill = if spill_reader::advertised(&self.setup)
                     && op.call.name != spill_reader::NAME
                 {
@@ -259,10 +269,71 @@ impl AgentLoop {
                         record: None,
                     }
                 };
-                cause = self.settle(&op, group, &spill.result, spill.record)?;
+                cause = self.settle(&op, group, &spill.result, spill.record, end)?;
             }
         }
         Ok(operations)
+    }
+
+    fn permission_mode(&self) -> Result<Mode, LoopError> {
+        Ok(match self.session.settings()?.permission_mode {
+            verona_protocol::command::PermissionMode::Default => Mode::Default,
+            verona_protocol::command::PermissionMode::AcceptEdits => Mode::AcceptEdits,
+            verona_protocol::command::PermissionMode::Plan => Mode::Plan,
+            verona_protocol::command::PermissionMode::Bypass => Mode::Bypass,
+        })
+    }
+
+    async fn execute_batch(
+        &mut self,
+        pending: &[Pending<'_>],
+        invocation: InvocationId,
+        interrupted: bool,
+    ) -> Result<Vec<(ToolResult, End)>, LoopError> {
+        if interrupted {
+            return Ok(pending
+                .iter()
+                .map(|_| (ToolError::Cancelled.into_result(), End::Cancelled))
+                .collect());
+        }
+        let tools = self.setup.tools.clone();
+        let running = join_all(
+            pending
+                .iter()
+                .map(|op| execute(&tools, op, self.scheduler.timeout)),
+        );
+        tokio::pin!(running);
+        if let Some(results) = self
+            .steering
+            .wait(&mut self.session, Some(invocation), &mut running)
+            .await
+        {
+            return Ok(results);
+        }
+        let requests = pending
+            .iter()
+            .filter(|op| op.denied.is_none())
+            .map(|op| {
+                EventDraft::new(
+                    self.session.next_id(),
+                    ActorRef::Harness,
+                    Payload::OperationCancellationRequested(OperationCancellationRequested {
+                        operation_id: op.id,
+                    }),
+                )
+                .attributed(op.attribution.clone())
+                .caused_by(op.at)
+            })
+            .collect();
+        // Signal cleanup even if appending the per-operation requests fails.
+        for op in pending {
+            op.context.cancellation().cancel();
+        }
+        self.session.commit(requests)?;
+        Ok(self
+            .steering
+            .cleanup(&mut self.session, invocation, running)
+            .await)
     }
 
     fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {
@@ -295,12 +366,12 @@ impl AgentLoop {
         let id = self.session.next_id();
         let attribution = self.attribution(invocation, Some(id))?;
         let info = tool_info(&self.setup.tools, &call.name);
-        let mode = match self.session.settings()?.permission_mode {
-            verona_protocol::command::PermissionMode::Default => Mode::Default,
-            verona_protocol::command::PermissionMode::AcceptEdits => Mode::AcceptEdits,
-            verona_protocol::command::PermissionMode::Plan => Mode::Plan,
-            verona_protocol::command::PermissionMode::Bypass => Mode::Bypass,
-        };
+        let mode = self.permission_mode()?;
+        let control_revision = self.session.state().controls.revision.or(self
+            .session
+            .state()
+            .session
+            .created_by);
         let mut args = call.arguments.clone();
         let mut denied = None;
         if let Some(paths) = paths {
@@ -322,21 +393,13 @@ impl AgentLoop {
             denied = Some(format!("unknown tool {}", call.name));
         }
         let mut approval = None;
-        if denied.is_none() {
+        if denied.is_none() && !self.steering.interrupted() {
             match decision.effect {
                 Effect::Deny => denied = Some(decision.explanation()),
                 Effect::Ask => {
                     let request =
                         ApprovalRequest::new(id.to_string(), &info, &args, &decision, matcher);
-                    let outcome = self.scheduler.approvals.ask(&request).await;
-                    if !outcome.is_allowed() {
-                        denied = Some(
-                            outcome
-                                .deny_message()
-                                .map_or_else(|| "approval denied".into(), str::to_owned),
-                        );
-                    }
-                    approval = Some(outcome);
+                    (approval, denied) = self.ask_for_call(invocation, &request, mode).await?;
                 }
                 Effect::Allow => {}
             }
@@ -350,11 +413,7 @@ impl AgentLoop {
                 decision: &decision,
                 approval: approval.as_ref(),
                 denial: denied.as_deref(),
-                control_revision: self.session.state().controls.revision.or(self
-                    .session
-                    .state()
-                    .session
-                    .created_by),
+                control_revision,
             },
         )?;
         let mut context = ToolContext::new(id.to_string());
@@ -385,6 +444,30 @@ impl AgentLoop {
             denied,
             context,
         })
+    }
+
+    async fn ask_for_call(
+        &mut self,
+        invocation: InvocationId,
+        request: &ApprovalRequest,
+        mode: Mode,
+    ) -> Result<(Option<ApprovalOutcome>, Option<String>), LoopError> {
+        let outcome = self
+            .steering
+            .wait(
+                &mut self.session,
+                Some(invocation),
+                self.scheduler.approvals.ask(request),
+            )
+            .await;
+        if self.permission_mode()? != mode {
+            return Ok((None, Some("permission mode changed during approval".into())));
+        }
+        let denial = outcome
+            .as_ref()
+            .filter(|o| !o.is_allowed())
+            .map(|o| o.deny_message().unwrap_or("approval denied").to_owned());
+        Ok((outcome, denial))
     }
 
     fn record_authorization(
@@ -472,6 +555,7 @@ impl AgentLoop {
         group: Option<ProtocolGroupId>,
         result: &ToolResult,
         truncation: Option<TruncationRecord>,
+        end: End,
     ) -> Result<EventRef, LoopError> {
         let result_ref = self.session.put_json(&RecordedResult {
             result,
@@ -484,10 +568,14 @@ impl AgentLoop {
             operation_id: op.id,
             result_ref: Some(result_ref),
         };
-        let payload = if result.is_error {
-            Payload::OperationFailed(settled)
-        } else {
-            Payload::OperationCompleted(settled)
+        let payload = match end {
+            End::Known if result.is_error => Payload::OperationFailed(settled),
+            End::Known => Payload::OperationCompleted(settled),
+            End::Cancelled => Payload::OperationCancelled(settled),
+            End::Unknown => Payload::OperationOutcomeUnknown(OperationOutcomeUnknown {
+                operation_id: op.id,
+                reason_ref: Some(result_ref),
+            }),
         };
         let mut block = ToolResultBlock::new(op.call.id.clone(), result_blocks(result));
         block.is_error = result.is_error;
@@ -549,23 +637,77 @@ fn spill_output(
     spiller.spill_result(name, result)
 }
 
-async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> ToolResult {
+#[derive(Clone, Copy)]
+enum End {
+    Known,
+    Cancelled,
+    Unknown,
+}
+
+fn tool_outcome(op: &Pending<'_>, value: Result<ToolResult, ToolError>) -> (ToolResult, End) {
+    match value {
+        // The built-in shell reports process-manager confirmation in its
+        // structured result so the caller can still see captured output.
+        Ok(result)
+            if op.call.name == "shell"
+                && op.context.is_cancelled()
+                && result.is_error
+                && result
+                    .structured
+                    .as_ref()
+                    .and_then(|v| v.get("outcome"))
+                    .and_then(Value::as_str)
+                    == Some("cancelled") =>
+        {
+            (result, End::Cancelled)
+        }
+        Ok(result) => (result, End::Known),
+        Err(ToolError::Cancelled) => (ToolError::Cancelled.into_result(), End::Cancelled),
+        Err(error) => (error.into_result(), End::Known),
+    }
+}
+
+async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (ToolResult, End) {
     if let Some(reason) = &op.denied {
-        return ToolResult::error(format!("Permission denied for {}: {reason}", op.call.name));
+        return (
+            ToolResult::error(format!("Permission denied for {}: {reason}", op.call.name)),
+            End::Known,
+        );
     }
-    let running = tools.call(&op.call.name, &op.context, op.call.arguments.clone());
+    let token = op.context.cancellation();
+    let running = tools.try_call(&op.call.name, &op.context, op.call.arguments.clone());
     tokio::pin!(running);
-    if let Ok(result) = tokio::time::timeout(timeout, &mut running).await {
-        return result;
-    }
-    op.context.cancellation().cancel();
-    // Let cooperative calls reap subprocesses and finish their cleanup.
-    let _ = tokio::time::timeout(
+    let interrupted = tokio::select! {
+        result = &mut running => return tool_outcome(op, result),
+        () = token.cancelled() => true,
+        () = tokio::time::sleep(timeout) => false,
+    };
+    token.cancel();
+    // Cooperative tools can reap children and confirm their outcome. Dropping
+    // an unresponsive future cannot confirm the fate of an external effect.
+    let cleanup = tokio::time::timeout(
         verona_exec::shell_tool::DEFAULT_KILL_GRACE + Duration::from_secs(1),
         running,
     )
     .await;
-    ToolResult::error(format!("{} timed out after {timeout:?}", op.call.name))
+    if interrupted {
+        return cleanup.map_or_else(
+            |_| {
+                (
+                    ToolResult::error(format!(
+                        "{} was interrupted; its external outcome is unknown",
+                        op.call.name
+                    )),
+                    End::Unknown,
+                )
+            },
+            |result| tool_outcome(op, result),
+        );
+    }
+    (
+        ToolResult::error(format!("{} timed out after {timeout:?}", op.call.name)),
+        End::Known,
+    )
 }
 
 /// The permission vocabulary of the built-in tools. Names from external

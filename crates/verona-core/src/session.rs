@@ -481,58 +481,126 @@ impl Session {
     /// [`SessionError::NoEpoch`] before the first epoch, and otherwise when
     /// the item cannot be stored or the events committed.
     pub fn receive_user_message(&mut self, item: &Item) -> Result<MessageId, SessionError> {
+        // An earlier run may have stopped after acknowledging queued input.
+        self.include_queued_messages()?;
+        let (message, receipt) = self.receipt(item)?;
+        let entry = self.message_entries(&[(&message, self.event_ref(receipt.id))])?;
+        self.commit(vec![receipt, entry])?;
+        Ok(message.message_id)
+    }
+
+    pub(crate) fn queue_user_message(&mut self, item: &Item) -> Result<MessageId, SessionError> {
+        let (message, draft) = self.receipt(item)?;
+        self.commit(vec![draft])?;
+        Ok(message.message_id)
+    }
+
+    fn receipt(&self, item: &Item) -> Result<(MessageReceived, EventDraft), SessionError> {
         if self.epoch.is_none() {
             return Err(SessionError::NoEpoch);
         }
-        let message_id: MessageId = self.next_id();
-        let content_ref = self.put_json(item)?;
-        let received = self.next_id();
+        let message = MessageReceived {
+            message_id: self.next_id(),
+            from: ActorRef::User,
+            target_session_id: self.id,
+            target_attempt_id: None,
+            origin: None,
+            in_reply_to: None,
+            content_ref: self.put_json(item)?,
+        };
+        let receipt = EventDraft::new(
+            self.next_id(),
+            ActorRef::User,
+            Payload::MessageReceived(message.clone()),
+        );
+        Ok((message, receipt))
+    }
+
+    /// Selects queued messages in receipt order at a legal input boundary.
+    /// The inbox is reconstructed on reopen. Presentation itself is derived
+    /// later, from the frozen invocation input.
+    pub(crate) fn include_queued_messages(&mut self) -> Result<bool, SessionError> {
+        let mut pending: Vec<_> = self
+            .state
+            .inbox
+            .pending()
+            .filter(|message| message.presented_in.is_empty())
+            .collect();
+        if pending.is_empty() {
+            return Ok(false);
+        }
+        let included: std::collections::HashSet<_> = self
+            .state
+            .context
+            .head()
+            .into_iter()
+            .flat_map(|head| head.entries())
+            .filter_map(|entry| match &entry.body {
+                EntryBody::Content { source_refs, .. } => Some(source_refs),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|source| match source {
+                SourceRef::Message { message_id } => Some(*message_id),
+                _ => None,
+            })
+            .collect();
+        pending.retain(|message| !included.contains(&message.received.message_id));
+        if pending.is_empty() {
+            return Ok(false);
+        }
+        pending.sort_unstable_by_key(|message| message.received_seq);
+        let entries: Vec<_> = pending
+            .iter()
+            .map(|m| (&m.received, m.received_by))
+            .collect();
+        let draft = self.message_entries(&entries)?;
+        self.commit(vec![draft])?;
+        Ok(true)
+    }
+
+    fn message_entries(
+        &self,
+        messages: &[(&MessageReceived, EventRef)],
+    ) -> Result<EventDraft, SessionError> {
         let committed = self.next_id();
+        let added = messages
+            .iter()
+            .map(|(message, _)| {
+                NewEntry::new(
+                    self.next_id(),
+                    EntryBody::Content {
+                        content_ref: message.content_ref,
+                        source_refs: vec![SourceRef::Message {
+                            message_id: message.message_id,
+                        }],
+                        origin_attempt_id: None,
+                        protocol_group_id: None,
+                    },
+                )
+                .with_retention(Retention::Anchored {
+                    anchor: Anchor::Session,
+                })
+            })
+            .collect();
         let transition = append(
             &self.state,
             Append {
                 expected_head: self.state.head_revision_id,
                 revision_id: self.next_id(),
-                added: vec![
-                    NewEntry::new(
-                        self.next_id(),
-                        EntryBody::Content {
-                            content_ref,
-                            source_refs: vec![SourceRef::Message { message_id }],
-                            origin_attempt_id: None,
-                            protocol_group_id: None,
-                        },
-                    )
-                    .with_retention(Retention::Anchored {
-                        anchor: Anchor::Session,
-                    }),
-                ],
+                added,
                 defined_by: self.event_ref(committed),
             },
         )?;
-        let received_ref = self.event_ref(received);
-        self.commit(vec![
-            EventDraft::new(
-                received,
-                ActorRef::User,
-                Payload::MessageReceived(MessageReceived {
-                    message_id,
-                    from: ActorRef::User,
-                    target_session_id: self.id,
-                    target_attempt_id: None,
-                    origin: None,
-                    in_reply_to: None,
-                    content_ref,
-                }),
-            ),
-            EventDraft::new(
-                committed,
-                ActorRef::User,
-                Payload::ContextTransitionCommitted(Box::new(transition)),
-            )
-            .caused_by(received_ref),
-        ])?;
-        Ok(message_id)
+        let mut draft = EventDraft::new(
+            committed,
+            ActorRef::User,
+            Payload::ContextTransitionCommitted(Box::new(transition)),
+        );
+        draft
+            .caused_by
+            .extend(messages.iter().map(|(_, cause)| *cause));
+        Ok(draft)
     }
 
     /// The session's id.
@@ -680,6 +748,37 @@ mod tests {
             EntryBody::Content { source_refs, .. }
                 if source_refs == &[SourceRef::Message { message_id }]
         ));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn queued_input_keeps_receipt_order_across_boundaries_and_reopens(
+            steps in proptest::collection::vec(0u8..4, 1..25)
+        ) {
+            // Use random UUIDs: message IDs and receipt order are independent.
+            let env = SessionEnv::new(Arc::new(SqliteJournal::open_in_memory().unwrap()), Arc::new(MemoryObjectStore::new()));
+            let mut session = Session::create(env.clone()).unwrap();
+            session.start_epoch(&RequestPreamble::default()).unwrap();
+            let mut expected = Vec::new();
+            for (i, step) in steps.into_iter().enumerate() {
+                let item = Item::text(Role::User, i.to_string());
+                match step {
+                    0 => expected.push(session.queue_user_message(&item).unwrap()),
+                    1 => expected.push(session.receive_user_message(&item).unwrap()),
+                    2 => { session.include_queued_messages().unwrap(); }
+                    _ => session = Session::open(env.clone(), session.id()).unwrap(),
+                }
+            }
+            session.include_queued_messages().unwrap();
+            proptest::prop_assert!(!session.include_queued_messages().unwrap());
+            let actual: Vec<_> = session.state.context.head().unwrap().entries().iter()
+                .flat_map(|entry| match &entry.body {
+                    EntryBody::Content {source_refs,..} => source_refs.as_slice(),
+                    _ => &[],
+                }).filter_map(|source| match source { SourceRef::Message {message_id} => Some(*message_id), _ => None }).collect();
+            proptest::prop_assert_eq!(actual, expected);
+            proptest::prop_assert!(session.state.inbox.messages().all(|m| m.presented_in.is_empty() && m.handled.is_none()));
+        }
     }
 
     #[test]

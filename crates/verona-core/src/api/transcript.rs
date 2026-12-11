@@ -12,7 +12,7 @@ use verona_model::{
     event::{JournalEvent, RawEvent},
     id::{AttemptId, ObjectRef},
     invocation::{InvocationInput, InvocationProgress},
-    operation::{OperationSettled, OperationState},
+    operation::{OperationOutcomeUnknown, OperationSettled, OperationState},
     refs::ActorRef,
     state::SessionState,
     transition::ContextTransition,
@@ -20,8 +20,7 @@ use verona_model::{
 use verona_protocol::{
     command::{CommandId, InputPart},
     event::{
-        ClientEvent, Disposition, Durable, DurableEvent, ErrorInfo, InvocationOutcome,
-        ToolCallStatus, ToolContent, ToolOutput,
+        ClientEvent, Disposition, Durable, DurableEvent, ToolCallStatus, ToolContent, ToolOutput,
     },
 };
 use verona_provider::event::DecodedResponse;
@@ -145,14 +144,11 @@ pub(super) fn project(
                 return Ok(None);
             };
             let failure: FailureRecord = read_object(store, error_ref)?;
-            let outcome = InvocationOutcome::Failed {
-                error: ErrorInfo {
-                    kind: failure.kind,
-                    message: failure.message,
-                    request_id: failure.request_id,
-                },
-            };
-            stream::finished(step.invocation_id, outcome, failure.partial.as_ref())
+            stream::finished(
+                step.invocation_id,
+                failure.outcome(),
+                failure.partial.as_ref(),
+            )
         }
         Payload::OperationRequested(op) => {
             let Some(invocation) = op.origin_invocation_id else {
@@ -171,6 +167,12 @@ pub(super) fn project(
         | Payload::OperationFailed(settled)
         | Payload::OperationCancelled(settled) => {
             let Some(event) = settled_tool(store, state, &settled)? else {
+                return Ok(None);
+            };
+            event
+        }
+        Payload::OperationOutcomeUnknown(unknown) => {
+            let Some(event) = unknown_tool(store, state, unknown)? else {
                 return Ok(None);
             };
             event
@@ -215,6 +217,38 @@ fn settled_tool(
     Ok(Some(Durable::ToolCallFinished {
         operation: op.id,
         status,
+        result,
+    }))
+}
+
+fn unknown_tool(
+    store: &dyn ObjectStore,
+    state: &SessionState,
+    unknown: OperationOutcomeUnknown,
+) -> Result<Option<Durable>, ApiError> {
+    let Some(op) = state.operations.get(unknown.operation_id) else {
+        return Ok(None);
+    };
+    if op.origin_invocation_id.is_none() {
+        return Ok(None);
+    }
+    let result = if let Some(reference) = unknown.reason_ref {
+        let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+        if let Ok(result) = serde_json::from_slice::<ToolResult>(&object.bytes) {
+            output(result)?
+        } else if object.meta.media_type == verona_store::objects::MediaType::TEXT_UTF8 {
+            ToolOutput::text(String::from_utf8(object.bytes)?)
+        } else {
+            ToolOutput::text(format!(
+                "The external outcome is unknown. Recorded reason: {reference}"
+            ))
+        }
+    } else {
+        ToolOutput::text("The external outcome is unknown.")
+    };
+    Ok(Some(Durable::ToolCallFinished {
+        operation: op.id,
+        status: ToolCallStatus::Unknown,
         result,
     }))
 }

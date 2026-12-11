@@ -892,6 +892,9 @@ pub enum ToolCallStatus {
     Denied,
     /// The call was cancelled, for example by an interrupt.
     Cancelled,
+    /// The harness stopped waiting and cannot establish the external outcome.
+    /// A later reconciliation can report the same operation's actual result.
+    Unknown,
 }
 
 /// What a tool call returned: the content the model saw, and what a client
