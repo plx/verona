@@ -1,8 +1,12 @@
 //! Tool scheduling with permission checks, ordered results, and output spill (#111).
 //!
-//! Adjacent read calls form a batch. Every write is a barrier. Requests are
-//! recorded before approval, and only allowed calls get a started event.
+//! Adjacent read calls form a batch. Every write is a barrier. The request records
+//! the authorization before execution. Only allowed calls get a started event.
 //! Results are appended in model call order even if reads finish out of order.
+
+mod spill_reader;
+
+pub(crate) use spill_reader::install_spill_reader;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_content::block::{ToolCallBlock, ToolResultBlock};
 use verona_content::item::Item;
-use verona_context::spill::{SpillError, SpillPolicy, Spiller, TruncationRecord};
+use verona_context::spill::{SpillError, SpillPolicy, SpilledResult, Spiller, TruncationRecord};
 use verona_exec::shell_tool::SharedEnvironment;
 use verona_model::apply::Payload;
 use verona_model::control::{Grant, GrantScope};
@@ -35,7 +39,7 @@ use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::context::{ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
 use verona_tools::registry::ToolRegistry;
-use verona_tools::result::ToolResult;
+use verona_tools::result::{ToolContent, ToolResult};
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::session::{EventDraft, SessionError};
@@ -81,6 +85,9 @@ pub enum ScheduleError {
     /// An execution root could not be protected.
     #[error(transparent)]
     Paths(#[from] PathPolicyError),
+    /// The built-in spill reader could not be registered.
+    #[error(transparent)]
+    Registry(#[from] verona_tools::registry::RegistryError),
     /// Large output could not be spilled.
     #[error(transparent)]
     Spill(#[from] SpillError),
@@ -127,6 +134,23 @@ struct Pending<'a> {
 #[derive(Deserialize, Serialize)]
 struct ToolGrant {
     remembered_tool_rule: RememberedRule,
+}
+
+#[derive(Serialize)]
+struct Authorization<'a> {
+    decision: &'a Decision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval: Option<&'a ApprovalOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    denial: Option<&'a str>,
+    control_revision: Option<EventRef>,
+}
+
+#[derive(Serialize)]
+struct AuthorizedRequest<'a> {
+    #[serde(flatten)]
+    call: &'a ToolCallBlock,
+    authorization: Authorization<'a>,
 }
 
 #[derive(Serialize)]
@@ -193,13 +217,26 @@ impl AgentLoop {
             calls = rest;
             let mut pending = Vec::with_capacity(batch.len());
             for call in batch {
-                let op = self
+                let mut op = self
                     .authorize(call, invocation, cause, &matcher, paths.as_ref())
                     .await?;
                 if let Some(rule) = op.approval.as_ref().and_then(|a| a.remembered.as_ref()) {
                     rule.apply(&mut rules);
                     matcher =
                         Arc::new(Matcher::new(&rules, bases.clone()).map_err(ScheduleError::from)?);
+                }
+                if op.denied.is_none()
+                    && call.name == spill_reader::NAME
+                    && spill_reader::advertised(&self.setup)
+                {
+                    // The reader gets only a session-verified capability.
+                    op.context = ToolContext::new(op.id.to_string());
+                    if let Some(access) =
+                        spill_reader::access(&self.session, &call.arguments, &spiller)
+                            .map_err(SessionError::from)?
+                    {
+                        op.context = op.context.with_environment(access);
+                    }
                 }
                 operations.push(op.id);
                 pending.push(op);
@@ -212,9 +249,16 @@ impl AgentLoop {
             )
             .await;
             for (op, result) in pending.into_iter().zip(results) {
-                let spill = spiller
-                    .spill_result(&op.call.name, result)
-                    .map_err(ScheduleError::from)?;
+                let spill = if spill_reader::advertised(&self.setup)
+                    && op.call.name != spill_reader::NAME
+                {
+                    spill_output(&spiller, &op.call.name, result).map_err(ScheduleError::from)?
+                } else {
+                    SpilledResult {
+                        result,
+                        record: None,
+                    }
+                };
                 cause = self.settle(&op, group, &spill.result, spill.record)?;
             }
         }
@@ -250,27 +294,13 @@ impl AgentLoop {
     ) -> Result<Pending<'a>, LoopError> {
         let id = self.session.next_id();
         let attribution = self.attribution(invocation, Some(id))?;
-        let requested = self.session.next_id();
-        let request_ref = self.session.put_json(call)?;
-        let record = OperationRecord::requested(
-            id,
-            self.session.id(),
-            attribution.attempt_id,
-            Some(invocation),
-            request_ref,
-        );
-        let mut at = self.session.commit(vec![
-            EventDraft::new(
-                requested,
-                ActorRef::Harness,
-                Payload::OperationRequested(record),
-            )
-            .caused_by(cause)
-            .attributed(attribution.clone()),
-        ])?[0];
-
         let info = tool_info(&self.setup.tools, &call.name);
-        let mode = Mode::Default;
+        let mode = match self.session.settings()?.permission_mode {
+            verona_protocol::command::PermissionMode::Default => Mode::Default,
+            verona_protocol::command::PermissionMode::AcceptEdits => Mode::AcceptEdits,
+            verona_protocol::command::PermissionMode::Plan => Mode::Plan,
+            verona_protocol::command::PermissionMode::Bypass => Mode::Bypass,
+        };
         let mut args = call.arguments.clone();
         let mut denied = None;
         if let Some(paths) = paths {
@@ -311,6 +341,22 @@ impl AgentLoop {
                 Effect::Allow => {}
             }
         }
+        let mut at = self.record_authorization(
+            call,
+            id,
+            cause,
+            &attribution,
+            Authorization {
+                decision: &decision,
+                approval: approval.as_ref(),
+                denial: denied.as_deref(),
+                control_revision: self.session.state().controls.revision.or(self
+                    .session
+                    .state()
+                    .session
+                    .created_by),
+            },
+        )?;
         let mut context = ToolContext::new(id.to_string());
         if let Some(env) = &self.setup.environment {
             context = context.with_environment(env.clone());
@@ -339,6 +385,37 @@ impl AgentLoop {
             denied,
             context,
         })
+    }
+
+    fn record_authorization(
+        &mut self,
+        call: &ToolCallBlock,
+        id: OperationId,
+        cause: EventRef,
+        attribution: &Attribution,
+        authorization: Authorization<'_>,
+    ) -> Result<EventRef, LoopError> {
+        let requested = self.session.next_id();
+        let request_ref = self.session.put_json(&AuthorizedRequest {
+            call,
+            authorization,
+        })?;
+        let record = OperationRecord::requested(
+            id,
+            self.session.id(),
+            attribution.attempt_id,
+            attribution.invocation_id,
+            request_ref,
+        );
+        Ok(self.session.commit(vec![
+            EventDraft::new(
+                requested,
+                ActorRef::Harness,
+                Payload::OperationRequested(record),
+            )
+            .caused_by(cause)
+            .attributed(attribution.clone()),
+        ])?[0])
     }
 
     /// A remembered decision becomes a session grant. The stored rule
@@ -450,6 +527,26 @@ impl AgentLoop {
         ])?;
         Ok(refs[1])
     }
+}
+
+/// Structured-only results are rendered as JSON text when entering model
+/// context. Apply the same limits to that representation.
+fn spill_output(
+    spiller: &Spiller,
+    name: &str,
+    mut result: ToolResult,
+) -> Result<SpilledResult, SpillError> {
+    if result.content.is_empty()
+        && let Some(value) = &result.structured
+    {
+        let mut record = None;
+        if let Some(spilled) = spiller.spill_text(name, &value.to_string())? {
+            result.content.push(ToolContent::text(spilled.text));
+            record = Some(spilled.record);
+        }
+        return Ok(SpilledResult { result, record });
+    }
+    spiller.spill_result(name, result)
 }
 
 async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> ToolResult {

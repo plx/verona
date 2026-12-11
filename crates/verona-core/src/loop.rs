@@ -409,7 +409,10 @@ impl AgentLoop {
         session.initialize_settings(setup.adapter.info().id, &setup.config, ambient)?;
         if let Some(epoch) = session.epoch() {
             setup.preamble = read_object(&session, epoch.preamble_ref)?;
-        } else {
+        }
+        crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
+            .map_err(ScheduleError::from)?;
+        if session.epoch().is_none() {
             session.start_epoch(&setup.preamble)?;
         }
         Ok(Self {

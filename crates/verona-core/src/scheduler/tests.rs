@@ -74,6 +74,9 @@ impl Tool for Probe {
             .lock()
             .unwrap()
             .push(format!("end {label}"));
+        if label == "json" {
+            return Ok(ToolResult::new(vec![]).with_structured(json!({"value":"z".repeat(10000)})));
+        }
         Ok(ToolResult::text(if label == "large" {
             "0123456789".repeat(1000)
         } else {
@@ -230,8 +233,9 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
     let trace = Arc::new(Timeline::default());
     let turn = Turn::new()
         .tool_call("a", "probe", json!({"label":"wait"}))
-        .tool_call("b", "probe", json!({"label":"large"}));
-    let mut agent = agent(two_turns(turn, "b"), probes(&trace), None);
+        .tool_call("b", "probe", json!({"label":"large"}))
+        .tool_call("c", "probe", json!({"label":"json"}));
+    let mut agent = agent(two_turns(turn, "c"), probes(&trace), None);
     agent.scheduler.timeout = Duration::from_millis(25);
     agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(300, 1000));
     let outcome = agent.run().await.unwrap();
@@ -254,6 +258,13 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
         SpillPolicy::default(),
     );
     assert_eq!(spiller.resolve(&handle).unwrap(), "0123456789".repeat(1000));
+    let structured = recorded(&agent, outcome.operations[2]);
+    let model_text = structured["content"][0]["text"].as_str().unwrap();
+    assert!(model_text.len() <= 300);
+    let handle: SpillHandle =
+        serde_json::from_value(structured["truncation"]["handle"].clone()).unwrap();
+    let complete: Value = serde_json::from_str(&spiller.resolve(&handle).unwrap()).unwrap();
+    assert_eq!(complete, structured["structured"]);
 }
 
 #[tokio::test]
@@ -343,4 +354,88 @@ async fn a_remembered_approval_authorizes_the_same_call_after_reopen() {
     assert_eq!(result["decision"]["effect"], "allow");
     assert!(result.get("approval").is_none());
     assert_eq!(trace.seen.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
+    let trace = Arc::new(Timeline::default());
+    let output = "0123456789".repeat(1000);
+    let handle = SpillHandle::from_digest(Digest::of(output.as_bytes()));
+    let other = SpillHandle::from_digest(Digest::of(b"unrelated stored object"));
+    let script = Script::new()
+        .turn(
+            Turn::new()
+                .expect(RequestMatcher::declares_tool("read_spill"))
+                .tool_call("a", "probe", json!({"label":"large"})),
+        )
+        .turn(
+            Turn::new()
+                .expect(RequestMatcher::contains_text(handle.to_string()))
+                .tool_call(
+                    "b",
+                    "read_spill",
+                    json!({"handle":handle,"offset":5003,"length":12}),
+                )
+                .tool_call(
+                    "c",
+                    "read_spill",
+                    json!({"handle":other,"offset":0,"length":20}),
+                ),
+        )
+        .turn(
+            Turn::new()
+                .expect(RequestMatcher::contains_text("345678901234"))
+                .expect(RequestMatcher::contains_text(
+                    "no spilled output with that handle",
+                ))
+                .text("done"),
+        );
+    let mut agent = agent(script, probes(&trace), None);
+    agent
+        .session
+        .put(
+            &verona_store::objects::MediaType::TEXT_UTF8,
+            b"unrelated stored object",
+        )
+        .unwrap();
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(300, 1000));
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    assert_eq!(
+        recorded(&agent, outcome.operations[1])["content"][0]["text"],
+        "345678901234"
+    );
+    assert_eq!(recorded(&agent, outcome.operations[2])["is_error"], true);
+}
+
+#[tokio::test]
+async fn a_recorded_plan_control_prevents_an_explicitly_allowed_write() {
+    use verona_protocol::command::{Control, PermissionMode};
+    let trace = Arc::new(Timeline::default());
+    let mut agent = agent(
+        two_turns(Turn::new().tool_call("a", "change", json!({})), "a"),
+        probes(&trace),
+        None,
+    );
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::allow(ToolSelector::name("change")));
+    let control = agent
+        .session
+        .set_control(Control::PermissionMode {
+            mode: PermissionMode::Plan,
+        })
+        .unwrap();
+    let outcome = agent.run().await.unwrap();
+    let op = agent
+        .session
+        .state()
+        .operations
+        .get(outcome.operations[0])
+        .unwrap();
+    let request: Value = crate::controls::read_object(&agent.session, op.request_ref).unwrap();
+    assert_eq!(request["authorization"]["decision"]["effect"], "deny");
+    assert_eq!(request["authorization"]["control_revision"], json!(control));
+    assert!(trace.seen.lock().unwrap().is_empty());
 }
