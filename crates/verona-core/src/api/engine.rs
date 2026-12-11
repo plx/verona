@@ -4,6 +4,7 @@ use super::{SessionReader, approvals::Approvals};
 use crate::{
     interrupt::{Steering, SteeringError},
     r#loop::{AgentLoop, LoopError, LoopSetup, RunOutcome},
+    roles::RoleProviders,
     scheduler::SchedulerConfig,
     session::{EventDraft, Session, SessionEnv},
 };
@@ -68,6 +69,7 @@ pub struct EngineBuilder {
     setup: LoopSetup,
     config: Option<Config>,
     permissions: SchedulerConfig,
+    roles: Option<RoleProviders>,
     interactive: bool,
 }
 
@@ -86,6 +88,7 @@ impl EngineBuilder {
             setup,
             config: None,
             permissions: SchedulerConfig::default(),
+            roles: None,
             interactive: false,
         }
     }
@@ -94,6 +97,14 @@ impl EngineBuilder {
     #[must_use]
     pub fn config(mut self, config: Config) -> Self {
         self.config = Some(config);
+        self
+    }
+
+    /// Registers the callable provider transports, credentials and catalog
+    /// used to resolve each invocation's selected role.
+    #[must_use]
+    pub fn roles(mut self, providers: RoleProviders) -> Self {
+        self.roles = Some(providers);
         self
     }
 
@@ -264,11 +275,13 @@ impl Engine {
     }
 
     fn start(&self, session: Session) -> Result<AgentLoop, ErrorInfo> {
-        AgentLoop::start_configured(
-            session,
-            self.builder.setup.clone(),
-            self.builder.config.as_ref(),
-        )
+        let setup = self.builder.setup.clone();
+        let config = self.builder.config.as_ref();
+        if let Some(providers) = &self.builder.roles {
+            AgentLoop::start_with_providers(session, setup, config, providers.clone())
+        } else {
+            AgentLoop::start_configured(session, setup, config)
+        }
         .map_err(run_error)
     }
 
