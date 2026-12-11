@@ -44,6 +44,12 @@ Common commands (run `just` for the full list):
 | `just audit`  | Check dependency licenses, RustSec advisories and bans |
 | `just lint`    | Run every hk check against all files                 |
 
+The engine interleaving tests run offline with a virtual clock. They exercise a user message racing an interrupt while a tool completes cleanup. The following command replays a failing seed and checks every journal prefix.
+
+```sh
+VERONA_SIM_SEED=17 cargo test -p verona-core --test e2e interleavings::replay_engine_seed
+```
+
 ### Git hooks
 
 Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
