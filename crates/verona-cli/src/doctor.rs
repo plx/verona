@@ -1,0 +1,495 @@
+//! Offline setup diagnostics for the headless CLI (#293).
+
+use crate::{Exit, args::DoctorArgs, settings};
+use serde::Serialize;
+use std::{
+    collections::BTreeSet,
+    fmt::Display,
+    fs,
+    io::{self, Read, Write},
+    path::Path,
+};
+use verona_config::{
+    layer::KeyPath,
+    load::{Config, ConfigError, WarningKind},
+    paths::StorageLayout,
+    personal::ProjectIdentity,
+};
+use verona_core::roles::RoleProviders;
+use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
+use verona_instructions::find_git_root;
+use verona_model::id::{EventId, IdGen, SystemIdGen};
+use verona_roles::{
+    config::{RolesConfig, load_roles},
+    prefs::ProviderId,
+    resolve::Resolver,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    Ok,
+    Warning,
+    Failed,
+}
+
+impl Status {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Warning => "warning",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Check {
+    name: String,
+    status: Status,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fix: Option<String>,
+}
+
+#[derive(Default, Serialize)]
+struct Report {
+    checks: Vec<Check>,
+}
+
+impl Report {
+    fn add(
+        &mut self,
+        name: impl Into<String>,
+        status: Status,
+        message: impl Display,
+        fix: Option<&str>,
+    ) {
+        self.checks.push(Check {
+            name: name.into(),
+            status,
+            message: message.to_string(),
+            fix: fix.map(str::to_owned),
+        });
+    }
+
+    fn failed(&mut self, name: impl Into<String>, message: impl Display, fix: &str) {
+        self.add(name, Status::Failed, message, Some(fix));
+    }
+
+    fn path(&mut self, name: &str, path: &Path) {
+        match probe_storage(path) {
+            Ok(()) => self.add(format!("storage.{name}"), Status::Ok, path.display(), None),
+            Err(err) => self.failed(
+                format!("storage.{name}"),
+                format!("{}: {err}", path.display()),
+                "Choose a writable VERONA_HOME or fix this storage path.",
+            ),
+        }
+    }
+}
+
+pub(crate) fn run(args: &DoctorArgs, out: &mut impl Write) -> anyhow::Result<Exit> {
+    let report = diagnose(args);
+    if args.json {
+        serde_json::to_writer_pretty(&mut *out, &report)?;
+        writeln!(out)?;
+    } else {
+        for check in &report.checks {
+            writeln!(
+                out,
+                "[{}] {}: {}",
+                check.status.label(),
+                check.name,
+                check.message
+            )?;
+            if let Some(fix) = &check.fix {
+                writeln!(out, "  {fix}")?;
+            }
+        }
+    }
+    Ok(
+        if report.checks.iter().any(|c| c.status == Status::Failed) {
+            Exit::Failure
+        } else {
+            Exit::Success
+        },
+    )
+}
+
+fn diagnose(args: &DoctorArgs) -> Report {
+    let mut report = Report::default();
+    report.add(
+        "sandbox",
+        Status::Warning,
+        format!(
+            "OS sandbox enforcement is unavailable in this build on {}.",
+            std::env::consts::OS
+        ),
+        None,
+    );
+    let layout = match StorageLayout::from_env() {
+        Ok(layout) => layout,
+        Err(err) => {
+            report.failed(
+                "storage",
+                err,
+                "Set VERONA_HOME to an absolute, writable directory.",
+            );
+            return report;
+        }
+    };
+    for (name, path) in [
+        ("config", layout.config_dir()),
+        ("data", layout.data_dir()),
+        ("state", layout.state_dir()),
+        ("cache", layout.cache_dir()),
+        ("logs", layout.log_dir()),
+    ] {
+        report.path(name, path);
+    }
+    let cwd = match settings::working_directory(args.cwd.as_deref()) {
+        Ok(cwd) => cwd,
+        Err(err) => {
+            report.failed(
+                "project",
+                err,
+                "Use -C to choose an existing project directory.",
+            );
+            return report;
+        }
+    };
+    match ProjectIdentity::resolve(&cwd) {
+        Ok(project) => report.path("project", layout.project_data(&project).dir()),
+        Err(err) => report.failed(
+            "storage.project",
+            err,
+            "Check that the project and its Git metadata are readable.",
+        ),
+    }
+    let root = find_git_root(&cwd).unwrap_or_else(|| cwd.clone());
+    let manifest = root.join(".mcp.json");
+    check_manifest(&mut report, &manifest);
+    match settings::load(&cwd, &layout, &args.config) {
+        Ok((config, host)) => check_config(&mut report, &config, &host),
+        Err(err) => {
+            // A parser's diagnostic can include the literal input. Retain its
+            // location and omit values that might refer to credentials.
+            let detail = match err.downcast_ref::<ConfigError>() {
+                Some(ConfigError::Parse { path, location, .. }) => {
+                    format!("Invalid TOML at {}:{location}.", path.display())
+                }
+                Some(ConfigError::Invalid { key, .. }) => format!("Invalid value for {key}."),
+                Some(ConfigError::Io { path, source }) => {
+                    format!("Cannot read {}: {source}", path.display())
+                }
+                _ => "Cannot load project configuration or overrides.".into(),
+            };
+            report.failed(
+                "config",
+                detail,
+                "Correct the configuration and run doctor again.",
+            );
+        }
+    }
+    report
+}
+
+// Check access on a new installation without creating long-lived directories.
+fn probe_storage(path: &Path) -> io::Result<()> {
+    for ancestor in path.ancestors() {
+        match fs::metadata(ancestor) {
+            Ok(meta) if meta.is_dir() => {
+                let marker = ancestor.join(format!(
+                    ".verona-doctor-{}",
+                    SystemIdGen.next_id::<EventId>()
+                ));
+                drop(fs::File::create_new(&marker)?);
+                return fs::remove_file(marker);
+            }
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    format!("{} is not a directory", ancestor.display()),
+                ));
+            }
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound
+                    && fs::symlink_metadata(ancestor).is_err() => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "no existing ancestor directory",
+    ))
+}
+
+fn check_config(report: &mut Report, config: &Config, host: &Config) {
+    report.add("config", Status::Ok, "Loaded layered configuration.", None);
+    for warning in config.warnings() {
+        match &warning.kind {
+            WarningKind::UnknownKey { key }
+                if key != &KeyPath::new(["mcp"]) && key != &KeyPath::new(["credentials"]) =>
+            {
+                report.add(
+                    "config",
+                    Status::Warning,
+                    format!("Unknown configuration key {key}."),
+                    None,
+                );
+            }
+            WarningKind::IgnoredEnvVar { var, .. } => report.add(
+                "config",
+                Status::Warning,
+                format!("Ignored environment variable {var}."),
+                None,
+            ),
+            WarningKind::UnknownKey { .. } => {}
+        }
+    }
+    if settings::rules(config).is_err()
+        || settings::permission_mode(config).is_err()
+        || settings::permission_mode(host).is_err()
+    {
+        report.failed(
+            "permissions",
+            "The permission rules or default mode are invalid.",
+            "Correct permissions.rules and permissions.default_mode in your settings.",
+        );
+    }
+    if let Some(section) = config.values().get("mcp") {
+        match section.get("servers").and_then(|v| v.as_table()) {
+            Some(servers) => {
+                for (name, entry) in servers {
+                    server(
+                        report,
+                        name,
+                        entry
+                            .get("enabled")
+                            .is_some_and(|v| v.as_bool() == Some(false)),
+                    );
+                }
+            }
+            None => report.failed(
+                "servers.config",
+                "The mcp section has no servers table.",
+                "Use a table under mcp.servers for each configured server.",
+            ),
+        }
+    }
+    let roles = match load_roles(config) {
+        Ok(roles) => Some(roles),
+        Err(err) => {
+            report.failed(
+                "roles",
+                err.key().map_or_else(
+                    || "Invalid role definitions or provider preferences.".to_owned(),
+                    |key| format!("Invalid role or provider setting at {key}."),
+                ),
+                "Check role definitions, fallback references and provider preferences.",
+            );
+            None
+        }
+    };
+    let Ok(credentials) = host.section::<CredentialsConfig>("credentials") else {
+        report.failed(
+            "credentials",
+            "Invalid credential source configuration.",
+            "Check the credentials.<provider> table in host settings.",
+        );
+        return;
+    };
+    let available = check_credentials(report, credentials.unwrap_or_default(), roles.as_ref());
+    if let Some(roles) = roles {
+        check_roles(report, roles, &available);
+    }
+}
+
+fn check_roles(report: &mut Report, roles: RolesConfig, available: &BTreeSet<ProviderId>) {
+    for warning in roles.warnings {
+        report.add(
+            "roles",
+            Status::Warning,
+            format!("Suspicious role configuration at {}.", warning.key),
+            None,
+        );
+    }
+    let catalog = match verona_catalog::snapshot::bundled() {
+        Ok(catalog) => RoleProviders::new(catalog),
+        Err(err) => {
+            report.failed(
+                "catalog",
+                err,
+                "Reinstall Verona with a valid bundled catalog.",
+            );
+            return;
+        }
+    };
+    let resolver = Resolver::new(&roles.input, available, &catalog);
+    for role in roles.input.roles.keys() {
+        let name = format!("role.{role}");
+        match resolver.resolve(role) {
+            Ok(choice) => report.add(
+                name,
+                Status::Ok,
+                format!(
+                    "{} / {} (role {})",
+                    choice.provider, choice.model, choice.served_by
+                ),
+                None,
+            ),
+            Err(err) => report.failed(
+                name,
+                err,
+                "Check the provider credentials, model preferences and role requirements.",
+            ),
+        }
+    }
+}
+
+fn check_credentials(
+    report: &mut Report,
+    credentials: CredentialsConfig,
+    roles: Option<&RolesConfig>,
+) -> BTreeSet<ProviderId> {
+    let mut names = BTreeSet::from(["anthropic".to_owned()]);
+    if let Some(roles) = roles {
+        names.extend(roles.input.providers.keys().map(ToString::to_string));
+    }
+    names.extend(credentials.providers.keys().cloned());
+    let adapter_ok = settings::anthropic().is_ok();
+    if !adapter_ok {
+        report.failed(
+            "transport.anthropic",
+            "Cannot initialize the Anthropic transport.",
+            "Check ANTHROPIC_BASE_URL and the host TLS configuration.",
+        );
+    }
+    let resolver = CredentialResolver::new(credentials);
+    let mut available = BTreeSet::new();
+    for provider in names {
+        let name = format!("credentials.{provider}");
+        match resolver.resolve(&provider) {
+            Ok(key) => {
+                if provider == "anthropic" {
+                    report.add(
+                        name,
+                        Status::Ok,
+                        format!("Found a key in {}.", key.source),
+                        None,
+                    );
+                    if adapter_ok {
+                        available.insert(provider.into());
+                    }
+                } else {
+                    report.add(name,Status::Warning,format!("Found a key in {}. This provider has no headless transport in this build.",key.source),None);
+                }
+            }
+            Err(CredentialError::NotFound { .. })
+                if provider != "anthropic" && resolver.config().provider(&provider).is_none() =>
+            {
+                report.add(name,Status::Warning,"No key configured for this optional provider. Its headless transport is unavailable.",None);
+            }
+            Err(err) => {
+                let alternative = format!(
+                    "configure a readable key file or working helper in credentials.{provider}"
+                );
+                let fix = match resolver.env_var_names(&provider).first() {
+                    Some(var) => format!("Set {var} or {alternative}."),
+                    None => format!("To supply this key, {alternative}."),
+                };
+                report.failed(name, err, &fix);
+            }
+        }
+    }
+    available
+}
+
+// MCP discovery and trust belong to #231. Inspect declarations only and
+// report their availability without ever launching a project-supplied server.
+fn check_manifest(report: &mut Report, path: &Path) {
+    const MAX_MANIFEST_SIZE: u64 = 1024 * 1024;
+    match fs::metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            report.add(
+                "servers.project",
+                Status::Ok,
+                "No project .mcp.json manifest.",
+                None,
+            );
+            return;
+        }
+        Ok(meta) if meta.is_file() => {}
+        _ => {
+            report.failed(
+                "servers.project",
+                format!("Cannot read {} as a file.", path.display()),
+                "Check the project MCP manifest path.",
+            );
+            return;
+        }
+    }
+    // Bound reads of a project-supplied file, including files that grow
+    // between metadata lookup and open.
+    let mut bytes = Vec::new();
+    if let Err(err) = fs::File::open(path)
+        .and_then(|file| file.take(MAX_MANIFEST_SIZE + 1).read_to_end(&mut bytes))
+    {
+        report.failed(
+            "servers.project",
+            format!("Cannot read {}: {err}", path.display()),
+            "Check the MCP manifest permissions.",
+        );
+        return;
+    }
+    if bytes.len() as u64 > MAX_MANIFEST_SIZE {
+        report.failed(
+            "servers.project",
+            "The MCP manifest exceeds 1 MiB.",
+            "Reduce the size of the project MCP manifest.",
+        );
+        return;
+    }
+    let manifest = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+    let Some(servers) = manifest
+        .as_ref()
+        .and_then(|v| v.get("mcpServers"))
+        .and_then(|v| v.as_object())
+    else {
+        report.failed(
+            "servers.project",
+            format!("{} has no valid mcpServers object.", path.display()),
+            "Use JSON with a top-level mcpServers object.",
+        );
+        return;
+    };
+    if servers.is_empty() {
+        report.add(
+            "servers.project",
+            Status::Ok,
+            "No declared project servers.",
+            None,
+        );
+    }
+    for (name, entry) in servers {
+        server(
+            report,
+            name,
+            entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true),
+        );
+    }
+}
+
+fn server(report: &mut Report, name: &str, disabled: bool) {
+    let check = format!("server.{name}");
+    if disabled {
+        report.add(check, Status::Ok, "Disabled in configuration.", None);
+    } else {
+        report.failed(
+            check,
+            "Configured MCP server cannot run in this build.",
+            "Disable the server or use a build with MCP client support.",
+        );
+    }
+}

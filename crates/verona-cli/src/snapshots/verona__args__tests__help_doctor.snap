@@ -7,6 +7,15 @@ Check the installation, configuration, and credentials
 Usage: verona doctor [OPTIONS]
 
 Options:
+      --json
+          Write a machine-readable diagnostic report
+
+  -C, --cwd <DIR>
+          Check configuration and storage for this working directory
+
+  -c, --config <KEY=VALUE>
+          Check with a configuration override. Later overrides win
+
   -h, --help
           Print help (see a summary with '-h')
 

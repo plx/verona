@@ -312,9 +312,21 @@ pub(crate) struct SessionsArgs {}
 #[derive(Debug, Clone, Args)]
 pub(crate) struct ModelsArgs {}
 
-/// Arguments for `verona doctor`. Filled in by #293.
+/// Arguments for `verona doctor`.
 #[derive(Debug, Clone, Args)]
-pub(crate) struct DoctorArgs {}
+pub(crate) struct DoctorArgs {
+    /// Write a machine-readable diagnostic report.
+    #[arg(long)]
+    pub(crate) json: bool,
+
+    /// Check configuration and storage for this working directory.
+    #[arg(short = 'C', long = "cwd", value_name = "DIR")]
+    pub(crate) cwd: Option<PathBuf>,
+
+    /// Check with a configuration override. Later overrides win.
+    #[arg(short = 'c', long = "config", value_name = "KEY=VALUE")]
+    pub(crate) config: Vec<ConfigOverride>,
+}
 
 #[cfg(test)]
 mod tests {

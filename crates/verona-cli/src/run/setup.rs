@@ -1,11 +1,14 @@
 //! Project configuration, tools and provider setup for headless sessions (#118).
 
-use crate::args::{self, LoggingArgs, RunArgs};
-use anyhow::{Context, Result, bail};
+use crate::{
+    args::{self, LoggingArgs, RunArgs},
+    settings,
+};
+use anyhow::{Context, Result};
 use std::{path::Path, process::Command, sync::Arc, time::SystemTime};
 use verona_config::{
-    layer::{KeyPath, Layer},
-    load::{Config, Loader},
+    layer::KeyPath,
+    load::Config,
     paths::{ProjectSource, StorageLayout},
     personal::ProjectIdentity,
 };
@@ -20,13 +23,12 @@ use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
 use verona_instructions::{InstructionLoader, find_git_root};
 use verona_model::session::{ProjectBasis, SessionProjectAssigned};
-use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
 use verona_prompt::system::{
     self, EnvironmentFacts, GitState, ModelFamily, SystemPromptInput, ToolGuidance,
 };
 use verona_protocol::command::{Control, PermissionMode};
 use verona_provider::request::SystemBlock;
-use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
+use verona_provider_anthropic::client::resolve_credentials;
 use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
 use verona_telemetry::init::{self, FileSink, LogConfig, LogFormat, SecretList};
 use verona_tools::{
@@ -45,37 +47,10 @@ use verona_tools_fs::{
 };
 
 pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, Vec<Control>)> {
-    let cwd = args
-        .cwd
-        .as_deref()
-        .unwrap_or(Path::new("."))
-        .canonicalize()
-        .context("resolving the working directory")?;
-    if !cwd.is_dir() {
-        bail!("working directory must be a directory");
-    }
+    let cwd = settings::working_directory(args.cwd.as_deref())?;
     let layout = StorageLayout::from_env()?;
     let project = ProjectIdentity::resolve(&cwd)?;
-    let root = find_git_root(&cwd).unwrap_or_else(|| cwd.clone());
-    let config = Loader::new()
-        .defaults(verona_roles::defaults::builtin_table()?)
-        .user_file(layout.config_dir().join("config.toml"))
-        .project_root(&root)
-        .personal_file(layout.personal_file(&ProjectIdentity::resolve(&root)?))
-        .process_env()
-        .flags(args.config.iter().map(|v| format!("{}={}", v.key, v.value)))
-        .load()?;
-    // A checkout may contribute model preferences, but cannot execute a
-    // credential helper or direct an existing API key to its own transport.
-    let host = Config::from_layers(
-        config.schema().clone(),
-        config
-            .layers()
-            .iter()
-            .filter(|l| !matches!(l.layer(), Layer::Project | Layer::Local))
-            .cloned()
-            .collect(),
-    )?;
+    let (config, host) = settings::load(&cwd, &layout, &args.config)?;
     let resolver = CredentialResolver::new(
         host.section::<CredentialsConfig>("credentials")?
             .unwrap_or_default(),
@@ -86,12 +61,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         secrets.add(key.expose());
     }
     install_logging(logging, secrets)?;
-    let mut adapter = AnthropicClient::new()?;
-    if let Some(base) = std::env::var_os("ANTHROPIC_BASE_URL") {
-        adapter =
-            adapter.with_base_url(base.to_str().context("ANTHROPIC_BASE_URL must be UTF-8")?)?;
-    }
-    let adapter = Arc::new(adapter);
+    let adapter = Arc::new(settings::anthropic()?);
     let mut providers = RoleProviders::new(verona_catalog::snapshot::bundled()?);
     providers.register("anthropic", adapter.clone(), credentials.clone());
     let tools = tools()?;
@@ -134,7 +104,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     };
     let controls = controls(args, &config, &host)?;
     let scheduler = SchedulerConfig {
-        rules: rules(&config)?,
+        rules: settings::rules(&config)?,
         home: std::env::var_os("HOME").map(Into::into),
         ..SchedulerConfig::default()
     };
@@ -262,37 +232,6 @@ fn git_state(cwd: &Path) -> Option<GitState> {
     Some(state)
 }
 
-fn rules(config: &Config) -> Result<RuleSet> {
-    let mut rules = RuleSet::new();
-    for layer in config.layers() {
-        let source = match layer.layer() {
-            Layer::Default => RuleLayer::Builtin,
-            Layer::User => RuleLayer::User,
-            Layer::Project => RuleLayer::Project,
-            Layer::Personal => RuleLayer::Personal,
-            Layer::Local => RuleLayer::Local,
-            Layer::Env | Layer::Flags => RuleLayer::Flags,
-        };
-        let Some(raw) = KeyPath::new(["permissions", "rules"]).lookup(layer.values()) else {
-            continue;
-        };
-        let entries: Vec<Rule> = raw
-            .clone()
-            .try_into()
-            .context("reading permissions.rules")?;
-        for rule in entries {
-            // Workspace trust is tracked in #184. A project file may restrict
-            // a headless run, but widening its own permissions requires trust.
-            if !matches!(source, RuleLayer::Project | RuleLayer::Local)
-                || rule.effect != Effect::Allow
-            {
-                rules.push(source, rule);
-            }
-        }
-    }
-    Ok(rules)
-}
-
 fn rank(mode: PermissionMode) -> u8 {
     match mode {
         PermissionMode::Plan => 0,
@@ -316,21 +255,14 @@ fn controls(args: &RunArgs, config: &Config, host: &Config) -> Result<Vec<Contro
             effort: None,
         });
     }
-    let key = KeyPath::new(["permissions", "default_mode"]);
-    let configured = |config: &Config| -> Result<PermissionMode> {
-        match config.get(&key) {
-            Some(value) => Ok(value.clone().try_into()?),
-            None => Ok(PermissionMode::default()),
-        }
-    };
     let explicit = args.permission_mode.map(|mode| match mode {
         args::PermissionMode::Default => PermissionMode::Default,
         args::PermissionMode::AcceptEdits => PermissionMode::AcceptEdits,
         args::PermissionMode::Plan => PermissionMode::Plan,
         args::PermissionMode::Bypass => PermissionMode::Bypass,
     });
-    let effective = configured(config)?;
-    let host_mode = configured(host)?;
+    let effective = settings::permission_mode(config)?;
+    let host_mode = settings::permission_mode(host)?;
     let mode = explicit.or_else(|| (rank(effective) > rank(host_mode)).then_some(host_mode));
     if let Some(mode) = mode {
         controls.push(Control::PermissionMode { mode });
