@@ -672,16 +672,15 @@ impl AgentLoop {
         }
     }
 
+    fn shared_environment(&self) -> Option<&SharedEnvironment> {
+        self.setup.environment.as_ref()?.downcast_ref()
+    }
+
     fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {
         if let Some(paths) = &self.scheduler.paths {
             return Ok(Some(paths.clone()));
         }
-        let Some(env) = self
-            .setup
-            .environment
-            .as_ref()
-            .and_then(|e| e.downcast_ref::<SharedEnvironment>())
-        else {
+        let Some(env) = self.shared_environment() else {
             return Ok(None);
         };
         let mut builder = PathPolicy::builder(env.roots().primary());
@@ -706,11 +705,7 @@ impl AgentLoop {
             attribution.invocation_id = None;
             attribution.policy_id = Some(crate::checks::policy_id());
         }
-        let env = self
-            .setup
-            .environment
-            .as_ref()
-            .and_then(|e| e.downcast_ref::<SharedEnvironment>());
+        let env = self.shared_environment();
         let info = tool_info(&self.setup.tools, &call.name, env);
         let mode = self.permission_mode()?;
         let control_revision = self.session.state().controls.revision.or(self
