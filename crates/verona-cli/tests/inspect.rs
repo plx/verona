@@ -292,17 +292,10 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
     assert_eq!(input["request"]["encoding"], "utf-8");
     assert_eq!(input["input_reconciliation"]["reported"], 2241);
     assert_eq!(input["input_reconciliation"]["outside_margin"], true);
-    assert!(
-        fixture
-            .output(&["invocation", &invocation])
-            .contains("outside margin")
-    );
+    let rendered = fixture.output(&["invocation", &invocation]);
+    assert!(rendered.contains("outside margin"));
     assert!(!input["source_map"].as_object().unwrap().is_empty());
-    assert!(
-        fixture
-            .output(&["invocation", &invocation])
-            .contains("Source map")
-    );
+    assert!(rendered.contains("Source map"));
 
     let first = fixture.json(&["context", "--revision", &first_revision]);
     assert_eq!(first["entries"].as_array().unwrap().len(), 1);
