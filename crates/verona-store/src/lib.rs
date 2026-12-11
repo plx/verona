@@ -9,4 +9,5 @@ pub mod layout;
 pub mod objects;
 pub mod projections;
 pub mod schema;
+pub mod search;
 pub mod sessions;

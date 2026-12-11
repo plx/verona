@@ -147,6 +147,12 @@ The inspector reads an existing store using the same project identity and storag
 
 Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
 
+### Search archived work from Rust
+
+With an open `verona_store::layout::ProjectStore`, call `store.search(&ArchiveQuery::new("migration plan"))` to search a literal phrase across that project's sessions. Import `ArchiveQuery` from `verona_store::search`. Set its `session`, `project`, or `scope` field to narrow the search. A scope search includes descendant attempts and work covered by a retroactive fold, even after an attempt has closed.
+
+The default limit is 50 hits, newest first. Each hit has a snippet and the event reference for the original message, context entry, note, outcome, or export. If a restore is still copying referenced objects, the result's `incomplete_events` count tells you how many events may have missing text. Run the same query after the objects arrive to pick them up.
+
 ## Report recorded token usage
 
 For a recorded model call, `verona inspect invocation ID --json` includes `input_reconciliation` when the provider reported input usage. It shows the local baseline, the prediction calibrated from the preceding comparable dispatch, total reported input (including cache reads and writes), and their absolute difference. The report flags differences greater than 16 tokens and 5% of the reported input. A new model, tokenizer, adapter version or preamble starts from its own baseline.

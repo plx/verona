@@ -75,7 +75,7 @@ use crate::schema::StoreOptions;
 /// The version of the projection tables and of what the reducer writes into
 /// them. Raise it when either changes: databases projected under another
 /// version are rebuilt from their journals (spec 16.1).
-pub const PROJECTION_VERSION: u32 = 1;
+pub const PROJECTION_VERSION: u32 = 2;
 
 /// How many times [`Projector::rebuild`] and [`Projector::catch_up`] retry
 /// when another writer moves the head between reading it and locking it.
@@ -227,6 +227,10 @@ pub enum ProjectionError {
         #[source]
         source: StoredFormError,
     },
+
+    /// A referenced object could not be verified while indexing archive text.
+    #[error(transparent)]
+    ArchiveObject(#[from] crate::objects::ObjectError),
 
     /// The reducer refused an event, so it cannot be projected. When this
     /// comes from an append, nothing was appended.
@@ -468,8 +472,16 @@ impl Projector {
             expected_head,
             events,
             &mut |tx, stored| {
-                let state = project(tx, session, expected_head, cached, stored, rewrite)
-                    .map_err(|err| JournalError::Within(Box::new(err)))?;
+                let state = project(
+                    tx,
+                    session,
+                    expected_head,
+                    cached,
+                    stored,
+                    rewrite,
+                    journal.archive_objects(),
+                )
+                .map_err(|err| JournalError::Within(Box::new(err)))?;
                 committed = Some(state);
                 Ok(())
             },
@@ -526,6 +538,7 @@ fn ensure_schema(conn: &Connection) -> Result<(), ProjectionError> {
         conn.execute_batch(&format!("DROP TABLE IF EXISTS {}", table.name()))?;
     }
     conn.execute_batch(SCHEMA)?;
+    crate::search::index::reset_schema(conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS projection_meta (
              key   TEXT    PRIMARY KEY,
@@ -559,6 +572,7 @@ fn project(
     cached: Option<&SessionState>,
     stored: &[StoredEvent],
     rewrite: bool,
+    objects: Option<&dyn crate::objects::ObjectStore>,
 ) -> Result<SessionState, ProjectionError> {
     ensure_schema(tx)?;
     let key = session.to_string();
@@ -592,6 +606,17 @@ fn project(
         write_changes(tx, &key, &SessionState::default(), &next)?;
     } else {
         write_changes(tx, &key, &base, &next)?;
+    }
+    if let Some(objects) = objects {
+        crate::search::index::update(
+            tx,
+            objects,
+            *session,
+            previous_head,
+            &new_events,
+            rewrite,
+            &next.inbox,
+        )?;
     }
     Ok(next)
 }
@@ -638,7 +663,7 @@ pub fn session_creation(
 
 /// Reads and decodes a session's events in `(after, through]`, from the
 /// journal table in the same database.
-fn read_events(
+pub(crate) fn read_events(
     conn: &Connection,
     session: &str,
     after: Seq,
@@ -990,11 +1015,11 @@ fn upsert_invocation(
     Ok(())
 }
 
-fn to_sql_seq(seq: Seq) -> Result<i64, ProjectionError> {
+pub(crate) fn to_sql_seq(seq: Seq) -> Result<i64, ProjectionError> {
     i64::try_from(seq.get()).map_err(|_| ProjectionError::OutOfRange("sequence number"))
 }
 
-fn from_sql_seq(value: i64, what: &'static str) -> Result<Seq, ProjectionError> {
+pub(crate) fn from_sql_seq(value: i64, what: &'static str) -> Result<Seq, ProjectionError> {
     u64::try_from(value)
         .map(Seq::new)
         .map_err(|_| ProjectionError::OutOfRange(what))
@@ -1465,6 +1490,8 @@ fn parse_id<T: std::str::FromStr>(
 
 #[cfg(test)]
 mod tests {
+    mod archive;
+
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1557,7 +1584,10 @@ mod tests {
     impl Builder {
         /// A session with `session.created` and its first epoch.
         fn new() -> Self {
-            let ids = SequentialIdGen::new();
+            Self::with_ids(SequentialIdGen::new())
+        }
+
+        fn with_ids(ids: SequentialIdGen) -> Self {
             let session = ids.next_id();
             let mut builder = Self {
                 ids,
