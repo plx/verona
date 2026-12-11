@@ -10,6 +10,9 @@ fn client_lists_each_source_and_invokes_the_same_registered_definition() {
     let repo = dir.path().canonicalize().unwrap().join("repo");
     let native = repo.join(".verona/commands");
     let claude = repo.join(".claude/commands");
+    let nested = repo.join("src/nested");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(&nested).unwrap();
     fs::create_dir_all(&native).unwrap();
     fs::create_dir_all(&claude).unwrap();
     fs::write(
@@ -21,7 +24,7 @@ fn client_lists_each_source_and_invokes_the_same_registered_definition() {
     fs::write(claude.join("greet.md"), "Greet $0.").unwrap();
     let cli = |args: &[&str]| {
         let result = Command::new(env!("CARGO_BIN_EXE_verona"))
-            .current_dir(&repo)
+            .current_dir(&nested)
             .env("VERONA_HOME", dir.path().join("verona"))
             .env("HOME", dir.path().join("home"))
             .env_remove("CLAUDE_CONFIG_DIR")

@@ -8,7 +8,7 @@ use verona_commands::{
     claude::Sources,
     registry::{CommandInfo, Invocation, Source, discover_local},
 };
-use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
+use verona_config::paths::StorageLayout;
 use verona_instructions::layouts::HarnessHomes;
 
 /// Options shared by slash-command operations.
@@ -42,7 +42,7 @@ enum Action {
 
 pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
-    let project = ProjectIdentity::resolve(&cwd)?;
+    let project = settings::config_root(&cwd);
     let layout = StorageLayout::from_env()?;
     let (config, host) = settings::load(&cwd, &layout, &args.overrides)?;
     let claude = settings::instruction_settings(&config, &host)?
@@ -52,7 +52,7 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     let sources = Sources::default();
     let (registry, diagnostics) = discover_local(
         &layout,
-        project.root(),
+        &project,
         claude.then_some((homes.claude.as_deref(), &sources)),
     );
     for diagnostic in diagnostics {
