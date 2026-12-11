@@ -94,13 +94,8 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     } else {
         "claude"
     };
-    let preamble = preamble(
-        &cwd,
-        &layout,
-        &tools,
-        family,
-        settings::instruction_settings(&config, &host)?,
-    )?;
+    let instructions = settings::instruction_settings(&config, &host)?;
+    let preamble = preamble(&cwd, &layout, &tools, family, instructions)?;
     let environment: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&cwd)?);
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
