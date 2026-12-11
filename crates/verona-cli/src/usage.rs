@@ -1,0 +1,175 @@
+//! Read-only reports of recorded token counts and catalog-priced usage (#264).
+
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use anyhow::{Context, Result, ensure};
+use clap::Args;
+use verona_catalog::{
+    model::Catalog,
+    usage::{SessionUsage, UsageTotals},
+};
+use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
+use verona_core::{
+    api::{ApiError, SessionReader},
+    session::SessionEnv,
+};
+use verona_model::id::SessionId;
+use verona_store::{
+    journal::SqliteJournal,
+    layout::{OBJECTS_DIR, ProjectStore, SESSIONS_DIR, session_file},
+    objects::FsObjectStore,
+    schema::StoreOptions,
+};
+use verona_telemetry::usage::UsageReport;
+
+#[derive(Debug, Args)]
+pub(crate) struct UsageArgs {
+    /// Include every stored project. The default is the current project.
+    #[arg(long, conflicts_with_all = ["cwd", "session"])]
+    all: bool,
+
+    /// Resolve the project from this working directory.
+    #[arg(short = 'C', long, value_name = "DIR")]
+    cwd: Option<PathBuf>,
+
+    /// Report only this session in the selected project.
+    #[arg(long, value_name = "ID")]
+    session: Option<SessionId>,
+
+    /// Print the complete report as a JSON object.
+    #[arg(long)]
+    json: bool,
+}
+
+pub(crate) fn run(args: &UsageArgs, out: &mut impl Write) -> Result<()> {
+    let layout = StorageLayout::from_env()?;
+    let catalog = verona_catalog::snapshot::bundled()?;
+    let mut report = UsageReport::default();
+    if args.all {
+        let root = layout.project_data_root();
+        let mut projects = Vec::new();
+        match fs::read_dir(&root) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    if entry.file_type()?.is_dir() {
+                        let id = entry.file_name().into_string().map_err(|_| {
+                            anyhow::anyhow!("invalid project directory name in {}", root.display())
+                        })?;
+                        projects.push((id, entry.path()));
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("reading {}", root.display())),
+        }
+        projects.sort();
+        for (id, path) in projects {
+            add_project(&mut report, &catalog, &id, &path, None)?;
+        }
+    } else {
+        let identity = ProjectIdentity::resolve(args.cwd.as_deref().unwrap_or(Path::new(".")))?;
+        let project = layout.project_data(&identity);
+        add_project(
+            &mut report,
+            &catalog,
+            project.id(),
+            project.dir(),
+            args.session,
+        )?;
+    }
+    if args.json {
+        serde_json::to_writer(&mut *out, &report)?;
+        writeln!(out)?;
+    } else {
+        write_text(out, &report)?;
+    }
+    Ok(())
+}
+
+fn add_project(
+    report: &mut UsageReport,
+    catalog: &Catalog,
+    project: &str,
+    path: &Path,
+    selected: Option<SessionId>,
+) -> Result<()> {
+    let sessions = if let Some(id) = selected {
+        ensure!(
+            path.join(session_file(&id)).try_exists()?,
+            "session {id} was not found in project {project}"
+        );
+        vec![id]
+    } else if path.join(SESSIONS_DIR).try_exists()? {
+        ProjectStore::session_ids_in(path)?
+    } else {
+        return Ok(());
+    };
+    let objects = Arc::new(FsObjectStore::existing(path.join(OBJECTS_DIR)));
+    for id in sessions {
+        let result = read_session(path, id, &objects);
+        // A writer can initialize the database before its session-created
+        // transaction commits. Until then there is no session to aggregate.
+        if matches!(result, Err(ApiError::Missing(_))) && selected.is_none() {
+            continue;
+        }
+        let usage = result.with_context(|| format!("reading session {id} in project {project}"))?;
+        report.add_session(project, id, &usage, catalog)?;
+    }
+    Ok(())
+}
+
+fn read_session(
+    path: &Path,
+    id: SessionId,
+    objects: &Arc<FsObjectStore>,
+) -> Result<SessionUsage, ApiError> {
+    let db =
+        SqliteJournal::open_read_only(&path.join(session_file(&id)), &StoreOptions::default())?;
+    let env = SessionEnv::new(Arc::new(db), objects.clone());
+    SessionReader::open(&env, id)?.usage()
+}
+
+fn write_text(out: &mut impl Write, report: &UsageReport) -> io::Result<()> {
+    writeln!(
+        out,
+        "Group\tInvocations\tInput\tOutput\tCache read\tCache write\tReasoning\tUSD"
+    )?;
+    let mut row = |name: &str, t: &UsageTotals| {
+        let cost = t
+            .cost_usd
+            .map_or_else(|| "unknown".to_owned(), |usd| format!("{usd:.6}"));
+        writeln!(
+            out,
+            "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{cost}",
+            t.invocations,
+            t.input_tokens,
+            t.output_tokens,
+            t.cache_read_tokens,
+            t.cache_write_tokens,
+            t.reasoning_tokens
+        )
+    };
+    row("Total", &report.total)?;
+    for (id, project) in &report.projects {
+        row(&format!("Project {id}"), &project.total)?;
+        for (session, usage) in &project.sessions {
+            row(&format!("  Session {session}"), usage)?;
+        }
+    }
+    for (role, usage) in &report.roles {
+        row(&format!("Role {role}"), usage)?;
+    }
+    for (provider, usage) in &report.providers {
+        row(&format!("Provider {provider}"), usage)?;
+        for (model, usage) in &report.models[provider] {
+            row(&format!("  Model {model}"), usage)?;
+        }
+    }
+    Ok(())
+}

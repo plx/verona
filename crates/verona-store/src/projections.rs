@@ -54,7 +54,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Row};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use verona_model::apply::{AnyEvent, ApplyError, Payload};
@@ -491,13 +491,7 @@ impl Projector {
 ///
 /// Returns [`ProjectionError::Sqlite`] if the database cannot be opened.
 pub fn open_read_only(path: &Path, options: &StoreOptions) -> Result<Connection, ProjectionError> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    conn.busy_timeout(options.busy_timeout)?;
-    conn.pragma_update(None, "query_only", true)?;
-    Ok(conn)
+    Ok(crate::schema::open_read_only(path, options)?)
 }
 
 /// The version of the projection tables in `conn`'s database, or `None` if

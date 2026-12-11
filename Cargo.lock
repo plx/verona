@@ -3706,9 +3706,15 @@ dependencies = [
 name = "verona-telemetry"
 version = "0.1.0"
 dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
  "thiserror",
  "tracing",
  "tracing-subscriber",
+ "verona-catalog",
+ "verona-model",
+ "verona-provider",
 ]
 
 [[package]]

@@ -483,6 +483,13 @@ impl FsObjectStore {
         Ok(Self { root })
     }
 
+    /// Addresses an existing store without creating or syncing directories.
+    /// Reading a missing object still returns the usual object-store error.
+    #[must_use]
+    pub fn existing(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
     /// Reads and verifies an existing object without initializing any store
     /// directories. Suits read-only clients such as the session inspector.
     ///
@@ -490,10 +497,7 @@ impl FsObjectStore {
     ///
     /// As for [`ObjectStore::get`].
     pub fn read_existing(root: &Path, digest: &Digest) -> Result<Object, ObjectError> {
-        Self {
-            root: root.to_owned(),
-        }
-        .get(digest)
+        Self::existing(root).get(digest)
     }
 
     /// Returns the root directory.
