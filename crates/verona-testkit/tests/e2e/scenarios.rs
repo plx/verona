@@ -98,9 +98,9 @@ impl Scenario {
             environment: Some(EnvironmentHandle::new(environment)),
             config: LoopConfig::new(ModelConfig::new("scripted")),
         };
-        let mut agent = AgentLoop::start(session, setup).unwrap();
+        let mut agent = AgentLoop::start(session, setup.with_scope_tools().unwrap()).unwrap();
         let mut scheduler = SchedulerConfig::default();
-        for name in ["edit", "shell"] {
+        for name in ["edit", "shell", "scope_enter", "scope_finish"] {
             scheduler
                 .rules
                 .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
@@ -322,4 +322,91 @@ async fn a_server_overload_retries_the_same_frozen_input() {
         "overload_then_success",
         json!({"journal":journal, "transcript":events})
     );
+}
+
+#[tokio::test]
+async fn closing_a_scope_replaces_its_acknowledgement_with_the_outcome() {
+    use verona_core::session::EventDraft;
+    use verona_model::apply::Payload;
+    use verona_model::control::{ApprovalMode, ControlChange, DecisionKind};
+    use verona_model::entry::EntryBody;
+    use verona_model::refs::ActorRef;
+
+    let script = Script::new()
+        .turn(
+            Turn::new()
+                .expect(Matcher::declares_tool("scope_enter"))
+                .tool_call(
+                    "inspect",
+                    "scope_enter",
+                    json!({"goal":"Inspect the fixture","brief":"Inspect fixture"}),
+                ),
+        )
+        .turn(
+            Turn::new()
+                .expect(Matcher::tool_result("inspect"))
+                .tool_call("read-evidence", "read", json!({"path":"evidence.txt"})),
+        )
+        .turn(
+            Turn::new()
+                .expect(Matcher::contains_text("attempt-specific evidence"))
+                .tool_call(
+                    "report",
+                    "scope_finish",
+                    json!({"narrative":"Fixture verified"}),
+                ),
+        )
+        .turn(
+            Turn::new()
+                .expect(Matcher::tool_result("inspect"))
+                .expect(Matcher::contains_text("Fixture verified"))
+                .expect(Matcher::new(
+                    "closed scope internals left the selected path",
+                    |request| {
+                        request
+                            .items
+                            .iter()
+                            .flat_map(|item| item.item.tool_results())
+                            .all(|r| r.call_id != "read-evidence")
+                    },
+                ))
+                .text("Inspection complete."),
+        );
+    let mut s = Scenario::start(
+        script,
+        vec![Arc::new(ReadTool::new(Arc::new(FileStateTracker::new())))],
+    );
+    let session = s.agent.session_mut();
+    session
+        .commit(vec![EventDraft::new(
+            session.next_id(),
+            ActorRef::User,
+            Payload::ControlChanged(ControlChange::ApprovalMode {
+                decision: DecisionKind::LifecycleProposal,
+                mode: ApprovalMode::AcceptAll,
+            }),
+        )])
+        .unwrap();
+    std::fs::write(
+        s.files.0.join("work/evidence.txt"),
+        "attempt-specific evidence\n",
+    )
+    .unwrap();
+    s.agent
+        .submit(&Item::text(Role::User, "Inspect the fixture in a scope."))
+        .unwrap();
+    let outcome = s.agent.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    let state = s.agent.session().state();
+    assert!(state.context.stack().unwrap().top().is_none());
+    let results = state
+        .context
+        .head()
+        .unwrap()
+        .iter_rev()
+        .filter(|entry| matches!(entry.body, EntryBody::ScopeResult { .. }))
+        .count();
+    assert_eq!(results, 1);
+    let events = s.replay().await;
+    assert_golden!("enter_and_finish", events);
 }
