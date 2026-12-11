@@ -123,6 +123,11 @@ async fn cancelled_waiters_and_oversized_requests_do_not_consume_capacity() {
 async fn response_headers_install_persistent_rates_and_conservative_remaining_counts() {
     let registry = RateLimits::new(Limits::default(), Duration::from_secs(61));
     let k = key("a", None);
+    registry
+        .acquire(k.clone(), EMPTY)
+        .await
+        .unwrap()
+        .observe(StatusCode::OK, &HeaderMap::new());
     let first = registry.acquire(k.clone(), token_count(5)).await.unwrap();
     let later = registry.acquire(k.clone(), token_count(3)).await.unwrap();
     // The newer call finished without headers before the first reply arrived.
@@ -148,6 +153,11 @@ async fn response_headers_install_persistent_rates_and_conservative_remaining_co
 async fn stale_headers_do_not_reopen_a_newer_exhausted_budget() {
     let registry = RateLimits::new(Limits::default(), Duration::from_secs(1));
     let k = key("a", None);
+    registry
+        .acquire(k.clone(), EMPTY)
+        .await
+        .unwrap()
+        .observe(StatusCode::OK, &HeaderMap::new());
     let old = registry.acquire(k.clone(), EMPTY).await.unwrap();
     let new = registry.acquire(k.clone(), EMPTY).await.unwrap();
     new.observe(
@@ -215,7 +225,7 @@ async fn anthropic_input_and_output_are_separate_and_retry_after_is_shared() {
             ("anthropic-ratelimit-requests-remaining", "0"),
             ("anthropic-ratelimit-requests-reset", "2025-01-01T00:00:03Z"),
         ]),
-        humantime::parse_rfc3339("2025-01-01T00:00:00Z").unwrap(),
+        SystemTime::try_from("2025-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap()).unwrap(),
     )
     .unwrap();
     assert_eq!(absolute.reset, Some(Duration::from_secs(3)));
@@ -240,4 +250,78 @@ proptest! {
             prop_assert!(consumed <= u128::from(limit) + generated);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cold_key_waits_for_quota_discovery_and_recovers_a_cancelled_probe() {
+    let limits = RateLimits::new(Limits::default(), Duration::from_secs(5));
+    let k = key("new", None);
+    let probe = limits.acquire(k.clone(), EMPTY).await.unwrap();
+    let mut next = Box::pin(limits.acquire(k.clone(), EMPTY));
+    assert!(poll_immediate(&mut next).await.is_none());
+    drop(probe);
+    let next = next.await.unwrap();
+    next.observe(
+        StatusCode::OK,
+        &headers(&[("x-ratelimit-limit-requests", "60")]),
+    );
+    let begin = Instant::now();
+    drop(limits.acquire(k, EMPTY).await.unwrap());
+    assert_eq!(begin.elapsed(), Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn smaller_calls_do_not_jump_a_waiting_large_reservation() {
+    let limits = RateLimits::new(
+        Limits {
+            requests: None,
+            tokens: NonZeroU32::new(60),
+        },
+        Duration::from_secs(65),
+    );
+    let k = key("fifo", None);
+    drop(limits.acquire(k.clone(), token_count(60)).await.unwrap());
+    let start = Instant::now();
+    let mut large = Box::pin(limits.acquire(k.clone(), token_count(60)));
+    assert!(poll_immediate(&mut large).await.is_none());
+    let mut small = Box::pin(limits.acquire(k, token_count(1)));
+    assert!(poll_immediate(&mut small).await.is_none());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(poll_immediate(&mut small).await.is_none());
+    drop(large.await.unwrap());
+    assert_eq!(start.elapsed(), Duration::from_secs(60));
+    drop(small.await.unwrap());
+    assert_eq!(start.elapsed(), Duration::from_secs(61));
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_keys_expire_without_discarding_active_cooldowns() {
+    let registry = RateLimits::new(Limits::default(), Duration::ZERO);
+    registry
+        .acquire(key("old", None), EMPTY)
+        .await
+        .unwrap()
+        .observe(StatusCode::OK, &HeaderMap::new());
+    registry
+        .acquire(key("held", None), EMPTY)
+        .await
+        .unwrap()
+        .observe(
+            StatusCode::TOO_MANY_REQUESTS,
+            &headers(&[("retry-after", "7200")]),
+        );
+    tokio::time::advance(Duration::from_secs(3601)).await;
+    drop(registry.acquire(key("new", None), EMPTY).await.unwrap());
+    assert!(
+        !registry
+            .entries
+            .lock()
+            .unwrap()
+            .entries
+            .contains_key(&key("old", None))
+    );
+    assert!(matches!(
+        registry.acquire(key("held", None), EMPTY).await,
+        Err(RateLimitError::WaitExpired(_))
+    ));
 }

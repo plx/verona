@@ -208,6 +208,7 @@ impl ProviderAdapter for OpenAiClient {
         credentials: Credentials,
         cancel: CancelToken,
     ) -> ProviderStream {
+        let budget = verona_provider::ratelimit::TokenBudget::for_request(&request);
         let prepared = self.build_request(&request, &credentials);
         let http = self.http.clone();
         let open = async move {
@@ -215,7 +216,7 @@ impl ProviderAdapter for OpenAiClient {
                 return Err(ProviderError::Cancelled);
             }
             let response = {
-                let send = pin!(http.execute(prepared?));
+                let send = pin!(http.execute_model(prepared?, "openai", credentials, budget));
                 let cancelled = pin!(cancel.cancelled());
                 match future::select(cancelled, send).await {
                     Either::Left(_) => return Err(ProviderError::Cancelled),

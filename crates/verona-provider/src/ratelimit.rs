@@ -125,7 +125,39 @@ pub enum RateLimitError {
 pub struct RateLimits {
     limits: Limits,
     max_wait: Duration,
-    entries: Arc<Mutex<HashMap<RateLimitKey, Arc<Entry>>>>,
+    entries: Arc<Mutex<Registry>>,
+}
+
+struct Registry {
+    entries: HashMap<RateLimitKey, Arc<Entry>>,
+    last_sweep: Instant,
+}
+
+impl Registry {
+    fn entry(&mut self, key: RateLimitKey, limits: Limits, now: Instant) -> Arc<Entry> {
+        const IDLE: Duration = Duration::from_secs(3600);
+        if now.saturating_duration_since(self.last_sweep) >= IDLE {
+            self.last_sweep = now;
+            self.entries.retain(|_, entry| {
+                if Arc::strong_count(entry) > 1 {
+                    return true;
+                }
+                let state = entry
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.cooldown.is_some_and(|d| !d.remaining(now).is_zero())
+                    || state.buckets.iter().any(|b| {
+                        now.saturating_duration_since(b.updated) < IDLE
+                            || b.window.is_some_and(|(_, d)| !d.remaining(now).is_zero())
+                    })
+            });
+        }
+        self.entries
+            .entry(key)
+            .or_insert_with(|| Arc::new(Entry::new(limits, now)))
+            .clone()
+    }
 }
 
 impl fmt::Debug for RateLimits {
@@ -144,7 +176,10 @@ impl RateLimits {
         Self {
             limits,
             max_wait,
-            entries: Arc::default(),
+            entries: Arc::new(Mutex::new(Registry {
+                entries: HashMap::new(),
+                last_sweep: Instant::now(),
+            })),
         }
     }
 
@@ -175,10 +210,8 @@ impl RateLimits {
         let entry = self
             .entries
             .lock()
-            .expect("rate-limit registry mutex")
-            .entry(key)
-            .or_insert_with(|| Arc::new(Entry::new(self.limits, started)))
-            .clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key, self.limits, started);
         let expired = || RateLimitError::WaitExpired(self.max_wait);
         let mut queued = false;
         let _head = if let Ok(guard) = entry.queue.try_lock() {
@@ -193,17 +226,25 @@ impl RateLimits {
             }
         };
         let charges = budget.charges();
-        let mut changes = entry.changed.subscribe();
+        let mut notifications = entry.changed.subscribe();
         loop {
             let now = Instant::now();
             if queued && deadline.is_some_and(|at| now > at) {
                 return Err(expired());
             }
             let (wait, sequence, confirmed) = {
-                let mut state = entry.state.lock().expect("rate-limit state mutex");
+                let mut state = entry
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut wait = state
-                    .blocked_until
-                    .map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
+                    .cooldown
+                    .map_or(Duration::ZERO, |delay| delay.remaining(now));
+                if !state.discovered && state.buckets[0].inflight > 0 {
+                    // The first response may establish a low quota. Send a
+                    // single probe before releasing a concurrent cold start.
+                    wait = Duration::MAX;
+                }
                 for (bucket, cost) in state.buckets.iter_mut().zip(charges) {
                     wait = wait.max(bucket.wait(cost, now)?);
                 }
@@ -231,10 +272,10 @@ impl RateLimits {
             if let Some(wake) = wake {
                 tokio::select! {
                     () = tokio::time::sleep_until(wake) => {},
-                    _ = changes.changed() => {},
+                    _ = notifications.changed() => {},
                 }
             } else {
-                let _ = changes.changed().await;
+                let _ = notifications.changed().await;
             }
         }
     }
@@ -253,7 +294,8 @@ impl Entry {
             changed: watch::channel(()).0,
             state: Mutex::new(State {
                 sequence: 0,
-                blocked_until: None,
+                cooldown: None,
+                discovered: limits != Limits::default(),
                 buckets: Dimension::ALL.map(|d| {
                     Bucket::new(
                         d,
@@ -272,7 +314,8 @@ impl Entry {
 
 struct State {
     sequence: u64,
-    blocked_until: Option<Instant>,
+    cooldown: Option<Delay>,
+    discovered: bool,
     buckets: [Bucket; DIMENSIONS],
 }
 
@@ -284,23 +327,41 @@ pub struct Reservation {
     sequence: u64,
 }
 
+impl fmt::Debug for Reservation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reservation")
+            .field("sequence", &self.sequence)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Reservation {
     /// Applies provider headers before releasing this request from the
     /// outstanding set. A stale reply cannot replace a newer budget.
     pub fn observe(self, status: StatusCode, headers: &HeaderMap) {
         let now = Instant::now();
         let wall = SystemTime::now();
-        let mut state = self.entry.state.lock().expect("rate-limit state mutex");
+        let mut state = self
+            .entry
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.discovered = true;
         if matches!(status.as_u16(), 429 | 503)
             && let Some(delay) = parse_retry_after(headers, wall)
-            && let Some(at) = now.checked_add(delay)
         {
-            state.blocked_until = Some(state.blocked_until.map_or(at, |old| old.max(at)));
+            let prior = state
+                .cooldown
+                .map_or(Duration::ZERO, |delay| delay.remaining(now));
+            state.cooldown = Some(Delay {
+                since: now,
+                duration: prior.max(delay),
+            });
         }
         for (index, bucket) in state.buckets.iter_mut().enumerate() {
             if let Some(hint) = headers::hint(bucket.dimension, headers, wall) {
                 let others = bucket.issued - self.confirmed[index];
-                bucket.observe(hint, others, self.charges[index], self.sequence, now);
+                bucket.observe(&hint, others, self.charges[index], self.sequence, now);
             }
         }
         drop(state);
@@ -310,10 +371,30 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        let mut state = self.entry.state.lock().expect("rate-limit state mutex");
+        let mut state = self
+            .entry
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (bucket, cost) in state.buckets.iter_mut().zip(self.charges) {
             bucket.inflight -= u128::from(cost);
         }
+        if !state.discovered {
+            self.entry.changed.send_replace(());
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Delay {
+    since: Instant,
+    duration: Duration,
+}
+
+impl Delay {
+    fn remaining(self, now: Instant) -> Duration {
+        self.duration
+            .saturating_sub(now.saturating_duration_since(self.since))
     }
 }
 
@@ -324,7 +405,7 @@ struct Bucket {
     // Credit is time: one cell costs the governor quota's refill interval.
     credit: Duration,
     updated: Instant,
-    window: Option<(u64, Instant)>,
+    window: Option<(u64, Delay)>,
     inflight: u128,
     issued: u128,
     observed: u64,
@@ -356,7 +437,10 @@ impl Bucket {
                 .min(q.burst_size_replenished_in());
         }
         self.updated = now;
-        if self.window.is_some_and(|(_, at)| at <= now) {
+        if self
+            .window
+            .is_some_and(|(_, delay)| delay.remaining(now).is_zero())
+        {
             self.window = None;
         }
     }
@@ -378,7 +462,7 @@ impl Bucket {
         if let Some((remaining, at)) = self.window
             && cost > remaining
         {
-            wait = wait.max(at.saturating_duration_since(now));
+            wait = wait.max(at.remaining(now));
         }
         Ok(wait)
     }
@@ -400,7 +484,7 @@ impl Bucket {
         confirmed
     }
 
-    fn observe(&mut self, hint: Hint, others: u128, own: u64, sequence: u64, now: Instant) {
+    fn observe(&mut self, hint: &Hint, others: u128, own: u64, sequence: u64, now: Instant) {
         if sequence < self.observed {
             return;
         }
@@ -411,12 +495,13 @@ impl Bucket {
                 .dimension
                 .quota(self.ceiling.map_or(rate, |local| local.min(rate)));
             if self.quota != Some(quota) {
-                // Preserve the number of usable cells through a change of rate.
-                let cells = self.quota.map_or(
-                    u128::from(quota.burst_size().get()).saturating_sub(others + u128::from(own)),
-                    |old| self.credit.as_nanos() / old.replenish_interval().as_nanos(),
-                );
-                let cells = cells.min(u128::from(quota.burst_size().get()));
+                // Keep spent cells when the provider changes the limit. A
+                // lower quota cannot refill a previously used allowance.
+                let debt = self.quota.map_or(others + u128::from(own), |old| {
+                    u128::from(old.burst_size().get())
+                        - self.credit.as_nanos() / old.replenish_interval().as_nanos()
+                });
+                let cells = u128::from(quota.burst_size().get()).saturating_sub(debt);
                 self.credit =
                     quota.replenish_interval() * u32::try_from(cells).expect("bounded cells");
                 self.quota = Some(quota);
@@ -430,9 +515,13 @@ impl Bucket {
         if let Some(remaining) = remaining {
             let others = u64::try_from(others).unwrap_or(u64::MAX);
             let reset = hint.reset.unwrap_or(Duration::from_secs(60));
-            if let Some(at) = now.checked_add(reset) {
-                self.window = Some((remaining.saturating_sub(others), at));
-            }
+            self.window = Some((
+                remaining.saturating_sub(others),
+                Delay {
+                    since: now,
+                    duration: reset,
+                },
+            ));
         }
     }
 }

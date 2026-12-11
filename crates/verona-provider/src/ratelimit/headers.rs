@@ -68,10 +68,15 @@ pub(super) fn hint(dimension: Dimension, headers: &HeaderMap, now: SystemTime) -
     let limit = field("limit").and_then(|s| s.parse().ok());
     let remaining = field("remaining").and_then(|s| s.parse().ok());
     let reset = field("reset").and_then(|s| {
-        humantime::parse_rfc3339(s)
+        s.parse::<jiff::Timestamp>()
+            .and_then(SystemTime::try_from)
             .map(|t| t.duration_since(now).unwrap_or_default())
             .ok()
-            .or_else(|| humantime::parse_duration(s).ok())
+            .or_else(|| {
+                jiff::fmt::friendly::SpanParser::new()
+                    .parse_unsigned_duration(s)
+                    .ok()
+            })
     });
     (limit.is_some() || remaining.is_some()).then_some(Hint {
         limit,
