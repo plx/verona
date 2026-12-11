@@ -463,6 +463,7 @@ impl AgentLoop {
         if providers.get(&primary.as_str().into()).is_none() {
             providers.register(primary, setup.adapter.clone(), setup.credentials.clone());
         }
+        providers.restore_health(&session)?;
         let recorded = session.settings()?;
         let contract = recorded
             .loop_config()

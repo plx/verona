@@ -25,8 +25,9 @@ use crate::prepare::{PreparedInvocation, RequestCosts};
 use crate::r#loop::{
     AgentLoop, FailureRecord, InvocationFailure, LoopError, LoopState, StreamFailure,
 };
-use crate::roles::RoleProvider;
+use crate::roles::{HealthChange, RoleError, RoleProvider};
 use crate::session::EventDraft;
+use verona_roles::{prefs::ProviderId, resolve::ResolveError};
 
 /// Evidence from one observed dispatch of a frozen invocation input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +41,9 @@ pub struct TransportAttempt {
     /// Comparison with this response's reported input usage, when available (#225).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_reconciliation: Option<Reconciliation>,
+    /// Provider eligibility changed on this observation (#267).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_health: Option<HealthChange>,
     /// Observed result and, on failure, the policy's decision.
     pub outcome: TransportOutcome,
 }
@@ -86,6 +90,22 @@ pub enum TransportOutcome {
     },
 }
 
+impl TransportOutcome {
+    fn failed(
+        error_ref: ObjectRef,
+        decision: Result<(Duration, DelaySource), GiveUpReason>,
+    ) -> Self {
+        match decision {
+            Ok((delay, source)) => Self::RetryScheduled {
+                error_ref,
+                delay,
+                source,
+            },
+            Err(reason) => Self::GaveUp { error_ref, reason },
+        }
+    }
+}
+
 pub(crate) struct ReceivedOutput {
     pub(crate) response: DecodedResponse,
     pub(crate) output_ref: ObjectRef,
@@ -126,7 +146,7 @@ impl AgentLoop {
         limit: usize,
     ) -> Result<Option<(InvocationInput, ReceivedOutput, EventRef)>, LoopError> {
         let mut unavailable = BTreeSet::new();
-        let mut previous = None;
+        let mut previous: Option<(EventRef, LoopError)> = None;
         loop {
             self.enter(LoopState::Preparing);
             if let Some(reason) = self.check_budgets()? {
@@ -134,9 +154,18 @@ impl AgentLoop {
             }
             self.session.include_queued_messages()?;
             let settings = self.session.settings()?;
-            let candidates = self
-                .providers
-                .candidates(&settings, &RoleId::from(settings.role.as_str()))?;
+            let candidates = match self.providers.candidates_at(
+                &settings,
+                &RoleId::from(settings.role.as_str()),
+                self.session.env().clock.now(),
+            ) {
+                Err(RoleError::Resolve(
+                    ResolveError::Unresolved { .. } | ResolveError::OverrideRejected { .. },
+                )) if previous.is_some() => {
+                    return Err(previous.take().expect("previous failed dispatch").1);
+                }
+                result => result?,
+            };
             let choice = std::iter::once(candidates.primary)
                 .chain(candidates.fallbacks)
                 .find(|choice| !unavailable.contains(&choice.provider));
@@ -151,7 +180,14 @@ impl AgentLoop {
                 self.record_prepared(&prepared, &choice, previous.take().map(|(event, _)| event))?;
             invocations.push(invocation);
             let (observed, result) = self
-                .send_with_retry(invocation, &provider, prepared.lowered, &estimate, intent)
+                .send_with_retry(
+                    invocation,
+                    &choice.provider,
+                    &provider,
+                    prepared.lowered,
+                    &estimate,
+                    intent,
+                )
                 .await?;
             let failure = match result {
                 Ok(response) => return Ok(Some((prepared.input, response, observed))),
@@ -179,13 +215,17 @@ impl AgentLoop {
                 }
                 return Ok(None);
             }
+            let fallback = matches!(
+                stop,
+                GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. }
+            ) || matches!(
+                reason,
+                InvocationFailure::Provider(ProviderError::Admission(
+                    verona_provider::ratelimit::RateLimitError::WaitExpired(_)
+                ))
+            );
             let error = LoopError::Invocation { invocation, reason };
-            if invocations.len() == limit
-                || !matches!(
-                    stop,
-                    GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. }
-                )
-            {
+            if invocations.len() == limit || !fallback {
                 return Err(error);
             }
             unavailable.insert(choice.provider);
@@ -254,11 +294,15 @@ impl AgentLoop {
     async fn send_with_retry(
         &mut self,
         invocation: InvocationId,
+        provider_id: &ProviderId,
         provider: &RoleProvider,
         request: LoweredRequest,
         estimate: &InputEstimate,
         mut intent: EventRef,
     ) -> Result<(EventRef, Result<ReceivedOutput, Box<FailedTransport>>), LoopError> {
+        let recovery = self
+            .providers
+            .recovery(provider_id, self.session.env().clock.now());
         let policy = RetryPolicy::default();
         let mut schedule = policy.schedule();
         let max_attempts = policy.attempts();
@@ -268,11 +312,12 @@ impl AgentLoop {
             let result = self.stream(invocation, request.clone(), provider).await;
             let elapsed = started.elapsed();
             self.enter(LoopState::Committing);
-            let attempt = |outcome, input_reconciliation| TransportAttempt {
+            let attempt = |outcome, input_reconciliation, provider_health| TransportAttempt {
                 number,
                 max_attempts,
                 elapsed,
                 input_reconciliation,
+                provider_health,
                 outcome,
             };
             let error = match result {
@@ -282,7 +327,7 @@ impl AgentLoop {
                     let observed = self.observe(
                         invocation,
                         intent,
-                        &attempt(outcome, reconcile(estimate, &response)),
+                        &attempt(outcome, reconcile(estimate, &response), recovery),
                     )?;
                     return Ok((
                         observed,
@@ -299,16 +344,17 @@ impl AgentLoop {
             let mut record = FailureRecord::of(&reason, partial);
             record.interrupted = self.steering.interrupted();
             let error_ref = self.session.put_json(&record)?;
-            let outcome = match decision {
-                Ok((delay, source)) => TransportOutcome::RetryScheduled {
-                    error_ref,
-                    delay,
-                    source,
-                },
-                Err(reason) => TransportOutcome::GaveUp { error_ref, reason },
-            };
+            let outcome = TransportOutcome::failed(error_ref, decision);
             let check = record.partial.as_ref().and_then(|r| reconcile(estimate, r));
-            let observed = self.observe(invocation, intent, &attempt(outcome, check))?;
+            let health = HealthChange::failed(
+                &self.session,
+                provider_id,
+                invocation,
+                &reason,
+                decision.err(),
+                &record,
+            );
+            let observed = self.observe(invocation, intent, &attempt(outcome, check, health))?;
             let delay = match decision {
                 Ok((delay, _)) => delay,
                 Err(stop) => {
@@ -359,13 +405,17 @@ impl AgentLoop {
         attempt: &TransportAttempt,
     ) -> Result<EventRef, LoopError> {
         let reference = self.session.put_json(attempt)?;
-        self.progress(
+        let observed = self.progress(
             invocation,
             intent,
             InvocationProgress::DispatchAttempted {
                 attempt_ref: Some(reference),
             },
-        )
+        )?;
+        if let Some(change) = &attempt.provider_health {
+            self.providers.observe_health(change);
+        }
+        Ok(observed)
     }
 
     fn progress(

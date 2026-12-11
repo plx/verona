@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use verona_model::id::{InvocationId, SessionId};
+use verona_model::id::{InvocationId, Seq, SessionId};
 use verona_model::refs::Timestamp;
 use verona_provider::error::ProviderError;
 use verona_provider::ratelimit::RateLimitError;
@@ -24,6 +24,8 @@ pub struct ProviderCooldown {
     pub invocation: InvocationId,
     /// Provider-level reason, independent of the request's contents.
     pub cause: HealthFailure,
+    /// Last journal sequence before recording the failed observation.
+    pub observed_through: Seq,
     /// When the cooldown began, in Unix milliseconds.
     pub observed_at: Timestamp,
     /// Earliest time the provider can serve a role again.
@@ -68,13 +70,17 @@ pub enum HealthChange {
 
 impl HealthChange {
     pub(crate) fn failed(
+        session: &crate::session::Session,
         provider: &ProviderId,
-        session: SessionId,
         invocation: InvocationId,
-        now: Timestamp,
         reason: &InvocationFailure,
-        stop: GiveUpReason,
+        stop: Option<GiveUpReason>,
+        record: &crate::r#loop::FailureRecord,
     ) -> Option<Self> {
+        let stop = stop?;
+        if record.interrupted || record.partial.is_some() {
+            return None;
+        }
         let InvocationFailure::Provider(error) = reason else {
             return None;
         };
@@ -98,12 +104,14 @@ impl HealthChange {
             .unwrap_or_default()
             .max(Duration::from_secs(30));
         let millis = i64::try_from(cooldown.as_millis()).unwrap_or(i64::MAX);
+        let now = session.env().clock.now();
         Some(Self::CoolingDown(ProviderCooldown {
             provider: provider.clone(),
-            session,
+            session: session.id(),
             invocation,
             cause,
             observed_at: now,
+            observed_through: session.head(),
             retry_at: Timestamp::from_millis(now.as_millis().saturating_add(millis)),
         }))
     }
@@ -135,7 +143,15 @@ impl Health {
             } else {
                 let old = known.evidence();
                 let new = change.evidence();
-                if (new.observed_at, new.invocation) < (old.observed_at, old.invocation)
+                let older = if new.session == old.session {
+                    new.observed_through < old.observed_through
+                } else {
+                    new.observed_at < old.observed_at
+                };
+                if matches!(
+                    (known, change),
+                    (HealthChange::CoolingDown(_), HealthChange::Recovered(_))
+                ) || (older && new.retry_at <= old.retry_at)
                     || (matches!(known, HealthChange::CoolingDown(_))
                         && new.observed_at < old.retry_at
                         && new.retry_at < old.retry_at)
@@ -168,5 +184,40 @@ impl ProviderCooldown {
             self.session,
             self.retry_at.as_millis()
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use verona_model::id::{IdGen, SequentialIdGen};
+
+    proptest! {
+        #[test]
+        fn an_overlapping_shorter_window_and_stale_recovery_cannot_shorten_a_live_cooldown(
+            duration in 1i64..1_000_000, offset in 1i64..99, extra in 1i64..99,
+        ) {
+            let shorter_deadline = offset + duration;
+            let initial = shorter_deadline + extra;
+            let ids = SequentialIdGen::new();
+            let original = ProviderCooldown { provider:"one".into(), session:ids.next_id(),
+                invocation:ids.next_id(), cause:HealthFailure::Overloaded, observed_at:Timestamp::from_millis(0),
+                retry_at:Timestamp::from_millis(initial), observed_through:Seq::new(5) };
+            let overlap = ProviderCooldown { invocation:ids.next_id(), observed_through:Seq::new(7),
+                observed_at:Timestamp::from_millis(offset), retry_at:Timestamp::from_millis(shorter_deadline), ..original.clone() };
+            let longer = HealthChange::CoolingDown(original.clone());
+            let shorter = HealthChange::CoolingDown(overlap.clone());
+            for (first, second) in [(&longer, &shorter), (&shorter, &longer)] {
+                let health = Health::default();
+                health.observe(first);
+                health.observe(second);
+                health.observe(&HealthChange::Recovered(overlap.clone()));
+                prop_assert_eq!(health.last_outage(), Some(original.clone()));
+                health.observe(&HealthChange::Recovered(original.clone()));
+                health.observe(&longer);
+                prop_assert_eq!(health.last_outage(), None);
+            }
+        }
     }
 }

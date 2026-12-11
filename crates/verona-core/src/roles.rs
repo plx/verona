@@ -213,6 +213,28 @@ impl RoleProviders {
         self.providers.get(provider).map(|(transport, _)| transport)
     }
 
+    pub(crate) fn restore_health(&self, session: &Session) -> Result<(), SettingsError> {
+        #[derive(Deserialize)]
+        struct Diagnostic {
+            provider_health: Option<HealthChange>,
+        }
+        // Older captures and external diagnostics may have no health metadata.
+        // Replaying the same observation is idempotent across shared registries.
+        for record in session.state().invocations.records() {
+            if let Some(reference) = record.transport_attempts.last() {
+                let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
+                let object = session.store().get(&digest)?;
+                if let Ok(Diagnostic {
+                    provider_health: Some(change),
+                }) = serde_json::from_slice(&object.bytes)
+                {
+                    self.observe_health(&change);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn observe_health(&self, change: &HealthChange) {
         if let Some((_, health)) = self.providers.get(&change.evidence().provider) {
             health.observe(change);
