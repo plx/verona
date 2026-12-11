@@ -27,6 +27,7 @@ verona-decision = { workspace = true }
 verona-provider-anthropic = { workspace = true }
 verona-provider-openai = { workspace = true }
 verona-instructions = { workspace = true }
+verona-skills = { workspace = true }
 verona-prompt = { workspace = true }
 verona-permissions = { workspace = true }
 verona-exec = { workspace = true }

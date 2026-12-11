@@ -12,6 +12,7 @@
 
 pub mod discover;
 pub mod imports;
+pub mod layouts;
 pub mod snapshot;
 
 pub use discover::{

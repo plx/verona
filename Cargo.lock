@@ -3808,6 +3808,7 @@ dependencies = [
  "verona-provider-anthropic",
  "verona-provider-openai",
  "verona-roles",
+ "verona-skills",
  "verona-store",
  "verona-telemetry",
  "verona-testkit",

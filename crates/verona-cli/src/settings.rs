@@ -30,6 +30,18 @@ pub(crate) fn instruction_settings(
     Ok(settings)
 }
 
+pub(crate) fn instruction_loader(
+    cwd: &Path,
+    layout: &StorageLayout,
+    instructions: verona_instructions::imports::InstructionSettings,
+    homes: verona_instructions::layouts::HarnessHomes,
+) -> verona_instructions::InstructionLoader {
+    verona_instructions::InstructionLoader::new(cwd)
+        .with_settings(instructions)
+        .with_user_dir(layout.config_dir())
+        .with_harness_homes(homes)
+}
+
 pub(crate) fn working_directory(dir: Option<&Path>) -> Result<PathBuf> {
     let cwd = dir
         .unwrap_or(Path::new("."))

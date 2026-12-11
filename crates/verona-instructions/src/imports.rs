@@ -41,6 +41,8 @@ impl Precedence {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InstructionSettings {
+    /// External harness layouts available for discovery.
+    pub sources: crate::layouts::HarnessSources,
     /// Same-directory order for discovered files.
     pub precedence: Precedence,
     /// Individual absolute files the host permits outside the importing scope.
@@ -63,7 +65,6 @@ pub(crate) fn read(
         .filter_map(|(i, c)| Some((c.path.canonicalize().ok()?, (i, c))))
         .collect();
     let mut reader = Reader {
-        plan,
         direct,
         excluded,
         loaded: HashMap::new(),
@@ -80,8 +81,18 @@ pub(crate) fn read(
         import_budget: cap,
     };
     for (i, file) in discovery.roots.into_iter().enumerate() {
-        let expand = file.path.file_name().is_some_and(|name| name == CLAUDE_MD);
-        reader.visit(file, i, expand, 0);
+        let expand = file
+            .path
+            .file_name()
+            .is_some_and(|name| name == CLAUDE_MD || name == "CLAUDE.local.md");
+        // A user root may come from the native configuration directory or
+        // the host's Claude/Codex directory. Confine descendants to the root
+        // of the discovered alias, including when its file is a symlink.
+        let root = match file.scope {
+            InstructionScope::Project => Some(plan.root.clone()),
+            InstructionScope::User => file.path.parent().and_then(|dir| dir.canonicalize().ok()),
+        };
+        reader.visit(file, i, expand, 0, root.as_deref());
     }
     InstructionSnapshot::assemble(
         reader
@@ -103,12 +114,11 @@ struct Entry {
     new: bool,
 }
 
-struct Reader<'a> {
-    plan: &'a SearchPlan,
+struct Reader {
     direct: HashMap<PathBuf, (usize, Candidate)>,
     excluded: HashSet<PathBuf>,
     loaded: HashMap<PathBuf, (usize, usize)>,
-    expanded: HashMap<(PathBuf, InstructionScope), usize>,
+    expanded: HashMap<(PathBuf, Option<PathBuf>), usize>,
     active: Vec<PathBuf>,
     external: HashSet<PathBuf>,
     groups: Vec<Vec<Entry>>,
@@ -116,8 +126,15 @@ struct Reader<'a> {
     import_budget: u64,
 }
 
-impl Reader<'_> {
-    fn visit(&mut self, file: Candidate, group: usize, expand: bool, depth: usize) {
+impl Reader {
+    fn visit(
+        &mut self,
+        file: Candidate,
+        group: usize,
+        expand: bool,
+        depth: usize,
+        root: Option<&Path>,
+    ) {
         let scope = file.scope;
         let path = match file.path.canonicalize() {
             Ok(path) => path,
@@ -137,7 +154,8 @@ impl Reader<'_> {
             );
             return;
         }
-        if depth > 0 && !self.allowed(file.scope, &path) {
+        if depth > 0 && !root.is_some_and(|r| path.starts_with(r)) && !self.external.contains(&path)
+        {
             self.skip(file, "external import requires host authorization".into());
             return;
         }
@@ -167,7 +185,7 @@ impl Reader<'_> {
             self.loaded.insert(path.clone(), location);
             (location, group)
         };
-        let route = (path.clone(), scope);
+        let route = (path.clone(), root.map(Path::to_owned));
         if !expand
             || self
                 .expanded
@@ -192,17 +210,15 @@ impl Reader<'_> {
             } else {
                 parent.join(import)
             };
-            self.visit(Candidate { path, scope }, child_group, true, depth + 1);
+            self.visit(
+                Candidate { path, scope },
+                child_group,
+                true,
+                depth + 1,
+                root,
+            );
         }
         self.active.pop();
-    }
-
-    fn allowed(&self, scope: InstructionScope, path: &Path) -> bool {
-        let root = match scope {
-            InstructionScope::User => self.plan.user_dir.as_deref(),
-            InstructionScope::Project => Some(self.plan.root.as_path()),
-        };
-        root.is_some_and(|p| path.starts_with(p)) || self.external.contains(path)
     }
 
     fn bytes(&mut self, path: &Path) -> io::Result<Vec<u8>> {
