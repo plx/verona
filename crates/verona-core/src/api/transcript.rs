@@ -1,0 +1,295 @@
+//! Translate committed session facts into the client's durable transcript.
+//! Owned by #396 under #116. Replay reads only immutable objects and journal envelopes.
+
+use serde::de::DeserializeOwned;
+use verona_content::{
+    block::{ContentBlock, MediaSource, ToolCallBlock},
+    item::Item,
+};
+use verona_model::{
+    apply::{AnyEvent, Payload},
+    control::ConfigLayer,
+    event::{JournalEvent, RawEvent},
+    id::{AttemptId, ObjectRef},
+    invocation::{InvocationInput, InvocationProgress},
+    operation::{OperationSettled, OperationState},
+    refs::ActorRef,
+    state::SessionState,
+    transition::ContextTransition,
+};
+use verona_protocol::{
+    command::{CommandId, InputPart},
+    event::{
+        ClientEvent, Disposition, Durable, DurableEvent, ErrorInfo, InvocationOutcome,
+        ToolCallStatus, ToolContent, ToolOutput,
+    },
+};
+use verona_provider::event::DecodedResponse;
+use verona_store::objects::{Digest, ObjectStore};
+use verona_tools::result::{ToolContent as ResultContent, ToolResult};
+
+use super::ApiError;
+use crate::{r#loop::FailureRecord, prepare::FrozenModelConfig, roles::RecordedResolution, stream};
+
+fn read_object<T: DeserializeOwned>(
+    store: &dyn ObjectStore,
+    reference: ObjectRef,
+) -> Result<T, ApiError> {
+    let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+    Ok(serde_json::from_slice(&object.bytes)?)
+}
+
+fn client_id(row: &RawEvent) -> Option<CommandId> {
+    row.unknown_fields
+        .get("client_command_id")?
+        .as_str()
+        .map(Into::into)
+}
+
+fn received(item: Item) -> Option<Vec<InputPart>> {
+    item.content
+        .into_iter()
+        .map(|block| match block {
+            ContentBlock::Text(part) => Some(InputPart::text(part.text)),
+            ContentBlock::Image(part) => match part.source {
+                MediaSource::Base64 { media_type, data } => {
+                    Some(InputPart::Image { media_type, data })
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+fn output(result: ToolResult) -> Result<ToolOutput, ApiError> {
+    let mut content = Vec::new();
+    for block in result.content {
+        content.push(match block {
+            ResultContent::Text { text } => ToolContent::Text { text },
+            ResultContent::Image { media_type, data } => ToolContent::Image { media_type, data },
+            _ => return Err(ApiError::Unsupported("tool output block")),
+        });
+    }
+    let rendering = result
+        .rendering
+        .map(|r| serde_json::from_value(serde_json::to_value(r)?))
+        .transpose()?;
+    Ok(ToolOutput {
+        content,
+        structured: result.structured,
+        rendering,
+    })
+}
+
+/// Inspect full journal facts that are needed to project events after a cursor.
+pub(super) fn project(
+    store: &dyn ObjectStore,
+    state: &mut SessionState,
+    row: RawEvent,
+    visible: bool,
+) -> Result<Option<ClientEvent>, ApiError> {
+    let command = client_id(&row);
+    let at = row.event_ref();
+    let seq = row.seq;
+    let time = row.recorded_at.as_millis();
+    let attribution = row.attribution.clone().unwrap_or_default();
+    let event = AnyEvent::from_raw(row)?;
+    state.apply(&event)?;
+    if !visible {
+        return Ok(None);
+    }
+    let JournalEvent::Known(event) = event else {
+        return Ok(None);
+    };
+    let durable = match event.data {
+        Payload::SessionCreated(_) => Durable::SessionStarted {},
+        Payload::SessionResumed(_) => Durable::SessionResumed {},
+        Payload::ConfigApplied(config) if config.layer == ConfigLayer::UserAction => {
+            let snapshot: serde_json::Value = read_object(store, config.values_ref)?;
+            if snapshot.get("verona_settings").and_then(|v| v.as_str()) != Some("user") {
+                return Ok(None);
+            }
+            let control = serde_json::from_value(snapshot["control"].clone())?;
+            Durable::ControlChanged { control }
+        }
+        Payload::MessageReceived(recv) if recv.from == ActorRef::User => {
+            let item = read_object(store, recv.content_ref)?;
+            let Some(content) = received(item) else {
+                return Ok(None);
+            };
+            Durable::MessageReceived {
+                message: recv.message_id,
+                content,
+            }
+        }
+        Payload::InvocationPrepared(input) => {
+            invocation_started(store, &input, attribution.attempt_id)?
+        }
+        Payload::InvocationCompleted(step) => {
+            let InvocationProgress::OutputReceived { output_ref } = step.progress else {
+                return Ok(None);
+            };
+            let response: DecodedResponse = read_object(store, output_ref)?;
+            let Some(reason) = &response.stop else {
+                return Ok(None);
+            };
+            stream::finished(
+                step.invocation_id,
+                stream::completed(reason),
+                Some(&response),
+            )
+        }
+        Payload::InvocationFailed(step) => {
+            let InvocationProgress::Failed { error_ref } = step.progress else {
+                return Ok(None);
+            };
+            let failure: FailureRecord = read_object(store, error_ref)?;
+            let outcome = InvocationOutcome::Failed {
+                error: ErrorInfo {
+                    kind: failure.kind,
+                    message: failure.message,
+                    request_id: failure.request_id,
+                },
+            };
+            stream::finished(step.invocation_id, outcome, failure.partial.as_ref())
+        }
+        Payload::OperationRequested(op) => {
+            let Some(invocation) = op.origin_invocation_id else {
+                return Ok(None);
+            };
+            let call: ToolCallBlock = read_object(store, op.request_ref)?;
+            Durable::ToolCallStarted {
+                operation: op.id,
+                invocation,
+                call: call.id.into(),
+                tool: call.name,
+                arguments: call.arguments,
+            }
+        }
+        Payload::OperationCompleted(settled)
+        | Payload::OperationFailed(settled)
+        | Payload::OperationCancelled(settled) => {
+            let Some(event) = settled_tool(store, state, &settled)? else {
+                return Ok(None);
+            };
+            event
+        }
+        Payload::ContextTransitionCommitted(t) => {
+            let Some(event) = scope_change(store, state, &t)? else {
+                return Ok(None);
+            };
+            event
+        }
+        _ => return Ok(None),
+    };
+    let mut out = DurableEvent::new(at.session_id, seq, at.event_id, time, durable);
+    out.command = command;
+    Ok(Some(out.into()))
+}
+
+fn settled_tool(
+    store: &dyn ObjectStore,
+    state: &SessionState,
+    settled: &OperationSettled,
+) -> Result<Option<Durable>, ApiError> {
+    let Some(op) = state.operations.get(settled.operation_id) else {
+        return Ok(None);
+    };
+    if op.origin_invocation_id.is_none() {
+        return Ok(None);
+    }
+    let (result, denied) = if let Some(reference) = settled.result_ref {
+        let value: serde_json::Value = read_object(store, reference)?;
+        let denied = value.get("denial").is_some_and(|v| !v.is_null());
+        (output(serde_json::from_value(value)?)?, denied)
+    } else {
+        (ToolOutput::default(), false)
+    };
+    let status = match op.state {
+        OperationState::Cancelled => ToolCallStatus::Cancelled,
+        _ if denied => ToolCallStatus::Denied,
+        OperationState::Completed => ToolCallStatus::Succeeded,
+        _ => ToolCallStatus::Failed,
+    };
+    Ok(Some(Durable::ToolCallFinished {
+        operation: op.id,
+        status,
+        result,
+    }))
+}
+
+fn scope_change(
+    store: &dyn ObjectStore,
+    state: &SessionState,
+    t: &ContextTransition,
+) -> Result<Option<Durable>, ApiError> {
+    if let ([attempt], []) = (t.opened.as_slice(), t.closed.as_slice()) {
+        let Some(scope) = state.scopes.get(attempt.scope_id) else {
+            return Ok(None);
+        };
+        let object = store.get(&Digest::from_bytes(*scope.shown_goal_ref().digest()))?;
+        Ok(Some(Durable::ScopeEntered {
+            scope: scope.id(),
+            attempt: attempt.id,
+            parent_attempt: attempt.parent_attempt_id,
+            retry_of: attempt.retry_of,
+            goal: String::from_utf8(object.bytes)?,
+        }))
+    } else if let ([], [closure]) = (t.opened.as_slice(), t.closed.as_slice()) {
+        let Some(attempt) = state.attempts.get(closure.attempt_id) else {
+            return Ok(None);
+        };
+        let disposition: Disposition =
+            serde_json::from_value(serde_json::to_value(closure.disposition)?)?;
+        let headline_ref = closure
+            .outcome_id
+            .and_then(|id| state.context.outcome(id))
+            .and_then(|o| o.projection(&verona_model::outcome::Rung::HEADLINE))
+            .and_then(|p| p.content_ref);
+        let headline = headline_ref
+            .map(|r| -> Result<_, ApiError> {
+                Ok(String::from_utf8(
+                    store.get(&Digest::from_bytes(*r.digest()))?.bytes,
+                )?)
+            })
+            .transpose()?;
+        Ok(Some(Durable::ScopeClosed {
+            scope: attempt.scope_id,
+            attempt: attempt.id,
+            disposition,
+            outcome: closure.outcome_id,
+            headline,
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+fn invocation_started(
+    store: &dyn ObjectStore,
+    input: &InvocationInput,
+    attempt: Option<AttemptId>,
+) -> Result<Durable, ApiError> {
+    let frozen: FrozenModelConfig = read_object(store, input.model_config_ref)?;
+    let effort = frozen
+        .config
+        .reasoning
+        .and_then(|r| r.effort)
+        .map(|e| serde_json::from_value(serde_json::to_value(e)?))
+        .transpose()?;
+    let (role, provider) = if let Some(reference) = frozen.role_resolution_ref {
+        let resolution: RecordedResolution = read_object(store, reference)?;
+        (resolution.role.to_string(), resolution.provider.to_string())
+    } else {
+        ("main".to_owned(), input.adapter_id.clone())
+    };
+    Ok(Durable::InvocationStarted {
+        invocation: input.invocation_id,
+        attempt,
+        role,
+        provider,
+        model: frozen.config.model.to_string(),
+        effort,
+    })
+}

@@ -50,6 +50,7 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef, Timestamp};
 use verona_model::session::SessionCreated;
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
+use verona_protocol::command::CommandId as ClientCommandId;
 use verona_store::journal::{Journal, JournalError, UnixMillis};
 use verona_store::objects::{MediaType, ObjectError, ObjectStore};
 
@@ -242,6 +243,8 @@ pub struct Session {
     env: SessionEnv,
     state: SessionState,
     epoch: Option<Epoch>,
+    pub(crate) notices: tokio::sync::broadcast::Sender<crate::api::Notice>,
+    command: Option<(verona_model::id::CommandId, ClientCommandId)>,
 }
 
 impl fmt::Debug for Session {
@@ -263,12 +266,7 @@ impl Session {
     /// When the event cannot be committed.
     pub fn create(env: SessionEnv) -> Result<Self, SessionError> {
         let id = SessionId::from_uuid(env.ids.next_uuid());
-        let mut session = Self {
-            id,
-            env,
-            state: SessionState::default(),
-            epoch: None,
-        };
+        let mut session = Self::empty(env, id);
         let created = session.next_id();
         session.commit(vec![EventDraft::new(
             created,
@@ -278,6 +276,34 @@ impl Session {
         Ok(session)
     }
 
+    pub(crate) fn empty(env: SessionEnv, id: SessionId) -> Self {
+        Self {
+            id,
+            env,
+            state: SessionState::default(),
+            epoch: None,
+            command: None,
+            notices: tokio::sync::broadcast::channel(256).0,
+        }
+    }
+
+    /// Correlates a synchronous client command's commits with both the
+    /// typed model command ID and the opaque ID supplied by the client.
+    pub fn with_command<T>(
+        &mut self,
+        id: &ClientCommandId,
+        apply: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let model_id = self.next_id();
+        let previous = self.command.replace((model_id, id.clone()));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply(self)));
+        self.command = previous;
+        match result {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
     /// Opens a session by replaying its journal (spec 3.1).
     ///
     /// # Errors
@@ -285,12 +311,7 @@ impl Session {
     /// [`SessionError::NotFound`] when the journal holds no events for the
     /// session, and otherwise as for [`Session::catch_up`].
     pub fn open(env: SessionEnv, id: SessionId) -> Result<Self, SessionError> {
-        let mut session = Self {
-            id,
-            env,
-            state: SessionState::default(),
-            epoch: None,
-        };
+        let mut session = Self::empty(env, id);
         session.catch_up()?;
         if session.state.applied_through_seq.is_none() {
             return Err(SessionError::NotFound(id));
@@ -325,6 +346,11 @@ impl Session {
         }
         self.state = state;
         self.epoch = epoch;
+        if count != 0 {
+            let _ = self
+                .notices
+                .send(crate::api::Notice::Committed(self.head()));
+        }
         Ok(count)
     }
 
@@ -364,6 +390,14 @@ impl Session {
                 .ok_or(SessionError::Journal(JournalError::OutOfRange(
                     "sequence number",
                 )))?;
+            let mut extensions = Map::new();
+            let command_id = self.command.as_ref().map(|(model, client)| {
+                extensions.insert(
+                    "client_command_id".into(),
+                    serde_json::Value::String(client.as_str().to_owned()),
+                );
+                *model
+            });
             let event = JournalEvent::Known(SessionEvent {
                 id: draft.id,
                 session_id: self.id,
@@ -375,9 +409,9 @@ impl Session {
                 actor: draft.actor,
                 caused_by: draft.caused_by,
                 attribution: draft.attribution,
-                command_id: None,
+                command_id,
                 data: draft.payload,
-                unknown_fields: Map::new(),
+                unknown_fields: extensions,
             });
             state
                 .apply(&event)
@@ -397,6 +431,7 @@ impl Session {
         }
         self.state = state;
         self.epoch = epoch;
+        let _ = self.notices.send(crate::api::Notice::Committed(seq));
         Ok(stored)
     }
 

@@ -659,6 +659,38 @@ mod tests {
         assert_eq!(pinned.settings.effort, Some(Effort::Max));
         assert_eq!(recorded(h.agent.session(), first), original);
         assert_eq!(h.beta.canonical_requests()[0].model.as_str(), "pinned");
+
+        let reader = h.agent.session().reader();
+        drop(h.agent);
+        let replay: Vec<_> = futures::TryStreamExt::try_collect(
+            reader
+                .subscribe(verona_model::id::Seq::ZERO)
+                .expect("history"),
+        )
+        .await
+        .expect("project history");
+        let starts: Vec<_> = replay
+            .into_iter()
+            .filter_map(|e| match e {
+                ClientEvent::Durable(e) => match e.event {
+                    Durable::InvocationStarted {
+                        role,
+                        provider,
+                        model,
+                        ..
+                    } => Some((role, provider, model)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                ("summary".to_owned(), "alpha".to_owned(), "one".to_owned()),
+                ("summary".to_owned(), "beta".to_owned(), "pinned".to_owned()),
+            ]
+        );
     }
 
     #[tokio::test]

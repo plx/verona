@@ -67,6 +67,20 @@ use crate::tree::{AttemptStack, EntryTree, Path, StackError, TreeError};
 /// validator asks about each group a cut would otherwise leave divided, and
 /// each group an added copy belongs to.
 pub trait ProtocolRules {
+    /// Resolves anything the protocol judgments need to read about this
+    /// sequence. The validator checks both sides of a cut before using
+    /// completeness to decide which groups must survive. In-memory rules
+    /// that can always inspect their entries need no preparation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a reliable judgment is impossible, e.g. a
+    /// referenced item cannot be read. An incomplete group is a separate
+    /// outcome reported by [`Self::group_complete`].
+    fn check_sequence(&self, _sequence: &[&ContextEntry]) -> Result<(), CutError> {
+        Ok(())
+    }
+
     /// Whether `group` is complete in `sequence`, the whole context a
     /// transition would produce, from the root to the new head.
     ///
@@ -159,6 +173,9 @@ impl LegalCut {
         } else {
             from.entries()
         };
+        let sequence: Vec<&ContextEntry> = retained.iter().copied().chain(&added).collect();
+        rules.check_sequence(&old_sequence)?;
+        rules.check_sequence(&sequence)?;
         let mut divided = Vec::new();
         let mut seen = HashSet::new();
         for group in retained.iter().filter_map(|e| protocol_group(e)) {
@@ -171,7 +188,6 @@ impl LegalCut {
                 divided.push(group);
             }
         }
-        let sequence: Vec<&ContextEntry> = retained.iter().copied().chain(&added).collect();
         let mut complete = HashMap::new();
         let mut is_complete = |group| {
             *complete
@@ -251,6 +267,14 @@ impl LegalCut {
 /// Why a cut is not legal.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CutError {
+    /// A required input to the provider's protocol check was unavailable.
+    #[error("cannot check protocol at entry {entry}: {reason}")]
+    ProtocolInput {
+        /// The entry the rules could not read.
+        entry: EntryId,
+        /// Why the content could not be resolved.
+        reason: String,
+    },
     /// The cut point is not on the live path.
     #[error("the cut point {after:?} is not on the live path")]
     NotOnPath {

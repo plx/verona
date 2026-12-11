@@ -6,7 +6,7 @@
 use tokio::sync::broadcast;
 use verona_content::block::ContentBlock;
 use verona_model::event::RawEvent;
-use verona_model::id::{AttemptId, InvocationId, SessionId};
+use verona_model::id::{AttemptId, InvocationId};
 use verona_protocol::command::Effort;
 use verona_protocol::event::{
     ClientEvent, Durable, DurableEvent, Ephemeral, EphemeralEvent, ErrorInfo, ErrorKind,
@@ -35,23 +35,40 @@ impl InvocationEvents {
 
     pub(crate) fn update(
         &self,
-        session: SessionId,
+        session: &crate::session::Session,
         invocation: InvocationId,
         event: &ProviderEvent,
         counts: &event::Usage,
     ) {
-        if self.0.receiver_count() != 0
+        if (self.0.receiver_count() != 0 || session.notices.receiver_count() != 0)
             && let Some(update) = live_update(invocation, event, counts)
         {
-            let _ = self.0.send(EphemeralEvent::new(session, update).into());
+            self.preview(session, update);
         }
     }
 
-    pub(crate) fn role_error(&self, session: SessionId, error: &crate::roles::RoleError) {
-        let event = Ephemeral::Error {
-            error: ErrorInfo::new(ErrorKind::RoleResolution, error.to_string()),
-        };
-        let _ = self.0.send(EphemeralEvent::new(session, event).into());
+    fn preview(&self, session: &crate::session::Session, event: Ephemeral) {
+        let preview: ClientEvent = EphemeralEvent::new(session.id(), event).into();
+        if session.notices.receiver_count() != 0 {
+            let _ = session.notices.send(crate::api::Notice::Preview {
+                at: session.head(),
+                event: std::sync::Arc::new(preview.clone()),
+            });
+        }
+        let _ = self.0.send(preview);
+    }
+
+    pub(crate) fn role_error(
+        &self,
+        session: &crate::session::Session,
+        error: &crate::roles::RoleError,
+    ) {
+        self.preview(
+            session,
+            Ephemeral::Error {
+                error: ErrorInfo::new(ErrorKind::RoleResolution, error.to_string()),
+            },
+        );
     }
 
     pub(crate) fn durable(&self, row: &RawEvent, build: impl FnOnce() -> Durable) {

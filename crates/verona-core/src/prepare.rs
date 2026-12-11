@@ -274,7 +274,7 @@ pub enum ResultLowering {
 }
 
 impl ResultLowering {
-    fn into_item(self) -> Item {
+    pub(crate) fn into_item(self) -> Item {
         match self {
             Self::AnswersCall {
                 call_id,

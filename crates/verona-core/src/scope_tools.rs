@@ -1,1 +1,3 @@
-//! Stub owned by #113: Scope control surface and scope tools.
+//! Scope control surface and scope tools (#113).
+
+pub mod materialize;
