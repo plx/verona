@@ -14,8 +14,10 @@ async-trait = { workspace = true }
 blake3 = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+tiktoken-rs = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 futures = { workspace = true }
 
 [lints]

@@ -110,6 +110,8 @@ Invocation comparisons search all sessions in the project unless you supply `--s
 
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
 
+Context inspection uses the last received invocation’s model in the displayed epoch. For OpenAI models recognized by the pinned tiktoken vocabulary, `verona inspect context --json` names the encoding and reports offline text counts plus estimated message framing. Unmapped model names, sessions without an observed model, and other providers use the heuristic.
+
 ## Report recorded token usage
 
 Run `verona usage` for the current project. Use `-C DIR` to select another project, `--session ID` for one session in that project, or `--all` to aggregate every project in this Verona data directory. Add `--json` to read exact recorded token counts and estimated USD costs programmatically.
