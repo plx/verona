@@ -150,7 +150,11 @@ fn find_invocation(
 // The SQL projections store revision heads and closures. The entries and
 // authored outcomes themselves are in the journal. Stop at a named revision
 // so an epoch change cannot discard its historical entry tree.
-fn state_at(project: &Path, id: SessionId, revision: Option<RevisionId>) -> Result<SessionState> {
+pub(super) fn state_at(
+    project: &Path,
+    id: SessionId,
+    revision: Option<RevisionId>,
+) -> Result<SessionState> {
     let conn = open_read_only(&project.join(session_file(&id)), &StoreOptions::default())
         .with_context(|| format!("opening session {id}"))?;
     let events = session_events(&conn, &id)?;

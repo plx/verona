@@ -12,7 +12,7 @@
 //! | 0 | Success. Also used for `--help` and `--version`. |
 //! | 1 | The command ran and failed. |
 //! | 2 | Usage error: the arguments did not parse. |
-//! | 3 | The command is not implemented yet. |
+//! | 3 | Reserved for unimplemented commands. |
 //! | 130 | Interrupted, for example by Ctrl-C. |
 //!
 //! The table is also printed at the end of `verona --help`, from
@@ -24,6 +24,7 @@ mod doctor;
 mod inspect;
 mod models;
 mod run;
+mod sessions;
 mod settings;
 mod usage;
 
@@ -39,7 +40,7 @@ Exit codes:
   0    Success, including --help and --version
   1    The command ran and failed
   2    Usage error: the arguments did not parse
-  3    The command is not implemented yet
+  3    Reserved for unimplemented commands
   130  Interrupted, for example by Ctrl-C";
 
 /// The process exit codes `verona` uses. See the table in the crate docs.
@@ -51,8 +52,6 @@ pub(crate) enum Exit {
     Failure,
     /// The arguments did not parse.
     Usage,
-    /// The command is not implemented yet.
-    NotImplemented,
     /// The run was interrupted, for example by Ctrl-C.
     Interrupted,
 }
@@ -64,7 +63,6 @@ impl Exit {
             Self::Success => 0,
             Self::Failure => 1,
             Self::Usage => 2,
-            Self::NotImplemented => 3,
             Self::Interrupted => 130,
         }
     }
@@ -98,63 +96,22 @@ where
             };
         }
     };
-    if let args::Command::Run(args) = &cli.command {
-        return match run::run(args, &cli.logging) {
-            Ok(exit) => exit,
-            Err(err) => {
-                eprintln!("verona run: {err:#}");
-                Exit::Failure
-            }
-        };
-    }
-    if let args::Command::Inspect(args) = &cli.command {
-        return match inspect::run(args, &mut std::io::stdout().lock()) {
-            Ok(()) => Exit::Success,
-            Err(error) => {
-                eprintln!("verona inspect: {error:#}");
-                Exit::Failure
-            }
-        };
-    }
-    if let args::Command::Config(args) = &cli.command {
-        return match config::run(args, &mut std::io::stdout().lock()) {
-            Ok(exit) => exit,
-            Err(error) => {
-                eprintln!("verona config: {error:#}");
-                Exit::Failure
-            }
-        };
-    }
-    if let args::Command::Usage(args) = &cli.command {
-        return match usage::run(args, &mut std::io::stdout().lock()) {
-            Ok(()) => Exit::Success,
-            Err(error) => {
-                eprintln!("verona usage: {error:#}");
-                Exit::Failure
-            }
-        };
-    }
-    if let args::Command::Doctor(args) = &cli.command {
-        return match doctor::run(args, &mut std::io::stdout().lock()) {
-            Ok(exit) => exit,
-            Err(error) => {
-                eprintln!("verona doctor: {error}");
-                Exit::Failure
-            }
-        };
-    }
-    if let args::Command::Models(args) = &cli.command {
-        return match models::run(args, &mut std::io::stdout().lock()) {
-            Ok(exit) => exit,
-            Err(error) => {
-                eprintln!("verona models: {error:#}");
-                Exit::Failure
-            }
-        };
-    }
-    let name = cli.command.name();
-    eprintln!("verona {name}: not implemented yet");
-    Exit::NotImplemented
+    let mut out = std::io::stdout();
+    let result = match &cli.command {
+        args::Command::Run(args) => run::run(args, &cli.logging),
+        args::Command::Sessions(args) => sessions::run(args, &cli.logging),
+        args::Command::Inspect(args) => inspect::run(args, &mut out).map(|()| Exit::Success),
+        args::Command::Usage(args) => usage::run(args, &mut out).map(|()| Exit::Success),
+        args::Command::Config(args) => config::run(args, &mut out),
+        args::Command::Models(args) => models::run(args, &mut out),
+        args::Command::Doctor(args) => {
+            doctor::run(args, &mut out).map_err(|e| anyhow::anyhow!("{e}"))
+        }
+    };
+    result.unwrap_or_else(|error| {
+        eprintln!("verona {}: {error:#}", cli.command.name());
+        Exit::Failure
+    })
 }
 
 fn main() -> ExitCode {
@@ -171,7 +128,6 @@ mod tests {
             (Exit::Success, 0),
             (Exit::Failure, 1),
             (Exit::Usage, 2),
-            (Exit::NotImplemented, 3),
             (Exit::Interrupted, 130),
         ];
         for (exit, code) in table {
@@ -182,12 +138,13 @@ mod tests {
                 "help table is missing code {code}"
             );
         }
-        assert_eq!(EXIT_CODES_HELP.lines().count(), table.len() + 1);
+        assert!(EXIT_CODES_HELP.contains("  3    Reserved for unimplemented commands"));
+        assert_eq!(EXIT_CODES_HELP.lines().count(), table.len() + 2);
     }
 
     #[test]
-    fn stub_commands_exit_not_implemented() {
-        assert_eq!(dispatch(["verona", "sessions"]), Exit::NotImplemented);
+    fn sessions_exposes_its_commands() {
+        assert_eq!(dispatch(["verona", "sessions", "--help"]), Exit::Success);
     }
 
     #[test]

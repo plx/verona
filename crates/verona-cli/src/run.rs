@@ -25,6 +25,41 @@ mod profiles;
 mod setup;
 
 pub(crate) fn run(args: &RunArgs, logging: &LoggingArgs) -> Result<Exit> {
+    execute(args, logging, None)
+}
+
+pub(crate) fn resume(
+    session: SessionId,
+    cwd: std::path::PathBuf,
+    prompt: Option<String>,
+    json: bool,
+    logging: &LoggingArgs,
+) -> Result<Exit> {
+    let args = RunArgs {
+        prompt,
+        role: None,
+        model: None,
+        output_format: if json {
+            OutputFormat::Json
+        } else {
+            OutputFormat::Text
+        },
+        output_schema: None,
+        attachments: vec![],
+        schema_retries: None,
+        cwd: Some(cwd),
+        permission_mode: None,
+        config: Vec::new(),
+    };
+    execute(&args, logging, Some(session))
+}
+
+pub(super) enum Opening {
+    New(Vec<Control>),
+    Resume(SessionId),
+}
+
+fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -> Result<Exit> {
     let prompt = match args.prompt_source() {
         PromptSource::Argument(prompt) => prompt.to_owned(),
         PromptSource::Stdin => {
@@ -42,7 +77,7 @@ pub(crate) fn run(args: &RunArgs, logging: &LoggingArgs) -> Result<Exit> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let (engine, controls) = setup::engine(args, logging)?;
+        let (engine, opening, structured) = setup::engine(args, logging, existing)?;
         let mut content = vec![InputPart::text(prompt)];
         content.extend(
             args.attachments
@@ -53,10 +88,10 @@ pub(crate) fn run(args: &RunArgs, logging: &LoggingArgs) -> Result<Exit> {
         );
         drive(
             &engine,
-            controls,
+            opening,
             content,
             args.output_format,
-            args.output_schema.is_some(),
+            structured,
             &mut std::io::stdout().lock(),
             tokio::signal::ctrl_c(),
         )
@@ -74,21 +109,33 @@ fn rejection(error: &Rejection) -> anyhow::Error {
 
 async fn drive(
     engine: &Engine,
-    controls: Vec<Control>,
+    opening: Opening,
     content: Vec<InputPart>,
     format: OutputFormat,
     require_structured: bool,
     out: &mut impl Write,
     interrupt: impl Future<Output = std::io::Result<()>>,
 ) -> Result<Exit> {
-    let handle = engine
-        .open(command(Command::StartSession {
-            cwd: None,
-            controls,
-        }))
-        .map_err(|e| rejection(&e))?;
+    let (handle, after) = match opening {
+        Opening::New(controls) => (
+            engine
+                .open(command(Command::StartSession {
+                    cwd: None,
+                    controls,
+                }))
+                .map_err(|e| rejection(&e))?,
+            Seq::ZERO,
+        ),
+        Opening::Resume(session) => {
+            let handle = engine
+                .open(command(Command::ResumeSession { session }))
+                .map_err(|e| rejection(&e))?;
+            let head = handle.reader().head()?;
+            (handle, head)
+        }
+    };
     let session = handle.id();
-    let mut stream = handle.reader().subscribe(Seq::ZERO)?;
+    let mut stream = handle.reader().subscribe(after)?;
     handle
         .submit(command(Command::SendMessage { session, content }))
         .await
@@ -282,7 +329,7 @@ mod tests {
         let mut bytes = vec![];
         let exit = drive(
             &engine,
-            vec![],
+            Opening::New(vec![]),
             vec![InputPart::text("scripted input")],
             OutputFormat::StreamJson,
             false,
