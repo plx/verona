@@ -4,5 +4,6 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod accounting;
+pub mod archive;
 pub mod cache;
 pub mod spill;

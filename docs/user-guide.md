@@ -112,6 +112,8 @@ Cut handles belong to the requesting operation. The engine checks the selected p
 
 An engine client can start a child with `Engine::spawn_child(&parent, task_id, task_text)`. Use a fresh `MessageId` for each task and reuse it when retrying the same request. The child starts in the same project with its own journal. It receives the supplied task, the project's preamble and the more restrictive of the parent's permission mode and its own starting mode. Its model cannot read the parent's transcript through the delegation.
 
+A new child requests the `child` role. To select another role, pass a `ChildRole` to `Engine::spawn_child_with_role`. By default the child inherits a snapshot of the parent's model overrides for every role. An agent can pin its own provider and model for its selected role or disable inheritance with `inherit_overrides = false`. The child records each invocation's role, resolved model and selection trace in its own journal. Retry the original task ID with the same text and role selection to reopen it.
+
 Use `ChildSession::handle` to follow the child's ordinary events and answer its permission requests. `ChildSession::send` takes the sender session ID, a stable message ID and the message text. Either session can send to the other. If the receiver is idle, it sees the message on its next turn.
 
 Call `ChildSession::join` to deliver the outcome to the parent's inbox and obtain the child's status, final text, structured output when applicable, and result message ID. Once the child finishes a turn, it records its outcome locally. Reopening and joining the same task delivers the original reply once. A writer crash before the outcome was recorded can leave its status unknown.
@@ -154,6 +156,12 @@ Invocation comparisons search all sessions in the project unless you supply `--s
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
 
 Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
+
+### Retrieve archived work in a session
+
+In a headless session, ask the model to find a note or outcome from earlier work. The model can call `archive_search` with a literal phrase such as `{"query":"migration plan"}`. Each hit includes a short excerpt and a handle. Passing the handle to `archive_load` brings the indexed text into the current conversation as a fresh tool result. The result entry and the next invocation record the source event. A closed scope stays closed.
+
+Each load returns up to 8 KiB of UTF-8 text. Pass the page’s `next_offset` as `offset` with the same handle to continue. Both tools read only the current session in its assigned project. Engine clients can enable them with `EngineBuilder::with_archive_tools()` when building or reopening the engine. Existing sessions retain their frozen tool list.
 
 ### Search archived work from Rust
 

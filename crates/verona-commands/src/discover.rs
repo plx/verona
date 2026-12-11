@@ -1,5 +1,6 @@
 //! Discover local command definitions in the user and project directories (#180).
 
+use crate::agent::{self, Agent};
 use crate::command::{self, Command};
 use std::{
     fs, io,
@@ -56,6 +57,9 @@ pub enum Cause {
     /// File was readable but its definition was invalid.
     #[error(transparent)]
     Definition(#[from] command::Error),
+    /// A named agent file has invalid metadata or prompt.
+    #[error(transparent)]
+    Agent(#[from] agent::Error),
     /// The source resolves outside the user configuration or project boundary.
     #[error("command source resolves outside its discovery boundary")]
     Outside,
@@ -69,34 +73,90 @@ pub enum Cause {
 /// names coincide. Missing optional directories are skipped.
 #[must_use]
 pub fn discover(layout: &StorageLayout, project: &Path) -> Discovery {
-    let mut result = Discovery::default();
+    let mut commands = Vec::new();
+    let problems = files(layout, project, "commands", |origin, path, text| {
+        commands.push(LocatedCommand {
+            origin,
+            path: path.to_owned(),
+            command: Command::parse(path, text)?,
+        });
+        Ok(())
+    });
+    Discovery { commands, problems }
+}
+
+/// A named agent profile with its source for listing and selecting definitions.
+#[derive(Debug)]
+pub struct LocatedAgent {
+    /// Project or user source.
+    pub origin: Origin,
+    /// Discovered path to the definition.
+    pub path: PathBuf,
+    /// Parsed profile.
+    pub agent: Agent,
+}
+
+/// All discovered profiles and the individual files that failed to load.
+#[derive(Debug, Default)]
+pub struct AgentDiscovery {
+    /// Project profiles first, then user profiles, sorted by filename within each directory.
+    pub agents: Vec<LocatedAgent>,
+    /// Failures are retained independently of accepted profiles.
+    pub problems: Vec<Problem>,
+}
+
+/// Reads Markdown agent profiles in the project's `.verona/agents` directory
+/// and the user config's `agents` directory using the same boundaries as commands.
+#[must_use]
+pub fn discover_agents(layout: &StorageLayout, project: &Path) -> AgentDiscovery {
+    let mut agents = Vec::new();
+    let problems = files(layout, project, "agents", |origin, path, text| {
+        agents.push(LocatedAgent {
+            origin,
+            path: path.to_owned(),
+            agent: Agent::parse(path, text)?,
+        });
+        Ok(())
+    });
+    AgentDiscovery { agents, problems }
+}
+
+fn files(
+    layout: &StorageLayout,
+    project: &Path,
+    subdir: &str,
+    mut load: impl FnMut(Origin, &Path, &str) -> Result<(), Cause>,
+) -> Vec<Problem> {
+    let mut problems = Vec::new();
     for (origin, boundary, directory) in [
         (
             Origin::Project,
             project,
-            project.join(PROJECT_DIR).join("commands"),
+            project.join(PROJECT_DIR).join(subdir),
         ),
         (
             Origin::User,
             layout.config_dir(),
-            layout.config_dir().join("commands"),
+            layout.config_dir().join(subdir),
         ),
     ] {
-        if let Err(cause) = scan(&mut result, origin, boundary, &directory) {
-            result.problems.push(Problem {
+        if let Err(cause) = scan(&mut problems, boundary, &directory, |path, text| {
+            load(origin, path, text)
+        }) {
+            problems.push(Problem {
                 path: directory,
                 cause,
             });
         }
     }
-    result
+    problems
 }
 
 fn scan(
-    result: &mut Discovery,
-    origin: Origin,
+    problems: &mut Vec<Problem>,
     boundary: &Path,
     directory: &Path,
+    mut load: impl FnMut(&Path, &str) -> Result<(), Cause>,
 ) -> Result<(), Cause> {
     let resolved = match directory.canonicalize() {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -115,7 +175,7 @@ fn scan(
                     paths.push(path);
                 }
             }
-            Err(err) => result.problems.push(Problem {
+            Err(err) => problems.push(Problem {
                 path: directory.to_owned(),
                 cause: err.into(),
             }),
@@ -123,19 +183,14 @@ fn scan(
     }
     paths.sort();
     for path in paths {
-        match read(&path, &boundary) {
-            Ok(command) => result.commands.push(LocatedCommand {
-                origin,
-                path,
-                command,
-            }),
-            Err(cause) => result.problems.push(Problem { path, cause }),
+        if let Err(cause) = read(&path, &boundary).and_then(|text| load(&path, &text)) {
+            problems.push(Problem { path, cause });
         }
     }
     Ok(())
 }
 
-fn read(path: &Path, boundary: &Path) -> Result<Command, Cause> {
+fn read(path: &Path, boundary: &Path) -> Result<String, Cause> {
     let file = path.canonicalize()?;
     if !file.starts_with(boundary) {
         return Err(Cause::Outside);
@@ -143,5 +198,5 @@ fn read(path: &Path, boundary: &Path) -> Result<Command, Cause> {
     if !file.metadata()?.is_file() {
         return Err(Cause::NotFile);
     }
-    Ok(Command::parse(path, &fs::read_to_string(file)?)?)
+    Ok(fs::read_to_string(file)?)
 }

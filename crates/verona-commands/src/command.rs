@@ -80,6 +80,17 @@ pub enum Error {
     Template(#[from] TemplateError),
 }
 
+pub(crate) fn definition_name(path: &Path) -> Result<&str, Error> {
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or(Error::Name)?;
+    if name.is_empty() || name.contains(['/', '\\']) || name.chars().any(char::is_whitespace) {
+        return Err(Error::Name);
+    }
+    Ok(name)
+}
+
 pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), Error> {
     let text = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines = text.split_inclusive('\n');
@@ -105,13 +116,7 @@ impl Command {
     ///
     /// Reports the field, schema, or template that fails validation.
     pub fn parse(path: &Path, source: &str) -> Result<Self, Error> {
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or(Error::Name)?;
-        if name.is_empty() || name.contains(['/', '\\']) || name.chars().any(char::is_whitespace) {
-            return Err(Error::Name);
-        }
+        let name = definition_name(path)?;
         let (header, body) = frontmatter(source)?;
         let metadata: Metadata =
             serde_saphyr::from_str(header).map_err(|e| Error::Yaml(Box::new(e)))?;

@@ -503,6 +503,15 @@ impl AgentLoop {
         } else if let Some(contract) = contract {
             setup.preamble.0.system.push(contract.instruction());
         }
+        if let Some(archive) = &session.archive {
+            archive
+                .install(
+                    &mut setup.preamble.0,
+                    &mut setup.tools,
+                    session.epoch().is_none(),
+                )
+                .map_err(ScheduleError::from)?;
+        }
         crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
             .map_err(ScheduleError::from)?;
         if session.epoch().is_none() {

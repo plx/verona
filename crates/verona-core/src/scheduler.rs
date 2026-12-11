@@ -276,6 +276,9 @@ impl AgentLoop {
             for (op, (result, end, report)) in pending.into_iter().zip(results) {
                 edited |=
                     matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
+                let source = self.session.archive.as_ref().and_then(|archive| {
+                    archive.loaded_source(&self.setup.preamble.0, &op.call.name, &result)
+                });
                 let spill = self.visible_result(&spiller, &op.call.name, result)?;
                 cause = self.settle(
                     &op,
@@ -283,7 +286,7 @@ impl AgentLoop {
                     &spill.result,
                     spill.record,
                     end,
-                    ResultContext::Tool,
+                    ResultContext::Tool(source),
                 )?;
                 self.queue_diagnostic(report)?;
             }
@@ -464,7 +467,7 @@ impl AgentLoop {
                     &ToolError::Cancelled.into_result(),
                     None,
                     End::Cancelled,
-                    ResultContext::Tool,
+                    ResultContext::Tool(None),
                 );
             }
             if self.permission_mode()? != op.decision.requested_mode {
@@ -910,8 +913,17 @@ impl AgentLoop {
                 .caused_by(op.at)
                 .attributed(op.attribution.clone()),
         ];
+        let mut source_refs = vec![SourceRef::Operation {
+            operation_id: op.id,
+        }];
+        if let ResultContext::Tool(Some(event)) = &context
+            && matches!(end, End::Known)
+            && !result.is_error
+        {
+            source_refs.push(SourceRef::Event { event: *event });
+        }
         let (events, replaces_result) = match context {
-            ResultContext::Tool => (Vec::new(), false),
+            ResultContext::Tool(_) => (Vec::new(), false),
             ResultContext::Scope(events, replaces) => (events, replaces),
             ResultContext::Check(check) => {
                 let state = self.session.preview(&drafts)?;
@@ -948,9 +960,7 @@ impl AgentLoop {
                     self.session.next_id(),
                     EntryBody::Content {
                         content_ref,
-                        source_refs: vec![SourceRef::Operation {
-                            operation_id: op.id,
-                        }],
+                        source_refs,
                         origin_attempt_id: op.attribution.attempt_id,
                         protocol_group_id: group,
                     },
@@ -1007,7 +1017,7 @@ fn spill_output(
 }
 
 enum ResultContext {
-    Tool,
+    Tool(Option<EventRef>),
     Scope(Vec<EventDraft>, bool),
     Check(crate::checks::Check),
 }

@@ -1,0 +1,208 @@
+//! Session-bound archive search and retrieval for #272.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use verona_model::{id::SessionId, refs::EventRef};
+use verona_provider::request::{Preamble, ToolDefinition};
+use verona_store::{
+    layout::ProjectStore,
+    search::{ArchiveHandle, ArchiveQuery},
+};
+use verona_tools::{
+    context::ToolContext,
+    meta::ToolMeta,
+    registry::{RegistryError, ToolOrigin, ToolRegistry},
+    result::{ToolError, ToolResult},
+    tool::Tool,
+};
+
+const SEARCH: &str = "archive_search";
+const LOAD: &str = "archive_load";
+const LOAD_SOURCE: &str = "preamble:verona:archive_load";
+const SEARCH_SOURCE: &str = "preamble:verona:archive_search";
+
+/// The store, recorded project assignment and session granted by the host.
+/// Call arguments cannot widen either tool's access.
+#[derive(Clone, Debug)]
+pub struct ArchiveTools {
+    store: Arc<ProjectStore>,
+    project: String,
+    session: SessionId,
+}
+
+impl ArchiveTools {
+    /// Binds the tools to the session currently running in this project.
+    #[must_use]
+    pub fn new(store: Arc<ProjectStore>, project: String, session: SessionId) -> Self {
+        Self {
+            store,
+            project,
+            session,
+        }
+    }
+
+    /// Advertises the tools for a new epoch. On resume, binds only the built-ins
+    /// that were advertised in its frozen preamble.
+    ///
+    /// # Errors
+    ///
+    /// Returns a registry error if a declared built-in name is already occupied.
+    pub fn install(
+        &self,
+        preamble: &mut Preamble,
+        tools: &mut Arc<ToolRegistry>,
+        new_epoch: bool,
+    ) -> Result<(), RegistryError> {
+        let bindings: [(&str, Arc<dyn Tool>); 2] = [
+            (SEARCH_SOURCE, Arc::new(Search(self.clone()))),
+            (LOAD_SOURCE, Arc::new(Load(self.clone()))),
+        ];
+        let mut registry = tools.clone();
+        let mut definitions = Vec::new();
+        for (source, tool) in bindings {
+            match preamble.tools.iter().find(|t| t.spec.name() == tool.name()) {
+                Some(t) if t.source.as_str() == source => {}
+                None if new_epoch => definitions.push(ToolDefinition::function(
+                    source,
+                    tool.name(),
+                    tool.description(),
+                    tool.input_schema(),
+                )),
+                _ => continue, // An absent frozen tool or a host-owned name.
+            }
+            Arc::make_mut(&mut registry).register(ToolOrigin::Builtin, tool)?;
+        }
+        preamble.tools.extend(definitions);
+        *tools = registry;
+        Ok(())
+    }
+
+    /// Extracts the source receipt from a successful built-in load, before
+    /// the scheduler applies its output limit or appends a new entry.
+    #[must_use]
+    pub fn loaded_source(
+        &self,
+        preamble: &Preamble,
+        name: &str,
+        result: &ToolResult,
+    ) -> Option<EventRef> {
+        if name != LOAD
+            || result.is_error
+            || !preamble
+                .tools
+                .iter()
+                .any(|t| t.spec.name() == LOAD && t.source.as_str() == LOAD_SOURCE)
+        {
+            return None;
+        }
+        let handle: ArchiveHandle =
+            serde_json::from_value(result.structured.as_ref()?.get("handle")?.clone()).ok()?;
+        (handle.event.session_id == self.session).then_some(handle.event)
+    }
+}
+
+struct Search(ArchiveTools);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchArgs {
+    query: String,
+}
+
+#[async_trait]
+impl Tool for Search {
+    fn name(&self) -> &'static str {
+        SEARCH
+    }
+    fn description(&self) -> &'static str {
+        "Search visible archived text in this session, including closed scopes, for a literal phrase. Returns at most ten compact hits with handles for archive_load."
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":512}},
+               "required":["query"],"additionalProperties":false})
+    }
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        ctx.check_cancelled()?;
+        let args: SearchArgs = serde_json::from_value(args)
+            .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
+        if args.query.trim().is_empty() || args.query.chars().count() > 512 {
+            return Err(ToolError::invalid_arguments(
+                "query must contain 1 to 512 characters",
+            ));
+        }
+        let archive = self.0.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            archive.store.search(&ArchiveQuery {
+                text: &args.query,
+                project: Some(&archive.project),
+                session: Some(archive.session),
+                scope: None,
+                limit: 10,
+            })
+        })
+        .await
+        .map_err(|e| ToolError::failed(e.to_string()))?
+        .map_err(|e| ToolError::failed(e.to_string()))?;
+        let hits: Vec<_> = found.hits.iter().map(|hit| json!({
+            "handle":hit.handle(), "snippet":hit.snippet.chars().take(240).collect::<String>()
+        })).collect();
+        Ok(ToolResult::new(vec![])
+            .with_structured(json!({"hits":hits,"incomplete_events":found.incomplete_events})))
+    }
+}
+
+struct Load(ArchiveTools);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoadArgs {
+    handle: ArchiveHandle,
+    #[serde(default)]
+    offset: u64,
+}
+
+#[async_trait]
+impl Tool for Load {
+    fn name(&self) -> &'static str {
+        LOAD
+    }
+    fn description(&self) -> &'static str {
+        "Load a page of archived text as a fresh tool result linked to its source. Supply a handle from archive_search. Start at offset zero and pass back next_offset to continue."
+    }
+    fn input_schema(&self) -> Value {
+        let id = json!({"type":"string"});
+        json!({"type":"object","properties":{"handle":{"type":"object","properties":{
+            "event":{"type":"object","properties":{"session_id":id,"event_id":id},"required":["session_id","event_id"]},
+            "kind":{"type":"string"},"record_id":id},"required":["event","kind","record_id"],"additionalProperties":false},
+            "offset":{"type":"integer","minimum":0}},"required":["handle"],"additionalProperties":false})
+    }
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        ctx.check_cancelled()?;
+        let args: LoadArgs = serde_json::from_value(args)
+            .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
+        let archive = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let page = archive
+                .store
+                .archive_page(&archive.project, archive.session, &args.handle, args.offset)
+                .map_err(|e| ToolError::failed(e.to_string()))?
+                .ok_or_else(|| {
+                    ToolError::invalid_arguments("unknown archive handle in this session")
+                })?;
+            Ok(ToolResult::new(vec![]).with_structured(json!({"handle":args.handle,"page":page})))
+        })
+        .await
+        .map_err(|e| ToolError::failed(e.to_string()))?
+    }
+}

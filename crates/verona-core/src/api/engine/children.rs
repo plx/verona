@@ -11,8 +11,12 @@ use crate::{
 mod outcome;
 pub use outcome::{ChildResult, ChildStatus};
 
+use crate::controls::ModelOverride;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use verona_content::item::{Item, Role};
 use verona_model::{
     apply::Payload,
@@ -26,6 +30,7 @@ use verona_protocol::{
     command::{ClientCommand, Command, PermissionMode},
     event::ErrorInfo,
 };
+use verona_roles::role::RoleId;
 
 /// Maximum nested depth and immediate children in a project engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,23 +50,48 @@ impl Default for ChildLimits {
     }
 }
 
+/// Model role selected for a child session, including a named agent's optional pin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChildRole {
+    /// Role requested when preparing each model invocation. Defaults to `child`.
+    pub role: RoleId,
+    /// Optional agent-specific pin that takes precedence over the parent's pin for this role.
+    pub model: Option<ModelOverride>,
+    /// Inherit the parent's current per-role model pins. Defaults to true.
+    pub inherit_overrides: bool,
+}
+
+impl Default for ChildRole {
+    fn default() -> Self {
+        Self {
+            role: "child".into(),
+            model: None,
+            inherit_overrides: true,
+        }
+    }
+}
+
 pub(super) struct Reservation {
     pub(super) task: SentMessage,
     pub(super) parent: SessionChildOf,
-    pub(super) mode: PermissionMode,
-    pub(super) allowance: crate::budgets::Quota,
+    pub(super) initial: InitialTask,
 }
 
-// The parent's effective ceiling and routing context belong to the frozen
-// initial task. Replaying a reservation reads the same authority even if
-// the parent's current settings or selected scope have changed since then.
+// Retrying reads the original task, authority, and model pins even if the
+// parent has changed its selected scope or model since reserving the child.
 #[derive(Serialize, Deserialize)]
-struct InitialTask {
+pub(super) struct InitialTask {
     #[serde(flatten)]
     item: Item,
-    parent_mode: PermissionMode,
+    pub(super) parent_mode: PermissionMode,
     #[serde(default)]
-    allowance: crate::budgets::Quota,
+    pub(super) allowance: crate::budgets::Quota,
+    // A reservation created before child role support retains its legacy loop role.
+    #[serde(default)]
+    pub(super) selection: Option<ChildRole>,
+    #[serde(default)]
+    pub(super) overrides: BTreeMap<String, ModelOverride>,
     parent_attempt: Option<verona_model::id::AttemptId>,
 }
 
@@ -192,35 +222,46 @@ pub(super) fn receive(s: &mut Session, message: &SentMessage) -> Result<MessageI
     Ok(m.message_id)
 }
 
+fn existing_reservation(
+    s: &Session,
+    prior: &SentMessage,
+    task: &str,
+    selection: &ChildRole,
+) -> Result<Reservation, ErrorInfo> {
+    let child = prior.sent.target_session_id;
+    let (_, cause) = s
+        .state()
+        .session
+        .children
+        .get(&child)
+        .ok_or_else(|| invalid("message ID did not reserve a child"))?;
+    let recorded: InitialTask = read_object(s.store(), prior.sent.content_ref).map_err(storage)?;
+    if recorded.item != Item::text(Role::User, task)
+        || prior.sent.in_reply_to.is_some()
+        || recorded.selection.as_ref().unwrap_or(&ChildRole::default()) != selection
+    {
+        return Err(invalid("task ID already refers to a different task"));
+    }
+    Ok(Reservation {
+        task: prior.clone(),
+        parent: SessionChildOf {
+            parent_session_id: s.id(),
+            parent_attempt_id: recorded.parent_attempt,
+            cause: *cause,
+        },
+        initial: recorded,
+    })
+}
+
 fn reserve(
     s: &mut Session,
     task_id: MessageId,
     task: &str,
+    selection: &ChildRole,
     limits: ChildLimits,
 ) -> Result<Reservation, ErrorInfo> {
     if let Some(prior) = s.state().outbox.get(task_id) {
-        let child = prior.sent.target_session_id;
-        let (_, cause) = s
-            .state()
-            .session
-            .children
-            .get(&child)
-            .ok_or_else(|| invalid("message ID did not reserve a child"))?;
-        let recorded: InitialTask =
-            read_object(s.store(), prior.sent.content_ref).map_err(storage)?;
-        if recorded.item != Item::text(Role::User, task) || prior.sent.in_reply_to.is_some() {
-            return Err(invalid("task ID already refers to a different task"));
-        }
-        return Ok(Reservation {
-            task: prior.clone(),
-            mode: recorded.parent_mode,
-            allowance: recorded.allowance,
-            parent: SessionChildOf {
-                parent_session_id: s.id(),
-                parent_attempt_id: recorded.parent_attempt,
-                cause: *cause,
-            },
-        });
+        return existing_reservation(s, prior, task, selection);
     }
     if s.state().session.children.len() >= limits.max_children {
         return Err(invalid("child-session fan-out limit reached"));
@@ -254,6 +295,12 @@ fn reserve(
     let initial = InitialTask {
         item: Item::text(Role::User, task),
         parent_mode: settings.permission_mode,
+        selection: Some(selection.clone()),
+        overrides: if selection.inherit_overrides {
+            settings.overrides
+        } else {
+            BTreeMap::new()
+        },
         allowance: crate::budgets::Limits::parse(settings.ambient.get("budgets"))
             .map_err(storage)?
             .child,
@@ -284,13 +331,12 @@ fn reserve(
             sent: message,
             sent_by: rows[1],
         },
-        mode: initial.parent_mode,
-        allowance: initial.allowance,
         parent: SessionChildOf {
             parent_session_id: s.id(),
             parent_attempt_id: initial.parent_attempt,
             cause,
         },
+        initial,
     })
 }
 
@@ -335,7 +381,7 @@ pub struct ChildSession {
 }
 
 impl Engine {
-    /// Starts a child from the supplied task text. The child has its own journal
+    /// Starts a child in the `child` role from the supplied task text. The child has its own journal
     /// and sees only the explicit task and its ordinary project preamble. Retry
     /// with the same stable task ID to reopen the same child after a crash.
     ///
@@ -349,6 +395,24 @@ impl Engine {
         task: MessageId,
         text: impl Into<String>,
     ) -> Result<ChildSession, ErrorInfo> {
+        self.spawn_child_with_role(parent, task, text, ChildRole::default())
+            .await
+    }
+
+    /// Starts a child with the requested role and optional agent-specific model pin.
+    /// The reservation freezes the parent's eligible overrides. Its task ID is reusable
+    /// with the same text and selection even after either session's controls change.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::spawn_child`], including reuse of a task ID with another selection.
+    pub async fn spawn_child_with_role(
+        &self,
+        parent: &SessionHandle,
+        task: MessageId,
+        text: impl Into<String>,
+        selection: ChildRole,
+    ) -> Result<ChildSession, ErrorInfo> {
         if !lock(&self.sessions)
             .get(&parent.id())
             .is_some_and(|p| p.ptr_eq(&Arc::downgrade(&parent.inner)))
@@ -358,7 +422,7 @@ impl Engine {
         let limits = self.builder.child_limits;
         let text = text.into();
         let reserved = parent
-            .with_writer(move |s| reserve(s, task, &text, limits))
+            .with_writer(move |s| reserve(s, task, &text, &selection, limits))
             .await?;
         let child = self.open_child(&reserved)?;
         child.run_pending_child(task);
