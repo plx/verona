@@ -1,0 +1,205 @@
+//! Real child processes and loopback HTTP exercise both MCP protocol eras (#206).
+
+use serde_json::{Value, json};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::time::timeout;
+use verona_mcp::{Endpoint, Health, Lifecycle, McpSource};
+use verona_tools::{
+    context::{CancellationToken, ToolContext},
+    registry::{ToolOrigin, ToolRegistry},
+    result::ToolError,
+    source::{SourceTrust, ToolSource},
+};
+use wiremock::{
+    Mock, MockServer, Request, ResponseTemplate,
+    matchers::{method, path},
+};
+
+const LIMIT: Duration = Duration::from_secs(10);
+
+fn stdio(dir: &Path, era: &str) -> Endpoint {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/server.py");
+    Endpoint::Stdio {
+        program: "python3".into(),
+        args: vec![script.into(), OsString::from(era)],
+        cwd: dir.into(),
+        secrets: verona_credentials::environment::SecretEnvironment::default(),
+    }
+}
+
+async fn wait_file(path: &Path) -> String {
+    timeout(LIMIT, async {
+        loop {
+            if let Ok(data) = tokio::fs::read_to_string(path).await
+                && !data.is_empty()
+            {
+                return data;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("fixture should have recorded the request before the deadline")
+}
+
+#[tokio::test]
+async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Arc::new(
+        McpSource::connect(stdio(dir.path(), "legacy"), Lifecycle::Auto, LIMIT)
+            .await
+            .unwrap(),
+    );
+    let origin = ToolOrigin::mcp("fixture");
+    let mut registry = ToolRegistry::new();
+    registry
+        .attach_source(origin.clone(), SourceTrust::Untrusted, source.clone())
+        .await
+        .unwrap();
+    let echo = registry
+        .try_call(
+            &origin.qualify("echo"),
+            &ToolContext::new("echo"),
+            json!({"value":5}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(echo.structured, Some(json!({"value":5})));
+    assert_eq!(echo.joined_text(), "from fixture");
+    assert!(registry.contains(&origin.qualify("crash")));
+    let mut changes = source.subscribe().unwrap();
+    source
+        .call("change", &ToolContext::new("change"), json!({}))
+        .await
+        .unwrap();
+    timeout(LIMIT, changes.changed()).await.unwrap().unwrap();
+    let cancel = CancellationToken::new();
+    let pending = {
+        let source = source.clone();
+        let ctx = ToolContext::new("hold").with_cancellation(cancel.clone());
+        tokio::spawn(async move { source.call("hold", &ctx, json!({})).await })
+    };
+    let expected = wait_file(&dir.path().join("waiting")).await;
+    cancel.cancel();
+    assert!(matches!(pending.await.unwrap(), Err(ToolError::Cancelled)));
+    assert_eq!(wait_file(&dir.path().join("cancelled")).await, expected);
+    assert!(
+        source
+            .call("crash", &ToolContext::new("first"), json!({}))
+            .await
+            .is_err()
+    );
+    timeout(LIMIT, async {
+        while source.health().await == Health::Connected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(source.list().await.unwrap().len(), 4);
+    assert_eq!(source.health().await, Health::Connected);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("crashes"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    source.shutdown().await;
+    assert_eq!(source.health().await, Health::Stopped);
+    assert!(source.list().await.is_err());
+    assert!(changes.has_changed().is_err());
+}
+
+#[tokio::test]
+async fn explicit_initialize_and_discover_use_the_selected_handshake_on_restart() {
+    for (era, mode, handshake) in [
+        ("legacy", Lifecycle::Initialize, "initialize"),
+        ("modern", Lifecycle::Discover, "server/discover"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = McpSource::connect(stdio(dir.path(), era), mode, LIMIT)
+            .await
+            .unwrap();
+        source.restart().await.unwrap();
+        let started = std::fs::read_to_string(dir.path().join("methods")).unwrap();
+        assert_eq!(started.lines().filter(|s| *s == handshake).count(), 2);
+        source.shutdown().await;
+        assert!(source.restart().await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn modern_subscriptions_invalidate_the_catalogue_and_unresponsive_startup_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = McpSource::connect(stdio(dir.path(), "subscribe"), Lifecycle::Discover, LIMIT)
+        .await
+        .unwrap();
+    let mut changes = source.subscribe().unwrap();
+    source
+        .call("change", &ToolContext::new("notification"), json!({}))
+        .await
+        .unwrap();
+    timeout(LIMIT, changes.changed()).await.unwrap().unwrap();
+    assert!(
+        std::fs::read_to_string(dir.path().join("methods"))
+            .unwrap()
+            .lines()
+            .any(|method| method == "subscriptions/listen")
+    );
+    source.shutdown().await;
+    let result = McpSource::connect(
+        stdio(dir.path(), "silent"),
+        Lifecycle::Discover,
+        Duration::from_millis(150),
+    )
+    .await;
+    assert!(matches!(result, Err(ToolError::Timeout { .. })));
+}
+
+#[tokio::test]
+async fn stateless_http_lists_then_calls_with_the_negotiated_request_metadata() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/mcp")).respond_with(|req: &Request| {
+        let request:Value = req.body_json().unwrap();
+        let result = match request["method"].as_str().unwrap() {
+            "server/discover" => json!({"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"}),
+            "tools/list" => json!({"resultType":"complete","tools":[{"name":"probe","inputSchema":{"type":"object"}}]}),
+            "tools/call" => json!({"resultType":"complete","isError":true,"content":[{"type":"text","text":"fixture refusal"}],"structuredContent":null}),
+            other => panic!("unexpected method {other}"),
+        };
+        ResponseTemplate::new(200).set_body_json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}))
+    }).expect(3).mount(&server).await;
+    let url = format!("{}/mcp", server.uri()).parse().unwrap();
+    let source = McpSource::connect(Endpoint::Http(url), Lifecycle::Auto, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(source.list().await.unwrap()[0].name, "probe");
+    let output = source
+        .call("probe", &ToolContext::new("http"), json!({}))
+        .await
+        .unwrap();
+    assert!(output.is_error);
+    assert_eq!(output.structured, Some(Value::Null));
+    assert_eq!(output.joined_text(), "fixture refusal");
+    source.shutdown().await;
+    for request in server.received_requests().await.unwrap().iter().skip(1) {
+        let request: Value = request.body_json().unwrap();
+        assert_eq!(
+            request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
+            "2026-07-28"
+        );
+    }
+}

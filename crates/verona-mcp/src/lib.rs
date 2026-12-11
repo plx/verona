@@ -1,4 +1,293 @@
-//! MCP client.
+//! MCP servers as host-controlled Verona tool sources (#206).
 //!
-//! Part of the Verona coding-agent harness. See `AGENTS.md` at the repository
-//! root for the dependency-direction rule this crate follows.
+//! Connect an approved endpoint with [`McpSource::connect`] and mount it using
+//! [`verona_tools::registry::ToolRegistry::attach_source`] with an MCP origin.
+//! The host chooses the namespace and trust. A later request can reconnect a
+//! lost server. A tool call already sent to that server is never replayed here.
+//!
+//! ```no_run
+//! use std::{sync::Arc, time::Duration};
+//! use verona_mcp::{Endpoint, Lifecycle, McpSource};
+//! use verona_tools::{registry::{ToolOrigin, ToolRegistry}, source::SourceTrust};
+//!
+//! # async fn attach() -> Result<(), Box<dyn std::error::Error>> {
+//! let endpoint = Endpoint::Http("http://127.0.0.1:8080/mcp".parse()?);
+//! let source = Arc::new(McpSource::connect(endpoint, Lifecycle::Auto, Duration::from_secs(30)).await?);
+//! let mut registry = ToolRegistry::new();
+//! registry.attach_source(ToolOrigin::mcp("local"), SourceTrust::Untrusted, source.clone()).await?;
+//! // The host can now dispatch the registry's qualified names.
+//! source.shutdown().await;
+//! # Ok(())
+//! # }
+//! ```
+
+mod connection;
+
+use std::fmt;
+use std::{ffi::OsString, path::PathBuf, time::Duration};
+
+use async_trait::async_trait;
+use connection::Connection;
+use rmcp::{
+    Peer, RoleClient,
+    model::{CallToolRequestParams, CallToolResponse, ContentBlock},
+};
+use serde_json::Value;
+use tokio::sync::{Mutex, watch};
+use url::Url;
+use verona_credentials::environment::SecretEnvironment;
+use verona_tools::{
+    context::ToolContext,
+    result::{ToolContent, ToolError, ToolResult},
+    source::ToolSource,
+    tool::ToolDefinition,
+};
+
+/// A host-approved MCP endpoint. Program arguments pass directly to the child.
+#[derive(Clone)]
+pub enum Endpoint {
+    /// Spawn a server and communicate over its standard streams.
+    Stdio {
+        /// Program to launch.
+        program: PathBuf,
+        /// Individual arguments.
+        args: Vec<OsString>,
+        /// Working directory for every start, including restarts.
+        cwd: PathBuf,
+        /// Host credential environment variables to remove from the child.
+        secrets: SecretEnvironment,
+    },
+    /// Connect to a Streamable HTTP server.
+    Http(Url),
+}
+
+impl fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stdio { program, .. } => f
+                .debug_struct("Stdio")
+                .field("program", program)
+                .finish_non_exhaustive(),
+            Self::Http(url) => f
+                .debug_tuple("Http")
+                .field(&url.origin().ascii_serialization())
+                .finish(),
+        }
+    }
+}
+
+/// Handshake policy used on every connection.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Lifecycle {
+    /// Negotiate a stateful 2025-era session.
+    Initialize,
+    /// Request the stateless 2026-07-28 lifecycle.
+    Discover,
+    /// Probe for discovery, then negotiate a stateful session if needed.
+    #[default]
+    Auto,
+}
+
+/// The server's local connection state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    /// A live MCP transport is attached.
+    Connected,
+    /// The transport closed. A fresh list or call can reconnect.
+    Disconnected,
+    /// The host explicitly shut the source down.
+    Stopped,
+}
+
+struct State {
+    changes: watch::Sender<()>,
+    connection: Option<Connection>,
+}
+
+/// One restartable connection behind Verona's tool-source interface.
+pub struct McpSource {
+    endpoint: Endpoint,
+    mode: Lifecycle,
+    timeout: Duration,
+    changes: watch::Receiver<()>,
+    state: Mutex<Option<State>>,
+}
+
+impl fmt::Debug for McpSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpSource")
+            .field("endpoint", &self.endpoint)
+            .field("mode", &self.mode)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl McpSource {
+    /// Start an approved server. The timeout covers handshake and subscriptions.
+    ///
+    /// # Errors
+    /// Returns a transport, negotiation or timeout error if startup fails.
+    pub async fn connect(
+        endpoint: Endpoint,
+        mode: Lifecycle,
+        timeout: Duration,
+    ) -> Result<Self, ToolError> {
+        let (sender, changes) = watch::channel(());
+        let source = Self {
+            endpoint,
+            mode,
+            timeout,
+            changes,
+            state: Mutex::new(Some(State {
+                changes: sender,
+                connection: None,
+            })),
+        };
+        source.peer().await?;
+        Ok(source)
+    }
+
+    /// Inspect local health without starting a disconnected server.
+    pub async fn health(&self) -> Health {
+        match self.state.lock().await.as_ref() {
+            None => Health::Stopped,
+            Some(state) if state.connection.as_ref().is_some_and(Connection::live) => {
+                Health::Connected
+            }
+            Some(_) => Health::Disconnected,
+        }
+    }
+
+    /// Stop the current connection and negotiate a fresh one.
+    ///
+    /// # Errors
+    /// Reports startup failures or a source already shut down by the host.
+    pub async fn restart(&self) -> Result<(), ToolError> {
+        let mut guard = self.state.lock().await;
+        let state = guard.as_mut().ok_or_else(stopped)?;
+        if let Some(previous) = state.connection.take() {
+            previous.close().await;
+        }
+        self.start(state).await?;
+        state.changes.send_replace(());
+        Ok(())
+    }
+
+    /// Close the transport and its catalogue notification channel.
+    pub async fn shutdown(&self) {
+        let mut guard = self.state.lock().await;
+        if let Some(mut state) = guard.take()
+            && let Some(connection) = state.connection.take()
+        {
+            connection.close().await;
+        }
+    }
+
+    async fn peer(&self) -> Result<Peer<RoleClient>, ToolError> {
+        let mut guard = self.state.lock().await;
+        let state = guard.as_mut().ok_or_else(stopped)?;
+        if let Some(connection) = &state.connection
+            && connection.live()
+        {
+            return Ok(connection.peer.clone());
+        }
+        if let Some(previous) = state.connection.take() {
+            previous.close().await;
+        }
+        self.start(state).await
+    }
+
+    async fn start(&self, state: &mut State) -> Result<Peer<RoleClient>, ToolError> {
+        let connection = tokio::time::timeout(
+            self.timeout,
+            Connection::start(&self.endpoint, self.mode, state.changes.clone()),
+        )
+        .await
+        .map_err(|_| ToolError::timeout(self.timeout))??;
+        let peer = connection.peer.clone();
+        state.connection = Some(connection);
+        Ok(peer)
+    }
+}
+
+fn stopped() -> ToolError {
+    ToolError::failed("MCP source has been shut down")
+}
+
+fn failed(error: impl std::fmt::Display) -> ToolError {
+    ToolError::failed(format!("MCP server: {error}"))
+}
+
+#[async_trait]
+impl ToolSource for McpSource {
+    async fn list(&self) -> Result<Vec<ToolDefinition>, ToolError> {
+        let tools = self.peer().await?.list_all_tools().await.map_err(failed)?;
+        Ok(tools
+            .into_iter()
+            .map(|tool| {
+                let mut definition = ToolDefinition::new(
+                    tool.name,
+                    tool.description.unwrap_or_default(),
+                    Value::Object((*tool.input_schema).clone()),
+                );
+                definition.output_schema = tool
+                    .output_schema
+                    .map(|schema| Value::Object((*schema).clone()));
+                definition
+            })
+            .collect())
+    }
+
+    async fn call(
+        &self,
+        name: &str,
+        ctx: &ToolContext,
+        args: Value,
+    ) -> Result<ToolResult, ToolError> {
+        ctx.check_cancelled()?;
+        let Value::Object(args) = args else {
+            return Err(ToolError::invalid_arguments(
+                "MCP tool arguments must be a JSON object",
+            ));
+        };
+        let request = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
+        let run = async {
+            let peer = self.peer().await?;
+            let response = peer.call_tool_once(request).await.map_err(failed)?;
+            let CallToolResponse::Complete(result) = response else {
+                return Err(ToolError::failed("MCP operation requires a continuation"));
+            };
+            let mut output = ToolResult::new(
+                result
+                    .content
+                    .into_iter()
+                    .map(|block| match block {
+                        ContentBlock::Text(text) => Ok(ToolContent::text(text.text)),
+                        ContentBlock::Image(image) => {
+                            Ok(ToolContent::image(image.mime_type, image.data))
+                        }
+                        other => serde_json::to_string(&other)
+                            .map(ToolContent::text)
+                            .map_err(failed),
+                    })
+                    .collect::<Result<_, _>>()?,
+            )
+            .with_error(result.is_error.unwrap_or(false));
+            output.structured = result.structured_content;
+            Ok(output)
+        };
+        // rmcp cancels call_tool_once on drop, including the remote request.
+        tokio::select! {
+            biased;
+            () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
+            result = run => result,
+        }
+    }
+
+    fn subscribe(&self) -> Option<watch::Receiver<()>> {
+        let mut changes = self.changes.clone();
+        changes.borrow_and_update();
+        Some(changes)
+    }
+}
