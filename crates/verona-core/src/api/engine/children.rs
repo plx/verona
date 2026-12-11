@@ -78,6 +78,26 @@ pub(super) struct Reservation {
     pub(super) initial: InitialTask,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Profile {
+    pub name: String,
+    pub prompt: String,
+    pub reference: verona_prompt::template::TemplateRef,
+    pub tools: Option<BTreeSet<String>>,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Policy {
+    profile: Option<Profile>,
+    tools: Option<BTreeSet<String>>,
+}
+
+#[derive(Default, Deserialize)]
+struct PolicyEnvelope {
+    #[serde(default)]
+    verona_child_tools: Policy,
+}
+
 // Retrying reads the original task, authority, and model pins even if the
 // parent has changed its selected scope or model since reserving the child.
 #[derive(Serialize, Deserialize)]
@@ -92,6 +112,8 @@ pub(super) struct InitialTask {
     pub(super) selection: Option<ChildRole>,
     #[serde(default)]
     pub(super) overrides: BTreeMap<String, ModelOverride>,
+    #[serde(default)]
+    verona_child_tools: Policy,
     parent_attempt: Option<verona_model::id::AttemptId>,
 }
 
@@ -222,12 +244,7 @@ pub(super) fn receive(s: &mut Session, message: &SentMessage) -> Result<MessageI
     Ok(m.message_id)
 }
 
-fn existing_reservation(
-    s: &Session,
-    prior: &SentMessage,
-    task: &str,
-    selection: &ChildRole,
-) -> Result<Reservation, ErrorInfo> {
+fn saved_reservation(s: &Session, prior: &SentMessage) -> Result<Reservation, ErrorInfo> {
     let child = prior.sent.target_session_id;
     let (_, cause) = s
         .state()
@@ -236,12 +253,6 @@ fn existing_reservation(
         .get(&child)
         .ok_or_else(|| invalid("message ID did not reserve a child"))?;
     let recorded: InitialTask = read_object(s.store(), prior.sent.content_ref).map_err(storage)?;
-    if recorded.item != Item::text(Role::User, task)
-        || prior.sent.in_reply_to.is_some()
-        || recorded.selection.as_ref().unwrap_or(&ChildRole::default()) != selection
-    {
-        return Err(invalid("task ID already refers to a different task"));
-    }
     Ok(Reservation {
         task: prior.clone(),
         parent: SessionChildOf {
@@ -253,15 +264,40 @@ fn existing_reservation(
     })
 }
 
+fn existing_reservation(
+    s: &Session,
+    prior: &SentMessage,
+    task: &str,
+    selection: &ChildRole,
+    profile: Option<&Profile>,
+) -> Result<Reservation, ErrorInfo> {
+    let saved = saved_reservation(s, prior)?;
+    let recorded = &saved.initial;
+    if recorded.item != Item::text(Role::User, task)
+        || prior.sent.in_reply_to.is_some()
+        || recorded
+            .verona_child_tools
+            .profile
+            .as_ref()
+            .map(|p| &p.name)
+            != profile.map(|p| &p.name)
+        || recorded.selection.as_ref().unwrap_or(&ChildRole::default()) != selection
+    {
+        return Err(invalid("task ID already refers to a different task"));
+    }
+    Ok(saved)
+}
+
 fn reserve(
     s: &mut Session,
     task_id: MessageId,
     task: &str,
     selection: &ChildRole,
+    profile: Option<&Profile>,
     limits: ChildLimits,
 ) -> Result<Reservation, ErrorInfo> {
     if let Some(prior) = s.state().outbox.get(task_id) {
-        return existing_reservation(s, prior, task, selection);
+        return existing_reservation(s, prior, task, selection, profile);
     }
     if s.state().session.children.len() >= limits.max_children {
         return Err(invalid("child-session fan-out limit reached"));
@@ -296,6 +332,13 @@ fn reserve(
         item: Item::text(Role::User, task),
         parent_mode: settings.permission_mode,
         selection: Some(selection.clone()),
+        verona_child_tools: Policy {
+            profile: profile.cloned(),
+            tools: intersect_tools(
+                stored_policy(s).map_err(storage)?.tools,
+                profile.and_then(|p| p.tools.clone()),
+            ),
+        },
         overrides: if selection.inherit_overrides {
             settings.overrides
         } else {
@@ -340,6 +383,74 @@ fn reserve(
     })
 }
 
+fn intersect_tools(
+    parent: Option<BTreeSet<String>>,
+    profile: Option<BTreeSet<String>>,
+) -> Option<BTreeSet<String>> {
+    match (parent, profile) {
+        (Some(mut bound), Some(profile)) => {
+            bound.retain(|name| profile.contains(name));
+            Some(bound)
+        }
+        (parent, profile) => parent.or(profile),
+    }
+}
+
+fn initial_message(s: &Session) -> Option<&verona_model::state::InboxMessage> {
+    let parent = s.state().session.parent?;
+    s.state()
+        .inbox
+        .messages()
+        .filter(|msg| {
+            msg.received.from
+                == ActorRef::Session {
+                    session_id: parent.parent_session_id,
+                }
+        })
+        .min_by_key(|msg| msg.received_seq)
+}
+
+fn stored_policy(s: &Session) -> Result<Policy, crate::controls::SettingsError> {
+    let envelope: Option<PolicyEnvelope> = initial_message(s)
+        .map(|m| crate::controls::read_object(s, m.received.content_ref))
+        .transpose()?;
+    Ok(envelope.unwrap_or_default().verona_child_tools)
+}
+
+/// Apply the task's recorded tool ceiling to both declarations and dispatch.
+/// This also restores restrictions when the host reopens an existing child.
+pub(crate) fn apply_child_profile(
+    s: &Session,
+    setup: &mut crate::r#loop::LoopSetup,
+) -> Result<(), crate::controls::SettingsError> {
+    let task = stored_policy(s)?;
+    if let Some(tools) = task.tools {
+        let registry = Arc::make_mut(&mut setup.tools);
+        for name in registry
+            .names()
+            .filter(|name| !tools.contains(*name))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+        {
+            registry.unregister(&name);
+        }
+        setup.preamble.retain_tools(|name| tools.contains(name));
+    }
+    if let Some(profile) = task.profile
+        && s.epoch().is_none()
+    {
+        setup
+            .preamble
+            .base
+            .system
+            .push(verona_provider::request::SystemBlock::new(
+                format!("agent:{}@{}", profile.name, profile.reference.digest),
+                profile.prompt,
+            ));
+    }
+    Ok(())
+}
+
 /// Freeze the original turn result on its writer before reporting it idle.
 /// The durable outbox can then deliver the same result even if the host
 /// disconnects before it joins the child.
@@ -350,18 +461,8 @@ pub(super) fn finish_turn(
     let Some(parent) = s.state().session.parent else {
         return Ok(());
     };
-    let initial = s
-        .state()
-        .inbox
-        .messages()
-        .filter(|msg| {
-            msg.received.from
-                == ActorRef::Session {
-                    session_id: parent.parent_session_id,
-                }
-        })
-        .min_by_key(|msg| msg.received_seq)
-        .ok_or_else(|| invalid("child session has no initial parent task"))?;
+    let initial =
+        initial_message(s).ok_or_else(|| invalid("child session has no initial parent task"))?;
     outcome::reply(
         s,
         parent.parent_session_id,
@@ -413,6 +514,18 @@ impl Engine {
         text: impl Into<String>,
         selection: ChildRole,
     ) -> Result<ChildSession, ErrorInfo> {
+        self.spawn_profile(parent, task, text.into(), selection, None)
+            .await
+    }
+
+    pub(super) async fn spawn_profile(
+        &self,
+        parent: &SessionHandle,
+        task: MessageId,
+        text: String,
+        selection: ChildRole,
+        profile: Option<Profile>,
+    ) -> Result<ChildSession, ErrorInfo> {
         if !lock(&self.sessions)
             .get(&parent.id())
             .is_some_and(|p| p.ptr_eq(&Arc::downgrade(&parent.inner)))
@@ -420,9 +533,32 @@ impl Engine {
             return Err(invalid("parent belongs to another engine"));
         }
         let limits = self.builder.child_limits;
-        let text = text.into();
         let reserved = parent
-            .with_writer(move |s| reserve(s, task, &text, &selection, limits))
+            .with_writer(move |s| reserve(s, task, &text, &selection, profile.as_ref(), limits))
+            .await?;
+        let child = self.open_child(&reserved)?;
+        child.run_pending_child(task);
+        Ok(ChildSession {
+            parent: parent.clone(),
+            child,
+            task,
+        })
+    }
+
+    pub(super) async fn child_for_task(
+        &self,
+        parent: &SessionHandle,
+        task: MessageId,
+    ) -> Result<ChildSession, ErrorInfo> {
+        let reserved = parent
+            .with_writer(move |s| {
+                let sent = s
+                    .state()
+                    .outbox
+                    .get(task)
+                    .ok_or_else(|| invalid("unknown child task in this parent session"))?;
+                saved_reservation(s, sent)
+            })
             .await?;
         let child = self.open_child(&reserved)?;
         child.run_pending_child(task);

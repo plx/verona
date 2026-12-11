@@ -849,6 +849,8 @@ async fn attachments_and_idle_notices_replay_without_reading_the_original_file()
     assert_eq!(attachment.mention, "readme".parse().unwrap());
 }
 
+#[path = "engine_api/child_tools.rs"]
+mod child_tools;
 #[path = "engine_api/children.rs"]
 mod children;
 

@@ -16,6 +16,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tempfile = { workspace = true }
+toml_edit = { workspace = true, features = ["serde"] }
 verona-config = { workspace = true }
 
 verona-syntax = { workspace = true, features = ["bash"] }

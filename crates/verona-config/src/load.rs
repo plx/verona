@@ -379,6 +379,7 @@ impl Loader {
 #[derive(Debug, Clone)]
 pub struct Config {
     workspace_trusted: bool,
+    selected_profile: Option<String>,
     schema: Schema,
     layers: Vec<LayerData>,
     values: Table,
@@ -448,6 +449,7 @@ impl Config {
         }
         let config = Self {
             workspace_trusted: false,
+            selected_profile: selected.map(str::to_owned),
             schema,
             layers,
             values,
@@ -510,6 +512,12 @@ impl Config {
         } else {
             Ok(std::borrow::Cow::Owned(self.host_settings()?))
         }
+    }
+
+    /// Named profile selected after applying flag and environment precedence.
+    #[must_use]
+    pub fn selected_profile(&self) -> Option<&str> {
+        self.selected_profile.as_deref()
     }
 
     /// The merged values.

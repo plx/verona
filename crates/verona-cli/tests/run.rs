@@ -168,6 +168,9 @@ async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
             "scope_finish",
             "archive_search",
             "archive_load",
+            "child_spawn",
+            "child_send",
+            "child_wait",
         ] {
             assert!(tools.iter().any(|t| t == expected), "{tools:?}");
         }

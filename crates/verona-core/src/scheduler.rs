@@ -36,6 +36,7 @@ use verona_permissions::approval::{
 use verona_permissions::matcher::{Decision, Matcher, MatcherError, PathBases, ToolInfo};
 use verona_permissions::mode::Mode;
 use verona_permissions::paths::{Access, PathPolicy, PathPolicyError, RootAccess};
+use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
 use verona_store::objects::Digest;
 use verona_tokens::heuristic::HeuristicEstimator;
@@ -58,6 +59,8 @@ pub struct SchedulerConfig {
     pub rules: RuleSet,
     /// The approver for calls that require a decision.
     pub approvals: ApprovalFlow,
+    /// Settings destinations for approvals remembered beyond this session.
+    pub approval_files: Option<ApprovalFiles>,
     /// Custom protected paths. By default the scheduler derives a policy
     /// from the local execution environment's roots.
     pub paths: Option<Arc<PathPolicy>>,
@@ -77,6 +80,7 @@ impl Default for SchedulerConfig {
             diagnostics: None,
             rules: RuleSet::new(),
             approvals: ApprovalFlow::headless(ApprovalConfig::default()),
+            approval_files: None,
             paths: None,
             home: None,
             timeout: verona_exec::shell_tool::DEFAULT_MAX_TIMEOUT,
@@ -95,6 +99,9 @@ pub enum ScheduleError {
     /// A permission rule could not be compiled.
     #[error(transparent)]
     Rules(#[from] MatcherError),
+    /// A host grant written by this engine could not be verified on disk.
+    #[error(transparent)]
+    Remember(#[from] RememberError),
     /// An execution root could not be protected.
     #[error(transparent)]
     Paths(#[from] PathPolicyError),
@@ -148,6 +155,15 @@ struct Pending<'a> {
     denied: Option<String>,
     context: ToolContext,
     diagnostic_path: Option<DiagnosticTarget>,
+}
+
+impl Pending<'_> {
+    fn granted_rule(&self) -> Option<&RememberedRule> {
+        if self.denied.is_some() {
+            return None;
+        }
+        self.approval.as_ref()?.remembered.as_ref()
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -237,7 +253,7 @@ impl AgentLoop {
                 let mut op = self
                     .authorize(call, invocation, cause, &matcher, paths.as_ref(), false)
                     .await?;
-                if let Some(rule) = op.approval.as_ref().and_then(|a| a.remembered.as_ref()) {
+                if let Some(rule) = op.granted_rule() {
                     rule.apply(&mut rules);
                     matcher =
                         Arc::new(Matcher::new(&rules, bases.clone()).map_err(ScheduleError::from)?);
@@ -479,6 +495,11 @@ impl AgentLoop {
 
     fn tool_rules(&self) -> Result<RuleSet, LoopError> {
         let mut rules = self.scheduler.rules.clone();
+        if let Some(files) = &self.scheduler.approval_files {
+            files
+                .include_recent(&mut rules)
+                .map_err(ScheduleError::from)?;
+        }
         for grant in self.session.state().grants.active() {
             let object = self
                 .session
@@ -659,7 +680,10 @@ impl AgentLoop {
             }));
         }
         if let Some(rule) = approval.as_ref().and_then(|a| a.remembered.as_ref()) {
-            at = self.remember(rule, &attribution, at)?;
+            match self.persist_approval(rule).await {
+                Ok(()) => at = self.remember(rule, &attribution, at)?,
+                Err(error) => denied = Some(error),
+            }
         }
         Ok(Pending {
             id,
@@ -794,8 +818,26 @@ impl AgentLoop {
         ])?[0])
     }
 
-    /// A remembered decision becomes a session grant. The stored rule
-    /// retains the requested persistence scope for the settings writer (#214).
+    /// The operation request already records the person's decision and chosen
+    /// scope. Persist before giving the grant or dispatching the tool. A writer
+    /// waiting on another process's lock must not block the async runtime.
+    async fn persist_approval(&self, rule: &RememberedRule) -> Result<(), String> {
+        if rule.scope == verona_permissions::approval::RememberScope::Session {
+            return Ok(());
+        }
+        let files = self
+            .scheduler
+            .approval_files
+            .clone()
+            .ok_or_else(|| RememberError::NoDestination(rule.scope).to_string())?;
+        let rule = rule.clone();
+        tokio::task::spawn_blocking(move || files.persist(&rule))
+            .await
+            .map_err(|error| format!("approval writer failed: {error}"))?
+            .map_err(|error| error.to_string())
+    }
+
+    /// Record the session grant only after its requested persistence succeeds.
     fn remember(
         &mut self,
         rule: &RememberedRule,

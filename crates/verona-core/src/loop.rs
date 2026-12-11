@@ -514,6 +514,7 @@ impl AgentLoop {
         }
         crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
             .map_err(ScheduleError::from)?;
+        crate::api::apply_child_profile(&session, &mut setup)?;
         if session.epoch().is_none() {
             session.start_epoch(&setup.preamble)?;
         }
