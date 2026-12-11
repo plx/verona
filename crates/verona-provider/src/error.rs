@@ -198,6 +198,10 @@ impl fmt::Display for ErrorDetail {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProviderError {
+    /// Local request admission failed before the transport started. The
+    /// configured queue wait has already been applied.
+    #[error(transparent)]
+    Admission(#[from] crate::ratelimit::RateLimitError),
     /// The credentials were missing, invalid or lack permission.
     #[error("authentication failed: {0}")]
     Auth(ErrorDetail),
@@ -255,9 +259,11 @@ impl ProviderError {
             | Self::Overloaded { .. }
             | Self::Network(_)
             | Self::Server(_) => true,
-            Self::Auth(_) | Self::InvalidRequest(_) | Self::ContextTooLong(_) | Self::Cancelled => {
-                false
-            }
+            Self::Admission(_)
+            | Self::Auth(_)
+            | Self::InvalidRequest(_)
+            | Self::ContextTooLong(_)
+            | Self::Cancelled => false,
             Self::StreamInterrupted { cause, .. } => cause.is_retryable(),
         }
     }
@@ -286,7 +292,7 @@ impl ProviderError {
             | Self::RateLimited { detail, .. }
             | Self::Overloaded { detail, .. } => Some(detail),
             Self::StreamInterrupted { cause, .. } => cause.detail(),
-            Self::Cancelled => None,
+            Self::Admission(_) | Self::Cancelled => None,
         }
     }
 }

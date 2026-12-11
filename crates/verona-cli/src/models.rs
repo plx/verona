@@ -1,5 +1,6 @@
 //! Offline catalog, role selections and configuration provenance (#198).
 
+use crate::settings::providers::HeadlessProviders;
 use crate::{Exit, args::ConfigOverride, settings};
 use anyhow::Result;
 use clap::{Args, Subcommand};
@@ -7,14 +8,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
 use verona_config::{layer::KeyPath, load::Config, paths::StorageLayout};
-use verona_core::roles::RoleProviders;
 use verona_roles::{
     config::load_roles,
     prefs::{ModelId, PreferenceSource, PrioritySource, ProviderId, Settings},
-    resolve::{
-        Availability, ProviderAvailability, Resolution, ResolveError, Resolver, ResolverInput,
-        Trace, TraceStep,
-    },
+    resolve::{Resolution, ResolveError, Resolver, ResolverInput, Trace, TraceStep},
     role::RoleId,
 };
 
@@ -72,7 +69,7 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         }
         return Ok(Exit::Success);
     }
-    let (config, host, roles) = match load(args) {
+    let (config, providers, roles) = match load(args, catalog) {
         Ok(settings) => settings,
         Err(error) if args.json => {
             write_json(out, &json!({"error":error.to_string()}))?;
@@ -80,9 +77,7 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         }
         Err(error) => return Err(error),
     };
-    let registry = RoleProviders::new(catalog);
-    let availability = HeadlessAvailability::new(&host);
-    let resolver = Resolver::new(&roles, &availability, &registry);
+    let resolver = Resolver::new(&roles, &providers, &providers.registry);
     if let View::Resolve { role, explain } = &args.view {
         let role = RoleId::from(role.as_str());
         let (selection, trace) = evaluate(resolver.resolve(&role));
@@ -141,53 +136,20 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
     Ok(Exit::Success)
 }
 
-fn load(args: &ModelsArgs) -> Result<(Config, Config, ResolverInput)> {
+fn load(
+    args: &ModelsArgs,
+    catalog: verona_catalog::model::Catalog,
+) -> Result<(Config, HeadlessProviders, ResolverInput)> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let (config, host) = settings::load(&cwd, &StorageLayout::from_env()?, &args.config)?;
     let roles = load_roles(&config)?.input;
-    Ok((config, host, roles))
+    Ok((config, HeadlessProviders::load(&host, catalog)?, roles))
 }
 
 fn write_json(out: &mut impl Write, value: &Value) -> Result<()> {
     serde_json::to_writer_pretty(&mut *out, value)?;
     writeln!(out)?;
     Ok(())
-}
-
-// Resolve the same host-only credential and transport configuration as run.
-// Hold availability fixed across every role in a single diagnostic.
-struct HeadlessAvailability(Availability);
-
-impl HeadlessAvailability {
-    fn new(host: &Config) -> Self {
-        let state = match settings::anthropic_credentials(host) {
-            Err(err) => Availability::Unavailable {
-                reason: err
-                    .downcast_ref::<verona_credentials::resolve::CredentialError>()
-                    .map_or_else(
-                        || "invalid host credential configuration".to_owned(),
-                        ToString::to_string,
-                    ),
-            },
-            Ok(_) if settings::anthropic().is_err() => Availability::Unavailable {
-                reason: "invalid Anthropic transport settings".into(),
-            },
-            Ok(_) => Availability::Available,
-        };
-        Self(state)
-    }
-}
-
-impl ProviderAvailability for HeadlessAvailability {
-    fn availability(&self, provider: &ProviderId) -> Availability {
-        if provider.as_str() == verona_provider_anthropic::lower::PROVIDER {
-            self.0.clone()
-        } else {
-            Availability::Unavailable {
-                reason: "no headless transport registered for this provider".into(),
-            }
-        }
-    }
 }
 
 #[derive(Serialize)]

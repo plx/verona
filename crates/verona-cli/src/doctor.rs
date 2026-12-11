@@ -387,33 +387,50 @@ fn check_credentials(
     credentials: CredentialsConfig,
     roles: Option<&RolesConfig>,
 ) -> BTreeSet<ProviderId> {
-    let mut names = BTreeSet::from(["anthropic".to_owned()]);
+    let mut names = BTreeSet::from(settings::providers::SUPPORTED.map(str::to_owned));
     if let Some(roles) = roles {
         names.extend(roles.input.providers.keys().map(ToString::to_string));
     }
     names.extend(credentials.providers.keys().cloned());
-    let adapter_ok = settings::anthropic().is_ok();
-    if !adapter_ok {
-        report.failed(
-            "transport.anthropic",
-            "Cannot initialize the Anthropic transport.",
-            "Check ANTHROPIC_BASE_URL and the host TLS configuration.",
-        );
-    }
     let resolver = CredentialResolver::new(credentials);
+    let mut transports = BTreeSet::new();
+    for provider in settings::providers::SUPPORTED {
+        if settings::providers::adapter(provider).is_ok() {
+            transports.insert(provider);
+        } else {
+            report.failed(
+                format!("transport.{provider}"),
+                format!("Cannot initialize the {provider} transport."),
+                &format!(
+                    "Check {}_BASE_URL and the host TLS configuration.",
+                    provider.to_ascii_uppercase()
+                ),
+            );
+        }
+    }
+    let results: Vec<_> = names
+        .into_iter()
+        .map(|provider| {
+            let key = resolver.resolve(&provider);
+            (provider, key)
+        })
+        .collect();
+    let has_transport = results
+        .iter()
+        .any(|(provider, key)| key.is_ok() && transports.contains(provider.as_str()));
     let mut available = BTreeSet::new();
-    for provider in names {
+    for (provider, key) in results {
         let name = format!("credentials.{provider}");
-        match resolver.resolve(&provider) {
+        match key {
             Ok(key) => {
-                if provider == "anthropic" {
+                if settings::providers::SUPPORTED.contains(&provider.as_str()) {
                     report.add(
                         name,
                         Status::Ok,
                         format!("Found a key in {}.", key.source),
                         None,
                     );
-                    if adapter_ok {
+                    if transports.contains(provider.as_str()) {
                         available.insert(provider.into());
                     }
                 } else {
@@ -421,9 +438,16 @@ fn check_credentials(
                 }
             }
             Err(CredentialError::NotFound { .. })
-                if provider != "anthropic" && resolver.config().provider(&provider).is_none() =>
+                if (has_transport
+                    || !settings::providers::SUPPORTED.contains(&provider.as_str()))
+                    && resolver.config().provider(&provider).is_none() =>
             {
-                report.add(name,Status::Warning,"No key configured for this optional provider. Its headless transport is unavailable.",None);
+                report.add(
+                    name,
+                    Status::Warning,
+                    "No key configured for this optional provider.",
+                    None,
+                );
             }
             Err(err) => {
                 let alternative = format!(

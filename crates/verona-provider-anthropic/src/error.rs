@@ -128,6 +128,7 @@ pub fn map_http_error(error: HttpError) -> ProviderError {
     };
     match error {
         HttpError::Status(status) => map_status_error(&status),
+        HttpError::Admission(error) => ProviderError::Admission(error),
         HttpError::Config(_) | HttpError::Request(_) => {
             ProviderError::InvalidRequest(detail(error.to_string()))
         }
@@ -288,6 +289,7 @@ mod tests {
             ProviderError::Network(_) => "network",
             ProviderError::Server(_) => "server",
             ProviderError::StreamInterrupted { .. } => "stream_interrupted",
+            ProviderError::Admission(_) => "admission",
             ProviderError::Cancelled => "cancelled",
         }
     }

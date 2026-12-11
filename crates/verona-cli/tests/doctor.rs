@@ -227,3 +227,32 @@ fn an_obstruction_under_the_object_store_fails_the_setup_check() {
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
     assert_eq!(check(&checks, "storage.objects.tmp")["status"], "ok");
 }
+
+#[test]
+fn openai_only_install_has_healthy_roles_and_marks_anthropic_optional() {
+    let setup = Setup::new();
+    let checks = report(
+        setup
+            .doctor()
+            .env("OPENAI_API_KEY", "fixture-key")
+            .env("OPENAI_BASE_URL", "http://127.0.0.1:1/v1"),
+        0,
+    );
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "warning");
+    assert_eq!(check(&checks, "credentials.openai")["status"], "ok");
+    assert!(
+        check(&checks, "role.main")["message"]
+            .as_str()
+            .unwrap()
+            .contains("openai / gpt-")
+    );
+    let bad = report(
+        setup
+            .doctor()
+            .env("OPENAI_API_KEY", "fixture-key")
+            .env("OPENAI_BASE_URL", "file:///fixture"),
+        1,
+    );
+    assert_eq!(check(&bad, "transport.openai")["status"], "failed");
+    assert_eq!(check(&bad, "role.main")["status"], "failed");
+}

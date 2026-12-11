@@ -22,7 +22,7 @@ verona models resolve main --explain --json
 
 `list` reads the bundled catalog offline and requires no credentials. `roles` lists the merged role definitions and the model each role could use in a new headless run. `resolve` reports one choice and exits with code 1 if the role cannot be served. Add `--explain` to see the providers tried, reasons for skipping them, fallback roles, and the effective configuration layer for each preference. All three views support `--json`.
 
-The role views use the same host credential sources, Anthropic transport and model catalog as `verona run`. They make no model requests. A catalog entry can describe a provider whose transport is unavailable in the current build. Pass the same working directory and `-c KEY=VALUE` overrides as the run you want to inspect.
+The role views use the same host credential sources, Anthropic and OpenAI transports, and model catalog as `verona run`. They make no model requests. A catalog entry can describe a provider whose transport is unavailable in the current build. Pass the same working directory and `-c KEY=VALUE` overrides as the run you want to inspect.
 
 ## Built-in roles
 
@@ -104,6 +104,14 @@ and default request `params`. A provider preference takes `model`, `effort`
 Inside the `providers` section, `priority` is reserved for the priority
 order and is not a provider name.
 
+
+## Provider rate limits
+
+Anthropic Messages and OpenAI Responses calls in the same Verona process share an admission queue for each provider, URL origin, and credential. On a fresh key, one call discovers the server's quotas before other sessions proceed. Quota headers on successful responses and status errors update request and token budgets. A retry delay on an HTTP 429 or 503 also applies to subsequent calls sharing that credential.
+
+Admission reserves input tokens using the byte-count heuristic and output tokens using the request's output cap. An omitted output cap reserves 1,024 tokens. A call that exceeds a token bucket's full capacity returns a local rate-limit error immediately. The default queue wait is 30 seconds, including time spent behind other sessions. Cancelling a queued call releases its position. The error reaches the client before sending the request.
+
+Engine embedders can share a `RateLimits` registry using `HttpClient::with_rate_limits` to set local requests-per-minute and tokens-per-minute ceilings and the maximum queue wait.
 
 ## Reported token costs
 
