@@ -343,7 +343,7 @@ async fn an_unlinked_file_can_be_replaced_with_an_authorized_directory_tree() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn replacing_a_symlink_uses_the_future_directorys_physical_parent() {
+async fn replacing_a_symlink_resolves_the_new_directory_from_its_physical_parent() {
     use std::os::unix::fs::symlink;
     let dir = tempdir().unwrap();
     let env = LocalEnvironment::new(dir.path()).unwrap();
