@@ -1,4 +1,4 @@
-# OpenAI Responses request encoding
+# OpenAI Responses adapter
 
 `verona_provider_openai::lower::lower` prepares the exact JSON bytes for a streaming, stateless Responses invocation. Its input is a provider-neutral `CanonicalRequest`. Lowering runs offline and returns the frozen bytes, their source map and transformation records. The adapter requests encrypted reasoning items with `store: false`. It replays an encrypted item only from an original entry whose binding permits the target model.
 
@@ -9,3 +9,11 @@ Canonical controls own the model, history, tool definitions, tool choice, output
 ## Decode a streamed response
 
 Pass the response body’s byte stream and a cancellation token to `stream::StreamDecoder::into_stream`. It yields canonical events as text, citations, tool arguments and reasoning arrive. The adapter uses the final reasoning item’s encrypted payload for replay. Unknown events retain their native data. A failure after output begins carries a partial response, including usable output and usage delivered by the terminal failure frame. [Decoder and runnable example](src/stream.rs) · [OpenAI streaming guide](https://developers.openai.com/api/docs/guides/streaming-responses)
+
+## Sending a request
+
+Create an `OpenAiClient` from `verona_provider_openai::client`. Its `ProviderAdapter` implementation sends the frozen bytes returned by `lower` to `https://api.openai.com/v1/responses`. Pass runtime `Credentials::ApiKey` or `Credentials::BearerToken` to `stream`. Both use the HTTP Bearer scheme. To use an API gateway, pass its versioned root to `with_base_url`, for example `https://gateway.example/proxy/v1`. The client appends `/responses`. Set account headers with `with_organization` and `with_project`.
+
+The returned stream includes tool calls, final content and usage. Feed the assistant blocks and a tool result with the matching call ID into the next canonical request. A cancellation token applies while connecting and reading. Rate limits and overload errors carry the server's retry delay when available. Quota and billing failures require an account change.
+
+Run `cargo test -p verona-provider-openai --test client` for the local HTTP exchange. For an explicitly requested live check, set `OPENAI_API_KEY` and `VERONA_OPENAI_TEST_MODEL` and run `cargo test -p verona-provider-openai --test client live_responses_smoke -- --ignored`.
