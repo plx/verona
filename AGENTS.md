@@ -20,8 +20,10 @@ tracks the build, and each task issue names the crate and files it owns.
   against it. Several of these moved during 2026.
 - If an issue is larger than one session, land a coherent slice and file
   follow-up issues under the same epic.
-- Do not copy from GPL sources. Copying from Apache-2.0 sources such as Codex
-  and goose waits on the license decision (#121).
+- Do not copy from GPL sources. When porting Apache-2.0 code (for example,
+  from Codex or goose), identify its source and license, retain required
+  notices and attribution, and mark modified files. The upstream license
+  continues to apply to that material.
 
 ## Dependency direction
 

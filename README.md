@@ -52,3 +52,13 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
 
 CI runs the same `hk check --all` alongside separate fmt, clippy, test (Linux
 and macOS), docs, and MSRV jobs.
+
+## License
+
+You may use Verona under either the [MIT License](LICENSE-MIT) or the
+[Apache License, Version 2.0](LICENSE-APACHE), at your option. Separately
+identified third-party material retains its original license.
+
+Unless you explicitly state otherwise, contributions you intentionally submit
+for inclusion in Verona are licensed under both terms, with no additional
+conditions.
