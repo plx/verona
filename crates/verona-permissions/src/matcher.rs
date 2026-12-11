@@ -25,7 +25,9 @@
 //! So deny beats ask beats allow whatever layer each rule comes from, and a
 //! narrow allow rule can never carve an exception out of a broader deny or
 //! ask rule. When several rules with the winning effect match, the decision
-//! cites the first in [`Layer`] order.
+//! cites the first in [`Layer`] order. For a shell chain, each member must
+//! independently qualify for an allowance. Its explanation cites the rule
+//! for the first member. A deny or ask rule can apply to any member.
 //!
 //! The matcher does no I/O. Paths are resolved against the workspace root
 //! and normalized lexically, so `src/../.env` is `.env`. Following symlinks
@@ -65,6 +67,7 @@ use std::path::{Component, Path, PathBuf};
 use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use verona_syntax::shell::{self, CommandLine, SimpleCommand};
 
 use crate::mode::Mode;
 use crate::rule::{
@@ -90,6 +93,9 @@ pub struct ToolInfo {
     pub path_args: Vec<String>,
     /// The top-level argument field that holds a shell command line.
     pub command_arg: Option<String>,
+    /// The tool runs a dialect outside the supported Bash grammar. Its
+    /// command remains opaque to allow rules.
+    pub opaque_shell: bool,
 }
 
 impl ToolInfo {
@@ -198,6 +204,18 @@ pub enum MatcherError {
         index: usize,
         /// The pattern's glob.
         glob: String,
+    },
+    /// A positive or negative example disagreed with its rule.
+    #[error("rule {index} of the {layer} rules failed examples.{group}[{example}]")]
+    FailedExample {
+        /// The rule's layer.
+        layer: Layer,
+        /// The rule's index in its layer.
+        index: usize,
+        /// The example group (`matches` or `not_matches`).
+        group: &'static str,
+        /// The example's index within that group.
+        example: usize,
     },
     /// A base directory is relative.
     #[error("the {anchor} directory `{}` is not absolute", .path.display())]
@@ -339,8 +357,11 @@ enum CompiledTool {
 #[derive(Debug, Clone)]
 enum CompiledArg {
     Path(GlobMatcher),
-    Command(String),
-    Field { name: String, pattern: String },
+    Command(CommandPattern),
+    Field {
+        name: String,
+        pattern: CommandPattern,
+    },
 }
 
 /// The parts of one call that argument patterns look at.
@@ -350,7 +371,82 @@ struct Call<'a> {
     /// A declared path argument held something other than a string or an
     /// array of strings, so no allow rule can vouch for every path.
     paths_opaque: bool,
-    command: Option<&'a str>,
+    commands: Vec<Command<'a>>,
+}
+
+enum Command<'a> {
+    Undeclared,
+    Opaque(Option<&'a str>),
+    Simple { source: &'a str, words: String },
+}
+
+fn command_parts<'a>(tool: &ToolInfo, args: &'a Value) -> Vec<Command<'a>> {
+    let Some(field) = &tool.command_arg else {
+        return vec![Command::Undeclared];
+    };
+    let raw = args.get(field).and_then(Value::as_str);
+    if !tool.opaque_shell
+        && let Some(source) = raw
+        && let CommandLine::Linear(commands) = shell::parse(source)
+    {
+        return commands
+            .iter()
+            .map(|cmd| Command::Simple {
+                source: cmd.source,
+                words: words(cmd),
+            })
+            .collect();
+    }
+    vec![Command::Opaque(raw)]
+}
+
+// A shell word cannot contain NUL. Separate words with it so a quoted
+// space in an operand cannot stand in for the boundary between operands.
+fn words(command: &SimpleCommand<'_>) -> String {
+    std::iter::once(&command.program)
+        .chain(&command.arguments)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\0")
+}
+
+#[derive(Debug, Clone)]
+struct CommandPattern {
+    raw: String,
+    words: Option<String>,
+}
+
+impl CommandPattern {
+    fn new(pattern: &str) -> Self {
+        Self {
+            raw: pattern.into(),
+            words: shell::command_pattern(pattern.trim()).as_ref().map(words),
+        }
+    }
+
+    fn covers(&self, command: &Command<'_>, effect: Effect, bare_prefix: bool) -> bool {
+        let matches = |pattern: &str, value: &str, separator: char| {
+            wildcard_match(pattern, value)
+                || bare_prefix
+                    && pattern
+                        .strip_suffix('*')
+                        .and_then(|prefix| prefix.strip_suffix(separator))
+                        .is_some_and(|bare| !bare.contains('*') && bare == value)
+        };
+        match command {
+            Command::Simple { source, words } => {
+                self.words
+                    .as_ref()
+                    .is_some_and(|pattern| matches(pattern, words, '\0'))
+                    || effect != Effect::Allow && matches(&self.raw, source, ' ')
+            }
+            Command::Opaque(Some(source)) if effect != Effect::Allow => {
+                matches(&self.raw, source.trim(), ' ')
+                    || command_pieces(source).any(|part| matches(&self.raw, part, ' '))
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Matcher {
@@ -360,7 +456,7 @@ impl Matcher {
     ///
     /// Returns an error when a glob does not parse, when a path pattern
     /// needs a base directory that `bases` does not set, or when a base or an
-    /// absolute pattern is not absolute.
+    /// absolute pattern is not absolute, or when a rule fails one of its examples.
     pub fn new(rules: &RuleSet, bases: PathBases) -> Result<Self, MatcherError> {
         let bases = PathBases {
             workspace: normalize_base(bases.workspace, PathAnchor::Workspace)?,
@@ -370,11 +466,15 @@ impl Matcher {
             .iter()
             .map(|(layer, index, rule)| compile_rule(layer, index, rule, &bases))
             .collect::<Result<_, _>>()?;
-        Ok(Matcher {
+        let matcher = Matcher {
             rules: compiled,
             ceiling: rules.ceiling(),
             bases,
-        })
+        };
+        for rule in &matcher.rules {
+            matcher.check_examples(rule)?;
+        }
+        Ok(matcher)
     }
 
     /// The managed ceiling the rules were compiled with.
@@ -433,16 +533,67 @@ impl Matcher {
     }
 
     fn first_match(&self, effect: Effect, tool: &ToolInfo, call: &Call<'_>) -> Option<MatchedRule> {
-        self.rules
-            .iter()
-            .filter(|rule| rule.matched.rule.effect == effect)
-            .filter(|rule| {
-                effect != Effect::Allow
-                    || !self.ceiling.managed_allow_only
-                    || rule.matched.layer == Layer::Managed
+        let candidates = || {
+            self.rules.iter().filter(|rule| {
+                rule.matched.rule.effect == effect
+                    && (effect != Effect::Allow
+                        || !self.ceiling.managed_allow_only
+                        || rule.matched.layer == Layer::Managed)
             })
-            .find(|rule| rule.matches(tool, call, effect))
-            .map(|rule| rule.matched.clone())
+        };
+        if effect == Effect::Allow {
+            let mut coverage = call
+                .commands
+                .iter()
+                .map(|command| candidates().find(|rule| rule.matches(tool, call, command)));
+            let first = coverage.next()??;
+            coverage
+                .all(|found| found.is_some())
+                .then(|| first.matched.clone())
+        } else {
+            candidates()
+                .find(|rule| {
+                    call.commands
+                        .iter()
+                        .any(|command| rule.matches(tool, call, command))
+                })
+                .map(|rule| rule.matched.clone())
+        }
+    }
+
+    fn check_examples(&self, rule: &CompiledRule) -> Result<(), MatcherError> {
+        let examples = &rule.matched.rule.examples;
+        for (group, expected, calls) in [
+            ("matches", true, &examples.matches),
+            ("not_matches", false, &examples.not_matches),
+        ] {
+            for (example, sample) in calls.iter().enumerate() {
+                let tool = ToolInfo {
+                    name: sample.tool.clone(),
+                    command_arg: sample.command_arg.clone(),
+                    path_args: sample.path_args.clone(),
+                    ..ToolInfo::default()
+                };
+                let call = self.call(&tool, &sample.args);
+                let mut coverage = call
+                    .commands
+                    .iter()
+                    .map(|command| rule.matches(&tool, &call, command));
+                let actual = match rule.matched.rule.effect {
+                    Effect::Allow => coverage.all(|matched| matched),
+                    _ => coverage.any(|matched| matched),
+                };
+                if actual != expected {
+                    return Err(MatcherError::FailedExample {
+                        layer: rule.matched.layer,
+                        index: rule.matched.index,
+                        group,
+                        example,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     fn call<'a>(&self, tool: &ToolInfo, args: &'a Value) -> Call<'a> {
@@ -462,17 +613,11 @@ impl Matcher {
                 _ => paths_opaque = true,
             }
         }
-        let command = tool
-            .command_arg
-            .as_ref()
-            .and_then(|field| args.get(field))
-            .and_then(Value::as_str)
-            .map(str::trim);
         Call {
             args,
             paths,
             paths_opaque,
-            command,
+            commands: command_parts(tool, args),
         }
     }
 
@@ -493,19 +638,33 @@ impl Matcher {
 }
 
 impl CompiledRule {
-    fn matches(&self, tool: &ToolInfo, call: &Call<'_>, effect: Effect) -> bool {
+    fn matches(&self, tool: &ToolInfo, call: &Call<'_>, command: &Command<'_>) -> bool {
+        let effect = self.matched.rule.effect;
+        if effect == Effect::Allow && matches!(command, Command::Opaque(_)) {
+            return false;
+        }
         let tool_matches = match &self.tool {
             CompiledTool::Name(name) => *name == tool.name,
             CompiledTool::Glob(glob) => glob.is_match(&tool.name),
         };
-        tool_matches && self.args.iter().all(|arg| arg.matches(call, effect))
+        tool_matches
+            && self
+                .args
+                .iter()
+                .all(|arg| arg.matches(tool, call, command, effect))
     }
 }
 
 impl CompiledArg {
     /// An allow rule must cover the whole call. A deny or ask rule needs to
     /// cover only part of it.
-    fn matches(&self, call: &Call<'_>, effect: Effect) -> bool {
+    fn matches(
+        &self,
+        tool: &ToolInfo,
+        call: &Call<'_>,
+        command: &Command<'_>,
+        effect: Effect,
+    ) -> bool {
         let whole = effect == Effect::Allow;
         match self {
             CompiledArg::Path(glob) => {
@@ -517,20 +676,16 @@ impl CompiledArg {
                     call.paths.iter().any(|path| glob.is_match(path))
                 }
             }
-            CompiledArg::Command(pattern) => call.command.is_some_and(|command| {
-                if whole {
-                    is_simple_command(command) && command_matches(pattern, command)
-                } else {
-                    command_matches(pattern, command)
-                        || command_pieces(command).any(|piece| command_matches(pattern, piece))
-                }
-            }),
+            CompiledArg::Command(pattern) => pattern.covers(command, effect, true),
+            CompiledArg::Field { name, pattern } if tool.command_arg.as_ref() == Some(name) => {
+                pattern.covers(command, effect, false)
+            }
             CompiledArg::Field { name, pattern } => match call.args.get(name) {
-                Some(Value::String(value)) => wildcard_match(pattern, value),
+                Some(Value::String(value)) => wildcard_match(&pattern.raw, value),
                 Some(Value::Array(items)) if !items.is_empty() => {
                     let item_matches = |item: &Value| {
                         item.as_str()
-                            .is_some_and(|value| wildcard_match(pattern, value))
+                            .is_some_and(|value| wildcard_match(&pattern.raw, value))
                     };
                     if whole {
                         items.iter().all(item_matches)
@@ -574,10 +729,12 @@ fn compile_rule(
                 ArgPattern::Path(pattern) => {
                     CompiledArg::Path(glob(anchored_glob(layer, index, pattern, bases)?, true)?)
                 }
-                ArgPattern::Command(pattern) => CompiledArg::Command(pattern.trim().to_owned()),
+                ArgPattern::Command(pattern) => {
+                    CompiledArg::Command(CommandPattern::new(pattern.trim()))
+                }
                 ArgPattern::Field { name, pattern } => CompiledArg::Field {
                     name: name.clone(),
-                    pattern: pattern.clone(),
+                    pattern: CommandPattern::new(pattern),
                 },
             })
         })
@@ -664,14 +821,6 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Whether `command` has no shell syntax that could run a second command or
-/// write a file: no `;`, `|`, `&`, newline, backquote, `$(`, `<` or `>`.
-///
-/// Shell parsing replaces this check with real analysis later.
-fn is_simple_command(command: &str) -> bool {
-    !command.contains([';', '|', '&', '\n', '\r', '`', '<', '>']) && !command.contains("$(")
-}
-
 /// Words that can start a piece of a compound command without being the
 /// command itself.
 const SHELL_KEYWORDS: [&str; 9] = [
@@ -696,15 +845,6 @@ fn command_pieces(command: &str) -> impl Iterator<Item = &str> {
             piece
         })
         .filter(|piece| !piece.is_empty())
-}
-
-/// Match a command pattern: `*` matches any text, and a pattern ending in
-/// ` *` with no other `*` also matches the bare command.
-fn command_matches(pattern: &str, command: &str) -> bool {
-    wildcard_match(pattern, command)
-        || pattern
-            .strip_suffix(" *")
-            .is_some_and(|bare| !bare.contains('*') && bare == command)
 }
 
 /// Match `text` against `pattern`, where `*` matches any text, including
@@ -1119,6 +1259,160 @@ mod tests {
         // A tool that declares no command argument never matches.
         let decision = m.decide(&ToolInfo::new("Bash"), &command("ls"), Mode::Default);
         assert_eq!(decision.reason, Reason::NotReadOnly);
+    }
+
+    #[test]
+    fn command_allowances_cover_members_and_preserve_literal_word_boundaries() {
+        let rules = RuleSet::new()
+            .with(
+                Layer::User,
+                Rule::allow(named("Bash")).with_arg(ArgPattern::command("git status")),
+            )
+            .with(
+                Layer::User,
+                Rule::allow(named("Bash")).with_arg(ArgPattern::field("command", "printf *")),
+            )
+            .with(
+                Layer::User,
+                Rule::deny(named("Bash")).with_arg(ArgPattern::command("pwd")),
+            );
+        let m = matcher(&rules);
+        for (line, expected) in [
+            ("git status && rm -rf x", Effect::Ask),
+            ("printf harmless && unknown", Effect::Ask),
+            ("'git' sta\"tus\" && printf 'literal ; pwd'", Effect::Allow),
+            ("printf hi 2>/dev/null | git status", Effect::Allow),
+            ("git status && pwd || unknown", Effect::Deny),
+            ("'git status'", Effect::Ask),
+        ] {
+            assert_eq!(
+                m.decide(&bash(), &command(line), Mode::Default).effect,
+                expected,
+                "{line}"
+            );
+        }
+        assert!(command_rule_covers(
+            Effect::Allow,
+            "echo 'two words' *",
+            "echo two\\ words yes"
+        ));
+        assert!(!command_rule_covers(
+            Effect::Allow,
+            "echo two words *",
+            "echo 'two words' yes"
+        ));
+        assert!(!command_rule_covers(
+            Effect::Allow,
+            "echo * ok *",
+            "echo 'one ok two'"
+        ));
+    }
+
+    #[test]
+    fn opaque_shells_and_inputs_exclude_even_unconditional_allows() {
+        let rules = RuleSet::new().with(Layer::Managed, Rule::allow(ToolSelector::glob("*")));
+        let m = matcher(&rules);
+        for arguments in [
+            command(""),
+            command("printf \"$HOME\""),
+            command("printf > file"),
+            command("\u{b}pwd"),
+            json!({ "command": 9 }),
+            json!({}),
+        ] {
+            assert_eq!(
+                m.decide(&bash(), &arguments, Mode::Default).reason,
+                Reason::NotReadOnly
+            );
+            assert_eq!(
+                m.decide(&bash(), &arguments, Mode::Bypass).reason,
+                Reason::BypassMode
+            );
+        }
+        let mut other = bash();
+        other.opaque_shell = true;
+        assert_eq!(
+            m.decide(&other, &command("pwd"), Mode::Default).effect,
+            Effect::Ask
+        );
+    }
+
+    #[test]
+    fn rule_examples_validate_the_complete_rule_in_isolation() {
+        use crate::rule::ExampleCall;
+        let sample = |tool: &str, line: &str, path: &str| ExampleCall {
+            tool: tool.into(),
+            args: json!({"line":line, "cwd":path}),
+            command_arg: Some("line".into()),
+            path_args: vec!["cwd".into()],
+        };
+        let mut rule = Rule::allow(named("Bash"))
+            .with_arg(ArgPattern::command("git *"))
+            .with_arg(ArgPattern::workspace_path("src/**"));
+        rule.examples
+            .matches
+            .push(sample("Bash", "git status && git log", "src/x"));
+        rule.examples.not_matches = vec![
+            sample("Bash", "git status && pwd", "src/x"),
+            sample("Bash", "git status", "outside"),
+            sample("Other", "git log", "src/x"),
+            sample("Bash", "git log > file", "src/x"),
+        ];
+        let set = RuleSet::new().with(Layer::Managed, Rule::deny(named("Bash")));
+        let with_rule = |r: Rule| set.clone().with(Layer::User, r);
+        let wire = serde_json::to_value(with_rule(rule.clone())).unwrap();
+        matcher(&serde_json::from_value(wire).unwrap());
+        let mut invalid = rule.clone();
+        invalid
+            .examples
+            .matches
+            .push(sample("Bash", "pwd", "src/x"));
+        assert!(matches!(
+            Matcher::new(&with_rule(invalid), PathBases::new(WORKSPACE)),
+            Err(MatcherError::FailedExample {
+                layer: Layer::User,
+                index: 0,
+                group: "matches",
+                example: 1
+            })
+        ));
+        rule.effect = Effect::Deny;
+        assert!(matches!(
+            Matcher::new(&with_rule(rule), PathBases::new(WORKSPACE)),
+            Err(MatcherError::FailedExample {
+                layer: Layer::User,
+                index: 0,
+                group: "not_matches",
+                example: 0
+            })
+        ));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn chain_decisions_take_the_strictest_member(
+            sequence in proptest::collection::vec((0_usize..5, 0_usize..5), 1..16),
+        ) {
+            let rules = RuleSet::new()
+                .with(Layer::User, Rule::allow(named("Bash")).with_arg(ArgPattern::command("git status")))
+                .with(Layer::Personal, Rule::allow(named("Bash")).with_arg(ArgPattern::command("pwd")))
+                .with(Layer::User, Rule::ask(named("Bash")).with_arg(ArgPattern::command("git log")))
+                .with(Layer::Managed, Rule::deny(named("Bash")).with_arg(ArgPattern::command("false")));
+            let m = matcher(&rules);
+            let commands = ["git status", "pwd", "git log", "false", "printf ok"];
+            let separators = [" && ", " || ", " | ", "; ", "\n"];
+            let mut line = String::new();
+            for &(command, separator) in &sequence {
+                if !line.is_empty() { line.push_str(separators[separator]); }
+                line.push_str(commands[command]);
+            }
+            for mode in [Mode::Default, Mode::Bypass, Mode::AcceptEdits, Mode::Plan] {
+                let expected = sequence.iter().map(|&(i,_)|
+                    m.decide(&bash(), &command(commands[i]), mode).effect
+                ).max().unwrap();
+                proptest::prop_assert_eq!(m.decide(&bash(), &command(&line), mode).effect, expected);
+            }
+        }
     }
 
     #[test]

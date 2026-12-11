@@ -72,7 +72,7 @@ verona-sandbox = { path = "crates/verona-sandbox" }
 verona-script = { path = "crates/verona-script" }
 verona-skills = { path = "crates/verona-skills" }
 verona-store = { path = "crates/verona-store" }
-verona-syntax = { path = "crates/verona-syntax" }
+verona-syntax = { path = "crates/verona-syntax", default-features = false }
 verona-telemetry = { path = "crates/verona-telemetry" }
 verona-testkit = { path = "crates/verona-testkit" }
 verona-tokens = { path = "crates/verona-tokens" }
