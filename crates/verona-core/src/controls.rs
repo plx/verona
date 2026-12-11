@@ -55,6 +55,9 @@ pub enum SettingsError {
         /// The decoding error.
         source: serde_json::Error,
     },
+    /// A configured after-edit check is not a nonempty shell command.
+    #[error("checks.after_edit must be a nonempty command string")]
+    InvalidCheck,
     /// This engine cannot apply a newer client's control.
     #[error("unsupported session control")]
     UnsupportedControl,
@@ -295,7 +298,7 @@ impl Session {
     }
 
     /// Applies an explicit refresh of the session's `roles`, `providers`
-    /// and `permissions` sections from the layered loader.
+    /// and the `permissions` and `checks` sections from the layered loader.
     /// Removed keys disappear with the previous snapshot. The source of each
     /// contribution is recorded with the values it supplied.
     ///
@@ -335,6 +338,24 @@ impl Session {
                 })
             {
                 insert(&mut contributions[index], key.segments(), value.clone());
+            }
+        }
+        // An automatic shell command needs a host-controlled source, just
+        // like a credential helper. A checkout cannot replace the user's
+        // check or enable one via its tracked or checkout-local file.
+        for (index, layer) in layers
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, layer)| !matches!(layer.layer(), Layer::Project | Layer::Local))
+        {
+            if let Some(command) = crate::checks::command(layer.values())? {
+                insert(
+                    &mut contributions[index],
+                    KeyPath::new(["checks", "after_edit"]).segments(),
+                    toml::Value::String(command.to_owned()),
+                );
+                break;
             }
         }
         let mut drafts = Vec::new();
@@ -587,6 +608,48 @@ mod tests {
             "original"
         );
         assert_eq!(replayed.state(), agent.session().state());
+    }
+
+    #[test]
+    fn a_checkout_cannot_opt_in_to_a_command_or_override_a_host_check() {
+        use verona_config::schema::Schema;
+        let layer = |source: Layer, value: &str| {
+            LayerData::from_toml(
+                source,
+                "config.toml",
+                &format!("[checks]\nafter_edit={value}"),
+            )
+            .unwrap()
+        };
+        let mut session = Session::create(env()).unwrap();
+        let config = |layers| Config::from_layers(Schema::builtin(), layers).unwrap();
+        let project = layer(Layer::Project, "'cargo check -p local'");
+        session
+            .apply_config(&config(vec![project.clone()]))
+            .unwrap();
+        assert_eq!(
+            crate::checks::command(&session.settings().unwrap().ambient).unwrap(),
+            None
+        );
+        let user = layer(Layer::User, "'cargo test'");
+        session
+            .apply_config(&config(vec![
+                user,
+                project,
+                layer(Layer::Local, "'cargo check'"),
+            ]))
+            .unwrap();
+        assert_eq!(
+            crate::checks::command(&session.settings().unwrap().ambient).unwrap(),
+            Some("cargo test")
+        );
+        let before = session.head();
+        assert!(
+            session
+                .apply_config(&config(vec![layer(Layer::Personal, "0")]))
+                .is_err()
+        );
+        assert_eq!(before, session.head());
     }
 
     #[test]

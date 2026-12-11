@@ -584,7 +584,7 @@ impl AgentLoop {
 
     /// The attempt on top of the live stack, which output and operations
     /// belong to.
-    fn top_attempt(&self) -> Result<Option<AttemptId>, LoopError> {
+    pub(crate) fn top_attempt(&self) -> Result<Option<AttemptId>, LoopError> {
         Ok(self
             .session
             .state()

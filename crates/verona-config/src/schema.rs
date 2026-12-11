@@ -47,8 +47,15 @@ pub const PERMISSIONS: SectionSpec = SectionSpec {
     summary: "Permission rules, modes and approvals.",
 };
 
+/// Checks the engine runs after successful file edits.
+pub const CHECKS: SectionSpec = SectionSpec {
+    name: "checks",
+    owner: "verona-core",
+    summary: "Check commands to run after file edits.",
+};
+
 /// The sections every [`Schema::builtin`] knows.
-pub const BUILTIN_SECTIONS: &[SectionSpec] = &[ROLES, PROVIDERS, PERMISSIONS];
+pub const BUILTIN_SECTIONS: &[SectionSpec] = &[ROLES, PROVIDERS, PERMISSIONS, CHECKS];
 
 /// The set of known top-level sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +151,8 @@ pub struct TopLevel {
     pub providers: Table,
     /// The `permissions` section.
     pub permissions: Table,
+    /// The `checks` section.
+    pub checks: Table,
 }
 
 #[cfg(test)]

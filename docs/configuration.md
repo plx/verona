@@ -21,10 +21,22 @@ Tables merge recursively by key. For other values, including arrays, the value f
 | `[roles]` | `verona-roles` | Role definitions and per-role preferences. |
 | `[providers]` | `verona-roles` | Provider settings, per-provider role preferences and provider priority. |
 | `[permissions]` | `verona-permissions` | Permission rules, modes and approvals. |
+| `[checks]` | `verona-core` | Check commands to run after file edits. |
 
 <!-- END generated configuration sections -->
 
 For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
+
+## Checks after edits
+
+Set a command in your user configuration, personal project configuration, environment, or CLI overrides to run it once after a batch of successful file edits. The command runs in the workspace under the session's shell permissions. Tracked and checkout-local configuration cannot provide this command.
+
+```toml
+[checks]
+after_edit = "cargo test --quiet"
+```
+
+A nonzero exit opens a repair scope with the check output. Later edits rerun the same command. An exit code of zero closes the repair scope and leaves a one-line result in the conversation. Inspect the scope outcome to see the recorded command and result. The command setting supplies standing approval for its repair scope in manual mode. In auto lifecycle mode, the engine records a request for reviewer intervention. With no command configured, edits proceed normally.
 
 ## Environment and storage
 

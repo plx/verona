@@ -186,6 +186,8 @@ impl AgentLoop {
         group: Option<ProtocolGroupId>,
         mut cause: EventRef,
     ) -> Result<Vec<OperationId>, LoopError> {
+        let initial_top = self.top_attempt()?;
+        let mut edited = false;
         let paths = self.tool_paths().map_err(ScheduleError::from)?;
         let bases = PathBases {
             workspace: paths.as_ref().map(|p| p.workspace().to_owned()),
@@ -199,18 +201,11 @@ impl AgentLoop {
             Arc::new(HeuristicEstimator::default()),
             self.scheduler.spill.clone(),
         );
-        // A transition may remove this whole tool round. Settle its siblings
-        // first, so their results have the same fate as their original calls.
         let lifecycle = calls.iter().position(|call| {
             scope_tools::command(&self.setup, &call.name)
                 .is_some_and(|c| c.changes_context(&call.arguments))
         });
-        let ordered: Vec<_> = calls
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| Some(*index) != lifecycle)
-            .chain(lifecycle.map(|index| (index, &calls[index])))
-            .collect();
+        let ordered = settlement_order(calls, lifecycle);
         let mut remaining = ordered.as_slice();
         let mut operations = vec![None; calls.len()];
         while !remaining.is_empty() {
@@ -228,26 +223,14 @@ impl AgentLoop {
             let mut pending = Vec::with_capacity(batch.len());
             for &(index, call) in batch {
                 let mut op = self
-                    .authorize(call, invocation, cause, &matcher, paths.as_ref())
+                    .authorize(call, invocation, cause, &matcher, paths.as_ref(), false)
                     .await?;
                 if let Some(rule) = op.approval.as_ref().and_then(|a| a.remembered.as_ref()) {
                     rule.apply(&mut rules);
                     matcher =
                         Arc::new(Matcher::new(&rules, bases.clone()).map_err(ScheduleError::from)?);
                 }
-                if op.denied.is_none()
-                    && call.name == spill_reader::NAME
-                    && spill_reader::advertised(&self.setup)
-                {
-                    // The reader gets only a session-verified capability.
-                    op.context = ToolContext::new(op.id.to_string());
-                    if let Some(access) =
-                        spill_reader::access(&self.session, &call.arguments, &spiller)
-                            .map_err(SessionError::from)?
-                    {
-                        op.context = op.context.with_environment(access);
-                    }
-                }
+                self.prepare_spill_reader(&mut op, &spiller)?;
                 operations[index] = Some(op.id);
                 pending.push(op);
             }
@@ -270,23 +253,108 @@ impl AgentLoop {
                 .execute_batch(&pending, invocation, interrupted)
                 .await?;
             for (op, (result, end)) in pending.into_iter().zip(results) {
-                let spill = if spill_reader::advertised(&self.setup)
-                    && op.call.name != spill_reader::NAME
-                {
-                    spill_output(&spiller, &op.call.name, result).map_err(ScheduleError::from)?
-                } else {
-                    SpilledResult {
-                        result,
-                        record: None,
-                    }
-                };
-                cause = self.settle(&op, group, &spill.result, spill.record, end, None)?;
+                edited |=
+                    matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
+                let spill = self.visible_result(&spiller, &op.call.name, result)?;
+                cause = self.settle(
+                    &op,
+                    group,
+                    &spill.result,
+                    spill.record,
+                    end,
+                    ResultContext::Tool,
+                )?;
             }
         }
-        Ok(operations
+        let mut operations: Vec<_> = operations
             .into_iter()
             .map(|op| op.expect("scheduled operation"))
-            .collect())
+            .collect();
+        if !self.steering.interrupted()
+            && let Some(check) =
+                crate::checks::Check::after_round(&self.session, edited, initial_top)?
+        {
+            operations.push(
+                self.run_check(check, invocation, cause, &matcher, paths.as_ref(), &spiller)
+                    .await?,
+            );
+        }
+        Ok(operations)
+    }
+
+    fn prepare_spill_reader(
+        &self,
+        op: &mut Pending<'_>,
+        spiller: &Spiller,
+    ) -> Result<(), SessionError> {
+        if op.denied.is_none()
+            && op.call.name == spill_reader::NAME
+            && spill_reader::advertised(&self.setup)
+        {
+            // The reader gets only a session-verified capability.
+            op.context = ToolContext::new(op.id.to_string());
+            if let Some(access) = spill_reader::access(&self.session, &op.call.arguments, spiller)
+                .map_err(SessionError::from)?
+            {
+                op.context = ToolContext::new(op.id.to_string()).with_environment(access);
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_check(
+        &mut self,
+        check: crate::checks::Check,
+        invocation: InvocationId,
+        cause: EventRef,
+        matcher: &Arc<Matcher>,
+        paths: Option<&Arc<PathPolicy>>,
+        spiller: &Spiller,
+    ) -> Result<OperationId, LoopError> {
+        let call = ToolCallBlock::new(
+            "after_edit_check",
+            "shell",
+            serde_json::json!({"command": check.command}),
+        );
+        let mut op = self
+            .authorize(&call, invocation, cause, matcher, paths, true)
+            .await?;
+        let pending = std::slice::from_mut(&mut op);
+        let interrupted = self.check_before_dispatch(pending, invocation)?;
+        if !interrupted {
+            self.start_operations(pending)?;
+        }
+        let (result, end) = self
+            .execute_batch(pending, invocation, interrupted)
+            .await?
+            .pop()
+            .expect("one check");
+        let spill = self.visible_result(spiller, "shell", result)?;
+        self.settle(
+            &op,
+            None,
+            &spill.result,
+            spill.record,
+            end,
+            ResultContext::Check(check),
+        )?;
+        Ok(op.id)
+    }
+
+    fn visible_result(
+        &self,
+        spiller: &Spiller,
+        name: &str,
+        result: ToolResult,
+    ) -> Result<SpilledResult, ScheduleError> {
+        if spill_reader::advertised(&self.setup) && name != spill_reader::NAME {
+            Ok(spill_output(spiller, name, result)?)
+        } else {
+            Ok(SpilledResult {
+                result,
+                record: None,
+            })
+        }
     }
 
     fn check_before_dispatch(
@@ -359,7 +427,7 @@ impl AgentLoop {
                     &ToolError::Cancelled.into_result(),
                     None,
                     End::Cancelled,
-                    None,
+                    ResultContext::Tool,
                 );
             }
             if self.permission_mode()? != op.decision.requested_mode {
@@ -374,7 +442,7 @@ impl AgentLoop {
             &action.result,
             None,
             End::Known,
-            Some((action.events, action.replaces_result)),
+            ResultContext::Scope(action.events, action.replaces_result),
         )
     }
 
@@ -480,9 +548,14 @@ impl AgentLoop {
         cause: EventRef,
         matcher: &Arc<Matcher>,
         paths: Option<&Arc<PathPolicy>>,
+        check: bool,
     ) -> Result<Pending<'a>, LoopError> {
         let id = self.session.next_id();
-        let attribution = self.attribution(invocation, Some(id))?;
+        let mut attribution = self.attribution(invocation, Some(id))?;
+        if check {
+            attribution.invocation_id = None;
+            attribution.policy_id = Some(crate::checks::policy_id());
+        }
         let info = tool_info(&self.setup.tools, &call.name);
         let mode = self.permission_mode()?;
         let control_revision = self.session.state().controls.revision.or(self
@@ -679,7 +752,7 @@ impl AgentLoop {
         result: &ToolResult,
         truncation: Option<TruncationRecord>,
         end: End,
-        scope: Option<(Vec<EventDraft>, bool)>,
+        context: ResultContext,
     ) -> Result<EventRef, LoopError> {
         let result_ref = self.session.put_json(&RecordedResult {
             result,
@@ -708,7 +781,22 @@ impl AgentLoop {
                 .caused_by(op.at)
                 .attributed(op.attribution.clone()),
         ];
-        let (events, replaces_result) = scope.unwrap_or_default();
+        let (events, replaces_result) = match context {
+            ResultContext::Tool => (Vec::new(), false),
+            ResultContext::Scope(events, replaces) => (events, replaces),
+            ResultContext::Check(check) => {
+                let state = self.session.preview(&drafts)?;
+                let events = check.after_result(
+                    &self.session,
+                    &state,
+                    op.id,
+                    cause,
+                    result,
+                    matches!(end, End::Known) && !self.steering.interrupted(),
+                )?;
+                (events, true)
+            }
+        };
         for event in events {
             let id = event.id;
             drafts.push(event.caused_by(cause).attributed(op.attribution.clone()));
@@ -755,6 +843,20 @@ impl AgentLoop {
     }
 }
 
+/// A transition may remove this whole tool round. Settle its siblings first,
+/// so their results have the same fate as their original calls.
+fn settlement_order(
+    calls: &[ToolCallBlock],
+    lifecycle: Option<usize>,
+) -> Vec<(usize, &ToolCallBlock)> {
+    calls
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != lifecycle)
+        .chain(lifecycle.map(|index| (index, &calls[index])))
+        .collect()
+}
+
 /// Structured-only results are rendered as JSON text when entering model
 /// context. Apply the same limits to that representation.
 fn spill_output(
@@ -773,6 +875,12 @@ fn spill_output(
         return Ok(SpilledResult { result, record });
     }
     spiller.spill_result(name, result)
+}
+
+enum ResultContext {
+    Tool,
+    Scope(Vec<EventDraft>, bool),
+    Check(crate::checks::Check),
 }
 
 #[derive(Clone, Copy)]
