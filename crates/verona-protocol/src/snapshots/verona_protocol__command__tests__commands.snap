@@ -48,6 +48,10 @@ expression: samples()
           "kind": "image",
           "media_type": "image/png",
           "data": "iVBORw0KGgo="
+        },
+        {
+          "kind": "attachment",
+          "reference": "image.png"
         }
       ]
     }

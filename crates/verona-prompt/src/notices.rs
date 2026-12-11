@@ -149,19 +149,19 @@ impl Notice {
         invocation_active: bool,
         history: impl IntoIterator<Item = &'a Item>,
     ) -> Result<Option<RenderedNotice>, TemplateError> {
-        if invocation_active {
+        if !ready_at_tail(invocation_active, history) {
             return Ok(None);
         }
-        let mut pending = BTreeSet::new();
-        for item in history {
-            pending.extend(item.tool_calls().map(|call| call.id.as_str()));
-            for result in item.tool_results() {
-                pending.remove(result.call_id.as_str());
-            }
-        }
-        if !pending.is_empty() {
-            return Ok(None);
-        }
+        self.render(registry).map(Some)
+    }
+
+    /// Freeze the template and actor at receipt time. A caller can queue this
+    /// result durably and append it once the current protocol group settles.
+    ///
+    /// # Errors
+    ///
+    /// Returns a template error when the notice body cannot be rendered.
+    pub fn render(&self, registry: &TemplateRegistry) -> Result<RenderedNotice, TemplateError> {
         let template = match self {
             Self::Reminder { .. } => "notices/reminder.md",
             Self::StateChanged { .. } => "notices/state_changed.md",
@@ -170,12 +170,31 @@ impl Notice {
             Self::EnvironmentChanged { .. } => "notices/environment_changed.md",
         };
         let rendered = registry.render(template, self)?;
-        Ok(Some(RenderedNotice {
+        Ok(RenderedNotice {
             actor: ActorRef::Harness,
             retention: Retention::SESSION,
             item: Item::text(Role::User, format!("{AUTHORITY_LABEL}\n{}", rendered.text)),
             template: rendered.template,
             dependencies: rendered.dependencies,
-        }))
+        })
     }
+}
+
+/// Whether a queued notice can enter the selected sequence at its current head.
+/// Callers holding a frozen rendered notice use the same check as [`Notice::at_tail`].
+pub fn ready_at_tail<'a>(
+    invocation_active: bool,
+    history: impl IntoIterator<Item = &'a Item>,
+) -> bool {
+    if invocation_active {
+        return false;
+    }
+    let mut pending = BTreeSet::new();
+    for item in history {
+        pending.extend(item.tool_calls().map(|call| call.id.as_str()));
+        for result in item.tool_results() {
+            pending.remove(result.call_id.as_str());
+        }
+    }
+    pending.is_empty()
 }

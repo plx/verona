@@ -191,6 +191,10 @@ pub(crate) struct RunArgs {
     #[arg(long, value_name = "FILE")]
     pub(crate) output_schema: Option<PathBuf>,
 
+    /// Attach a file, directory, URL or file#L2-L7 selection. Repeatable.
+    #[arg(long = "attach", value_name = "REFERENCE")]
+    pub(crate) attachments: Vec<String>,
+
     /// Maximum correction requests after a schema mismatch (default 2).
     #[arg(long, requires = "output_schema", value_name = "COUNT")]
     pub(crate) schema_retries: Option<u8>,
