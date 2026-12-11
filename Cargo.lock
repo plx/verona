@@ -4020,6 +4020,7 @@ dependencies = [
  "verona-credentials",
  "verona-model",
  "verona-provider",
+ "verona-tokens",
  "wiremock",
 ]
 
@@ -4149,6 +4150,7 @@ dependencies = [
  "futures",
  "proptest",
  "serde",
+ "serde_json",
  "thiserror",
  "tiktoken-rs",
  "verona-content",

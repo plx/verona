@@ -191,6 +191,7 @@ fn usage_survives_the_gap_between_observing_a_response_and_settling_it() {
             number: 1,
             max_attempts: 1,
             elapsed: std::time::Duration::ZERO,
+            input_reconciliation: None,
             outcome: TransportOutcome::Succeeded { output_ref },
         })
         .unwrap();

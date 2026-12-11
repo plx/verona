@@ -69,6 +69,8 @@
 //! # }
 //! ```
 
+mod count;
+
 use std::pin::pin;
 
 use futures::future::{self, Either};
@@ -213,14 +215,30 @@ impl AnthropicClient {
         request: &LoweredRequest,
         credentials: &Credentials,
     ) -> Result<reqwest::Request, ProviderError> {
-        if request.adapter.id != PROVIDER {
+        self.build_post(
+            self.messages_url.clone(),
+            &request.adapter.id,
+            &request.headers,
+            request.body.clone(),
+            credentials,
+        )
+    }
+
+    fn build_post(
+        &self,
+        url: Url,
+        adapter: &str,
+        request_headers: &[(String, String)],
+        body: bytes::Bytes,
+        credentials: &Credentials,
+    ) -> Result<reqwest::Request, ProviderError> {
+        if adapter != PROVIDER {
             return Err(invalid_request(format!(
-                "the request was lowered by the {} adapter, not {PROVIDER}",
-                request.adapter.id
+                "the request was lowered by the {adapter} adapter, not {PROVIDER}"
             )));
         }
         let mut headers = HeaderMap::new();
-        for (name, value) in &request.headers {
+        for (name, value) in request_headers {
             let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
                 invalid_request(format!(
                     "lowered header {name:?} is not a valid header name"
@@ -248,9 +266,9 @@ impl AnthropicClient {
             }
         }
         self.http
-            .post(self.messages_url.clone())
+            .post(url)
             .headers(headers)
-            .body(request.body.clone())
+            .body(body)
             .build()
             .map_err(|error| map_http_error(HttpError::Request(error)))
     }

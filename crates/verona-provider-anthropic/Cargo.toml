@@ -14,6 +14,7 @@ base64 = { workspace = true }
 lopdf = { workspace = true }
 imagesize = { workspace = true }
 verona-provider = { workspace = true }
+verona-tokens = { workspace = true }
 verona-model = { workspace = true }
 verona-content = { workspace = true }
 verona-credentials = { workspace = true }

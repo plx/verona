@@ -243,6 +243,16 @@ pub struct LoweredRequest {
 }
 
 impl LoweredRequest {
+    /// Borrows the complete provider input for a whole-request token count.
+    #[must_use]
+    pub fn as_count_request(&self) -> verona_tokens::endpoint::LoweredCountRequest<'_> {
+        verona_tokens::endpoint::LoweredCountRequest {
+            adapter: &self.adapter.id,
+            headers: &self.headers,
+            body: &self.body,
+        }
+    }
+
     /// A lowered request with no extra headers and no transformations.
     #[must_use]
     pub fn new(
