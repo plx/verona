@@ -25,6 +25,7 @@ mod inspect;
 mod models;
 mod run;
 mod settings;
+mod usage;
 
 use std::process::ExitCode;
 
@@ -120,6 +121,15 @@ where
             Ok(exit) => exit,
             Err(error) => {
                 eprintln!("verona config: {error:#}");
+                Exit::Failure
+            }
+        };
+    }
+    if let args::Command::Usage(args) = &cli.command {
+        return match usage::run(args, &mut std::io::stdout().lock()) {
+            Ok(()) => Exit::Success,
+            Err(error) => {
+                eprintln!("verona usage: {error:#}");
                 Exit::Failure
             }
         };

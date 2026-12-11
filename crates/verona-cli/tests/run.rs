@@ -670,3 +670,108 @@ async fn structured_cli_emits_no_invalid_result_on_exhaustion_and_rejects_bad_se
         assert!(String::from_utf8_lossy(&out.stderr).contains(expected));
     }
 }
+
+#[tokio::test]
+async fn usage_reports_read_existing_projects_and_sessions_offline() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(3)
+        .mount(&server)
+        .await;
+    let f = Fixture::new();
+    let other = f.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let usage = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+            .current_dir(&f.0)
+            .env("VERONA_HOME", f.0.join("home"))
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("OPENAI_API_KEY")
+            .arg("usage")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let json = |args: &[&str]| {
+        let output = usage(args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(json(&["--all", "--json"])["total"]["cost_usd"], 0.0);
+    assert!(!f.0.join("home").exists());
+    let mut sessions = Vec::new();
+    for cwd in [&f.0, &other, &f.0] {
+        let out = f
+            .command(&server.uri())
+            .arg("-C")
+            .arg(cwd)
+            .args(["--output-format", "json", "hello"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        sessions.push(result["session"].as_str().unwrap().to_owned());
+    }
+    // A crash may leave a valid database without its first session event.
+    let root = f.0.join("home/data/projects");
+    let project = std::fs::read_dir(&root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let empty = SystemIdGen.next_id::<SessionId>();
+    let unused = project.join(verona_store::layout::session_file(&empty));
+    drop(verona_store::journal::SqliteJournal::open(&unused).unwrap());
+    let aggregate = json(&["--all", "--json"]);
+    assert_eq!(aggregate["projects"].as_object().unwrap().len(), 2);
+    assert_eq!(aggregate["total"]["invocations"], 3);
+    assert_eq!(aggregate["total"]["input_tokens"], 24);
+    assert_eq!(aggregate["total"]["output_tokens"], 6);
+    assert!(aggregate["total"]["cost_usd"].as_f64().unwrap() > 0.0);
+    assert_eq!(aggregate["roles"]["main"], aggregate["total"]);
+    assert_eq!(
+        aggregate["models"]["anthropic"]["claude-opus-5-5"],
+        aggregate["total"]
+    );
+    assert_eq!(aggregate["providers"]["anthropic"], aggregate["total"]);
+    assert_eq!(json(&["--json"])["total"]["invocations"], 2);
+    assert_eq!(
+        json(&["--session", &sessions[0], "--json"])["total"]["input_tokens"],
+        8
+    );
+    assert!(!usage(&["--session", &sessions[1]]).status.success());
+    assert_eq!(
+        json(&["-C", other.to_str().unwrap(), "--json"])["total"]["invocations"],
+        1
+    );
+    let text = usage(&[]);
+    assert!(text.status.success());
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .contains("Role main\t2\t16\t4")
+    );
+    // Corrupt journals are distinct from empty ones. Refuse a partial report.
+    let corrupt = project.join(verona_store::layout::session_file(&SystemIdGen.next_id()));
+    std::fs::write(corrupt, b"damaged database").unwrap();
+    let failed = usage(&["--all", "--json"]);
+    assert!(!failed.status.success());
+    assert_eq!(failed.stdout, b"");
+    assert!(
+        String::from_utf8(failed.stderr)
+            .unwrap()
+            .contains("reading session")
+    );
+}

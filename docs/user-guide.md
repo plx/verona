@@ -96,3 +96,14 @@ verona inspect context --session "$SESSION_ID" --revision "$REVISION_ID"
 ```
 
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
+
+## Report recorded token usage
+
+Run `verona usage` for the current project. Use `-C DIR` to select another project, `--session ID` for one session in that project, or `--all` to aggregate every project in this Verona data directory. Add `--json` to read exact recorded token counts and estimated USD costs programmatically.
+
+```sh
+verona usage --all --json
+verona usage -C ./example --session ses_00000000000070008000000000000000
+```
+
+The report groups invocations by project, session, role, provider and responding model. Input excludes cache reads and writes. Output includes reasoning. The report uses the bundled model catalog's prices and includes completed and partial responses with recorded usage. A group with missing usage or pricing keeps its recorded token counts and reports an unknown cost (`null` in JSON). An empty report has zero invocations and zero cost. Reading usage works offline and does not require provider credentials.

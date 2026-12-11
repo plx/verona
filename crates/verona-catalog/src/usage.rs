@@ -125,7 +125,9 @@ impl Default for UsageTotals {
 }
 
 impl UsageTotals {
-    fn add(&mut self, invocation: &InvocationUsage, catalog: &Catalog) {
+    /// Includes one invocation's reported counters and catalog-priced cost.
+    /// Call once per distinct invocation in the group.
+    pub fn add(&mut self, invocation: &InvocationUsage, catalog: &Catalog) {
         let u = &invocation.usage;
         self.invocations += 1;
         self.input_tokens += u128::from(u.input_tokens.unwrap_or(0));
