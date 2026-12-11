@@ -28,5 +28,11 @@ hyper-util = { workspace = true }
 http-body-util = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+bolero = { workspace = true }
+verona-skills = { workspace = true }
+verona-syntax = { workspace = true, features = ["bash"] }
+verona-tools-patch = { workspace = true }
+
 [lints]
 workspace = true

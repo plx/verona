@@ -1,0 +1,7 @@
+id: 2
+retry: 125
+event: message
+data: {"delta":"start"}
+data: more
+
+: keepalive

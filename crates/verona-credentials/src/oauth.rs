@@ -6,6 +6,7 @@
 
 mod browser;
 mod http;
+pub mod mcp;
 #[cfg(test)]
 mod tests;
 
@@ -86,6 +87,8 @@ pub struct OAuthClient {
     client_id: String,
     token_url: Url,
     scopes: Vec<String>,
+    resource: Option<String>,
+    response_issuer: Option<(String, bool)>,
 }
 
 impl OAuthClient {
@@ -102,6 +105,8 @@ impl OAuthClient {
             client_id,
             token_url: http::endpoint(token_url)?,
             scopes: Vec::new(),
+            resource: None,
+            response_issuer: None,
         })
     }
 
@@ -185,7 +190,7 @@ impl OAuthAccount {
     #[must_use]
     pub fn new(store: &CredentialStore, name: impl Into<String>) -> Self {
         Self {
-            store: store.oauth_vault(),
+            store: store.native_vault("oauth"),
             name: name.into(),
         }
     }
@@ -195,7 +200,7 @@ impl OAuthAccount {
     /// # Errors
     /// Reports a keychain metadata or host storage failure.
     pub fn names(store: &CredentialStore) -> Result<Vec<String>, OAuthError> {
-        Ok(store.oauth_vault().list()?)
+        Ok(store.native_vault("oauth").list()?)
     }
 
     /// Deletes a grant while excluding an in-flight refresh for this account.
@@ -240,16 +245,18 @@ impl OAuthAccount {
         }
         // reqwest's blocking client owns its runtime. Resolution may be called
         // by a synchronous host or from within an existing async runtime.
-        let client = OAuthClient::new(&record.client_id, &record.token_url)?;
+        let mut client = OAuthClient::new(&record.client_id, &record.token_url)?;
+        client.resource.clone_from(&record.resource);
         let token = RefreshToken::new(record.refresh_token.clone().ok_or(OAuthError::Expired)?);
         let tokens = thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    client
-                        .base()
-                        .exchange_refresh_token(&token)
-                        .request(&http::Http::new()?)
-                        .map_err(refresh_error)
+                    let base = client.base();
+                    let mut refresh = base.exchange_refresh_token(&token);
+                    if let Some(resource) = &client.resource {
+                        refresh = refresh.add_extra_param("resource", resource);
+                    }
+                    refresh.request(&http::Http::new()?).map_err(refresh_error)
                 })
                 .join()
                 .map_err(|_| OAuthError::Transport)?
@@ -315,6 +322,8 @@ fn now() -> u64 {
 struct Record {
     client_id: String,
     token_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
     access_token: String,
     refresh_token: Option<String>,
     expires_at: Option<u64>,
@@ -348,6 +357,7 @@ impl Record {
         Ok(Self {
             client_id: client.client_id.clone(),
             token_url: client.token_url.to_string(),
+            resource: client.resource.clone(),
             access_token: access.clone(),
             refresh_token: response
                 .refresh_token()
