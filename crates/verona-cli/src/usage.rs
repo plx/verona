@@ -18,11 +18,11 @@ use verona_core::{
     api::{ApiError, SessionReader},
     session::SessionEnv,
 };
-use verona_model::id::SessionId;
+use verona_model::id::{ObjectRef, SessionId};
 use verona_store::{
     journal::SqliteJournal,
     layout::{OBJECTS_DIR, ProjectStore, SESSIONS_DIR, session_file},
-    objects::FsObjectStore,
+    objects::{Digest, FsObjectStore, ObjectStore},
     schema::StoreOptions,
 };
 use verona_telemetry::usage::UsageReport;
@@ -111,6 +111,7 @@ fn add_project(
         return Ok(());
     };
     let objects = Arc::new(FsObjectStore::existing(path.join(OBJECTS_DIR)));
+    let mut last_catalog: Option<(ObjectRef, Catalog)> = None;
     for id in sessions {
         let result = read_session(path, id, &objects);
         // A writer can initialize the database before its session-created
@@ -118,8 +119,25 @@ fn add_project(
         if matches!(result, Err(ApiError::Missing(_))) && selected.is_none() {
             continue;
         }
-        let usage = result.with_context(|| format!("reading session {id} in project {project}"))?;
-        report.add_session(project, id, &usage, catalog)?;
+        let (usage, version) =
+            result.with_context(|| format!("reading session {id} in project {project}"))?;
+        let prices = if let Some(version) = version {
+            if last_catalog
+                .as_ref()
+                .is_none_or(|(previous, _)| *previous != version)
+            {
+                let object = objects
+                    .get(&Digest::from_bytes(*version.digest()))
+                    .with_context(|| format!("reading catalog {version} for session {id}"))?;
+                let frozen = Catalog::thaw(&object.bytes)
+                    .with_context(|| format!("decoding catalog {version} for session {id}"))?;
+                last_catalog = Some((version, frozen));
+            }
+            &last_catalog.as_ref().expect("catalog just loaded").1
+        } else {
+            catalog
+        };
+        report.add_session(project, id, &usage, prices)?;
     }
     Ok(())
 }
@@ -128,11 +146,11 @@ fn read_session(
     path: &Path,
     id: SessionId,
     objects: &Arc<FsObjectStore>,
-) -> Result<SessionUsage, ApiError> {
+) -> Result<(SessionUsage, Option<ObjectRef>), ApiError> {
     let db =
         SqliteJournal::open_read_only(&path.join(session_file(&id)), &StoreOptions::default())?;
     let env = SessionEnv::new(Arc::new(db), objects.clone());
-    SessionReader::open(&env, id)?.usage()
+    SessionReader::open(&env, id)?.usage_and_catalog_version()
 }
 
 fn write_text(out: &mut impl Write, report: &UsageReport) -> io::Result<()> {

@@ -128,7 +128,7 @@ pub struct RoleCandidates {
 #[derive(Debug, Clone)]
 pub struct RoleProviders {
     providers: BTreeMap<ProviderId, RoleProvider>,
-    catalog: Catalog,
+    pub(crate) catalog: Arc<Catalog>,
 }
 
 impl RoleProviders {
@@ -137,7 +137,7 @@ impl RoleProviders {
     pub fn new(catalog: Catalog) -> Self {
         Self {
             providers: BTreeMap::new(),
-            catalog,
+            catalog: Arc::new(catalog),
         }
     }
 

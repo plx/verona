@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 
 use verona_catalog::usage::{InvocationUsage, SessionUsage};
-use verona_model::{apply::Payload, event::JournalEvent, invocation::InvocationRecord};
+use verona_model::{
+    apply::Payload, control::ConfigLayer, event::JournalEvent, id::ObjectRef,
+    invocation::InvocationRecord, state::SessionState,
+};
 use verona_provider::event::DecodedResponse;
 use verona_store::objects::ObjectStore;
 
@@ -27,6 +30,32 @@ impl SessionReader {
     ///
     /// When the journal, a referenced object, or its encoding cannot be read.
     pub fn usage(&self) -> Result<SessionUsage, ApiError> {
+        Ok(self.recorded_usage()?.0)
+    }
+
+    /// Returns usage and the content address of its session's effective
+    /// catalog at one journal frontier. Read this object with [`Self::object`]
+    /// and decode it with [`verona_catalog::model::Catalog::thaw`]. Older
+    /// sessions can lack this version.
+    ///
+    /// # Errors
+    ///
+    /// When the journal or one of its referenced objects cannot be read.
+    pub fn usage_and_catalog_version(&self) -> Result<(SessionUsage, Option<ObjectRef>), ApiError> {
+        let (usage, state) = self.recorded_usage()?;
+        let mut version = None;
+        for layer in state.config.applied() {
+            if layer.config.layer == ConfigLayer::Invocation {
+                let values = read_object(self.objects.as_ref(), layer.config.values_ref)?;
+                if let Some(reference) = crate::controls::loop_catalog_ref(values)? {
+                    version = Some(reference);
+                }
+            }
+        }
+        Ok((usage, version))
+    }
+
+    fn recorded_usage(&self) -> Result<(SessionUsage, SessionState), ApiError> {
         let mut session = SessionUsage::default();
         let mut dispatched = BTreeSet::new();
         let state = self.state_observing(|event| {
@@ -55,7 +84,7 @@ impl SessionReader {
                 },
             );
         }
-        Ok(session)
+        Ok((session, state))
     }
 }
 

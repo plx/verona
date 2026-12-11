@@ -1,0 +1,422 @@
+//! Refresh and cache the model catalog without changing a session's frozen version (#159).
+
+use std::{
+    fs::{self, File, OpenOptions, TryLockError},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use verona_model::id::{IdGen, ObjectRef, SessionId, SystemIdGen};
+use verona_provider::http::{HttpClient, HttpError};
+
+use crate::{
+    model::{Catalog, CatalogError, Model},
+    snapshot,
+};
+
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const CACHE_FILE: &str = "models-dev.json";
+
+impl Catalog {
+    /// Encodes the effective catalog, including overrides, in canonical model
+    /// order. The content digest of these bytes is the session's version.
+    ///
+    /// # Errors
+    ///
+    /// When a model cannot be encoded.
+    pub fn freeze(&self) -> Result<Vec<u8>, CatalogError> {
+        #[derive(Serialize)]
+        struct Frozen<'a> {
+            version: u8,
+            date: Option<&'a str>,
+            models: Vec<&'a Model>,
+        }
+        Ok(serde_json::to_vec(&Frozen {
+            version: 1,
+            date: self.snapshot_date(),
+            models: self.models().collect(),
+        })?)
+    }
+
+    /// Restores an immutable session catalog and rebuilds its lookup indexes.
+    ///
+    /// # Errors
+    ///
+    /// When the representation is invalid or its version is unsupported.
+    pub fn thaw(bytes: &[u8]) -> Result<Self, CatalogError> {
+        #[derive(Deserialize)]
+        struct Frozen {
+            version: u8,
+            date: Option<String>,
+            models: Vec<Model>,
+        }
+        let frozen: Frozen = serde_json::from_slice(bytes)?;
+        if frozen.version != 1 {
+            return Err(CatalogError::Shape(format!(
+                "unsupported frozen catalog version {}",
+                frozen.version
+            )));
+        }
+        Self::new(frozen.date, frozen.models)
+    }
+}
+
+/// Which source supplied a loaded catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// The snapshot compiled into this Verona binary.
+    Bundled,
+    /// A previously validated refresh.
+    Cached,
+    /// The data just downloaded and published.
+    Fetched,
+}
+
+/// An offline-ready catalog and the source from which it was loaded.
+#[derive(Debug)]
+pub struct Loaded {
+    /// The catalog available for role resolution and pricing.
+    pub catalog: Catalog,
+    /// Where its model data came from.
+    pub source: Source,
+}
+
+impl Loaded {
+    /// Content identity used when a session freezes this catalog.
+    ///
+    /// # Errors
+    ///
+    /// When the catalog cannot be encoded.
+    pub fn version(&self) -> Result<ObjectRef, CatalogError> {
+        Ok(ObjectRef::of(&self.catalog.freeze()?))
+    }
+}
+
+/// Why a refresh did not publish a replacement.
+#[derive(Debug, thiserror::Error)]
+pub enum RefreshError {
+    /// Another writer already owns this cache's refresh.
+    #[error("another catalog refresh is running")]
+    Busy,
+    /// The download or HTTP status failed.
+    #[error(transparent)]
+    Http(#[from] HttpError),
+    /// The feed exceeded the accepted size while streaming.
+    #[error("catalog exceeds the {MAX_BYTES}-byte limit")]
+    TooLarge,
+    /// The response was malformed or unusable.
+    #[error(transparent)]
+    Invalid(#[from] CatalogError),
+    /// A cache directory, lock or file could not be accessed.
+    #[error("catalog cache I/O: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// A cache directory containing the last validated models.dev document.
+#[derive(Debug)]
+pub struct CatalogCache {
+    dir: PathBuf,
+}
+
+impl CatalogCache {
+    /// Addresses the catalog cache below the host's cache root. Reading this
+    /// handle never creates directories or makes a network request.
+    #[must_use]
+    pub fn new(cache_root: &Path) -> Self {
+        Self {
+            dir: cache_root.join("model-catalog"),
+        }
+    }
+
+    /// Uses the cached catalog when it is readable and valid, otherwise the
+    /// bundled snapshot. The original cache stays available for inspection.
+    ///
+    /// # Errors
+    ///
+    /// When the bundled snapshot itself is invalid.
+    pub fn load(&self) -> Result<Loaded, CatalogError> {
+        if let Ok(catalog) = self.read_cache() {
+            return Ok(Loaded {
+                catalog,
+                source: Source::Cached,
+            });
+        }
+        Ok(Loaded {
+            catalog: snapshot::bundled()?,
+            source: Source::Bundled,
+        })
+    }
+
+    fn read_cache(&self) -> Result<Catalog, RefreshError> {
+        let file = File::open(self.dir.join(CACHE_FILE))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        validate(&bytes)
+    }
+
+    /// Fetches and validates the full response before atomically replacing
+    /// the cache. When supplied, `max_age` skips the fetch for a fresh, valid
+    /// cache. A scheduler can invoke this repeatedly. Concurrent refreshes
+    /// have one writer, and readers always see an entire document.
+    ///
+    /// # Errors
+    ///
+    /// An invalid or failed fetch leaves the previous catalog in place.
+    pub async fn refresh(
+        &self,
+        client: &HttpClient,
+        url: &str,
+        max_age: Option<Duration>,
+    ) -> Result<Loaded, RefreshError> {
+        fs::create_dir_all(&self.dir)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join("refresh.lock"))?;
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => RefreshError::Busy,
+            TryLockError::Error(error) => RefreshError::Io(error),
+        })?;
+        let destination = self.dir.join(CACHE_FILE);
+        if let Some(max_age) = max_age
+            && fs::metadata(&destination)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|mtime| mtime.elapsed().ok())
+                .is_some_and(|age| age < max_age)
+            && let Ok(catalog) = self.read_cache()
+        {
+            return Ok(Loaded {
+                catalog,
+                source: Source::Cached,
+            });
+        }
+        let mut body = client
+            .send(client.reqwest().get(url))
+            .await?
+            .into_byte_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk?;
+            if chunk.len() > MAX_BYTES - bytes.len() {
+                return Err(RefreshError::TooLarge);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let catalog = validate(&bytes)?;
+        let temporary = self
+            .dir
+            .join(format!("{}.tmp", SystemIdGen.next_id::<SessionId>()));
+        let mut out = File::create_new(&temporary)?;
+        let publish = || -> io::Result<()> {
+            out.write_all(&bytes)?;
+            out.sync_all()?;
+            drop(out);
+            fs::rename(&temporary, &destination)?;
+            #[cfg(unix)]
+            File::open(&self.dir)?.sync_all()?;
+            Ok(())
+        };
+        if let Err(error) = publish() {
+            let _ = fs::remove_file(&temporary);
+            return Err(error.into());
+        }
+        Ok(Loaded {
+            catalog,
+            source: Source::Fetched,
+        })
+    }
+}
+
+fn validate(bytes: &[u8]) -> Result<Catalog, RefreshError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(RefreshError::TooLarge);
+    }
+    let value = serde_json::from_slice(bytes).map_err(CatalogError::from)?;
+    let catalog = snapshot::from_models_dev_value(value, None)?;
+    if catalog.is_empty() {
+        return Err(CatalogError::Shape("no supported models in catalog".into()).into());
+    }
+    for model in catalog.models() {
+        if model.provider.as_str().is_empty() || model.id.as_str().is_empty() {
+            return Err(CatalogError::Shape("missing model or provider identifier".into()).into());
+        }
+        if let Some(prices) = model.pricing
+            && [
+                Some(prices.input),
+                Some(prices.output),
+                prices.cache_read,
+                prices.cache_write,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|rate| !rate.is_finite() || rate < 0.0)
+        {
+            return Err(CatalogError::Shape(format!(
+                "invalid prices for {}/{}",
+                model.provider, model.id
+            ))
+            .into());
+        }
+    }
+    // Some upstream chat placeholders advertise zero context or output
+    // tokens. They cannot serve a role yet. Keep the usable models from
+    // the same feed, and reject an entirely unusable replacement.
+    let usable = |m: &Model| {
+        m.context_window > 0 && m.output_limit > 0 && m.output_limit <= m.context_window
+    };
+    if catalog.models().any(|m| !usable(m)) {
+        let available = Catalog::new(None, catalog.models().filter(|m| usable(m)).cloned())?;
+        if available.is_empty() {
+            return Err(CatalogError::Shape("no models with usable token limits".into()).into());
+        }
+        return Ok(available);
+    }
+    Ok(catalog)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    fn feed(input: u32) -> Value {
+        json!({"example":{"models":{"one":{"limit":{"context":1000,"output":90},
+            "cost":{"input":input,"output":2},"aliases":["latest"]}}}})
+    }
+
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!(
+                "verona-catalog-{}",
+                SystemIdGen.next_id::<SessionId>()
+            )))
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn placeholder_limits_are_skipped_and_an_entirely_unusable_feed_is_rejected() {
+        let mut feed = feed(2);
+        feed["example"]["models"]["pending"] = json!({"limit":{"context":0,"output":0}});
+        let parsed = validate(&serde_json::to_vec(&feed).unwrap()).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed.get("example", "one").is_some());
+        feed["example"]["models"]
+            .as_object_mut()
+            .unwrap()
+            .remove("one");
+        assert!(validate(&serde_json::to_vec(&feed).unwrap()).is_err());
+    }
+
+    #[tokio::test]
+    async fn refresh_publishes_valid_data_preserves_it_on_error_and_honors_the_schedule() {
+        let tmp = Temp::new();
+        let cache = CatalogCache::new(&tmp.0);
+        let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+        assert_eq!(cache.load().unwrap().source, Source::Bundled);
+        assert!(!tmp.0.exists());
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(feed(2)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fetched = cache.refresh(&http, &server.uri(), None).await.unwrap();
+        assert_eq!(fetched.source, Source::Fetched);
+        assert!(fetched.catalog.get("example", "latest").is_some());
+        let original = cache.load().unwrap().version().unwrap();
+        assert_eq!(original, fetched.version().unwrap());
+        assert_eq!(
+            cache
+                .refresh(&http, &server.uri(), Some(Duration::from_secs(3600)))
+                .await
+                .unwrap()
+                .source,
+            Source::Cached
+        );
+        server.verify().await;
+        server.reset().await;
+        for response in [
+            ResponseTemplate::new(503),
+            ResponseTemplate::new(200).set_body_string("{"),
+            ResponseTemplate::new(200).set_body_json(json!({})),
+            ResponseTemplate::new(200).set_body_json(json!({"bad":{"models":{"broken":{}}}})),
+        ] {
+            Mock::given(method("GET"))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert!(cache.refresh(&http, &server.uri(), None).await.is_err());
+            assert_eq!(cache.load().unwrap().version().unwrap(), original);
+            server.verify().await;
+            server.reset().await;
+        }
+        fs::write(cache.dir.join(CACHE_FILE), b"damaged").unwrap();
+        assert_eq!(cache.load().unwrap().source, Source::Bundled);
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(feed(4)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let replacement = cache
+            .refresh(&http, &server.uri(), Some(Duration::from_secs(3600)))
+            .await
+            .unwrap();
+        assert_ne!(replacement.version().unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn an_active_refresh_excludes_other_writers_without_blocking_readers() {
+        let tmp = Temp::new();
+        let cache = Arc::new(CatalogCache::new(&tmp.0));
+        let server = MockServer::start().await;
+        let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(feed(1))
+                    .set_delay(Duration::from_millis(100)),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let mut first = Box::pin(cache.refresh(&http, &uri, None));
+        assert!(futures::future::poll_immediate(&mut first).await.is_none());
+        assert!(matches!(
+            cache.refresh(&http, &uri, None).await,
+            Err(RefreshError::Busy)
+        ));
+        assert_eq!(cache.load().unwrap().source, Source::Bundled);
+        first.await.unwrap();
+        assert_eq!(cache.load().unwrap().source, Source::Cached);
+    }
+
+    proptest! {
+        #[test]
+        fn frozen_versions_are_stable_and_distinguish_effective_price_changes(input in 0_u32..1_000_000) {
+            let original = snapshot::from_models_dev_value(feed(input), None).unwrap();
+            let bytes = original.freeze().unwrap();
+            let replay = Catalog::thaw(&bytes).unwrap();
+            prop_assert_eq!(&original, &replay);
+            prop_assert_eq!(&bytes, &replay.freeze().unwrap());
+            let changed = snapshot::from_models_dev_value(feed(input+1), None).unwrap().freeze().unwrap();
+            prop_assert_ne!(ObjectRef::of(&bytes), ObjectRef::of(&changed));
+        }
+    }
+}

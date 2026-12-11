@@ -3320,12 +3320,15 @@ version = "0.1.0"
 name = "verona-catalog"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "proptest",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "verona-model",
  "verona-provider",
+ "wiremock",
 ]
 
 [[package]]
