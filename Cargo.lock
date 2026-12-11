@@ -3156,9 +3156,12 @@ version = "0.1.0"
 name = "verona-catalog"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "thiserror",
+ "verona-model",
+ "verona-provider",
 ]
 
 [[package]]

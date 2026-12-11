@@ -1466,6 +1466,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_usage_prices_recorded_responses_and_partial_failures_once() {
+        use verona_catalog::snapshot::from_models_dev_value;
+        use verona_provider::event::Usage;
+        let counts = Usage {
+            input_tokens: Some(250_000),
+            cache_read_tokens: Some(500_000),
+            output_tokens: Some(1),
+            ..Usage::default()
+        };
+        let script = Script::new()
+            .turn(
+                Turn::new()
+                    .model("served")
+                    .usage(counts.clone())
+                    .usage(Usage {
+                        output_tokens: Some(125_000),
+                        ..Usage::default()
+                    })
+                    .text("first"),
+            )
+            .turn(
+                Turn::new()
+                    .model("served")
+                    .usage(Usage {
+                        input_tokens: Some(0),
+                        output_tokens: Some(125_000),
+                        ..Usage::default()
+                    })
+                    .interrupt_after(
+                        2,
+                        ProviderError::InvalidRequest(ErrorDetail::new("stream stopped")),
+                    ),
+            )
+            .turn(Turn::new().model("unlisted").usage(counts).text("third"));
+        let mut h = Harness::new(script, 10);
+        let reader = h.agent.session().reader();
+        let a = h.agent.run().await.unwrap();
+        let catalog = from_models_dev_value(json!({"scripted":{"models":{
+            "served": {"limit":{"context":1000,"output":20},"cost":{"input":4,"output":16,"cache_read":1}}
+        }}}), None).unwrap();
+        let usage = reader.usage().unwrap();
+        let first = &usage.invocations[&a.invocations[0]];
+        assert_eq!(
+            (&*first.role, &*first.provider, &*first.model),
+            ("main", "scripted", "served")
+        );
+        assert_eq!(first.usage.output_tokens, Some(125_000));
+        assert_eq!(usage.total(&catalog).cost_usd, Some(3.5));
+        h.agent.submit(&Item::text(Role::User, "again")).unwrap();
+        let LoopError::Invocation {
+            invocation: failed, ..
+        } = h.agent.run().await.unwrap_err()
+        else {
+            panic!("expected a recorded partial failure")
+        };
+        let usage = reader.usage().unwrap();
+        assert_eq!(usage.invocations[&failed].cost_usd(&catalog), Some(2.0));
+        assert_eq!(usage.total(&catalog).cost_usd, Some(5.5));
+        h.agent.submit(&Item::text(Role::User, "one more")).unwrap();
+        let c = h.agent.run().await.unwrap();
+        let usage = reader.usage().unwrap();
+        assert_eq!(usage.invocations[&c.invocations[0]].model, "unlisted");
+        assert_eq!(
+            usage.for_invocations(&catalog, &a.invocations).cost_usd,
+            Some(3.5)
+        );
+        assert_eq!(usage.by_role(&catalog)["main"].cost_usd, None);
+        let cold = crate::api::SessionReader::open(&h.env, h.agent.session().id()).unwrap();
+        assert_eq!(cold.usage().unwrap(), usage);
+    }
+
+    #[tokio::test]
     async fn invocation_events_arrive_as_blocks_stream() {
         use verona_provider::event::Usage;
 

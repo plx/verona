@@ -23,6 +23,7 @@ use verona_store::{
 use crate::session::{Session, SessionEnv};
 
 mod transcript;
+mod usage;
 
 /// A durable frontier or a preview belonging to that frontier. Both pass
 /// through the same channel on the writer's thread in commit order.
