@@ -1,0 +1,10 @@
+# Verona documentation
+
+| Page | What it covers | Owner |
+| --- | --- | --- |
+| [User guide](user-guide.md) | Build the CLI, inspect a session and read its frozen requests | [Headless CLI](https://github.com/plx/verona/issues/40) and [Inspector](https://github.com/plx/verona/issues/43) |
+| [Configuration](configuration.md) | Layer precedence, storage overrides and built-in sections | [Layered configuration](https://github.com/plx/verona/issues/38) |
+| [Protocol](protocol.md) | Command envelopes, event delivery and replay cursors | [Engine API and wire protocol](https://github.com/plx/verona/issues/39) |
+| [Model roles](roles.md) | Model selection, provider priority and fallback | [Roles and resolution](https://github.com/plx/verona/issues/14) |
+| [Platforms](platforms.md) | Supported hosts, CI coverage and native Windows gaps | [Workspace foundation](https://github.com/plx/verona/issues/4) |
+| [Data model specification](spec/data-model.md) | Journal facts, context, scopes, invocations and immutable objects | [Session data model](https://github.com/plx/verona/issues/5) |
