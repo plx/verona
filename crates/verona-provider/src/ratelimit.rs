@@ -402,6 +402,7 @@ struct Bucket {
     dimension: Dimension,
     ceiling: Option<NonZeroU32>,
     quota: Option<Quota>,
+    reported_rate: Option<NonZeroU32>,
     // Credit is time: one cell costs the governor quota's refill interval.
     credit: Duration,
     updated: Instant,
@@ -418,6 +419,7 @@ impl Bucket {
             dimension,
             ceiling,
             quota,
+            reported_rate: None,
             credit: quota
                 .as_ref()
                 .map_or(Duration::ZERO, Quota::burst_size_replenished_in),
@@ -490,7 +492,10 @@ impl Bucket {
         }
         self.observed = sequence;
         self.refill(now);
-        if let Some(rate) = hint.limit.and_then(NonZeroU32::new) {
+        if let Some(limit) = hint.limit {
+            self.reported_rate = NonZeroU32::new(limit);
+        }
+        if let Some(rate) = self.reported_rate {
             let quota = self
                 .dimension
                 .quota(self.ceiling.map_or(rate, |local| local.min(rate)));
@@ -514,9 +519,24 @@ impl Bucket {
         };
         if let Some(remaining) = remaining {
             let others = u64::try_from(others).unwrap_or(u64::MAX);
+            let remaining = remaining.saturating_sub(others);
+            // A reset timestamp marks *full* replenishment. When we know
+            // the provider's rate, start with the observed credit and earn
+            // more continuously at the tighter of the server and local rates.
+            if self.reported_rate.is_some()
+                && let Some(quota) = self.quota
+            {
+                let cells = u32::try_from(remaining)
+                    .unwrap_or(u32::MAX)
+                    .min(quota.burst_size().get());
+                self.credit = self.credit.min(quota.replenish_interval() * cells);
+                self.window = None;
+                return;
+            }
+            // Remaining/reset alone do not establish the refill rate.
             let reset = hint.reset.unwrap_or(Duration::from_secs(60));
             self.window = Some((
-                remaining.saturating_sub(others),
+                remaining,
                 Delay {
                     since: now,
                     duration: reset,

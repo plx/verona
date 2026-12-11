@@ -142,11 +142,35 @@ async fn response_headers_install_persistent_rates_and_conservative_remaining_co
     );
     let start = Instant::now();
     drop(registry.acquire(k.clone(), token_count(1)).await.unwrap());
-    assert_eq!(start.elapsed(), Duration::from_secs(4));
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
     assert!(matches!(
         registry.acquire(k, token_count(61)).await,
         Err(RateLimitError::ExceedsCapacity { .. })
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn exhausted_reported_tokens_replenish_before_full_reset() {
+    let registry = RateLimits::new(Limits::default(), Duration::from_secs(30));
+    let k = key("anthropic", None);
+    registry.acquire(k.clone(), EMPTY).await.unwrap().observe(
+        StatusCode::OK,
+        &headers(&[
+            ("anthropic-ratelimit-input-tokens-limit", "60000"),
+            ("anthropic-ratelimit-input-tokens-remaining", "0"),
+            ("anthropic-ratelimit-input-tokens-reset", "60s"),
+        ]),
+    );
+    let start = Instant::now();
+    drop(
+        registry
+            .acquire(k.clone(), token_count(1000))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+    drop(registry.acquire(k, token_count(2000)).await.unwrap());
+    assert_eq!(start.elapsed(), Duration::from_secs(3));
 }
 
 #[tokio::test(start_paused = true)]
