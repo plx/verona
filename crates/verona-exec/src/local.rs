@@ -41,6 +41,7 @@ pub struct LocalEnvironment {
     /// Each root as it was given, paired with its canonical path, when the
     /// two differ.
     aliases: Vec<(PathBuf, PathBuf)>,
+    secret_env: verona_credentials::environment::SecretEnvironment,
     /// The shell that runs command lines.
     shell: Shell,
 }
@@ -63,9 +64,21 @@ impl LocalEnvironment {
             roots: Roots::new(&canonical)?,
             aliases: Vec::new(),
             shell: user_shell(),
+            secret_env: verona_credentials::environment::SecretEnvironment::default(),
         };
         env.add_alias(given, canonical);
         Ok(env)
+    }
+
+    /// Remove the host's provider credential variables from each child,
+    /// including explicit command-specific environment overrides.
+    #[must_use]
+    pub fn with_secret_environment(
+        mut self,
+        names: verona_credentials::environment::SecretEnvironment,
+    ) -> Self {
+        self.secret_env = names;
+        self
     }
 
     /// Adds another root directory that operations may reach by absolute
@@ -446,6 +459,9 @@ impl Environment for LocalEnvironment {
             return Err(EnvError::NotADirectory { path: resolved });
         }
         spec.cwd = Some(real);
+        for name in self.secret_env.names() {
+            spec = spec.env_remove(name);
+        }
         Ok(process::run(&spec, cancel).await?)
     }
 }

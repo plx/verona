@@ -76,6 +76,12 @@ fn configured_with_manuals(
     registry
         .register(ToolOrigin::Builtin, Arc::new(Read))
         .unwrap();
+    registry
+        .register(
+            ToolOrigin::Builtin,
+            Arc::new(verona_tools_session::plan::PlanTool),
+        )
+        .expect("session plan fixture");
     let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry);
     preamble
         .index_manuals(session.store(), manuals)
@@ -956,4 +962,101 @@ async fn budget_counts_nested_attempts_and_preserves_spend_across_scope_retry() 
         attempt
     );
     assert_eq!(recorded(&agent, run.operations[0])["is_error"], true);
+}
+
+#[tokio::test]
+async fn reopening_a_plan_does_not_recover_a_previously_redacted_label() {
+    let secret = "synthetic-plan-credential";
+    let (mut agent, _) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "save",
+        verona_tools_session::plan::NAME,
+        json!({"items":[{"text":format!("review {secret}"),"status":"pending"}]}),
+    )));
+    agent.scheduler.secrets.add_credential(secret);
+    agent.run().await.unwrap();
+    let mut reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+    assert_eq!(reopened.plan().unwrap().items[0].text, "review [REDACTED]");
+}
+
+#[tokio::test]
+async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal() {
+    use verona_tools_session::plan::{NAME, Status};
+    let items = |status| json!({"items":[{"text":"independent plan item","status":status}]});
+    let (mut agent, provider) =
+        one_turn(Script::new().turn(Turn::new().tool_call("create", NAME, items("pending"))));
+    agent
+        .session_mut()
+        .apply_config(
+            &verona_config::load::Loader::new()
+                .flag("budgets.session.iterations=12")
+                .load()
+                .unwrap(),
+        )
+        .unwrap();
+    let first = agent.run().await.unwrap();
+    let result = recorded(&agent, first.operations[0]);
+    assert_eq!(result["structured"], items("pending"));
+    assert!(
+        result["rendering"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("[ ] independent plan item")
+    );
+
+    provider.push(
+        Turn::new()
+            .tool_call("complete", NAME, items("completed"))
+            .tool_call("read-back", NAME, json!({})),
+    );
+    let second = agent.run().await.unwrap();
+    assert_eq!(second.operations.len(), 2);
+    assert_eq!(
+        recorded(&agent, second.operations[1])["structured"],
+        items("completed")
+    );
+
+    provider.push(Turn::new().tool_call("invalid", NAME, items("typo")));
+    let failed = agent.run().await.unwrap();
+    assert_eq!(recorded(&agent, failed.operations[0])["is_error"], true);
+
+    provider.push(Turn::new().tool_call("offers", "scope_rewind", json!({})));
+    let offers = agent.run().await.unwrap();
+    let result = recorded(&agent, offers.operations[0]);
+    let cut = result["structured"]["scope_cut_offers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["label"] == "Start of the current user request")
+        .unwrap()["handle"]
+        .clone();
+    provider.push(Turn::new().tool_call(
+        "rewind",
+        "scope_rewind",
+        json!({"cut":cut,"lessons":"Continue from the task list."}),
+    ));
+    let rewound = agent.run().await.unwrap();
+    assert_ne!(recorded(&agent, rewound.operations[0])["is_error"], true);
+    provider.push(Turn::new().tool_call("show", NAME, json!({})));
+    let read = agent.run().await.unwrap();
+    let requests = provider.canonical_requests();
+    assert!(
+        !serde_json::to_string(&requests.last().unwrap().items)
+            .unwrap()
+            .contains("independent plan item")
+    );
+    let shown = recorded(&agent, read.operations[0]);
+    assert_eq!(shown["structured"], items("completed"));
+    assert!(
+        shown["rendering"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("[x] independent plan item")
+    );
+
+    let mut reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+    assert_eq!(reopened.plan().unwrap().items[0].status, Status::Completed);
+    provider.push(Turn::new().tool_call("clear", NAME, json!({"items":[]})));
+    agent.run().await.unwrap();
+    reopened.catch_up().unwrap();
+    assert_eq!(reopened.plan().unwrap().items, []);
 }

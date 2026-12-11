@@ -35,6 +35,7 @@ verona-exec = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-fs = { workspace = true }
 verona-tools-patch = { workspace = true }
+verona-tools-session = { workspace = true }
 httpdate = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }

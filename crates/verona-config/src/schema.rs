@@ -89,6 +89,13 @@ pub const EDITING: SectionSpec = SectionSpec {
     summary: "Per-model selection of patch or exact-replace editing.",
 };
 
+/// Prompt cache lifetimes for provider requests.
+pub const PROMPT_CACHE: SectionSpec = SectionSpec {
+    name: "prompt_cache",
+    owner: "verona-provider-anthropic",
+    summary: "Cache lifetime for Anthropic prompt breakpoints.",
+};
+
 /// The sections every [`Schema::builtin`] knows.
 pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     ROLES,
@@ -100,6 +107,7 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     INSTRUCTIONS,
     EDITING,
     BUDGETS,
+    PROMPT_CACHE,
 ];
 
 /// The set of known top-level sections.
@@ -208,6 +216,8 @@ pub struct TopLevel {
     pub lsp: Table,
     /// The `instructions` section.
     pub instructions: Table,
+    /// The `prompt_cache` section.
+    pub prompt_cache: Table,
 }
 
 #[cfg(test)]

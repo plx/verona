@@ -527,6 +527,7 @@ impl PrepareHooks for NoHooks {}
 #[derive(Debug, Default)]
 pub struct CachePlacement<'a> {
     previous: Option<&'a CachePlan>,
+    ttl: verona_provider::request::CacheTtl,
     plan: RefCell<Option<CachePlan>>,
 }
 
@@ -541,6 +542,13 @@ impl<'a> CachePlacement<'a> {
     #[must_use]
     pub fn with_previous(mut self, previous: &'a CachePlan) -> Self {
         self.previous = Some(previous);
+        self
+    }
+
+    /// Use this lifetime at all planned breakpoints.
+    #[must_use]
+    pub fn with_ttl(mut self, ttl: verona_provider::request::CacheTtl) -> Self {
+        self.ttl = ttl;
         self
     }
 
@@ -563,7 +571,7 @@ impl PrepareHooks for CachePlacement<'_> {
             .filter_map(|&index| request.items.get(index))
             .map(|item| item.source.clone())
             .collect();
-        let policy = CachePolicy::from_capabilities(capabilities);
+        let policy = CachePolicy::from_capabilities(capabilities).with_ttl(self.ttl);
         let plan = {
             let placement = Placement::new(request).with_boundaries(&boundaries);
             match self.previous {

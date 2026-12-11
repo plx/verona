@@ -66,6 +66,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[instructions]` | `verona-instructions` | Instruction file precedence and external imports. |
 | `[editing]` | `verona-tools-patch` | Per-model selection of patch or exact-replace editing. |
 | `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
+| `[prompt_cache]` | `verona-provider-anthropic` | Cache lifetime for Anthropic prompt breakpoints. |
 
 <!-- END generated configuration sections -->
 
@@ -97,6 +98,17 @@ claude = "exact-replace"
 ```
 
 A more specific family such as `claude-opus` overrides `claude`. The longest matching family takes precedence over `default`. A patch can add, update, move or delete multiple files. Protected paths and permission rules apply to every source and destination. Read existing files before patching them.
+
+## Anthropic prompt cache
+
+Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
+
+```toml
+[prompt_cache]
+anthropic_ttl = "1h"
+```
+
+Run `verona inspect cache` to see reported cache reads and writes in session order. Add `--session ID` to select a session or `--json` for structured output. The inspector compares the frozen wire bodies and reports a JSON pointer for the first different block. It flags repeated zero reads when a previously written prefix appears reusable. Missing counters stay unknown, and the report contains positions and counts without prompt text.
 
 ## Remembered approvals
 

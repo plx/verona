@@ -74,15 +74,10 @@ pub(super) fn engine(
         .registry
         .get(&selection.provider)
         .context("resolved transport is unavailable")?;
-    provider_logging(&providers, logging)?;
+    let secrets = provider_logging(&providers, logging)?;
     let lsp = verona_lsp::registry::Registry::from_config(&config)?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
     let (tools, files) = tools(diagnostics.as_deref())?;
-    let family = if selection.provider.as_str() == "openai" {
-        "gpt"
-    } else {
-        "claude"
-    };
     let instructions = settings::instruction_settings(&config, &host)?;
     let claude = instructions.sources.claude;
     let store = match &recorded {
@@ -93,11 +88,20 @@ pub(super) fn engine(
         // The engine loads the complete frozen preamble for this epoch.
         RequestPreamble::default()
     } else {
-        let mut preamble = preamble(&cwd, &layout, &tools, family, instructions, &store)?;
+        let mut preamble = preamble(
+            &cwd,
+            &layout,
+            &tools,
+            family,
+            instructions,
+            &providers.secret_env,
+            &store,
+        )?;
         preamble.editing = Some(config.section("editing")?.unwrap_or_default());
         preamble
     };
-    let environment: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&cwd)?);
+    let environment: Arc<dyn Environment> =
+        Arc::new(LocalEnvironment::new(&cwd)?.with_secret_environment(providers.secret_env));
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
     let setup = LoopSetup {
@@ -111,19 +115,11 @@ pub(super) fn engine(
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
     let assignment = assignment(&paths, &cwd)?;
-    let (opening, structured) = if let Some(recorded) = recorded {
-        let structured = recorded
-            .settings
-            .loop_config()
-            .is_ok_and(|c| c.output_contract.is_some());
-        (super::Opening::Resume(recorded.id), structured)
-    } else {
-        let controls = controls(args, selection.provider.as_str());
-        (super::Opening::New(controls), args.output_schema.is_some())
-    };
+    let (opening, structured) = opening(recorded, args, selection.provider.as_str());
     let scheduler = SchedulerConfig {
         file_tracker: Some(files),
         diagnostics,
+        secrets,
         rules: settings::rules(&config)?,
         approval_files: Some(settings::approval_files(&cwd, &layout, &config)?),
         home: settings::permission_home(),
@@ -144,6 +140,21 @@ pub(super) fn engine(
         opening,
         structured,
     ))
+}
+
+fn opening(recorded: Option<Recorded>, args: &RunArgs, provider: &str) -> (super::Opening, bool) {
+    if let Some(recorded) = recorded {
+        let structured = recorded
+            .settings
+            .loop_config()
+            .is_ok_and(|c| c.output_contract.is_some());
+        (super::Opening::Resume(recorded.id), structured)
+    } else {
+        (
+            super::Opening::New(controls(args, provider)),
+            args.output_schema.is_some(),
+        )
+    }
 }
 
 fn assignment(paths: &ProjectDataPaths, cwd: &Path) -> Result<SessionProjectAssigned> {
@@ -205,16 +216,16 @@ fn catalog(
 fn provider_logging(
     providers: &settings::providers::HeadlessProviders,
     logging: &LoggingArgs,
-) -> Result<()> {
+) -> Result<Arc<SecretList>> {
     let secrets = Arc::new(SecretList::new());
-    for provider in settings::providers::SUPPORTED {
-        if let Some(registered) = providers.registry.get(&provider.into())
-            && let verona_provider::adapter::Credentials::ApiKey(key) = &registered.credentials
-        {
-            secrets.add(key.expose());
-        }
-    }
-    install_logging(logging, secrets)
+    providers
+        .secret_env
+        .visit_values(&verona_credentials::resolve::ProcessEnv, |value| {
+            secrets.add_credential(value);
+        });
+    providers.registry.register_secrets(&secrets);
+    install_logging(logging, secrets.clone())?;
+    Ok(secrets)
 }
 
 struct Recorded {
@@ -302,6 +313,7 @@ fn tools(
         Arc::new(ListTool::new()),
         Arc::new(GrepTool::new()),
         Arc::new(ShellTool::new()),
+        Arc::new(verona_tools_session::plan::PlanTool),
     ];
     for tool in builtins {
         registry.register(ToolOrigin::Builtin, tool)?;
@@ -319,10 +331,16 @@ fn preamble(
     cwd: &Path,
     layout: &StorageLayout,
     tools: &ToolRegistry,
-    family: &str,
+    provider: &str,
     instructions: verona_instructions::imports::InstructionSettings,
+    secret_env: &verona_credentials::environment::SecretEnvironment,
     store: &ProjectStore,
 ) -> Result<RequestPreamble> {
+    let family = if provider == "openai" {
+        "gpt"
+    } else {
+        "claude"
+    };
     let prompt = system::assemble(
         &system::system_registry()?,
         &SystemPromptInput {
@@ -345,7 +363,7 @@ fn preamble(
                 working_directory: cwd.to_owned(),
                 platform: std::env::consts::OS.into(),
                 date: httpdate::fmt_http_date(SystemTime::now()),
-                git: git_state(cwd),
+                git: git_state(cwd, secret_env),
             },
         },
     )?;
@@ -372,9 +390,14 @@ fn preamble(
     Ok(preamble)
 }
 
-fn git_state(cwd: &Path) -> Option<GitState> {
+fn git_state(
+    cwd: &Path,
+    secret_env: &verona_credentials::environment::SecretEnvironment,
+) -> Option<GitState> {
     find_git_root(cwd)?;
-    let result = Command::new("git")
+    let mut git = Command::new("git");
+    secret_env.scrub(&mut git);
+    let result = git
         .args([
             "--no-optional-locks",
             "-c",

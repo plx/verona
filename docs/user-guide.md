@@ -64,6 +64,8 @@ The default output is the validated JSON value. With `-o json`, the result envel
 
 Choose another configured role with `--role`, override the model on its selected provider with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
 
+Verona removes its built-in provider credential variables and configured credential-variable aliases from child commands. Tool output, including structured results and spilled text, is checked for known provider credentials before it enters the journal or the next model request. Log sinks replace those values with `[REDACTED]`.
+
 A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result.
 
 Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
@@ -241,3 +243,10 @@ verona usage -C ./example --session ses_00000000000070008000000000000000
 ```
 
 The report groups invocations by project, session, role, provider and responding model. Input excludes cache reads and writes. Output includes reasoning. The report uses each session’s frozen catalog prices (the bundled snapshot for older sessions without a recorded version) and includes completed and partial responses with recorded usage. A group with missing usage or pricing keeps its recorded token counts and reports an unknown cost (`null` in JSON). An empty report has zero invocations and zero cost. Reading usage works offline and does not require provider credentials.
+
+
+## Session task list
+
+The `update_plan` tool records an ordered task list for the session. The client receives each task's text and status along with a plain-text checklist. A call with an `items` array replaces the list, including completed tasks that should remain visible. An empty array clears it. A call with `{}` returns the latest committed list.
+
+The list survives a context rewind and reopening the session. A failed or denied update leaves the previous list available.

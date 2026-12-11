@@ -70,6 +70,16 @@ pub use connection::{serve, serve_stdio};
 #[cfg(unix)]
 pub use local::LocalListener;
 
+pub(crate) const COMMANDS: &[&str] = &[
+    "session/start_session",
+    "session/resume_session",
+    "session/send_message",
+    "session/invoke_command",
+    "session/set_control",
+    "session/interrupt",
+];
+pub(crate) const ANSWER: &str = "session/answer_approval";
+
 /// The Verona protocol version, independent of JSON-RPC's `"2.0"`.
 pub const VERSION: u32 = 1;
 
@@ -77,16 +87,19 @@ pub const VERSION: u32 = 1;
 pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
 /// The client's first request on a connection. Unknown capabilities are ignored.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Initialize {
     /// Requested Verona protocol version.
     pub version: u32,
     /// Optional features this client understands.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional, as = "Option<_>"))]
     pub capabilities: Vec<String>,
 }
 
 /// The capabilities and command methods enabled for this connection.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Initialized {
     /// Negotiated Verona protocol version.
@@ -98,26 +111,32 @@ pub struct Initialized {
 }
 
 /// The result of accepting a command or changing a subscription.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 pub struct SessionRef {
     /// Session involved.
+    #[cfg_attr(test, ts(as = "String"))]
     #[schemars(with = "SessionIdSchema")]
     pub session: SessionId,
 }
 
 /// Begins a durable catch-up and live subscription.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 pub struct Subscribe {
     /// The session in this project.
+    #[cfg_attr(test, ts(as = "String"))]
     #[schemars(with = "SessionIdSchema")]
     pub session: SessionId,
     /// Last durable sequence already received. Zero replays from the beginning.
     #[serde(default)]
+    #[cfg_attr(test, ts(optional, as = "Option<u64>"))]
     #[schemars(with = "SeqSchema")]
     pub after: Seq,
 }
 
 /// Current unanswered question in a live writer, without a journal sequence.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PendingApproval {
     /// ID to pass to `session/answer_approval`.
@@ -134,9 +153,11 @@ pub struct PendingApproval {
 }
 
 /// Replacement snapshot of a live writer's pending approvals.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Approvals {
     /// Session issuing the questions.
+    #[cfg_attr(test, ts(as = "String"))]
     #[schemars(with = "SessionIdSchema")]
     pub session: SessionId,
     /// Current set. An empty vector withdraws previously shown questions.

@@ -519,6 +519,8 @@ impl AgentLoop {
         if session.epoch().is_none() {
             session.start_epoch(&setup.preamble)?;
         }
+        let scheduler = SchedulerConfig::default();
+        providers.register_secrets(&scheduler.secrets);
         Ok(Self {
             session,
             setup,
@@ -527,7 +529,7 @@ impl AgentLoop {
             output_schema,
             cache_plan: None,
             events: InvocationEvents::new(),
-            scheduler: SchedulerConfig::default(),
+            scheduler,
             file_watch: None,
             steering: RunInput::default(),
             budgets: crate::budgets::Meter::default(),
@@ -793,6 +795,11 @@ impl AgentLoop {
                 CachePlacement::new().with_previous(previous)
             }
             _ => CachePlacement::new(),
+        };
+        let placement = if adapter_id.as_str() == verona_provider_anthropic::lower::PROVIDER {
+            placement.with_ttl(crate::controls::anthropic_cache_ttl(&settings.ambient)?)
+        } else {
+            placement
         };
         let prepared = prepare_resolved(
             &input,

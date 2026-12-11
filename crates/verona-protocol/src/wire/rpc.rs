@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{
-    Initialize, Initialized, SessionRef, Subscribe, VERSION, WireEngine, WireSession,
-    connection::Connection,
+    ANSWER, COMMANDS, Initialize, Initialized, SessionRef, Subscribe, VERSION, WireEngine,
+    WireSession, connection::Connection,
 };
 use crate::{
     command::{ClientCommand, Command},
@@ -23,16 +23,6 @@ type PendingReply = BoxFuture<'static, Reply>;
 fn complete(value: Value) -> PendingReply {
     future::ready(Ok(value)).boxed()
 }
-const COMMANDS: &[&str] = &[
-    "session/start_session",
-    "session/resume_session",
-    "session/send_message",
-    "session/invoke_command",
-    "session/set_control",
-    "session/interrupt",
-];
-const ANSWER: &str = "session/answer_approval";
-
 pub(super) fn failure(id: &Value, error: &ErrorObjectOwned) -> Value {
     json!({"jsonrpc":TwoPointZero, "id":id, "error":error})
 }
