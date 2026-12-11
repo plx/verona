@@ -21,7 +21,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
         self.input
             .write_all(format!("{frame}\n").as_bytes())
             .await
-            .unwrap();
+            .expect("write request frame");
     }
 
     async fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
@@ -31,7 +31,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
                     .lines
                     .next_line()
                     .await
-                    .unwrap()
+                    .expect("read server stdout")
                     .expect("server closed");
                 let json: Value =
                     serde_json::from_str(&line).expect("stdout is exclusively JSON-RPC");
@@ -82,10 +82,10 @@ fn stdio(
     if !credentials {
         command.env_remove("ANTHROPIC_API_KEY");
     }
-    let mut child = command.spawn().unwrap();
+    let mut child = command.spawn().expect("start verona serve");
     let client = Client {
-        input: child.stdin.take().unwrap(),
-        lines: BufReader::new(child.stdout.take().unwrap()).lines(),
+        input: child.stdin.take().expect("piped stdin"),
+        lines: BufReader::new(child.stdout.take().expect("piped stdout")).lines(),
     };
     (child, client)
 }
@@ -145,9 +145,9 @@ fn signal(child: &Child, name: &str) {
     assert!(
         std::process::Command::new("kill")
             .arg(name)
-            .arg(child.id().unwrap().to_string())
+            .arg(child.id().expect("live server process ID").to_string())
             .status()
-            .unwrap()
+            .expect("send signal to server process")
             .success()
     );
 }
@@ -225,7 +225,7 @@ async fn socket_accepts_separate_clients_and_releases_the_name_on_termination() 
                             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
                         ) =>
                     {
-                        tokio::time::sleep(Duration::from_millis(10)).await
+                        tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     Err(err) => panic!("connect: {err}"),
                 }
