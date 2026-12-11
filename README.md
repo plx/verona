@@ -11,6 +11,8 @@ the issues under the master epic fill in. `verona-core` is the engine and
 dependency-direction rule, and the working agreement for contributors and
 agent sessions.
 
+Supported environments and native Windows gaps are listed in the [platform matrix](docs/platforms.md).
+
 ## Development
 
 Rust comes from rustup. `rust-toolchain.toml` pins the exact compiler version,
