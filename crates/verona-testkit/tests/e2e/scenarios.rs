@@ -447,3 +447,5 @@ async fn closing_a_scope_replaces_its_acknowledgement_with_the_outcome() {
     );
     assert_golden!("enter_and_finish", events);
 }
+
+mod interleavings;
