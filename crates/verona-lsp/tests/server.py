@@ -44,6 +44,10 @@ while (msg := receive()) is not None:
     elif method == "textDocument/didOpen":
         doc = params["textDocument"]
         notifications.append([method, doc])
+        if doc["uri"].endswith("/reopen") and doc["text"] == "changed":
+            # A publication for the previous open arrives after the new open.
+            send(method="textDocument/publishDiagnostics", params={"uri": doc["uri"], "version": 1, "diagnostics": []})
+            continue
         send(id="work", method="window/workDoneProgress/create", params={"token": "index"})
         send(method="$/progress", params={"token": "index", "value": {"kind": "begin", "title": "Indexing"}})
         version = {} if doc["uri"].endswith("/unversioned") else {"version": doc["version"]}
@@ -56,6 +60,10 @@ while (msg := receive()) is not None:
             continue
         send(method="textDocument/publishDiagnostics", params={**doc, "diagnostics": []})
         send(method="textDocument/publishDiagnostics", params={**doc, "version": doc["version"] - 1, "diagnostics": []})
+    elif method == "textDocument/didClose":
+        uri = params["textDocument"]["uri"]
+        if uri.endswith("/reopen"):
+            send(method="textDocument/publishDiagnostics", params={"uri": uri, "version": 1, "diagnostics": []})
     elif method == "test/probe":
         if params == "finish":
             send(method="$/progress", params={"token": "index", "value": {"kind": "end"}})

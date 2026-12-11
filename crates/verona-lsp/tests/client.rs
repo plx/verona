@@ -205,3 +205,33 @@ async fn immediate_unversioned_diagnostics_survive_document_updates() {
     assert!(client.replace(&uri, "unsent".into()).is_err());
     assert!(client.diagnostics(&uri).is_some());
 }
+
+#[tokio::test]
+async fn reopening_drops_cached_and_late_diagnostics_from_the_old_text() {
+    let mut client = fixture().await;
+    let uri: Uri = "file:///workspace/reopen".parse().unwrap();
+    client
+        .open(uri.clone(), "plaintext", "first".into())
+        .unwrap();
+    client.request::<Probe>(json!("finish")).await.unwrap();
+    client.close(&uri).unwrap();
+    client.request::<Probe>(json!("snapshot")).await.unwrap();
+    assert_eq!(client.diagnostics(&uri).unwrap().version, Some(1));
+
+    client
+        .open(uri.clone(), "plaintext", "changed".into())
+        .unwrap();
+    assert!(client.diagnostics(&uri).is_none());
+    client.request::<Probe>(json!("snapshot")).await.unwrap();
+    assert!(client.diagnostics(&uri).is_none());
+    client.replace(&uri, "another edit".into()).unwrap();
+    assert_eq!(
+        client
+            .wait_for_diagnostics(&uri, Duration::ZERO)
+            .await
+            .unwrap()
+            .version,
+        Some(3)
+    );
+    client.shutdown().await.unwrap();
+}

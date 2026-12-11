@@ -38,13 +38,7 @@ impl Activity {
     pub(super) fn edited(&mut self, uri: &Uri, version: i32) {
         self.changed = Instant::now();
         self.versions.insert(uri.clone(), version);
-        if self
-            .diagnostics
-            .get(uri)
-            .is_some_and(|p| p.version != Some(version))
-        {
-            self.diagnostics.remove(uri);
-        }
+        self.diagnostics.remove(uri);
     }
 }
 

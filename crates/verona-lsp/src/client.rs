@@ -70,12 +70,6 @@ pub enum Error {
     Protocol(&'static str),
 }
 
-#[derive(Debug)]
-struct Document {
-    text: String,
-    version: i32,
-}
-
 /// An initialized stdio session. Dropping it terminates the process.
 /// Call [`Self::shutdown`] to request a graceful exit.
 #[derive(Debug)]
@@ -86,7 +80,9 @@ pub struct Client {
     tasks: [JoinHandle<()>; 2],
     limit: Duration,
     capabilities: ServerCapabilities,
-    documents: HashMap<Uri, Document>,
+    documents: HashMap<Uri, String>,
+    // Sequence shared across documents so reopened URIs never reuse a version.
+    last_version: i32,
 }
 
 impl Client {
@@ -144,6 +140,7 @@ impl Client {
             limit: options.timeout,
             capabilities: ServerCapabilities::default(),
             documents: HashMap::new(),
+            last_version: 0,
         };
         let capabilities: ClientCapabilities = serde_json::from_value(json!({
             "workspace":{"configuration":true,"workspaceFolders":true},
@@ -213,20 +210,22 @@ impl Client {
         }
     }
 
-    /// Open a document at version one and notify a server that supports opens.
+    /// Open a document at a fresh version and notify a server that supports opens.
     ///
     /// # Errors
     ///
-    /// Fails for a duplicate open or an unavailable transport.
+    /// Fails for a duplicate open, an exhausted version range or an unavailable transport.
     pub fn open(&mut self, uri: Uri, language_id: &str, text: String) -> Result<(), Error> {
         if self.documents.contains_key(&uri) {
             return Err(Error::Protocol("document is already open"));
         }
+        let version = self.next_version()?;
         let params = self.sync_options().0.then(
-            || json!({"textDocument":{"uri":uri,"languageId":language_id,"version":1,"text":text}}),
+            || json!({"textDocument":{"uri":uri,"languageId":language_id,"version":version,"text":text}}),
         );
-        self.update_activity("textDocument/didOpen", params, |a| a.edited(&uri, 1))?;
-        self.documents.insert(uri, Document { text, version: 1 });
+        self.update_activity("textDocument/didOpen", params, |a| a.edited(&uri, version))?;
+        self.last_version = version;
+        self.documents.insert(uri, text);
         Ok(())
     }
 
@@ -243,13 +242,10 @@ impl Client {
             .documents
             .get(uri)
             .ok_or(Error::Protocol("document is not open"))?;
-        let version = doc
-            .version
-            .checked_add(1)
-            .ok_or(Error::Protocol("document version exhausted"))?;
+        let version = self.next_version()?;
         let change = match sync {
             TextDocumentSyncKind::INCREMENTAL => {
-                json!({"range":{"start":Position::new(0,0),"end":end_position(&doc.text)?},"text":text})
+                json!({"range":{"start":Position::new(0,0),"end":end_position(doc)?},"text":text})
             }
             TextDocumentSyncKind::FULL => json!({"text":text}),
             _ => return Err(Error::Protocol("server does not accept document changes")),
@@ -259,8 +255,8 @@ impl Client {
         self.update_activity("textDocument/didChange", Some(params), |a| {
             a.edited(uri, version);
         })?;
-        self.documents
-            .insert(uri.clone(), Document { text, version });
+        self.last_version = version;
+        self.documents.insert(uri.clone(), text);
         Ok(())
     }
 
@@ -284,6 +280,12 @@ impl Client {
         })?;
         self.documents.remove(uri);
         Ok(())
+    }
+
+    fn next_version(&self) -> Result<i32, Error> {
+        self.last_version
+            .checked_add(1)
+            .ok_or(Error::Protocol("document version exhausted"))
     }
 
     // Hold the same activity write lock used by the incoming diagnostics
