@@ -1,2 +1,6 @@
 [files]
 extend-exclude = ["target/", "Cargo.lock"]
+
+[default.extend-identifiers]
+# POSIX write-only open flag exposed by rustix.
+WRONLY = "WRONLY"

@@ -29,7 +29,7 @@ fn listing_an_empty_home_never_initializes_or_prompts_for_a_keychain() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", text(&output));
-    assert!(text(&output).is_empty());
+    assert_eq!(text(&output), "");
     assert!(!home.path().join("data/credentials").exists());
     let output = command(&home)
         .args(["credentials", "remove", "missing"])
@@ -91,5 +91,5 @@ fn headless_cli_stores_resolves_lists_and_removes_a_synthetic_key() {
         .output()
         .unwrap();
     assert!(list.status.success());
-    assert!(text(&list).is_empty());
+    assert_eq!(text(&list), "");
 }
