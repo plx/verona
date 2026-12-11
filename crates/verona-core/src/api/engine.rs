@@ -1,0 +1,640 @@
+//! Project engine, session command dispatch and the active writer (#116).
+
+use super::{SessionReader, approvals::Approvals};
+use crate::{
+    interrupt::{Steering, SteeringError},
+    r#loop::{AgentLoop, LoopError, LoopSetup, RunOutcome},
+    roles::RoleProviders,
+    scheduler::SchedulerConfig,
+    session::{EventDraft, Session, SessionEnv},
+};
+use futures::FutureExt;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{File, OpenOptions, TryLockError},
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard, Weak},
+};
+use tokio::sync::{oneshot, watch};
+use verona_config::load::Config;
+use verona_content::{
+    block::{ContentBlock, ImageBlock, MediaSource},
+    item::Item,
+};
+use verona_model::{
+    apply::Payload,
+    id::{Seq, SessionId},
+    refs::ActorRef,
+    session::{SessionCreated, SessionProjectAssigned, SessionResumed},
+};
+use verona_permissions::approval::{ApprovalFlow, ApprovalRequest};
+use verona_protocol::{
+    command::{ClientCommand, Command, CommandId, InputPart},
+    event::{ErrorInfo, ErrorKind, Rejection},
+};
+use verona_store::{
+    journal::{Journal, SqliteJournal},
+    layout::ProjectStore,
+    projections::{open_read_only, session_creation},
+    schema::StoreOptions,
+};
+
+type CommandResult = Result<(), ErrorInfo>;
+
+fn storage(error: impl std::fmt::Display) -> ErrorInfo {
+    ErrorInfo::new(ErrorKind::Storage, error.to_string())
+}
+fn run_error(error: LoopError) -> ErrorInfo {
+    match error {
+        LoopError::Invocation { reason, .. } => crate::stream::failure_info(&reason),
+        LoopError::Session(e) => storage(e),
+        other => ErrorInfo::new(ErrorKind::Internal, other.to_string()),
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ErrorInfo {
+    ErrorInfo::new(ErrorKind::InvalidCommand, message)
+}
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Configures one project's engine. The setup supplies its default adapter,
+/// credentials, tool registry, system preamble and execution environment.
+#[derive(Debug, Clone)]
+pub struct EngineBuilder {
+    store: Arc<ProjectStore>,
+    project: SessionProjectAssigned,
+    setup: LoopSetup,
+    config: Option<Config>,
+    permissions: SchedulerConfig,
+    roles: Option<RoleProviders>,
+    interactive: bool,
+}
+
+impl EngineBuilder {
+    /// One project store and the recorded identity and working directory
+    /// that its session commands use.
+    #[must_use]
+    pub fn new(
+        store: Arc<ProjectStore>,
+        project: SessionProjectAssigned,
+        setup: LoopSetup,
+    ) -> Self {
+        Self {
+            store,
+            project,
+            setup,
+            config: None,
+            permissions: SchedulerConfig::default(),
+            roles: None,
+            interactive: false,
+        }
+    }
+
+    /// Freezes effective ambient configuration when a new session starts.
+    #[must_use]
+    pub fn config(mut self, config: Config) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    /// Registers the callable provider transports, credentials and catalog
+    /// used to resolve each invocation's selected role.
+    #[must_use]
+    pub fn roles(mut self, providers: RoleProviders) -> Self {
+        self.roles = Some(providers);
+        self
+    }
+
+    /// Sets permission rules, limits and the approval fallback.
+    #[must_use]
+    pub fn permissions(mut self, config: SchedulerConfig) -> Self {
+        self.permissions = config;
+        self
+    }
+
+    /// Routes permission questions to the session handle's approval stream.
+    #[must_use]
+    pub const fn interactive_approvals(mut self) -> Self {
+        self.interactive = true;
+        self
+    }
+
+    /// Starts accepting commands. Sessions are opened on demand.
+    #[must_use]
+    pub fn build(self) -> Engine {
+        Engine {
+            builder: self,
+            sessions: Mutex::default(),
+        }
+    }
+}
+
+/// The entry point for a project's sessions. Commands return the submitting
+/// client's rejection directly. Accepted commands have receipts in the journal.
+#[derive(Debug)]
+pub struct Engine {
+    builder: EngineBuilder,
+    sessions: Mutex<BTreeMap<SessionId, Weak<Active>>>,
+}
+
+impl Engine {
+    /// Creates or resumes a session, returning a handle to its single writer.
+    /// A repeated start command returns its original session, even after the
+    /// engine is restarted. Use `SessionHandle::submit` for other commands.
+    ///
+    /// # Errors
+    ///
+    /// Returns a correlated rejection if the command is invalid, the session
+    /// is sealed, missing or owned by another writer, or its journal or
+    /// configuration cannot be used.
+    pub fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
+        self.open_inner(&command)
+            .map_err(|error| Rejection::new(command.id, command.command.session(), error))
+    }
+
+    fn open_inner(&self, command: &ClientCommand) -> Result<SessionHandle, ErrorInfo> {
+        let mut sessions = lock(&self.sessions);
+        sessions.retain(|_, weak| weak.strong_count() != 0);
+        let store = &self.builder.store;
+        let env = SessionEnv::new(store.clone(), store.objects().clone());
+        let id = match &command.command {
+            Command::StartSession { .. } => {
+                // Protect lookup + creation across engines using this project.
+                // The catalog is a recoverable projection, so scan journal IDs.
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(store.dir().join("session-start.lock"))
+                    .map_err(storage)?;
+                file.lock().map_err(storage)?;
+                let mut existing = None;
+                for session in store.session_ids().map_err(storage)? {
+                    let db =
+                        open_read_only(&store.session_path(&session), &StoreOptions::default())
+                            .map_err(storage)?;
+                    let row = session_creation(&db, &session).map_err(storage)?;
+                    if row
+                        .map(|r| r.to_raw())
+                        .transpose()
+                        .map_err(storage)?
+                        .as_ref()
+                        .and_then(super::transcript::client_id)
+                        .as_ref()
+                        == Some(&command.id)
+                    {
+                        existing = Some(session);
+                        break;
+                    }
+                }
+                if let Some(id) = existing {
+                    id
+                } else {
+                    let (agent, lease) = self.create(&env, command)?;
+                    return Ok(self.attach(&mut sessions, agent, lease));
+                }
+            }
+            Command::ResumeSession { session } => *session,
+            _ => return Err(invalid("expected start_session or resume_session")),
+        };
+        if let Some(inner) = sessions.get(&id).and_then(Weak::upgrade) {
+            let handle = SessionHandle { inner };
+            if matches!(command.command, Command::ResumeSession { .. }) {
+                handle.resume(&command.id)?;
+            }
+            return Ok(handle);
+        }
+        if env.journal.head(&id.to_string()).map_err(storage)? == Seq::ZERO {
+            return Err(ErrorInfo::new(
+                ErrorKind::UnknownSession,
+                format!("session {id} has no events"),
+            ));
+        }
+        // Take ownership before replay or any startup/resume append. A busy
+        // lease is an ordinary command rejection and leaves the owner intact.
+        let lease = self.lease(id)?;
+        let session = Session::open(env, id).map_err(|e| match e {
+            crate::session::SessionError::NotFound(_) => {
+                ErrorInfo::new(ErrorKind::UnknownSession, e.to_string())
+            }
+            other => storage(other),
+        })?;
+        if session.state().session.is_sealed() {
+            return Err(invalid("the session is sealed"));
+        }
+        let resume = matches!(command.command, Command::ResumeSession { .. })
+            && !Receipts::default().contains(&session.reader(), &command.id)?;
+        let mut agent = self.start(session)?;
+        if resume {
+            record_resume(agent.session_mut(), &command.id)?;
+        }
+        Ok(self.attach(&mut sessions, agent, lease))
+    }
+
+    fn lease(&self, id: SessionId) -> Result<File, ErrorInfo> {
+        let path = self
+            .builder
+            .store
+            .sessions_dir()
+            .join(format!("{id}.writer-lock"));
+        let lease = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(storage)?;
+        lease.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => {
+                invalid(format!("session {id} already has an active writer"))
+            }
+            TryLockError::Error(e) => storage(e),
+        })?;
+        Ok(lease)
+    }
+
+    fn create(
+        &self,
+        env: &SessionEnv,
+        command: &ClientCommand,
+    ) -> Result<(AgentLoop, File), ErrorInfo> {
+        let Command::StartSession { cwd, controls } = &command.command else {
+            return Err(invalid("expected start_session"));
+        };
+        let project = self.builder.project.clone();
+        if let Some(cwd) = cwd {
+            // The execution environment is configured for this one project.
+            if project.working_directory.as_deref().map(Path::new) != Some(cwd.as_path()) {
+                return Err(invalid(
+                    "requested cwd does not match the configured execution workspace",
+                ));
+            }
+        }
+        // Configure and validate against a private journal first. Publishing
+        // a single append prevents a partially initialized session on failure.
+        let staging = Arc::new(SqliteJournal::open_in_memory().map_err(storage)?);
+        let mut staged = env.clone();
+        staged.journal = staging.clone();
+        let id = SessionId::from_uuid(env.ids.next_uuid());
+        let lease = self.lease(id)?;
+        let mut session = Session::empty(staged, id);
+        session.with_command(&command.id, |session| {
+            session
+                .commit(vec![
+                    EventDraft::new(
+                        session.next_id(),
+                        ActorRef::Harness,
+                        Payload::SessionCreated(SessionCreated {}),
+                    ),
+                    EventDraft::new(
+                        session.next_id(),
+                        ActorRef::Harness,
+                        Payload::SessionProjectAssigned(project),
+                    ),
+                ])
+                .map_err(storage)?;
+            for control in controls {
+                session.set_control(control.clone()).map_err(storage)?;
+            }
+            Ok(())
+        })?;
+        let mut agent = self.start(session)?;
+        let rows = staging.read_events(&id, Seq::ZERO).map_err(storage)?;
+        env.journal
+            .append_events(&id, Seq::ZERO, &rows)
+            .map_err(storage)?;
+        agent.session_mut().set_journal(env.journal.clone());
+        Ok((agent, lease))
+    }
+
+    fn start(&self, session: Session) -> Result<AgentLoop, ErrorInfo> {
+        let setup = self.builder.setup.clone();
+        let config = self.builder.config.as_ref();
+        if let Some(providers) = &self.builder.roles {
+            AgentLoop::start_with_providers(session, setup, config, providers.clone())
+        } else {
+            AgentLoop::start_configured(session, setup, config)
+        }
+        .map_err(run_error)
+    }
+
+    fn attach(
+        &self,
+        sessions: &mut BTreeMap<SessionId, Weak<Active>>,
+        mut agent: AgentLoop,
+        lease: File,
+    ) -> SessionHandle {
+        let approvals = Arc::new(Approvals::default());
+        let mut scheduler = self.builder.permissions.clone();
+        if self.builder.interactive {
+            scheduler.approvals =
+                ApprovalFlow::interactive(*scheduler.approvals.config(), approvals.clone());
+        }
+        agent.set_scheduler(scheduler);
+        let reader = agent.session().reader();
+        let inner = Arc::new(Active {
+            writer: Mutex::new(Some(agent)),
+            reader,
+            approvals,
+            phase: watch::channel(RunState::Idle(Ok(None))).0,
+            submissions: Mutex::default(),
+            received: Mutex::default(),
+            _lease: lease,
+        });
+        sessions.insert(inner.reader.id(), Arc::downgrade(&inner));
+        SessionHandle { inner }
+    }
+}
+
+fn record_resume(session: &mut Session, id: &CommandId) -> CommandResult {
+    session
+        .with_command(id, |s| {
+            s.commit(vec![EventDraft::new(
+                s.next_id(),
+                ActorRef::Harness,
+                Payload::SessionResumed(SessionResumed {}),
+            )])
+        })
+        .map(|_| ())
+        .map_err(storage)
+}
+
+/// Only scan the tail since the last command. Receipts survive a new engine
+/// because the index can always be reconstructed from journal envelopes.
+#[derive(Debug, Default)]
+struct Receipts {
+    through: Seq,
+    commands: BTreeSet<CommandId>,
+}
+
+impl Receipts {
+    fn contains(&mut self, reader: &SessionReader, id: &CommandId) -> Result<bool, ErrorInfo> {
+        if !self.commands.contains(id) {
+            for row in reader
+                .journal
+                .read_events(&reader.id(), self.through)
+                .map_err(storage)?
+            {
+                self.through = row.seq;
+                if let Some(command) = super::transcript::client_id(&row) {
+                    self.commands.insert(command);
+                }
+            }
+        }
+        Ok(self.commands.contains(id))
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RunState {
+    Running(Steering),
+    Idle(Result<Option<RunOutcome>, ErrorInfo>),
+}
+
+#[derive(Debug)]
+struct Active {
+    reader: SessionReader,
+    writer: Mutex<Option<AgentLoop>>,
+    approvals: Arc<Approvals>,
+    phase: watch::Sender<RunState>,
+    submissions: Mutex<BTreeMap<CommandId, Vec<oneshot::Sender<CommandResult>>>>,
+    received: Mutex<Receipts>,
+    // Keep the lock file itself across process restarts. The OS releases
+    // the advisory lock on close or crash; removing the inode could allow
+    // two independent writers to lock two different files at this path.
+    _lease: File,
+}
+
+/// Cloneable handle for one session. When the last handle and its active run
+/// finish, its writer is dropped. The durable session can be resumed later.
+#[derive(Debug, Clone)]
+pub struct SessionHandle {
+    inner: Arc<Active>,
+}
+
+impl SessionHandle {
+    /// The durable session ID used in subsequent commands.
+    #[must_use]
+    pub fn id(&self) -> SessionId {
+        self.inner.reader.id()
+    }
+
+    /// Independent read access and the client's replay/live event stream.
+    #[must_use]
+    pub fn reader(&self) -> SessionReader {
+        self.inner.reader.clone()
+    }
+
+    /// Watches the current unanswered questions for this writer. New clients
+    /// see the full current set before waiting for changes. Pending approvals
+    /// do not survive writer restart (tracked in issue #401).
+    #[must_use]
+    pub fn approvals(&self) -> watch::Receiver<Vec<ApprovalRequest>> {
+        self.inner.approvals.subscribe()
+    }
+
+    /// Waits until the current model/tool turn is idle, reporting any
+    /// provider or execution failure to the caller. Returns the last turn's
+    /// outcome or `None` before the first turn on this writer.
+    ///
+    /// # Errors
+    ///
+    /// When the turn fails or the writer is gone.
+    pub async fn wait_idle(&self) -> Result<Option<RunOutcome>, ErrorInfo> {
+        let mut phase = self.inner.phase.subscribe();
+        loop {
+            if let RunState::Idle(result) = phase.borrow_and_update().clone() {
+                return result;
+            }
+            phase
+                .changed()
+                .await
+                .map_err(|_| invalid("writer closed"))?;
+        }
+    }
+
+    fn resume(&self, id: &CommandId) -> CommandResult {
+        if lock(&self.inner.received).contains(&self.inner.reader, id)? {
+            return Ok(());
+        }
+        let mut writer = lock(&self.inner.writer);
+        let agent = writer
+            .as_mut()
+            .ok_or_else(|| invalid("a turn is already running"))?;
+        record_resume(agent.session_mut(), id)
+    }
+
+    /// Submits session input, controls, interrupts, or a pending approval
+    /// answer. Returns once the writer has accepted the command. Identical
+    /// command IDs are coalesced, also when callers submit concurrently.
+    ///
+    /// # Errors
+    ///
+    /// The submitting client receives a correlated rejection for invalid,
+    /// unsupported or uncommitted commands. Shutdown semantics are tracked
+    /// in issue #399.
+    pub async fn submit(&self, command: ClientCommand) -> Result<(), Rejection> {
+        let id = command.id.clone();
+        let session = command.command.session();
+        let result = if session == Some(self.id()) {
+            self.submit_once(command).await
+        } else {
+            Err(invalid("command addresses a different session"))
+        };
+        result.map_err(|error| Rejection::new(id, session, error))
+    }
+
+    async fn submit_once(&self, command: ClientCommand) -> CommandResult {
+        let (reply, rx) = oneshot::channel();
+        {
+            let mut submissions = lock(&self.inner.submissions);
+            if let Some(waiters) = submissions.get_mut(&command.id) {
+                waiters.push(reply);
+            } else {
+                submissions.insert(command.id.clone(), vec![reply]);
+                // The driver owns the dispatch once submitted. A disconnected
+                // client can retry the ID and obtain the same receipt.
+                let handle = self.clone();
+                tokio::spawn(async move {
+                    let id = command.id.clone();
+                    let result = handle.apply(command).await;
+                    for waiter in lock(&handle.inner.submissions)
+                        .remove(&id)
+                        .unwrap_or_default()
+                    {
+                        let _ = waiter.send(result.clone());
+                    }
+                });
+            }
+        }
+        rx.await.map_err(|_| invalid("command driver closed"))?
+    }
+
+    async fn apply(&self, command: ClientCommand) -> CommandResult {
+        if lock(&self.inner.received).contains(&self.inner.reader, &command.id)? {
+            return Ok(());
+        }
+        if let Command::AnswerApproval {
+            approval, answer, ..
+        } = command.command
+        {
+            self.inner
+                .approvals
+                .answer(approval.as_str(), answer)
+                .map_err(|e| ErrorInfo::new(ErrorKind::UnknownApproval, e))?;
+            lock(&self.inner.received).commands.insert(command.id);
+            return Ok(());
+        }
+        let action = match command.command {
+            Command::SendMessage { content, .. } => Action::Message(user_item(content)?),
+            Command::SetControl { control, .. } => Action::Control(control),
+            Command::Interrupt { .. } => Action::Interrupt,
+            Command::Shutdown { .. } => return Err(invalid("durable shutdown is not supported")),
+            _ => return Err(invalid("unsupported session command")),
+        };
+        loop {
+            let mut phase = self.inner.phase.subscribe();
+            let Some(steering) = self.dispatch_idle(&command.id, &action)? else {
+                return Ok(());
+            };
+            let id = Some(command.id.clone());
+            let result = match &action {
+                Action::Message(item) => steering.send(item.clone(), id).await.map(|_| ()),
+                Action::Control(control) => {
+                    steering.set_control(control.clone(), id).await.map(|_| ())
+                }
+                Action::Interrupt => steering.interrupt(id).await.map(|_| ()),
+            };
+            match result {
+                Err(SteeringError::RunEnded) if !matches!(&action, Action::Interrupt) => {
+                    // Finishing the old run may race an accepted caller. Try
+                    // the same untouched command against the next idle writer.
+                    phase
+                        .changed()
+                        .await
+                        .map_err(|_| invalid("writer closed"))?;
+                }
+                Err(SteeringError::RunEnded) => return Err(invalid("the session is idle")),
+                Err(e) => return Err(storage(e)),
+                Ok(()) => return Ok(()),
+            }
+        }
+    }
+
+    fn dispatch_idle(
+        &self,
+        id: &CommandId,
+        action: &Action,
+    ) -> Result<Option<Steering>, ErrorInfo> {
+        let mut writer = lock(&self.inner.writer);
+        let Some(agent) = writer.as_mut() else {
+            return match &*self.inner.phase.borrow() {
+                RunState::Running(steering) => Ok(Some(steering.clone())),
+                RunState::Idle(_) => Err(invalid("the session writer has stopped")),
+            };
+        };
+        match action {
+            Action::Message(item) => {
+                agent
+                    .session_mut()
+                    .with_command(id, |s| s.receive_user_message(item))
+                    .map_err(storage)?;
+                let mut agent = writer.take().expect("writer checked above");
+                self.inner
+                    .phase
+                    .send_replace(RunState::Running(agent.steering()));
+                let inner = self.inner.clone();
+                tokio::spawn(async move {
+                    let result = std::panic::AssertUnwindSafe(agent.run())
+                        .catch_unwind()
+                        .await;
+                    let mut writer = lock(&inner.writer);
+                    let outcome = match result {
+                        Ok(result) => {
+                            *writer = Some(agent);
+                            result.map(Some).map_err(run_error)
+                        }
+                        Err(_) => Err(ErrorInfo::new(
+                            ErrorKind::Internal,
+                            "session writer panicked",
+                        )),
+                    };
+                    inner.phase.send_replace(RunState::Idle(outcome));
+                });
+            }
+            Action::Control(control) => {
+                agent
+                    .session_mut()
+                    .with_command(id, |s| s.set_control(control.clone()))
+                    .map_err(storage)?;
+            }
+            Action::Interrupt => return Err(invalid("the session is idle")),
+        }
+        Ok(None)
+    }
+}
+
+enum Action {
+    Message(Item),
+    Control(verona_protocol::command::Control),
+    Interrupt,
+}
+
+fn user_item(parts: Vec<InputPart>) -> Result<Item, ErrorInfo> {
+    let blocks = parts
+        .into_iter()
+        .map(|part| match part {
+            InputPart::Text { text } => Ok(ContentBlock::text(text)),
+            InputPart::Image { media_type, data } => Ok(ContentBlock::Image(ImageBlock {
+                source: MediaSource::Base64 { media_type, data },
+            })),
+            _ => Err(invalid("unsupported input part")),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Item::user(blocks))
+}

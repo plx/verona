@@ -895,7 +895,7 @@ mod tests {
                 Payload::InvocationFailed(progressed)
             }
             InvocationProgress::DispatchIntended
-            | InvocationProgress::DispatchAttempted
+            | InvocationProgress::DispatchAttempted { .. }
             | InvocationProgress::Acknowledged => Payload::InvocationDispatched(progressed),
         }
     }
@@ -1320,7 +1320,10 @@ mod tests {
             state.invocations.get(id(0x9001)).unwrap().status,
             DispatchStatus::Prepared
         );
-        journal.push(progressed(1, InvocationProgress::DispatchAttempted));
+        journal.push(progressed(
+            1,
+            InvocationProgress::DispatchAttempted { attempt_ref: None },
+        ));
         journal.push(progressed(
             1,
             InvocationProgress::OutputReceived {
@@ -1820,7 +1823,7 @@ mod tests {
             (n(), 0_u8..6).prop_map(|(i, which)| {
                 let progress = match which {
                     0 => InvocationProgress::DispatchIntended,
-                    1 => InvocationProgress::DispatchAttempted,
+                    1 => InvocationProgress::DispatchAttempted { attempt_ref: None },
                     2 => InvocationProgress::Acknowledged,
                     3 => InvocationProgress::OutputReceived {
                         output_ref: obj("out"),

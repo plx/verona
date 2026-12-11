@@ -287,6 +287,10 @@ impl Session {
         }
     }
 
+    pub(crate) fn set_journal(&mut self, journal: Arc<dyn Journal>) {
+        self.env.journal = journal;
+    }
+
     /// Correlates a synchronous client command's commits with both the
     /// typed model command ID and the opaque ID supplied by the client.
     pub fn with_command<T>(

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use backon::{BackoffBuilder, ExponentialBuilder};
+use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 
 /// Classifies an error for [`RetryPolicy::run`].
 pub trait Retryable {
@@ -72,7 +72,8 @@ impl Default for RetryPolicy {
 }
 
 /// Where the delay before a retry came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DelaySource {
     /// The policy's exponential backoff.
     Backoff,
@@ -81,7 +82,8 @@ pub enum DelaySource {
 }
 
 /// Why [`RetryPolicy::run`] stopped after a failed attempt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GiveUpReason {
     /// The error is not [`Retryable`].
     NotRetryable,
@@ -209,7 +211,7 @@ impl RetryPolicy {
         self.max_attempts.max(1)
     }
 
-    fn backoff(&self) -> impl Iterator<Item = Duration> + use<> {
+    fn backoff(&self) -> ExponentialBackoff {
         let retries = usize::try_from(self.attempts() - 1).unwrap_or(usize::MAX);
         let mut builder = ExponentialBuilder::new()
             .with_min_delay(self.initial_delay)
@@ -223,6 +225,16 @@ impl RetryPolicy {
             builder = builder.with_jitter_seed(seed);
         }
         builder.build()
+    }
+
+    /// Creates an independent retry schedule for a caller that drives its own
+    /// attempts and waits, such as an engine accepting input during backoff.
+    #[must_use]
+    pub fn schedule(&self) -> RetrySchedule<'_> {
+        RetrySchedule {
+            policy: self,
+            backoff: self.backoff(),
+        }
     }
 
     /// Runs `operation` until it succeeds or the policy gives up, reporting
@@ -245,7 +257,7 @@ impl RetryPolicy {
     {
         let max_attempts = self.attempts();
         let gate = OutputGate::default();
-        let mut backoff = self.backoff();
+        let mut schedule = self.schedule();
         let mut number = 1;
         loop {
             let started = Instant::now();
@@ -269,7 +281,7 @@ impl RetryPolicy {
                 Err(error) => error,
             };
 
-            let decision = self.decide(&error, &gate, &mut backoff);
+            let decision = schedule.after_failure(&error, gate.is_delivered());
             match decision {
                 Ok((delay, source)) => {
                     tracing::debug!(
@@ -308,24 +320,42 @@ impl RetryPolicy {
             }
         }
     }
+}
 
-    fn decide<E: Retryable>(
-        &self,
+/// The bounded retry schedule for one provider request.
+#[derive(Debug)]
+pub struct RetrySchedule<'p> {
+    policy: &'p RetryPolicy,
+    backoff: ExponentialBackoff,
+}
+
+impl RetrySchedule<'_> {
+    /// Chooses the wait after the observed failure, consuming one retry.
+    ///
+    /// # Errors
+    ///
+    /// Returns the policy's reason when the operation should stop.
+    pub fn after_failure<E: Retryable>(
+        &mut self,
         error: &E,
-        gate: &OutputGate,
-        backoff: &mut impl Iterator<Item = Duration>,
+        output_delivered: bool,
     ) -> Result<(Duration, DelaySource), GiveUpReason> {
         if !error.is_retryable() {
             return Err(GiveUpReason::NotRetryable);
         }
-        if gate.is_delivered() && !self.retry_after_output {
+        if output_delivered && !self.policy.retry_after_output {
             return Err(GiveUpReason::OutputDelivered);
         }
         // Draw from the backoff even when the server names the delay, so the
         // attempt limit and the backoff's growth stay in step.
-        let backoff_delay = backoff.next().ok_or(GiveUpReason::AttemptsExhausted)?;
+        let backoff_delay = self.backoff.next().ok_or(GiveUpReason::AttemptsExhausted)?;
         match error.retry_after() {
-            Some(requested) if self.max_retry_after.is_some_and(|max| requested > max) => {
+            Some(requested)
+                if self
+                    .policy
+                    .max_retry_after
+                    .is_some_and(|max| requested > max) =>
+            {
                 Err(GiveUpReason::RetryAfterTooLong { requested })
             }
             Some(requested) => Ok((requested, DelaySource::RetryAfter)),
