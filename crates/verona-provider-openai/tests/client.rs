@@ -333,3 +333,40 @@ async fn live_responses_smoke() {
             .any(|block| matches!(block, ContentBlock::Text(_)))
     );
 }
+
+#[tokio::test]
+async fn a_rate_limited_responses_post_delays_the_next_session_locally() {
+    use verona_provider::ratelimit::{Limits, RateLimitError, RateLimits};
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(429)
+        .insert_header("retry-after","10")
+        .set_body_json(json!({"error":{"type":"rate_limit_exceeded","message":"try later","code":"rate_limit_exceeded"}})))
+        .expect(1).mount(&server).await;
+    let limits = RateLimits::new(Limits::default(), Duration::ZERO);
+    for first in [true, false] {
+        let http = HttpClient::new(HttpConfig {
+            proxy: ProxyConfig::Disabled,
+            ..HttpConfig::default()
+        })
+        .unwrap()
+        .with_rate_limits(limits.clone());
+        let client = OpenAiClient::with_http(http)
+            .unwrap()
+            .with_base_url(&server.uri())
+            .unwrap();
+        let req = client.lower(&question("fixture")).unwrap();
+        let result = client
+            .stream(req, Credentials::None, CancelToken::new())
+            .next()
+            .await
+            .unwrap();
+        if first {
+            assert!(matches!(result, Err(ProviderError::RateLimited { .. })));
+        } else {
+            assert!(matches!(
+                result,
+                Err(ProviderError::Admission(RateLimitError::WaitExpired(_)))
+            ));
+        }
+    }
+}

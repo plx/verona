@@ -105,6 +105,14 @@ Inside the `providers` section, `priority` is reserved for the priority
 order and is not a provider name.
 
 
+## Provider rate limits
+
+Anthropic Messages and OpenAI Responses calls in the same Verona process share an admission queue for each provider, URL origin, and credential. On a fresh key, one call discovers the server's quotas before other sessions proceed. Quota headers on successful responses and status errors update request and token budgets. A retry delay on an HTTP 429 or 503 also applies to subsequent calls sharing that credential.
+
+Admission reserves input tokens using the byte-count heuristic and output tokens using the request's output cap. An omitted output cap reserves 1,024 tokens. A call that exceeds a token bucket's full capacity returns a local rate-limit error immediately. The default queue wait is 30 seconds, including time spent behind other sessions. Cancelling a queued call releases its position. The error reaches the client before sending the request.
+
+Engine embedders can share a `RateLimits` registry using `HttpClient::with_rate_limits` to set local requests-per-minute and tokens-per-minute ceilings and the maximum queue wait.
+
 ## Reported token costs
 
 Engine clients can call `SessionReader::usage()` to read the provider’s recorded token counts, including a partial response saved on failure. Each invocation keeps its requested role, selected provider, and responding model. The frozen request supplies the model when the response omits it.

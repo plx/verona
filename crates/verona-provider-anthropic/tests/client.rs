@@ -228,6 +228,7 @@ fn variant(error: &ProviderError) -> &'static str {
         ProviderError::Network(_) => "network",
         ProviderError::Server(_) => "server",
         ProviderError::StreamInterrupted { .. } => "stream_interrupted",
+        ProviderError::Admission(_) => "admission",
         ProviderError::Cancelled => "cancelled",
     }
 }
@@ -606,4 +607,36 @@ async fn live_smoke_test() {
         "live smoke test: stop {:?}, usage {:?}, blocks {:?}",
         response.stop, response.usage, response.blocks
     );
+}
+
+#[tokio::test]
+async fn zero_remaining_request_quota_stops_a_second_messages_post() {
+    use verona_provider::ratelimit::{Limits, RateLimitError, RateLimits};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            sse(fixture("tool_use.sse"), "quota-example")
+                .insert_header("anthropic-ratelimit-requests-remaining", "0"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let http = HttpClient::new(HttpConfig {
+        proxy: ProxyConfig::Disabled,
+        ..HttpConfig::default()
+    })
+    .unwrap()
+    .with_rate_limits(RateLimits::new(Limits::default(), Duration::ZERO));
+    let client = AnthropicClient::with_http(http)
+        .with_base_url(&server.uri())
+        .unwrap();
+    let first = collect(&client, hello(&client), Credentials::None).await;
+    assert!(first.iter().all(Result::is_ok));
+    let second = collect(&client, hello(&client), Credentials::None).await;
+    assert!(matches!(
+        second.as_slice(),
+        [Err(ProviderError::Admission(RateLimitError::WaitExpired(
+            _
+        )))]
+    ));
 }

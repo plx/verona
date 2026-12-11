@@ -28,6 +28,8 @@ use futures::stream::BoxStream;
 use http::header::{HeaderMap, HeaderName, RETRY_AFTER};
 use http::{Method, StatusCode};
 
+use crate::adapter::Credentials;
+use crate::ratelimit::{RateLimitError, RateLimitKey, RateLimits, Reservation, TokenBudget};
 use crate::retry::Retryable;
 
 /// The user agent sent with every request: `verona/<crate version>`.
@@ -141,6 +143,9 @@ impl fmt::Display for HttpStatusError {
 /// An error from sending a request or reading its response.
 #[derive(Debug, thiserror::Error)]
 pub enum HttpError {
+    /// A local quota prevented dispatch within the configured admission budget.
+    #[error(transparent)]
+    Admission(#[from] RateLimitError),
     /// The client could not be built from its configuration.
     #[error("invalid HTTP client configuration: {0}")]
     Config(#[source] reqwest::Error),
@@ -189,7 +194,8 @@ impl HttpError {
             Self::IdleTimeout { request_id, .. } | Self::Transport { request_id, .. } => {
                 request_id.as_deref()
             }
-            Self::Config(_)
+            Self::Admission(_)
+            | Self::Config(_)
             | Self::Request(_)
             | Self::Connect(_)
             | Self::FirstByteTimeout { .. } => None,
@@ -234,7 +240,7 @@ pub fn is_retryable_status(status: StatusCode) -> bool {
 impl Retryable for HttpError {
     fn is_retryable(&self) -> bool {
         match self {
-            Self::Config(_) | Self::Request(_) => false,
+            Self::Admission(_) | Self::Config(_) | Self::Request(_) => false,
             Self::Connect(_)
             | Self::FirstByteTimeout { .. }
             | Self::IdleTimeout { .. }
@@ -260,6 +266,7 @@ impl Retryable for HttpError {
 pub struct HttpClient {
     inner: reqwest::Client,
     config: Arc<HttpConfig>,
+    rate_limits: RateLimits,
 }
 
 impl HttpClient {
@@ -285,7 +292,37 @@ impl HttpClient {
         Ok(Self {
             inner,
             config: Arc::new(config),
+            rate_limits: RateLimits::shared(),
         })
+    }
+
+    /// Uses an explicit admission registry for model calls. Clients that
+    /// share this registry share queues and learned provider quotas.
+    #[must_use]
+    pub fn with_rate_limits(mut self, limits: RateLimits) -> Self {
+        self.rate_limits = limits;
+        self
+    }
+
+    /// Admits a model request under its provider and credential limits,
+    /// then observes quota headers before reading a success or error body.
+    /// The first-byte timeout starts after admission.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HttpError::Admission`] if local admission fails, or the
+    /// transport errors documented on [`Self::execute`].
+    pub async fn execute_model(
+        &self,
+        request: reqwest::Request,
+        provider: &str,
+        credentials: Credentials,
+        budget: TokenBudget,
+    ) -> Result<HttpResponse, HttpError> {
+        let key = RateLimitKey::new(provider, request.url(), &credentials);
+        drop(credentials);
+        let reservation = self.rate_limits.acquire(key, budget).await?;
+        self.execute_inner(request, Some(reservation)).await
     }
 
     /// The configuration this client was built from.
@@ -335,6 +372,14 @@ impl HttpClient {
     /// [`HttpError::Status`] for a non-success status, and
     /// [`HttpError::Transport`] for other failures.
     pub async fn execute(&self, request: reqwest::Request) -> Result<HttpResponse, HttpError> {
+        self.execute_inner(request, None).await
+    }
+
+    async fn execute_inner(
+        &self,
+        request: reqwest::Request,
+        reservation: Option<Reservation>,
+    ) -> Result<HttpResponse, HttpError> {
         let send = self.inner.execute(request);
         let response = match self.config.first_byte_timeout {
             Some(after) => tokio::time::timeout(after, send)
@@ -344,6 +389,9 @@ impl HttpClient {
         }
         .map_err(HttpError::from_send)?;
 
+        if let Some(reservation) = reservation {
+            reservation.observe(response.status(), response.headers());
+        }
         let request_id = find_request_id(response.headers(), &self.config.request_id_headers);
         let response = HttpResponse {
             inner: response,

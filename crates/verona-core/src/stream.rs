@@ -209,7 +209,9 @@ pub(crate) fn failure_info(failure: &InvocationFailure) -> ErrorInfo {
         }
         info.kind = match cause {
             ProviderError::Auth(_) => ErrorKind::Auth,
-            ProviderError::RateLimited { .. } => ErrorKind::RateLimited,
+            ProviderError::Admission(_) | ProviderError::RateLimited { .. } => {
+                ErrorKind::RateLimited
+            }
             ProviderError::Overloaded { .. } => ErrorKind::Overloaded,
             ProviderError::InvalidRequest(_) => ErrorKind::InvalidRequest,
             ProviderError::ContextTooLong(_) => ErrorKind::ContextTooLong,
