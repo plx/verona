@@ -5,7 +5,7 @@ use crate::{
     settings,
 };
 use anyhow::{Context, Result};
-use std::{path::Path, process::Command, sync::Arc, time::SystemTime};
+use std::{path::Path, sync::Arc, time::SystemTime};
 use verona_config::{
     paths::{ProjectDataPaths, ProjectSource, StorageLayout},
     personal::ProjectIdentity,
@@ -18,7 +18,7 @@ use verona_core::{
     structured::OutputContract,
 };
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
-use verona_instructions::{find_git_root, layouts::HarnessHomes};
+use verona_instructions::layouts::HarnessHomes;
 use verona_model::session::{ProjectBasis, SessionProjectAssigned};
 use verona_prompt::system::{
     self, EnvironmentFacts, GitState, ModelFamily, SystemPromptInput, ToolGuidance,
@@ -112,7 +112,6 @@ async fn builder(
             &tools,
             selection.provider.as_str(),
             instructions,
-            &providers.secret_env,
             &store,
         )?;
         preamble.editing = Some(config.section("editing")?.unwrap_or_default());
@@ -405,7 +404,6 @@ fn preamble(
     tools: &ToolRegistry,
     provider: &str,
     instructions: verona_instructions::imports::InstructionSettings,
-    secret_env: &verona_credentials::environment::SecretEnvironment,
     store: &ProjectStore,
 ) -> Result<RequestPreamble> {
     let family = if provider == "openai" {
@@ -436,7 +434,7 @@ fn preamble(
                 working_directory: cwd.to_owned(),
                 platform: std::env::consts::OS.into(),
                 date: httpdate::fmt_http_date(SystemTime::now()),
-                git: git_state(cwd, secret_env),
+                git: git_state(cwd),
             },
         },
     )?;
@@ -463,40 +461,16 @@ fn preamble(
     Ok(preamble)
 }
 
-fn git_state(
-    cwd: &Path,
-    secret_env: &verona_credentials::environment::SecretEnvironment,
-) -> Option<GitState> {
-    find_git_root(cwd)?;
-    let mut git = Command::new("git");
-    secret_env.scrub(&mut git);
-    let result = git
-        .args([
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--untracked-files=normal",
-        ])
-        .current_dir(cwd)
-        .output()
-        .ok()?;
-    if !result.status.success() {
-        return None;
-    }
-    let mut state = GitState::default();
-    for line in String::from_utf8_lossy(&result.stdout).lines() {
-        if let Some(head) = line.strip_prefix("# branch.head ") {
-            state.branch = (head != "(detached)").then(|| head.to_owned());
-        } else if let Some(oid) = line.strip_prefix("# branch.oid ") {
-            state.commit = (oid != "(initial)").then(|| oid.to_owned());
-        } else if !line.starts_with("# ") {
-            state.uncommitted_changes = true;
-        }
-    }
-    Some(state)
+fn git_state(cwd: &Path) -> Option<GitState> {
+    let state = verona_checkpoint::git::inspect(cwd).ok()?;
+    let uncommitted_changes = !state.is_clean();
+    let diff_summary = uncommitted_changes.then(|| state.to_string());
+    Some(GitState {
+        branch: state.branch,
+        commit: state.commit,
+        uncommitted_changes,
+        diff_summary,
+    })
 }
 
 fn controls(args: &RunArgs, provider: &str) -> Vec<Control> {

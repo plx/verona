@@ -7,6 +7,7 @@ Inspect a session's journal, context, and scope tree
 Usage: verona inspect [OPTIONS] <COMMAND>
 
 Commands:
+  git         Show the current Git branch, commit and working tree changes
   invocation  Show the exact frozen provider request and where its parts came from
   context     Show entries and estimated token costs on the selected context path
   cache       Compare Messages cache expectations and reported token counts in session order

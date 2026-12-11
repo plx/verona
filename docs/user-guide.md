@@ -188,6 +188,8 @@ During a local run, Verona watches files returned by `read` and `view_image`. If
 
 ## Inspect a recorded session
 
+To inspect the live Git checkout, run `verona inspect git -C <directory>`. Add `--json` to read the branch, full commit ID, staged and unstaged counts by change type, untracked files and conflicted paths. Moves count as an addition and a deletion. This view also works before the checkout has any Verona sessions. The session's initial prompt includes the branch, commit and a compact change summary.
+
 From the project that owns the session, use the context view to see the current sequence of entries and estimated token costs. The scopes view shows the attempt tree and recorded outcomes.
 
 ```sh
