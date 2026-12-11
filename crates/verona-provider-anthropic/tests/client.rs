@@ -552,6 +552,76 @@ async fn a_streamed_tool_call_exchange_end_to_end() {
     assert_eq!(messages[2]["content"][0]["tool_use_id"], call.id.as_str());
 }
 
+#[tokio::test]
+async fn omitted_and_redacted_reasoning_survive_a_tool_exchange_on_the_wire() {
+    let server = MockServer::start().await;
+    let client = client_for(&server);
+    let mut request = CanonicalRequest::new("claude-opus-5-5");
+    request.reasoning = Some(ReasoningControls {
+        effort: Some(ReasoningEffort::High),
+        summary: Some(verona_provider::request::ReasoningSummary::Omitted),
+        budget_tokens: None,
+    });
+    request.preamble.tools.push(ToolDefinition::function(
+        "reader",
+        "read_file",
+        "Read one file.",
+        json!({"type":"object","properties":{"path":{"type":"string"},"limit":{"type":"integer"}}}),
+    ));
+    request.items.push(RequestItem::new(
+        "user",
+        Item::text(Role::User, "Read the file."),
+    ));
+    Mock::given(method("POST"))
+        .respond_with(sse(fixture("redacted_thinking.sse"), "first"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let lowered = client.lower(&request).unwrap();
+    let response = accumulate(collect(&client, lowered, api_key()).await);
+    let Some(ContentBlock::ToolCall(call)) = response.blocks.last() else {
+        panic!("expected tool call");
+    };
+    let result = ToolResultBlock::new(call.id.clone(), vec![ContentBlock::text("file contents")]);
+    request.items.push(RequestItem::new(
+        "response",
+        Item::assistant(response.blocks),
+    ));
+    request
+        .items
+        .push(RequestItem::new("result", Item::user(vec![result.into()])));
+    Mock::given(method("POST"))
+        .and(body_string_contains("tool_result"))
+        .respond_with(sse(fixture("text.sse"), "second"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let lowered = client.lower(&request).unwrap();
+    assert!(accumulate(collect(&client, lowered, api_key()).await).is_complete());
+    let received = server.received_requests().await.unwrap();
+    let sent: Value = received[1].body_json().unwrap();
+    assert_eq!(
+        sent["thinking"],
+        json!({"type":"adaptive","display":"omitted"})
+    );
+    assert_eq!(sent["output_config"]["effort"], "high");
+    let blocks = &sent["messages"][1]["content"];
+    assert_eq!(
+        blocks[0],
+        json!({"type":"thinking","thinking":"","signature":"EuYBCkQYAiJAgCs1le6"})
+    );
+    assert_eq!(
+        blocks[1],
+        json!({"type":"redacted_thinking","data":"EmwKAhgBEgy3va3pzix"})
+    );
+    assert_eq!(blocks[2]["type"], "tool_use");
+    assert_eq!(
+        sent["messages"][2]["content"][0]["tool_use_id"],
+        blocks[2]["id"]
+    );
+}
+
 /// Sends one small request to the live API. Ignored by default; when run with
 /// `--ignored`, it skips itself unless an Anthropic key resolves (usually
 /// from `ANTHROPIC_API_KEY`). `VERONA_SMOKE_MODEL` picks the model and

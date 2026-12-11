@@ -67,6 +67,9 @@
 //! ```
 
 pub(crate) mod media;
+mod reasoning;
+
+use verona_catalog::anthropic::{Reasoning, ThinkingModes, base_model_id};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -99,7 +102,7 @@ pub const PROVIDER: &str = "anthropic";
 
 /// The lowering version recorded in [`AdapterInfo`]. It changes whenever the
 /// same canonical request would lower to a different body.
-pub const ADAPTER_VERSION: &str = "2";
+pub const ADAPTER_VERSION: &str = "3";
 
 /// `max_tokens` when the request does not set a limit. Every current model
 /// accepts it; responses stream, so a large value does not risk a timeout.
@@ -122,8 +125,8 @@ pub fn adapter_info() -> AdapterInfo {
 ///
 /// [`ModelRules::for_model`] knows the current models. An unknown model gets
 /// the most restrictive rules, so a request this adapter accepts is never one
-/// such a model is likely to reject. The model catalog is expected to supply
-/// these per model later (#218).
+/// such a model is likely to reject. Thinking and effort use the catalog’s
+/// separate [reasoning capabilities](verona_catalog::anthropic::Reasoning).
 ///
 /// ```
 /// use verona_provider_anthropic::lower::ModelRules;
@@ -169,29 +172,6 @@ impl ModelRules {
             forced_tool_choice,
             system_messages,
         }
-    }
-}
-
-/// `claude-...` with any platform prefix, version and date suffix removed.
-fn base_model_id(model: &str) -> &str {
-    let id = model.find("claude-").map_or(model, |start| &model[start..]);
-    let id = id.split(['@', ':']).next().unwrap_or(id);
-    let id = strip_numbered_suffix(id, "-v", 1);
-    strip_numbered_suffix(id, "-", 8)
-}
-
-/// `id` without a trailing `marker` and at least `digits` ASCII digits.
-fn strip_numbered_suffix<'a>(id: &'a str, marker: &str, digits: usize) -> &'a str {
-    match id.rfind(marker) {
-        Some(at) => {
-            let tail = &id[at + marker.len()..];
-            if tail.len() >= digits && tail.bytes().all(|byte| byte.is_ascii_digit()) {
-                &id[..at]
-            } else {
-                id
-            }
-        }
-        None => id,
     }
 }
 
@@ -310,6 +290,14 @@ pub enum Violation {
         /// What it was combined with.
         other: &'static str,
     },
+    /// Requested thinking or effort is unavailable for the selected model.
+    #[error("{model}: {problem}")]
+    UnsupportedReasoning {
+        /// Selected deployment.
+        model: String,
+        /// The rejected setting.
+        problem: &'static str,
+    },
     /// An extra field sets something the adapter sets itself.
     #[error("extra field {key} conflicts with a field the adapter sets")]
     ConflictingExtra {
@@ -398,7 +386,7 @@ impl<T: fmt::Display> fmt::Display for Listed<'_, T> {
 ///
 /// Adaptive thinking with an effort level is the current form. A token
 /// budget is for models older than adaptive thinking, which the newest
-/// models reject; per-model checks of these settings arrive with #218.
+/// models reject. The adapter checks the catalog’s supported combinations before transport.
 ///
 /// # Errors
 ///
@@ -505,15 +493,7 @@ impl<'a> Lowering<'a> {
         let mut drafts = self.lower_items();
         self.check_messages(&drafts);
         self.media.check(&drafts, request, &mut self.violations);
-        let (thinking, effort) = self.lower_reasoning(max_tokens);
-        let forced = matches!(
-            body.tool_choice,
-            Some(ToolChoiceParam::Any { .. } | ToolChoiceParam::Tool { .. })
-        );
-        if forced && matches!(thinking, Some(ThinkingParam::Enabled { .. })) {
-            self.violations
-                .push(Violation::ForcedToolChoiceWithThinkingBudget);
-        }
+        let (thinking, effort) = self.lower_reasoning();
         body.thinking = thinking;
         body.output_config = effort.map(|effort| OutputConfigParam {
             effort: Some(effort),
@@ -537,6 +517,7 @@ impl<'a> Lowering<'a> {
             .clone_from(&request.output.stop_sequences);
         body.stream = true;
         let headers = self.apply_extras(&mut body);
+        reasoning::validate(&body, &headers, &mut self.violations);
         let reserved = usize::from(body.extra.contains_key("cache_control"))
             + preset_cache_controls(&body, &drafts);
         if reserved > MAX_CACHE_BREAKPOINTS {
@@ -708,7 +689,7 @@ impl<'a> Lowering<'a> {
         Some(forced)
     }
 
-    fn lower_reasoning(&mut self, max_tokens: u32) -> (Option<ThinkingParam>, Option<Effort>) {
+    fn lower_reasoning(&mut self) -> (Option<ThinkingParam>, Option<Effort>) {
         let Some(ReasoningControls {
             effort,
             budget_tokens,
@@ -745,16 +726,15 @@ impl<'a> Lowering<'a> {
             None => None,
         };
         let thinking = if let Some(budget_tokens) = budget_tokens {
-            if budget_tokens < MIN_THINKING_BUDGET || budget_tokens >= max_tokens {
-                self.violations.push(Violation::InvalidThinkingBudget {
-                    budget_tokens,
-                    max_tokens,
-                });
-            }
             Some(ThinkingParam::Enabled {
                 budget_tokens,
                 display,
             })
+        } else if display.is_none()
+            && Reasoning::for_model(self.model())
+                .is_some_and(|profile| profile.modes == ThinkingModes::Manual)
+        {
+            None
         } else if effort.is_some() || display.is_some() {
             Some(ThinkingParam::Adaptive { display })
         } else {
@@ -2320,6 +2300,7 @@ mod tests {
         ];
         for (effort, budget_tokens, summary, thinking, output_config) in cases {
             let mut request = request(vec![user("e1", "Hi.")]);
+            request.model = "claude-opus-4-6".into();
             request.reasoning = Some(ReasoningControls {
                 effort,
                 budget_tokens,
@@ -2337,8 +2318,138 @@ mod tests {
     }
 
     #[test]
+    fn model_profiles_reject_unsupported_settings_before_transport() {
+        let cases = [
+            ("claude-opus-5-5", Some(ReasoningEffort::None), None, false),
+            ("claude-opus-5-5", None, Some(2048), false),
+            (
+                "claude-sonnet-5-5",
+                Some(ReasoningEffort::None),
+                None,
+                false,
+            ),
+            ("claude-opus-4-6", Some(ReasoningEffort::Xhigh), None, false),
+            (
+                "claude-opus-4-6",
+                Some(ReasoningEffort::Max),
+                Some(4096),
+                true,
+            ),
+            ("claude-sonnet-4-6", Some(ReasoningEffort::Max), None, true),
+            (
+                "claude-haiku-4-5-20251001",
+                Some(ReasoningEffort::Medium),
+                None,
+                false,
+            ),
+            ("claude-haiku-4-5-20251001", None, Some(4096), true),
+            (
+                "us.anthropic.claude-opus-4-5-20251101-v1:0",
+                Some(ReasoningEffort::Max),
+                Some(2048),
+                false,
+            ),
+            ("claude-unknown", Some(ReasoningEffort::High), None, false),
+            ("claude-unknown", None, None, true),
+        ];
+        for (model, effort, budget_tokens, valid) in cases {
+            let mut req = request(vec![user("input", "ok")]);
+            req.model = model.into();
+            req.reasoning = Some(ReasoningControls {
+                effort,
+                budget_tokens,
+                summary: None,
+            });
+            assert_eq!(
+                lower(&req).is_ok(),
+                valid,
+                "{model} {effort:?} {budget_tokens:?}"
+            );
+        }
+        let mut legacy = request(vec![user("input", "ok")]);
+        legacy.model = "claude-opus-4-5".into();
+        legacy.reasoning = Some(ReasoningControls {
+            effort: Some(ReasoningEffort::High),
+            ..ReasoningControls::default()
+        });
+        let sent = body(&checked(&legacy));
+        assert_eq!(sent["output_config"]["effort"], "high");
+        assert!(sent.get("thinking").is_none());
+    }
+
+    #[test]
+    fn raw_and_canonical_controls_obey_the_same_model_rules() {
+        let cases = [
+            (
+                "claude-opus-5",
+                json!({"thinking":{"type":"disabled"},"output_config":{"effort":"max"}}),
+                false,
+            ),
+            (
+                "claude-sonnet-5",
+                json!({"thinking":{"type":"disabled"},"output_config":{"effort":"max"}}),
+                true,
+            ),
+            (
+                "claude-sonnet-5-5",
+                json!({"thinking":{"type":"between_tools","display":"omitted"}}),
+                false,
+            ),
+            (
+                "claude-sonnet-5-5",
+                json!({"thinking":{"type":"between_tools"},"output_config":{"effort":"max"}}),
+                false,
+            ),
+            (
+                "claude-opus-4-7",
+                json!({"thinking":{"type":"enabled","budget_tokens":4096}}),
+                false,
+            ),
+            (
+                "claude-opus-4-6",
+                json!({"thinking":{"type":"adaptive","budget_tokens":4096}}),
+                false,
+            ),
+            (
+                "claude-opus-4-6",
+                json!({"thinking":{"type":"enabled","budget_tokens":10}}),
+                false,
+            ),
+            (
+                "claude-opus-5-5",
+                json!({"thinking":{"type":"adaptive","display":"updates"}}),
+                false,
+            ),
+            (
+                "claude-opus-5-5",
+                json!({"betas":["thinking-display-updates-2026-08-18"],"thinking":{"type":"adaptive","display":"updates"}}),
+                true,
+            ),
+        ];
+        for (model, extra, valid) in cases {
+            let mut req = with_extras(&extra);
+            req.model = model.into();
+            assert_eq!(lower(&req).is_ok(), valid, "{model} {extra}");
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn dated_deployments_apply_the_same_budget_rules(
+            date in "[0-9]{8}", budget in 0u32..100_000, max in 1u32..100_000
+        ) {
+            let mut req=request(vec![user("input","ok")]);
+            req.output.max_output_tokens=Some(max);
+            req.model = format!("anthropic.claude-opus-4-6-{date}-v1:0").into();
+            req.reasoning=Some(ReasoningControls{budget_tokens:Some(budget),..ReasoningControls::default()});
+            proptest::prop_assert_eq!(lower(&req).is_ok(), (MIN_THINKING_BUDGET..max).contains(&budget));
+        }
+    }
+
+    #[test]
     fn contradictory_reasoning_is_rejected() {
         let mut request = request(vec![user("e1", "Hi.")]);
+        request.model = "claude-opus-4-6".into();
         request.output.max_output_tokens = Some(2048);
         for (budget, max) in [(512, 2048), (2048, 2048)] {
             request.reasoning = Some(ReasoningControls {
@@ -2453,7 +2564,8 @@ mod tests {
             ]
         );
         // Fields the adapter leaves unset are the extras' to set.
-        let request = with_extras(&json!({"thinking": {"type": "between_tools"}}));
+        let mut request = with_extras(&json!({"thinking": {"type": "between_tools"}}));
+        request.model = "claude-sonnet-5-5".into();
         let body = body(&checked(&request));
         assert_eq!(body["thinking"], json!({"type": "between_tools"}));
     }
