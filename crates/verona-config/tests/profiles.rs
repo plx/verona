@@ -139,8 +139,15 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
         [key("sample.a")]
     );
     fs::write(&path, "[invalid").unwrap();
-    assert!(watch.poll().is_err());
+    let diagnostic = watch.poll().unwrap_err().to_string();
     assert!(watch.poll().unwrap().is_none());
+    fs::write(local_file(&dir), "# unrelated edit").unwrap();
+    assert!(watch.poll().unwrap().is_none());
+    // A valid edit, even a semantic no-op, re-arms the original diagnostic.
+    fs::write(&path, "[sample]\na=2\nb=[{ x=nan }]\nmasked=3\n").unwrap();
+    assert!(watch.poll().unwrap().is_none());
+    fs::write(&path, "[invalid").unwrap();
+    assert_eq!(watch.poll().unwrap_err().to_string(), diagnostic);
     assert_eq!(
         watch.current().get(&key("sample.a")).unwrap().as_integer(),
         Some(2)

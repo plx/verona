@@ -45,8 +45,8 @@ pub struct ConfigChange {
 pub struct ConfigWatcher {
     loader: Loader,
     files: Vec<(Layer, PathBuf)>,
-    observed: Vec<Option<String>>,
-    read_error: Option<String>,
+    observed: Option<Vec<Option<String>>>,
+    last_error: Option<String>,
     current: Config,
 }
 
@@ -72,8 +72,8 @@ impl ConfigWatcher {
         Ok(Self {
             loader,
             files,
-            observed,
-            read_error: None,
+            observed: Some(observed),
+            last_error: None,
             current,
         })
     }
@@ -92,23 +92,27 @@ impl ConfigWatcher {
     /// Reports a new read or configuration failure once. Polling can resume
     /// after the problem is corrected.
     pub fn poll(&mut self) -> Result<Option<ConfigChange>, ConfigError> {
-        let files = match read(&self.files) {
+        self.observe(read(&self.files))
+    }
+
+    fn observe(&mut self, sample: Snapshot) -> Result<Option<ConfigChange>, ConfigError> {
+        let files = match sample {
             Ok(files) => files,
             Err(error) => {
-                let detail = error.to_string();
-                if self.read_error.as_deref() == Some(detail.as_str()) {
-                    return Ok(None);
-                }
-                self.read_error = Some(detail);
-                return Err(error);
+                self.observed = None;
+                return self.failure(error);
             }
         };
-        self.read_error = None;
-        if files == self.observed {
+        if self.observed.as_ref() == Some(&files) {
             return Ok(None);
         }
-        self.observed = files;
-        let next = load(&self.loader, &self.files, &self.observed)?;
+        let next = load(&self.loader, &self.files, &files);
+        self.observed = Some(files);
+        let next = match next {
+            Ok(config) => config,
+            Err(error) => return self.failure(error),
+        };
+        self.last_error = None;
         let effective_keys = changed_keys(&self.current, &next);
         let mut keys = changed_layer_keys(&self.current, &next);
         keys.extend(effective_keys.iter().cloned());
@@ -120,23 +124,47 @@ impl ConfigWatcher {
         }))
     }
 
-    /// Wait for the next effective update, sampling files every 250 ms.
+    fn failure(&mut self, error: ConfigError) -> Result<Option<ConfigChange>, ConfigError> {
+        let detail = error.to_string();
+        if self.last_error.as_ref() == Some(&detail) {
+            return Ok(None);
+        }
+        self.last_error = Some(detail);
+        Err(error)
+    }
+
+    /// Wait for the next update. Two matching samples 250 ms apart confirm
+    /// an edit, so a brief truncation during an in-place rewrite is coalesced.
     ///
     /// # Errors
     ///
     /// Reports a new failure as [`Self::poll`] does. A subsequent call
     /// continues watching the same paths.
     pub fn wait_for_change(&mut self) -> Result<ConfigChange, ConfigError> {
+        self.wait_with(|| std::thread::sleep(Duration::from_millis(250)))
+    }
+
+    fn wait_with(&mut self, mut tick: impl FnMut()) -> Result<ConfigChange, ConfigError> {
+        let mut previous = read(&self.files);
         loop {
-            if let Some(event) = self.poll()? {
+            tick();
+            let next = read(&self.files);
+            let stable = match (&previous, &next) {
+                (Ok(a), Ok(b)) => a == b,
+                (Err(a), Err(b)) => a.to_string() == b.to_string(),
+                _ => false,
+            };
+            if stable && let Some(event) = self.observe(previous)? {
                 return Ok(event);
             }
-            std::thread::sleep(Duration::from_millis(250));
+            previous = next;
         }
     }
 }
 
-fn read(files: &[(Layer, PathBuf)]) -> Result<Vec<Option<String>>, ConfigError> {
+type Snapshot = Result<Vec<Option<String>>, ConfigError>;
+
+fn read(files: &[(Layer, PathBuf)]) -> Snapshot {
     files.iter().map(|(_, path)| read_text(path)).collect()
 }
 
@@ -238,5 +266,42 @@ fn same_value(a: &Value, b: &Value) -> bool {
                     .all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b)))
         }
         _ => a == b,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn blocking_watch_waits_for_the_completed_in_place_edit() {
+        let path = std::env::temp_dir().join(format!("verona-watch-{}.toml", std::process::id()));
+        fs::write(&path, "[profiles.fast.sample]\nlimit=10").unwrap();
+        let mut watcher =
+            ConfigWatcher::new(Loader::new().user_file(&path).profile("fast")).unwrap();
+
+        // Observe truncation, then model the writer finishing before the next sample.
+        let rewrite = |watcher: &mut ConfigWatcher, contents: &str| {
+            fs::write(&path, "").unwrap();
+            let mut ticks = 0;
+            watcher.wait_with(|| {
+                ticks += 1;
+                assert!(ticks <= 2, "a stable edit should be delivered");
+                if ticks == 1 {
+                    fs::write(&path, contents).unwrap();
+                }
+            })
+        };
+        let error = rewrite(&mut watcher, "[broken").unwrap_err();
+        assert!(error.to_string().contains("unclosed table"));
+        let limit = KeyPath::parse("sample.limit").unwrap();
+        assert_eq!(
+            watcher.current().get(&limit).unwrap().as_integer(),
+            Some(10)
+        );
+        let change = rewrite(&mut watcher, "[profiles.fast.sample]\nlimit=20").unwrap();
+        assert_eq!(change.effective_keys, [limit]);
+        fs::remove_file(path).unwrap();
     }
 }
