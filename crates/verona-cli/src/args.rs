@@ -75,9 +75,6 @@ impl Command {
 /// Logs go to standard error so they never mix with a command's output.
 #[derive(Debug, Clone, Args)]
 #[command(next_help_heading = "Logging")]
-// Read once logging is installed from these flags (#40's run work and the
-// telemetry crate). Tests read every field.
-#[allow(dead_code, reason = "read when logging is initialized from the CLI")]
 pub(crate) struct LoggingArgs {
     /// Log more. Repeat for more detail: -v info, -vv debug, -vvv trace.
     #[arg(
@@ -111,7 +108,6 @@ impl LoggingArgs {
     ///
     /// `--log-level` wins. Otherwise `-q` selects errors only, and each `-v`
     /// raises the default of warnings by one step, up to trace.
-    #[allow(dead_code, reason = "called when logging is initialized from the CLI")]
     pub(crate) fn level(&self) -> LogLevel {
         if let Some(level) = self.log_level {
             return level;
@@ -163,8 +159,6 @@ impl fmt::Display for LogFormat {
 
 /// Arguments for `verona run`.
 #[derive(Debug, Clone, Args)]
-// Read by the headless run command (#118). Tests read every field.
-#[allow(dead_code, reason = "read by the headless run command (#118)")]
 pub(crate) struct RunArgs {
     /// The prompt. Omit it, or pass `-`, to read the prompt from standard input.
     #[arg(value_name = "PROMPT")]
@@ -203,7 +197,6 @@ pub(crate) struct RunArgs {
 impl RunArgs {
     /// Where the prompt comes from: the argument, or standard input when the
     /// argument is absent or `-`.
-    #[allow(dead_code, reason = "called by the headless run command (#118)")]
     pub(crate) fn prompt_source(&self) -> PromptSource<'_> {
         match self.prompt.as_deref() {
             None | Some("-") => PromptSource::Stdin,

@@ -38,6 +38,8 @@ unused_workspace_dependencies = "allow"
 # Parsing and grammar bindings.
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
 
 # Workspace crates.
 verona-acp = { path = "crates/verona-acp" }
@@ -100,6 +102,7 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 rusqlite_migration = "2.9.0"
 
 # Provider plumbing (#8).
+httpdate = "1.0.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset", "system-proxy", "json", "stream"] }
 jiter = "0.19.0"
 backon = "1.7.0"
