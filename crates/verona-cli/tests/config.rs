@@ -187,3 +187,80 @@ fn validation_compiles_offline_decision_rules_and_reports_the_source_file() {
     assert!(message.contains("config.toml"));
     assert!(message.contains("regex"));
 }
+
+#[test]
+fn permission_validation_reads_the_selected_array_once_per_authority() {
+    let p = Project::new();
+    p.write(
+        "home/config/config.toml",
+        "[permissions]\nrules='wrong type'\n[profiles.minimal.permissions]\nrules=[]\n",
+    );
+    assert_eq!(
+        report(&mut p.run(&["validate", "-c", "profile=minimal"]), 0)["valid"],
+        true
+    );
+    assert_eq!(report(&mut p.run(&["validate"]), 1)["valid"], false);
+}
+
+#[test]
+fn watch_reports_one_profile_update_then_recovers_from_a_malformed_file() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct Watch(Child);
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let p = Project::new();
+    let file = "work/.verona/config.toml";
+    p.write(file, "[profiles.fast.sample]\nvalue=1\n");
+    let report = report(
+        &mut p.run(&["explain", "sample.value", "-c", "profile=fast"]),
+        0,
+    );
+    assert_eq!(report["values"][0]["value"], 1);
+    assert_eq!(report["values"][0]["effective"]["line"], 2);
+    let mut child = Watch(
+        p.run(&["watch", "--json"])
+            .env("VERONA_PROFILE", "fast")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let output = child.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            let line = line.unwrap();
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = || {
+        let line = rx
+            .recv_timeout(Duration::from_secs(15))
+            .expect("watch event");
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    assert_eq!(next(), json!({"event":"ready"}));
+    p.write(file, "[profiles.fast.sample]\nvalue=2\nlimit=10\n");
+    assert_eq!(
+        next(),
+        json!({"event":"changed","keys":["sample.limit","sample.value"],"effective_keys":["sample.limit","sample.value"]})
+    );
+    p.write(file, "[broken");
+    assert_eq!(next()["event"], "error");
+    p.write(file, "[profiles.fast.sample]\nvalue=2\nlimit=20\n");
+    assert_eq!(
+        next(),
+        json!({"event":"changed","keys":["sample.limit"],"effective_keys":["sample.limit"]})
+    );
+    drop(child);
+    reader.join().unwrap();
+}

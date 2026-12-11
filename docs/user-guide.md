@@ -9,7 +9,7 @@ cargo build --locked -p verona-cli
 
 ## Diagnose a setup
 
-Run `verona doctor` before the first model call or when a run fails during setup. To check a particular project's configuration and storage, pass its working directory. Use the same `-c KEY=VALUE` overrides you would pass to `run`.
+Run `verona doctor` before the first model call or when a run fails during setup. To check a particular project's configuration and storage, pass its working directory. Use the same `-c KEY=VALUE` overrides you would pass to `run`. A named profile can supply the same settings across commands with `VERONA_PROFILE=careful`. Use `verona config watch --json` to follow file edits and see which effective keys changed. [Configuration profiles](configuration.md#named-profiles-and-live-changes)
 
 ```sh
 verona doctor
