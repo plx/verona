@@ -1,0 +1,45 @@
+---
+source: crates/verona-provider-openai/tests/stream.rs
+expression: "serde_json::to_string_pretty(&golden(fixture)).expect(\"fixture decodes\")"
+---
+{
+  "error": "provider error: Fixture provider failed",
+  "events": [
+    {
+      "event": "response_start",
+      "model": "fixture-model",
+      "response_id": "resp_fixture"
+    },
+    {
+      "block": {
+        "text": "",
+        "type": "text"
+      },
+      "event": "block_start",
+      "index": 0
+    },
+    {
+      "delta": {
+        "kind": "text",
+        "text": "Partial"
+      },
+      "event": "block_delta",
+      "index": 0
+    }
+  ],
+  "response": {
+    "blocks": [
+      {
+        "text": "Partial",
+        "type": "text"
+      }
+    ],
+    "incomplete": [
+      0
+    ],
+    "model": "fixture-model",
+    "response_id": "resp_fixture",
+    "started": true,
+    "usage": {}
+  }
+}
