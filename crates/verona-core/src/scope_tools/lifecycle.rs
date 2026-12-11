@@ -107,62 +107,29 @@ impl ScopeCall<'_> {
             reason_ref: None,
             defined_by: at,
         };
-        let mut refusal = refusal.map(str::to_owned);
-        let checked = CompiledSchema::compile(&self.command.input_schema())
-            .expect("built-in scope tool schema is valid");
-        if refusal.is_none() {
-            refusal = checked
-                .validate(&self.call.arguments)
-                .err()
-                .map(|e| e.to_string());
-        }
-        if refusal.is_none() {
-            match mode {
-                ApprovalMode::Manual => {
-                    let request = ApprovalRequest {
-                        id: proposal.id.to_string().into(),
-                        tool: self.call.name.clone(),
-                        summary: self.call.arguments.to_string(),
-                        reason: Reason::NotReadOnly,
-                        explanation: "The session requires manual approval for scope proposals."
-                            .into(),
-                        suggested_rule: None,
-                    };
-                    let answer = approvals.ask(&request).await;
-                    if !answer.source.is_fallback() {
-                        verdict.decided_by = ActorRef::User;
-                    }
-                    if !answer.is_allowed() {
-                        refusal = Some(
-                            answer
-                                .deny_message()
-                                .unwrap_or("Scope proposal denied.")
-                                .to_owned(),
-                        );
-                    }
-                }
-                ApprovalMode::AcceptAll => {}
-                ApprovalMode::Auto => {
-                    refusal = Some(
-                        "This session requires a reviewing model for lifecycle proposals.".into(),
-                    )
-                }
-            }
-        }
+        let mut refusal = self.review(approvals, &mut verdict, refusal).await;
         if refusal.is_none() {
             let decision = LifecycleDecision::Embedded {
                 proposal: Box::new(proposal.clone()),
                 verdict: Box::new(verdict.clone()),
             };
             match self.build(session, at, &author, top, decision) {
-                Ok((transition, result)) => {
+                Ok((mut transition, result)) => {
+                    let mut events = Vec::new();
+                    if mode == ApprovalMode::Manual {
+                        transition.decision = Some(LifecycleDecision::Recorded {
+                            proposal_id: proposal.id,
+                        });
+                        events = separate_decision(session, proposal, verdict);
+                    }
+                    events.push(EventDraft::new(
+                        at.event_id,
+                        ActorRef::Harness,
+                        Payload::ContextTransitionCommitted(Box::new(transition)),
+                    ));
                     return Ok(ScopeAction {
                         result,
-                        events: vec![EventDraft::new(
-                            at.event_id,
-                            ActorRef::Harness,
-                            Payload::ContextTransitionCommitted(Box::new(transition)),
-                        )],
+                        events,
                         replaces_result: true,
                     });
                 }
@@ -173,21 +140,59 @@ impl ScopeCall<'_> {
         let reason = refusal.expect("declined or failed scope proposal");
         verdict.decision = Decision::Reject;
         verdict.reason_ref = Some(session.put_json(&reason)?);
-        let decided = session.next_id();
-        verdict.defined_by = session.event_ref(decided);
         Ok(ScopeAction {
             result: ToolResult::error(&reason),
-            events: vec![
-                EventDraft::new(at.event_id, author, Payload::ProposalRecorded(proposal)),
-                EventDraft::new(
-                    decided,
-                    verdict.decided_by.clone(),
-                    Payload::VerdictRecorded(verdict),
-                )
-                .caused_by(at),
-            ],
+            events: separate_decision(session, proposal, verdict),
             replaces_result: false,
         })
+    }
+
+    async fn review(
+        &self,
+        approvals: &ApprovalFlow,
+        verdict: &mut Verdict,
+        refusal: Option<&str>,
+    ) -> Option<String> {
+        if let Some(message) = refusal {
+            return Some(message.to_owned());
+        }
+        let checked = CompiledSchema::compile(&self.command.input_schema())
+            .expect("built-in scope tool schema is valid");
+        if let Err(error) = checked.validate(&self.call.arguments) {
+            return Some(error.to_string());
+        }
+        match verdict.mode {
+            ApprovalMode::AcceptAll => None,
+            ApprovalMode::Auto => {
+                Some("This session requires a reviewing model for lifecycle proposals.".into())
+            }
+            ApprovalMode::Manual => {
+                let request = ApprovalRequest {
+                    id: verdict.proposal_id.to_string().into(),
+                    tool: self.call.name.clone(),
+                    summary: self.call.arguments.to_string(),
+                    reason: Reason::NotReadOnly,
+                    explanation: "The session requires manual approval for scope proposals.".into(),
+                    suggested_rule: None,
+                };
+                let answer = approvals.ask(&request).await;
+                if answer.source.is_fallback() {
+                    return Some(
+                        answer
+                            .deny_message()
+                            .unwrap_or("Manual scope approval needs a user decision.")
+                            .to_owned(),
+                    );
+                }
+                verdict.decided_by = ActorRef::User;
+                (!answer.is_allowed()).then(|| {
+                    answer
+                        .deny_message()
+                        .unwrap_or("Scope proposal denied.")
+                        .to_owned()
+                })
+            }
+        }
     }
 
     fn build(
@@ -381,4 +386,25 @@ impl ScopeCall<'_> {
             ToolResult::text("Scope finished.").with_structured(json!({"outcome":outcome.id})),
         ))
     }
+}
+
+fn separate_decision(
+    session: &Session,
+    mut proposal: Proposal,
+    mut verdict: Verdict,
+) -> Vec<EventDraft> {
+    proposal.defined_by = session.event_ref(session.next_id());
+    verdict.defined_by = session.event_ref(session.next_id());
+    vec![
+        EventDraft::new(
+            proposal.defined_by.event_id,
+            proposal.proposed_by.clone(),
+            Payload::ProposalRecorded(proposal),
+        ),
+        EventDraft::new(
+            verdict.defined_by.event_id,
+            verdict.decided_by.clone(),
+            Payload::VerdictRecorded(verdict),
+        ),
+    ]
 }

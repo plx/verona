@@ -529,24 +529,20 @@ impl AgentLoop {
 
     /// Prepares an invocation from the live path (#100).
     fn prepare(&mut self) -> Result<PreparedInvocation, LoopError> {
-        if crate::scope_tools::command(&self.setup.tools, "scope_finish").is_some()
-            && self
-                .setup
-                .preamble
-                .tool_names()
-                .any(|name| name == "scope_finish")
-        {
-            crate::scope_tools::show_inputs(&mut self.session)?;
-        }
-        let session = &self.session;
-        let state = session.state();
-        if let Some(active) = state
+        if let Some(active) = self
+            .session
+            .state()
             .invocations
             .records()
             .find(|record| is_active(record.status))
         {
             return Err(LoopError::InvocationActive(active.invocation_id()));
         }
+        if crate::scope_tools::command(&self.setup, "scope_finish").is_some() {
+            crate::scope_tools::show_inputs(&mut self.session)?;
+        }
+        let session = &self.session;
+        let state = session.state();
         let epoch = session.epoch().ok_or(LoopError::NoEpoch)?;
         let path = state.context.head().ok_or(LoopError::NoEpoch)?;
         let context_revision_id = state.head_revision_id.ok_or(LoopError::EmptyContext)?;

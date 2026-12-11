@@ -16,6 +16,7 @@ use verona_provider::adapter::Credentials;
 use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
 use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
+use verona_tools::registry::ToolRegistry;
 
 struct Read;
 #[async_trait]
@@ -38,6 +39,14 @@ impl Tool for Read {
 }
 
 fn engine(script: Script, mode: ApprovalMode) -> (AgentLoop, Arc<ScriptedProvider>) {
+    configured(script, mode, LoopConfig::new(ModelConfig::new("scripted")))
+}
+
+fn configured(
+    script: Script,
+    mode: ApprovalMode,
+    config: LoopConfig,
+) -> (AgentLoop, Arc<ScriptedProvider>) {
     let provider = Arc::new(ScriptedProvider::new(script));
     let mut session = Session::create(SessionEnv::new(
         Arc::new(SqliteJournal::open_in_memory().unwrap()),
@@ -64,7 +73,7 @@ fn engine(script: Script, mode: ApprovalMode) -> (AgentLoop, Arc<ScriptedProvide
         preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry),
         tools: Arc::new(registry),
         environment: None,
-        config: LoopConfig::new(ModelConfig::new("scripted")),
+        config,
     }
     .with_scope_tools()
     .unwrap();
@@ -131,13 +140,13 @@ async fn scoped_work_rejects_an_invalid_finish_and_replaces_the_opening_call() {
         .context
         .proposal_committed_at(entry.base.defined_by)
         .unwrap();
-    assert!(
+    assert_eq!(
         proposal
             .informed_by
             .as_ref()
             .unwrap()
-            .outstanding_operations
-            .is_empty()
+            .outstanding_operations,
+        []
     );
     let reject = s
         .env()
@@ -167,4 +176,74 @@ async fn manual_mode_requires_a_lifecycle_verdict_even_with_tool_permission() {
     agent.run().await.unwrap();
     assert_eq!(agent.session().state().attempts.attempts().count(), 0);
     assert_eq!(agent.session().state().operations.outstanding().count(), 0);
+}
+
+#[tokio::test]
+async fn manual_acceptance_records_the_user_and_exact_pressure_measurement() {
+    use std::num::NonZeroUsize;
+    use verona_model::pressure::{PressureMeasured, PressureTier};
+    use verona_permissions::approval::{
+        ApprovalConfig, ApprovalDecision, ApprovalFlow, ApprovalRequest, Approver,
+        ApproverUnavailable,
+    };
+    #[derive(Debug)]
+    struct Confirm;
+    #[async_trait]
+    impl Approver for Confirm {
+        async fn approve(
+            &self,
+            _: &ApprovalRequest,
+        ) -> Result<ApprovalDecision, ApproverUnavailable> {
+            Ok(ApprovalDecision::AllowOnce)
+        }
+    }
+    let script = Script::new()
+        .turn(Turn::new().tool_call("o", "scope_enter", json!({"goal":"test"})))
+        .turn(
+            Turn::new()
+                .expect(Matcher::contains_text("Context pressure: soft"))
+                .tool_call("f", "scope_finish", json!({})),
+        );
+    let config =
+        LoopConfig::new(ModelConfig::new("scripted")).with_max_iterations(NonZeroUsize::MIN);
+    let (mut agent, _) = configured(script, ApprovalMode::Manual, config);
+    agent.scheduler.approvals =
+        ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(Confirm));
+    agent.run().await.unwrap();
+    let s = &mut agent.session;
+    let at = s.event_ref(s.next_id());
+    let measure = PressureMeasured {
+        revision_id: s.state().head_revision_id.unwrap(),
+        model_config_ref: s.put_json(&"scripted").unwrap(),
+        estimated_tokens: 800,
+        budget_tokens: 1000,
+        tier: PressureTier::Soft,
+    };
+    s.commit(vec![EventDraft::new(
+        at.event_id,
+        ActorRef::Harness,
+        Payload::PressureMeasured(measure),
+    )])
+    .unwrap();
+    agent.run().await.unwrap();
+    let s = agent.session();
+    let result = s.state().context.head().unwrap().head().unwrap();
+    let proposal = s
+        .state()
+        .context
+        .proposal_committed_at(result.base.defined_by)
+        .unwrap();
+    assert_eq!(proposal.informed_by.as_ref().unwrap().pressure, Some(at));
+    assert_eq!(
+        s.state()
+            .context
+            .proposal(proposal.id)
+            .unwrap()
+            .verdict
+            .as_ref()
+            .unwrap()
+            .decided_by,
+        ActorRef::User
+    );
+    assert_eq!(s.state().context.stack().unwrap().len(), 0);
 }

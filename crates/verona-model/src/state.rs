@@ -111,6 +111,13 @@ pub struct SessionState {
     pub signals: SignalIndex,
 }
 
+impl SessionState {
+    pub(crate) fn record_pressure(&mut self, pressure: PressureMeasured, at: EventRef) {
+        self.pressure = Some(pressure);
+        self.pressure_event = Some(at);
+    }
+}
+
 /// What the `session.*` events say about the session itself (spec 3.8).
 ///
 /// The per-project catalog (spec 3.7) is built from the same events.

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use verona_provider::request::{SystemBlock, ToolDefinition};
 use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
-use verona_tools::registry::{RegistryError, ToolOrigin, ToolRegistry};
+use verona_tools::registry::{RegistryError, ToolOrigin};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
@@ -66,8 +66,15 @@ impl LoopSetup {
     }
 }
 
-pub(crate) fn command(registry: &ToolRegistry, name: &str) -> Option<Command> {
-    let registered = registry.get(name)?;
+pub(crate) fn command(setup: &LoopSetup, name: &str) -> Option<Command> {
+    if !setup
+        .preamble
+        .tool_names()
+        .any(|advertised| advertised == name)
+    {
+        return None;
+    }
+    let registered = setup.tools.get(name)?;
     TOOLS
         .iter()
         .find(|(_, tool)| Arc::ptr_eq(registered.tool(), tool))

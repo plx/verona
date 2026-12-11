@@ -185,17 +185,7 @@ impl AgentLoop {
             workspace: paths.as_ref().map(|p| p.workspace().to_owned()),
             home: self.scheduler.home.clone(),
         };
-        let mut rules = self.scheduler.rules.clone();
-        for grant in self.session.state().grants.active() {
-            let object = self
-                .session
-                .store()
-                .get(&Digest::from_bytes(*grant.permits_ref.digest()))
-                .map_err(SessionError::from)?;
-            if let Ok(rule) = serde_json::from_slice::<ToolGrant>(&object.bytes) {
-                rule.remembered_tool_rule.apply(&mut rules);
-            }
-        }
+        let mut rules = self.tool_rules()?;
         let mut matcher =
             Arc::new(Matcher::new(&rules, bases.clone()).map_err(ScheduleError::from)?);
         let spiller = Spiller::new(
@@ -207,7 +197,7 @@ impl AgentLoop {
         // first, so their results have the same fate as their original calls.
         let lifecycle = calls
             .iter()
-            .position(|call| scope_tools::command(&self.setup.tools, &call.name).is_some());
+            .position(|call| scope_tools::command(&self.setup, &call.name).is_some());
         let ordered: Vec<_> = calls
             .iter()
             .enumerate()
@@ -256,35 +246,12 @@ impl AgentLoop {
             }
             self.start_operations(&mut pending)?;
             if let [(index, call)] = batch
-                && let Some(command) = scope_tools::command(&self.setup.tools, &call.name)
+                && let Some(command) = scope_tools::command(&self.setup, &call.name)
             {
-                let op = &pending[0];
-                let refusal = op.denied.as_deref().or_else(|| {
-                    (Some(*index) != lifecycle).then_some(if command == scope_tools::Command::Enter
-                        && lifecycle.is_some_and(|i| calls[i].name == call.name) {
-                        "A response can enter only one scope."
-                    } else {
-                        "This response requested another scope transition on the same context. Propose this change after seeing its outcome."
-                    })
-                });
-                let facts = scope_tools::shown_inputs(&self.session, invocation, command)?;
-                let action = ScopeCall {
-                    command,
-                    call,
-                    invocation,
-                    operation: op.id,
-                    group,
-                }
-                .propose(&self.session, &self.scheduler.approvals, refusal, facts)
-                .await?;
-                cause = self.settle(
-                    op,
-                    group,
-                    &action.result,
-                    None,
-                    action.events,
-                    action.replaces_result,
-                )?;
+                let first = lifecycle.filter(|i| *i != *index).map(|i| &calls[i]);
+                cause = self
+                    .run_scope_call(&pending[0], command, invocation, group, first)
+                    .await?;
                 continue;
             }
             let results = join_all(
@@ -311,6 +278,56 @@ impl AgentLoop {
             .into_iter()
             .map(|op| op.expect("scheduled operation"))
             .collect())
+    }
+
+    async fn run_scope_call(
+        &mut self,
+        op: &Pending<'_>,
+        command: scope_tools::Command,
+        invocation: InvocationId,
+        group: Option<ProtocolGroupId>,
+        first: Option<&ToolCallBlock>,
+    ) -> Result<EventRef, LoopError> {
+        let refusal = op.denied.as_deref().or_else(|| first.map(|first| {
+            if command == scope_tools::Command::Enter && first.name == op.call.name {
+                "A response can enter only one scope."
+            } else {
+                "This response requested another scope transition on the same context. Propose this change after seeing its outcome."
+            }
+        }));
+        let facts = scope_tools::shown_inputs(&self.session, invocation, command)?;
+        let action = ScopeCall {
+            command,
+            call: op.call,
+            invocation,
+            operation: op.id,
+            group,
+        }
+        .propose(&self.session, &self.scheduler.approvals, refusal, facts)
+        .await?;
+        self.settle(
+            op,
+            group,
+            &action.result,
+            None,
+            action.events,
+            action.replaces_result,
+        )
+    }
+
+    fn tool_rules(&self) -> Result<RuleSet, LoopError> {
+        let mut rules = self.scheduler.rules.clone();
+        for grant in self.session.state().grants.active() {
+            let object = self
+                .session
+                .store()
+                .get(&Digest::from_bytes(*grant.permits_ref.digest()))
+                .map_err(SessionError::from)?;
+            if let Ok(rule) = serde_json::from_slice::<ToolGrant>(&object.bytes) {
+                rule.remembered_tool_rule.apply(&mut rules);
+            }
+        }
+        Ok(rules)
     }
 
     fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {
@@ -455,7 +472,7 @@ impl AgentLoop {
             attribution.invocation_id,
             request_ref,
         );
-        if scope_tools::command(&self.setup.tools, &call.name).is_some() {
+        if scope_tools::command(&self.setup, &call.name).is_some() {
             // A lifecycle call acts on the session. It may close its own
             // originating attempt in the same commit that settles the call.
             record.anchor = verona_model::operation::OperationAnchor::Session;
