@@ -54,7 +54,7 @@ impl Quota {
 
     /// Applies the lower of each specified ceiling. An omitted value imposes no additional restriction.
     #[must_use]
-    pub fn tightened(self, other: Self) -> Self {
+    pub(crate) fn tightened(self, other: Self) -> Self {
         fn lower(a: Option<u64>, b: Option<u64>) -> Option<u64> {
             match (a, b) {
                 (Some(a), Some(b)) => Some(a.min(b)),
@@ -194,10 +194,10 @@ impl fmt::Display for BudgetStop {
 }
 fn accounting_key(owner: Option<SessionId>, scope: Option<ScopeId>, metric: Metric) -> String {
     let name = key(scope, metric);
-    owner.map_or_else(
-        || name.clone(),
-        |parent| format!("ancestor/{parent}/{name}"),
-    )
+    match owner {
+        Some(parent) => format!("ancestor/{parent}/{name}"),
+        None => name,
+    }
 }
 
 #[allow(
@@ -224,21 +224,14 @@ struct Spend {
 }
 
 impl Spend {
-    fn value(&self, metric: Metric, age: u64) -> Option<u64> {
-        match metric {
-            Metric::Iterations => Some(self.iterations),
-            Metric::ElapsedMs => Some(age),
-            Metric::Tokens => {
-                let u = &self.usage;
-                let total = u
-                    .input_tokens
-                    .saturating_add(u.output_tokens)
-                    .saturating_add(u.cache_read_tokens)
-                    .saturating_add(u.cache_write_tokens);
-                (!self.unknown_tokens).then(|| u64::try_from(total).unwrap_or(u64::MAX))
-            }
-            Metric::CostMicrousd => self.usage.cost_usd.map(microusd),
-        }
+    fn tokens(&self) -> Option<u64> {
+        let u = &self.usage;
+        let total = u
+            .input_tokens
+            .saturating_add(u.output_tokens)
+            .saturating_add(u.cache_read_tokens)
+            .saturating_add(u.cache_write_tokens);
+        (!self.unknown_tokens).then(|| u64::try_from(total).unwrap_or(u64::MAX))
     }
 }
 
@@ -389,18 +382,26 @@ impl Meter {
     }
 }
 
-fn scope_chain(s: &Session, mut attempt: Option<AttemptId>) -> Vec<Option<ScopeId>> {
+fn scope_chain(s: &Session, attempt: Option<AttemptId>) -> Vec<Option<ScopeId>> {
+    scopes(attempt, |id| {
+        s.state()
+            .attempts
+            .get(id)
+            .map(|a| (a.scope_id, a.parent_attempt_id))
+    })
+}
+
+fn scopes(
+    mut attempt: Option<AttemptId>,
+    lookup: impl Fn(AttemptId) -> Option<(ScopeId, Option<AttemptId>)>,
+) -> Vec<Option<ScopeId>> {
     let mut scopes = vec![None];
     let mut visited = BTreeSet::new();
-    while let Some(frame) = attempt
-        .filter(|id| visited.insert(*id))
-        .and_then(|id| s.state().attempts.get(id))
-    {
-        let scope = Some(frame.scope_id);
-        if !scopes.contains(&scope) {
-            scopes.push(scope);
+    while let Some((id, parent)) = attempt.filter(|id| visited.insert(*id)).and_then(&lookup) {
+        if !scopes.contains(&Some(id)) {
+            scopes.push(Some(id));
         }
-        attempt = frame.parent_attempt_id;
+        attempt = parent;
     }
     scopes
 }
@@ -453,12 +454,10 @@ impl AgentLoop {
             self.family.clear_root();
             return Ok(None);
         }
-        self.budgets
-            .refresh(&self.session, &self.providers.catalog)?;
         let active = self.top_attempt()?;
         let targets = self.family.targets(
             &self.session,
-            &self.budgets,
+            &mut self.budgets,
             &self.providers.catalog,
             active,
         )?;

@@ -68,11 +68,11 @@ pub const LSP: SectionSpec = SectionSpec {
     summary: "Language server commands and file detection.",
 };
 
-/// Cumulative engine limits for sessions and scopes.
+/// Cumulative engine limits for sessions, scopes and child sessions.
 pub const BUDGETS: SectionSpec = SectionSpec {
     name: "budgets",
     owner: "verona-core",
-    summary: "Cumulative token, cost, elapsed time and invocation limits for sessions and scopes.",
+    summary: "Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions.",
 };
 
 /// The sections every [`Schema::builtin`] knows.

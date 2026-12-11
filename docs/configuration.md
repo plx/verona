@@ -57,7 +57,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[checks]` | `verona-core` | Check commands to run after file edits. |
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Language server commands and file detection. |
-| `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions and scopes. |
+| `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 
 <!-- END generated configuration sections -->
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use verona_catalog::model::Catalog;
 use verona_model::{
-    id::{AttemptId, ScopeId, Seq, SessionId},
+    id::{AttemptId, ObjectRef, ScopeId, Seq, SessionId},
     refs::Timestamp,
     session::SessionChildOf,
 };
@@ -41,7 +41,7 @@ impl Default for Totals {
 impl Totals {
     fn of(s: &Spend) -> Self {
         Self {
-            tokens: s.value(Metric::Tokens, 0),
+            tokens: s.tokens(),
             usd: s.usage.cost_usd,
             iterations: s.iterations,
         }
@@ -83,14 +83,13 @@ struct Node {
     parent: Option<SessionChildOf>,
     children: BTreeMap<SessionId, verona_model::refs::EventRef>,
     attempts: BTreeMap<AttemptId, (ScopeId, Option<AttemptId>)>,
-    limits: Limits,
     started: BTreeMap<Option<ScopeId>, Timestamp>,
     totals: BTreeMap<Option<ScopeId>, Totals>,
     unsettled: BTreeSet<Option<ScopeId>>,
 }
 
 impl Node {
-    fn new(s: &Session, meter: &Meter, limits: Limits) -> Self {
+    fn new(s: &Session, meter: &Meter) -> Self {
         Self {
             parent: s.state().session.parent,
             children: s
@@ -106,7 +105,6 @@ impl Node {
                 .attempts()
                 .map(|a| (a.id, (a.scope_id, a.parent_attempt_id)))
                 .collect(),
-            limits,
             started: meter.started.clone(),
             totals: meter
                 .spend
@@ -117,28 +115,76 @@ impl Node {
         }
     }
 
-    fn scopes(&self, mut attempt: Option<AttemptId>) -> Vec<Option<ScopeId>> {
-        let mut scopes = vec![None];
-        let mut visited = BTreeSet::new();
-        while let Some((scope, parent)) = attempt
-            .filter(|a| visited.insert(*a))
-            .and_then(|a| self.attempts.get(&a))
-        {
-            if !scopes.contains(&Some(*scope)) {
-                scopes.push(Some(*scope));
-            }
-            attempt = *parent;
-        }
-        scopes
+    fn scopes(&self, attempt: Option<AttemptId>) -> Vec<Option<ScopeId>> {
+        super::scopes(attempt, |id| self.attempts.get(&id).copied())
     }
 }
 
 #[derive(Debug)]
 struct Peer {
-    head: Seq,
+    session: Session,
     meter: Meter,
-    node: Node,
-    catalog: Arc<Catalog>,
+    catalog_ref: Option<ObjectRef>,
+    catalog: Option<Catalog>,
+    node: Option<(Seq, Node)>,
+}
+
+impl Peer {
+    fn refresh(&mut self, head: Seq) -> Result<(), LoopError> {
+        if self.session.head() != head {
+            self.session.catch_up()?;
+        }
+        let version = self.session.state().config.applied().len();
+        if self.meter.config_version != Some(version) {
+            let settings = self.session.settings()?;
+            if self.catalog_ref != settings.catalog_ref {
+                self.meter = Meter::default();
+                self.catalog = None;
+                self.catalog_ref = settings.catalog_ref;
+            }
+            self.meter.limits = Limits::parse(settings.ambient.get("budgets"))?;
+            self.meter.config_version = Some(version);
+        }
+        Ok(())
+    }
+
+    fn node(&mut self) -> Result<Node, LoopError> {
+        if let Some((head, node)) = &self.node
+            && *head == self.session.head()
+        {
+            return Ok(node.clone());
+        }
+        let catalog = if let Some(catalog) = &self.catalog {
+            catalog
+        } else {
+            let catalog = if let Some(reference) = self.catalog_ref {
+                let object = self
+                    .session
+                    .store()
+                    .get(&Digest::from_bytes(*reference.digest()))
+                    .map_err(SettingsError::from)?;
+                Catalog::thaw(&object.bytes).map_err(RoleError::from)?
+            } else {
+                verona_catalog::snapshot::bundled().map_err(RoleError::from)?
+            };
+            self.catalog.insert(catalog)
+        };
+        self.meter.refresh(&self.session, catalog)?;
+        let node = Node::new(&self.session, &self.meter);
+        self.node = Some((self.session.head(), node.clone()));
+        Ok(node)
+    }
+}
+
+fn constraints(
+    session: &Session,
+    limits: &Limits,
+    attempt: Option<AttemptId>,
+) -> Vec<(Option<ScopeId>, Quota)> {
+    super::scope_chain(session, attempt)
+        .into_iter()
+        .map(|scope| (scope, limits.quota(scope)))
+        .collect()
 }
 
 #[derive(Debug, Default)]
@@ -153,88 +199,96 @@ impl Family {
     pub(super) fn clear_root(&mut self) {
         self.root = None;
     }
-    fn peer(
-        &mut self,
-        local: &Session,
-        id: SessionId,
-        fallback: &Arc<Catalog>,
-    ) -> Result<Option<&Node>, LoopError> {
+    fn peer(&mut self, local: &Session, id: SessionId) -> Result<Option<&mut Peer>, LoopError> {
         let head = local
             .env()
             .journal
             .head(&id.to_string())
             .map_err(ApiError::from)?;
         if head == Seq::ZERO {
-            return Ok(None);
-        } // A reservation can precede child creation.
-        if self.peers.get(&id).is_none_or(|p| p.head != head) {
-            let session = Session::open(local.env().clone(), id)?;
-            let settings = session.settings()?;
-            let prior = self.peers.remove(&id);
-            let (mut meter, catalog) = if let Some(peer) = prior {
-                (peer.meter, peer.catalog)
-            } else {
-                let catalog = if let Some(reference) = settings.catalog_ref {
-                    let object = session
-                        .store()
-                        .get(&Digest::from_bytes(*reference.digest()))
-                        .map_err(SettingsError::from)?;
-                    Arc::new(Catalog::thaw(&object.bytes).map_err(RoleError::from)?)
-                } else {
-                    fallback.clone()
-                };
-                (Meter::default(), catalog)
-            };
-            meter.refresh(&session, &catalog)?;
-            let node = Node::new(
-                &session,
-                &meter,
-                Limits::parse(settings.ambient.get("budgets"))?,
-            );
-            self.peers.insert(
-                id,
-                Peer {
-                    head: session.head(),
-                    meter,
-                    node,
-                    catalog,
-                },
-            );
+            return Ok(None); // A reservation can precede publication of the child.
         }
-        Ok(self.peers.get(&id).map(|p| &p.node))
+        let peer = self.peers.entry(id).or_insert_with(|| Peer {
+            session: Session::empty(local.env().clone(), id),
+            meter: Meter::default(),
+            catalog_ref: None,
+            catalog: None,
+            node: None,
+        });
+        peer.refresh(head)?;
+        Ok(Some(peer))
     }
 
     pub(super) fn targets(
         &mut self,
         session: &Session,
-        meter: &Meter,
-        catalog: &Arc<Catalog>,
+        meter: &mut Meter,
+        catalog: &Catalog,
         active: Option<AttemptId>,
     ) -> Result<Vec<Target>, LoopError> {
         self.root = None;
         let local = session.id();
-        let own = Node::new(session, meter, meter.limits.clone());
-        let mut lineage = vec![(local, active)];
-        let mut seen = BTreeSet::from([local]);
-        let mut ancestor = own.parent;
-        while let Some(link) = ancestor {
-            if !seen.insert(link.parent_session_id) {
+        let mut lineage = BTreeMap::new();
+        let mut member = (
+            local,
+            session.state().session.parent,
+            constraints(session, &meter.limits, active),
+        );
+        let mut subtree = None;
+        loop {
+            let (id, link, quotas) = member;
+            if quotas.iter().any(|(_, q)| *q != Quota::default()) {
+                subtree = Some((id, link.map(|p| p.cause)));
+            }
+            if quotas.iter().any(|(_, q)| q.has_provider_limit()) {
+                self.root = Some(id);
+            }
+            if lineage.insert(id, quotas).is_some() {
                 return Err(LoopError::BudgetFamily("cycle in parent links".into()));
             }
-            lineage.push((link.parent_session_id, link.parent_attempt_id));
+            let Some(p) = link else { break };
             let parent = self
-                .peer(session, link.parent_session_id, catalog)?
+                .peer(session, p.parent_session_id)?
                 .ok_or_else(|| LoopError::BudgetFamily("missing parent journal".into()))?;
-            ancestor = parent.parent;
+            if parent
+                .session
+                .state()
+                .session
+                .children
+                .get(&id)
+                .map(|(_, cause)| *cause)
+                != Some(p.cause)
+            {
+                return Err(LoopError::BudgetFamily("unlinked child session".into()));
+            }
+            member = (
+                p.parent_session_id,
+                parent.session.state().session.parent,
+                constraints(&parent.session, &parent.meter.limits, p.parent_attempt_id),
+            );
         }
-        let root = lineage
-            .last()
-            .expect("lineage contains the current session")
-            .0;
-        let mut nodes = BTreeMap::from([(local, own)]);
+        // A removed ancestor limit can leave a durable child control to clear.
+        // Unlimited families need no sibling journals or provider usage objects.
+        let mut targets = vec![];
+        for (id, scopes) in &lineage {
+            for (scope, quota) in scopes.iter().filter(|(_, q)| *q == Quota::default()) {
+                targets.push(Target {
+                    owner: (*id != local).then_some(*id),
+                    scope: *scope,
+                    quota: *quota,
+                    spend: Totals::default(),
+                    age: 0,
+                });
+            }
+        }
+        let Some((root, root_cause)) = subtree else {
+            return Ok(targets);
+        };
+        meter.refresh(session, catalog)?;
+        let mut nodes = BTreeMap::from([(local, Node::new(session, meter))]);
         // Read the actual parent/child links, including archived children. A
         // duplicate link must never charge one session in two subtrees.
-        let mut stack = vec![(root, None)];
+        let mut stack = vec![(root, root_cause)];
         let mut order = Vec::new();
         let mut added = BTreeSet::new();
         while let Some((id, cause)) = stack.pop() {
@@ -244,10 +298,10 @@ impl Family {
                 ));
             }
             if id != local {
-                let Some(peer) = self.peer(session, id, catalog)? else {
+                let Some(peer) = self.peer(session, id)? else {
                     continue;
                 };
-                nodes.insert(id, peer.clone());
+                nodes.insert(id, peer.node()?);
             }
             let n = &nodes[&id];
             if n.parent.map(|p| p.cause) != cause {
@@ -262,7 +316,6 @@ impl Family {
             return Err(LoopError::BudgetFamily("unlinked child session".into()));
         }
         let now = session.env().clock.now().as_millis();
-        let mut targets = vec![];
         for id in order.into_iter().rev() {
             let mut n = nodes.remove(&id).expect("node visited once");
             // With the dispatch lease held, any unresolved dispatch predates
@@ -274,12 +327,8 @@ impl Family {
                     t.tokens = None;
                 }
             }
-            if let Some((_, attempt)) = lineage.iter().find(|(member, _)| *member == id) {
-                for scope in n.scopes(*attempt) {
-                    let quota = n.limits.quota(scope);
-                    if quota.has_provider_limit() {
-                        self.root = Some(root);
-                    }
+            if let Some(scopes) = lineage.get(&id) {
+                for &(scope, quota) in scopes.iter().filter(|(_, q)| *q != Quota::default()) {
                     let start = n.started.get(&scope).map_or(now, |at| at.as_millis());
                     targets.push(Target {
                         owner: (id != local).then_some(id),
@@ -290,7 +339,9 @@ impl Family {
                     });
                 }
             }
-            if let Some(p) = n.parent {
+            if let Some(p) = n.parent
+                && id != root
+            {
                 let total = n.totals.get(&None).copied().unwrap_or_default();
                 let parent = nodes
                     .get_mut(&p.parent_session_id)
