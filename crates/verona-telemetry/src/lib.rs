@@ -11,5 +11,6 @@
 
 pub mod init;
 pub mod span;
+pub mod usage;
 
 pub use init::{LogConfig, init};

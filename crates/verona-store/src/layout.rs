@@ -248,7 +248,17 @@ impl ProjectStore {
     ///
     /// Returns [`LayoutError::Io`] if the sessions directory cannot be read.
     pub fn session_ids(&self) -> Result<Vec<SessionId>, LayoutError> {
-        let dir = self.sessions_dir();
+        Self::session_ids_in(&self.dir)
+    }
+
+    /// Lists session database IDs in an existing project without opening a
+    /// writer or initializing the project's catalog or object store.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the sessions directory cannot be read.
+    pub fn session_ids_in(project: &Path) -> Result<Vec<SessionId>, LayoutError> {
+        let dir = project.join(SESSIONS_DIR);
         let io_error = |source| LayoutError::Io {
             action: "read sessions directory",
             path: dir.clone(),

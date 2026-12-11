@@ -427,6 +427,16 @@ impl SqliteJournal {
         Ok(Self::from_prepared(schema::open(path, options)?))
     }
 
+    /// Reads an existing journal without creating or migrating it. Writes
+    /// through this handle are rejected by SQLite.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database cannot be opened for reading.
+    pub fn open_read_only(path: &Path, options: &StoreOptions) -> Result<Self, JournalError> {
+        Ok(Self::from_prepared(schema::open_read_only(path, options)?))
+    }
+
     /// Opens a private in-memory journal that disappears when dropped.
     ///
     /// # Errors

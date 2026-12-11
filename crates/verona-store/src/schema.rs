@@ -22,7 +22,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use rusqlite_migration::{M, Migrations};
 
 /// How long a connection waits for another connection's lock before giving
@@ -88,6 +88,16 @@ pub fn latest_version() -> usize {
 pub fn open(path: &Path, options: &StoreOptions) -> Result<Connection, SchemaError> {
     let mut conn = Connection::open(path)?;
     prepare(&mut conn, options)?;
+    Ok(conn)
+}
+
+pub(crate) fn open_read_only(path: &Path, options: &StoreOptions) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(options.busy_timeout)?;
+    conn.pragma_update(None, "query_only", true)?;
     Ok(conn)
 }
 
