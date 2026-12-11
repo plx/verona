@@ -169,6 +169,20 @@ A double underscore separates nested configuration keys. For example, `VERONA_PR
 
 `VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging. The loader reserves those names and uses `VERONA_PROFILE` to select a named profile. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
 
+## Anthropic reasoning controls
+
+A role’s `effort` setting is checked against the selected Messages model before Verona sends the request. For example, `high` works on Opus 4.5, but that model rejects `max` and `xhigh`. Sonnet 4.6 and Opus 4.6 accept `max` and reject `xhigh`. On a deployment that Verona does not recognize, omit explicit reasoning settings to use the provider defaults.
+
+| Model | Thinking configuration |
+| --- | --- |
+| Opus 5.5, Fable 5.x and Mythos 5.x | Adaptive thinking is always active. Use omitted display to hide the summary. |
+| Sonnet 5.5 | Adaptive thinking, with the provider-specific `between_tools` alternative at low, medium or high effort. |
+| Opus 5, Haiku 5.5, Sonnet 5, Opus 4.7 and 4.8 | Adaptive thinking. Opus 5 and Haiku 5.5 allow disabled thinking at high effort or below. |
+| Sonnet 4.6 and Opus 4.6 | Adaptive or manual thinking. Both support summarized and omitted display. |
+| Claude 4.5 models and earlier supported manual models | Supply a manual token budget to enable thinking. Opus 4.5 also accepts low, medium or high effort independently. |
+
+Manual budgets start at 1,024 tokens and normally must leave room within `max_tokens`. With tools and the interleaved-thinking beta, a supported manual model such as Sonnet 4.6 can use a larger budget across tool calls. Opus 4.6 only interleaves in adaptive mode. The same checks apply to provider-specific extras. [Thinking configurations](https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting) · [Manual budget rules](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) · [Effort levels](https://platform.claude.com/docs/en/build-with-claude/effort)
+
 ## Offline decision rules
 
 The `verona-decision` rules backend answers typed questions from the retained state of a decision point. Configure the rules in priority order. The first rule whose regular expressions match the question instructions and a state section, and whose option is among the question's labels, selects that option. An optional `section` restricts the state match to an exact section title. Matches stay within one section. Regular expressions search for substrings by default. Use `^` and `$` to match the entire input.
