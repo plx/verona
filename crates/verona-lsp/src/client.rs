@@ -1,0 +1,424 @@
+//! A session with one language-server process (#148).
+
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_lsp::ResponseError;
+use lsp_types::{
+    ClientCapabilities, InitializeParams, InitializedParams, Position, PublishDiagnosticsParams,
+    ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind, Uri, WorkspaceFolder,
+    notification::Notification, request::Request,
+};
+use serde_json::{Value, json};
+use thiserror::Error;
+use tokio::io::BufReader;
+use tokio::process::{Child, Command};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep_until, timeout};
+
+use crate::transport::{Connection, read_frame, write_frames};
+mod incoming;
+use incoming::Activity;
+
+/// Settings supplied by the host to one server.
+#[derive(Debug, Clone)]
+pub struct ClientOptions {
+    /// Workspace folders reported at initialization and on request.
+    pub folders: Vec<WorkspaceFolder>,
+    /// JSON configuration returned for `workspace/configuration` requests.
+    pub settings: Value,
+    /// Deadline for each request, settling operation and process shutdown.
+    pub timeout: Duration,
+}
+
+impl Default for ClientOptions {
+    fn default() -> Self {
+        Self {
+            folders: Vec::new(),
+            settings: Value::Null,
+            timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Failure to run the process, exchange a message or synchronize a document.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// Process or pipe I/O failed.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// A message could not be encoded or decoded.
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    /// The server returned a JSON-RPC error response.
+    #[error(transparent)]
+    Response(#[from] ResponseError),
+    /// The language server disconnected.
+    #[error("language server disconnected")]
+    Closed,
+    /// The outbound queue is full.
+    #[error("language server message queue is full")]
+    Busy,
+    /// A protocol operation exceeded the configured deadline.
+    #[error("language server timed out during {0}")]
+    Timeout(&'static str),
+    /// The server or caller violated the protocol.
+    #[error("{0}")]
+    Protocol(&'static str),
+}
+
+/// An initialized stdio session. Dropping it terminates the process.
+/// Call [`Self::shutdown`] to request a graceful exit.
+#[derive(Debug)]
+pub struct Client {
+    connection: Arc<Connection>,
+    activity: watch::Sender<Activity>,
+    child: Child,
+    tasks: [JoinHandle<()>; 2],
+    limit: Duration,
+    capabilities: ServerCapabilities,
+    documents: HashMap<Uri, String>,
+    // Sequence shared across documents so reopened URIs never reuse a version.
+    last_version: i32,
+}
+
+impl Client {
+    /// Spawn a host-configured executable with piped stdin and stdout, and perform
+    /// the initialize/initialized handshake. The server inherits stderr.
+    ///
+    /// # Errors
+    ///
+    /// Returns a process, transport or protocol error if initialization fails.
+    pub async fn spawn(command: &mut Command, options: ClientOptions) -> Result<Self, Error> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or(Error::Protocol("missing server stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or(Error::Protocol("missing server stdout"))?;
+        let (connection, outgoing) = Connection::new();
+        let (activity, _) = watch::channel(Activity::default());
+        let tx = connection.clone();
+        let status = activity.clone();
+        let writer = tokio::spawn(async move {
+            let _ = write_frames(stdin, outgoing).await;
+            tx.close();
+            status.send_modify(|a| a.closed = true);
+        });
+        let rx = connection.clone();
+        let status = activity.clone();
+        let folders = options.folders.clone();
+        let reader = tokio::spawn(async move {
+            let mut input = BufReader::new(stdout);
+            while let Ok(message) = read_frame(&mut input).await {
+                if incoming::dispatch(&rx, &status, &folders, &options.settings, message)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            rx.close();
+            status.send_modify(|a| a.closed = true);
+        });
+        let mut client = Self {
+            connection,
+            activity,
+            child,
+            tasks: [reader, writer],
+            limit: options.timeout,
+            capabilities: ServerCapabilities::default(),
+            documents: HashMap::new(),
+            last_version: 0,
+        };
+        let capabilities: ClientCapabilities = serde_json::from_value(json!({
+            "workspace":{"configuration":true,"workspaceFolders":true},
+            "window":{"workDoneProgress":true},
+            "general":{"positionEncodings":["utf-16"]},
+            "textDocument":{"publishDiagnostics":{"versionSupport":true}}
+        }))?;
+        let params: InitializeParams = serde_json::from_value(json!({
+            "processId":std::process::id(), "clientInfo":{"name":"verona"},
+            "rootUri":options.folders.first().map(|f| &f.uri), "capabilities":capabilities,
+            "workspaceFolders":options.folders
+        }))?;
+        client.capabilities = client
+            .request::<lsp_types::request::Initialize>(params)
+            .await?
+            .capabilities;
+        if client
+            .capabilities
+            .position_encoding
+            .as_ref()
+            .is_some_and(|e| *e != lsp_types::PositionEncodingKind::UTF16)
+        {
+            return Err(Error::Protocol(
+                "server selected an unsupported position encoding",
+            ));
+        }
+        client.notify::<lsp_types::notification::Initialized>(InitializedParams {})?;
+        Ok(client)
+    }
+
+    /// Capabilities returned by the server's initialize response.
+    #[must_use]
+    pub fn capabilities(&self) -> &ServerCapabilities {
+        &self.capabilities
+    }
+
+    /// Route a typed request. Dropping the future or exceeding its deadline
+    /// cancels the pending request and signals its ID to the server.
+    ///
+    /// # Errors
+    ///
+    /// Reports transport, timeout, decoding and server response errors.
+    pub async fn request<R: Request>(&self, params: R::Params) -> Result<R::Result, Error> {
+        self.connection.request::<R>(params, self.limit).await
+    }
+
+    /// Queue a typed protocol notification.
+    ///
+    /// # Errors
+    ///
+    /// Reports a disconnected or busy transport or an encoding failure.
+    pub fn notify<N: Notification>(&self, params: N::Params) -> Result<(), Error> {
+        self.connection
+            .notify(N::METHOD, serde_json::to_value(params)?)
+    }
+
+    fn sync_options(&self) -> (bool, TextDocumentSyncKind) {
+        match &self.capabilities.text_document_sync {
+            Some(TextDocumentSyncCapability::Kind(kind)) => {
+                (*kind != TextDocumentSyncKind::NONE, *kind)
+            }
+            Some(TextDocumentSyncCapability::Options(options)) => (
+                options.open_close.unwrap_or(false),
+                options.change.unwrap_or(TextDocumentSyncKind::NONE),
+            ),
+            None => (false, TextDocumentSyncKind::NONE),
+        }
+    }
+
+    /// Open a document at a fresh version and notify a server that supports opens.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a duplicate open, an exhausted version range or an unavailable transport.
+    pub fn open(&mut self, uri: Uri, language_id: &str, text: String) -> Result<(), Error> {
+        if self.documents.contains_key(&uri) {
+            return Err(Error::Protocol("document is already open"));
+        }
+        let version = self.next_version()?;
+        let params = self.sync_options().0.then(
+            || json!({"textDocument":{"uri":uri,"languageId":language_id,"version":version,"text":text}}),
+        );
+        self.update_activity("textDocument/didOpen", params, |a| a.edited(&uri, version))?;
+        self.last_version = version;
+        self.documents.insert(uri, text);
+        Ok(())
+    }
+
+    /// Replace an open document and advance its version. Incremental servers
+    /// receive a range covering the previous text, measured in UTF-16.
+    ///
+    /// # Errors
+    ///
+    /// Fails for unopened documents, a server without change support, an
+    /// exhausted version/position range or an unavailable transport.
+    pub fn replace(&mut self, uri: &Uri, text: String) -> Result<(), Error> {
+        let (_, sync) = self.sync_options();
+        let doc = self
+            .documents
+            .get(uri)
+            .ok_or(Error::Protocol("document is not open"))?;
+        let version = self.next_version()?;
+        let change = match sync {
+            TextDocumentSyncKind::INCREMENTAL => {
+                json!({"range":{"start":Position::new(0,0),"end":end_position(doc)?},"text":text})
+            }
+            TextDocumentSyncKind::FULL => json!({"text":text}),
+            _ => return Err(Error::Protocol("server does not accept document changes")),
+        };
+        let params =
+            json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[change]});
+        self.update_activity("textDocument/didChange", Some(params), |a| {
+            a.edited(uri, version);
+        })?;
+        self.last_version = version;
+        self.documents.insert(uri.clone(), text);
+        Ok(())
+    }
+
+    /// Close a tracked document and remove its cached diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Reports an unopened document or an unavailable transport.
+    pub fn close(&mut self, uri: &Uri) -> Result<(), Error> {
+        if !self.documents.contains_key(uri) {
+            return Err(Error::Protocol("document is not open"));
+        }
+        let params = self
+            .sync_options()
+            .0
+            .then(|| json!({"textDocument":{"uri":uri}}));
+        self.update_activity("textDocument/didClose", params, |a| {
+            a.versions.remove(uri);
+            a.diagnostics.remove(uri);
+            a.changed = Instant::now();
+        })?;
+        self.documents.remove(uri);
+        Ok(())
+    }
+
+    fn next_version(&self) -> Result<i32, Error> {
+        self.last_version
+            .checked_add(1)
+            .ok_or(Error::Protocol("document version exhausted"))
+    }
+
+    // Hold the same activity write lock used by the incoming diagnostics
+    // handler across queue admission and invalidation. A fast reply cannot
+    // be erased after the fact, and a failed send preserves the old state.
+    fn update_activity(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        update: impl FnOnce(&mut Activity),
+    ) -> Result<(), Error> {
+        let mut sent = Ok(());
+        self.activity.send_if_modified(|activity| {
+            if activity.closed {
+                sent = Err(Error::Closed);
+                return false;
+            }
+            if let Some(params) = params {
+                sent = self.connection.notify(method, params);
+            }
+            if sent.is_err() {
+                return false;
+            }
+            update(activity);
+            true
+        });
+        sent
+    }
+
+    /// Most recent diagnostics published for this document.
+    #[must_use]
+    pub fn diagnostics(&self, uri: &Uri) -> Option<PublishDiagnosticsParams> {
+        self.activity.borrow().diagnostics.get(uri).cloned()
+    }
+
+    /// Wait for all reported work tokens to finish and for a quiet interval
+    /// since the last document change, progress event or diagnostics publication.
+    /// Servers choose when to announce work and publish diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on disconnect or when the configured deadline expires.
+    pub async fn wait_for_idle(&self, quiet: Duration) -> Result<(), Error> {
+        self.settle(quiet, |_| Some(())).await
+    }
+
+    /// Wait for a diagnostic publication for this document and the completion
+    /// of reported indexing work. A publication with zero diagnostics counts.
+    ///
+    /// # Errors
+    ///
+    /// Reports a disconnect or a timeout, including for servers that do not
+    /// publish push diagnostics.
+    pub async fn wait_for_diagnostics(
+        &self,
+        uri: &Uri,
+        quiet: Duration,
+    ) -> Result<PublishDiagnosticsParams, Error> {
+        self.settle(quiet, |a| a.diagnostics.get(uri).cloned())
+            .await
+    }
+
+    async fn settle<T>(
+        &self,
+        quiet: Duration,
+        ready: impl Fn(&Activity) -> Option<T>,
+    ) -> Result<T, Error> {
+        let mut events = self.activity.subscribe();
+        timeout(self.limit, async {
+            loop {
+                let deadline = {
+                    let a = events.borrow_and_update();
+                    if a.closed {
+                        return Err(Error::Closed);
+                    }
+                    let now = Instant::now();
+                    if a.active.is_empty()
+                        && now.duration_since(a.changed) >= quiet
+                        && let Some(value) = ready(&a)
+                    {
+                        return Ok(value);
+                    }
+                    a.changed
+                        .checked_add(quiet)
+                        .filter(|at| a.active.is_empty() && *at > now)
+                };
+                if let Some(deadline) = deadline {
+                    tokio::select! {
+                        changed = events.changed() => changed.map_err(|_| Error::Closed)?,
+                        () = sleep_until(deadline) => {},
+                    }
+                } else {
+                    events.changed().await.map_err(|_| Error::Closed)?;
+                }
+            }
+        })
+        .await
+        .map_err(|_| Error::Timeout("waiting for diagnostics and indexing"))?
+    }
+
+    /// Request shutdown, send exit, and reap the process.
+    ///
+    /// # Errors
+    ///
+    /// Fails on a transport error, a timeout or an unsuccessful server exit.
+    pub async fn shutdown(mut self) -> Result<(), Error> {
+        self.request::<lsp_types::request::Shutdown>(()).await?;
+        self.notify::<lsp_types::notification::Exit>(())?;
+        let status = timeout(self.limit, self.child.wait())
+            .await
+            .map_err(|_| Error::Timeout("exit"))??;
+        if !status.success() {
+            return Err(Error::Protocol("language server exited unsuccessfully"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+fn end_position(text: &str) -> Result<Position, Error> {
+    let mut lines = text.split(['\r', '\n']).count() - 1;
+    lines -= text.matches("\r\n").count();
+    let tail = text.rsplit(['\r', '\n']).next().unwrap_or_default();
+    let to_u32 = |n| u32::try_from(n).map_err(|_| Error::Protocol("document position exceeds u32"));
+    Ok(Position::new(
+        to_u32(lines)?,
+        to_u32(tail.encode_utf16().count())?,
+    ))
+}

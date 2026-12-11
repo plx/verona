@@ -1,0 +1,90 @@
+"""Deterministic stdio peer for the LSP client integration tests (#148)."""
+
+import json
+import sys
+
+
+def send(**message):
+    body = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    sys.stdout.buffer.flush()
+
+
+def receive():
+    headers = {}
+    for line in sys.stdin.buffer:
+        if line == b"\r\n":
+            break
+        key, value = line.split(b":", 1)
+        headers[key.lower()] = value.strip()
+    else:
+        return None
+    return json.loads(sys.stdin.buffer.read(int(headers[b"content-length"])))
+
+
+responses = {}
+notifications = []
+cancelled = []
+waiting = []
+init = None
+while (msg := receive()) is not None:
+    method = msg.get("method")
+    ident = msg.get("id")
+    params = msg.get("params")
+    if method is None:
+        responses[ident] = msg
+        if init is not None and all(key in responses for key in ("settings", "folders", "unknown")):
+            send(id=init, result={"capabilities": {"textDocumentSync": 2}})
+            init = None
+    elif method == "initialize":
+        init = ident
+        send(id="settings", method="workspace/configuration", params={"items": [{"section": "editor.theme"}, {"section": "missing"}]})
+        send(id="folders", method="workspace/workspaceFolders")
+        send(id="unknown", method="verona/unknown", params={})
+    elif method == "textDocument/didOpen":
+        doc = params["textDocument"]
+        notifications.append([method, doc])
+        if doc["uri"].endswith("/reopen") and doc["text"] == "changed":
+            # A publication for the previous open arrives after the new open.
+            send(method="textDocument/publishDiagnostics", params={"uri": doc["uri"], "version": 1, "diagnostics": []})
+            continue
+        send(id="work", method="window/workDoneProgress/create", params={"token": "index"})
+        send(method="$/progress", params={"token": "index", "value": {"kind": "begin", "title": "Indexing"}})
+        version = {} if doc["uri"].endswith("/unversioned") else {"version": doc["version"]}
+        send(method="textDocument/publishDiagnostics", params={"uri": doc["uri"], **version, "diagnostics": []})
+    elif method == "textDocument/didChange":
+        notifications.append([method, params])
+        doc = params["textDocument"]
+        if doc["uri"].endswith("/unversioned"):
+            send(method="textDocument/publishDiagnostics", params={"uri": doc["uri"], "diagnostics": []})
+            continue
+        send(method="textDocument/publishDiagnostics", params={**doc, "diagnostics": []})
+        send(method="textDocument/publishDiagnostics", params={**doc, "version": doc["version"] - 1, "diagnostics": []})
+    elif method == "textDocument/didClose":
+        uri = params["textDocument"]["uri"]
+        if uri.endswith("/reopen"):
+            send(method="textDocument/publishDiagnostics", params={"uri": uri, "version": 1, "diagnostics": []})
+    elif method == "test/probe":
+        if params == "finish":
+            send(method="$/progress", params={"token": "index", "value": {"kind": "end"}})
+        if params == "disconnect":
+            break
+        if params == "hold":
+            continue
+        if isinstance(params, list):
+            waiting.append((ident, params))
+            if len(waiting) == 2:
+                for request_id, payload in reversed(waiting):
+                    send(id=request_id, result=payload)
+                waiting.clear()
+            continue
+        send(id=ident, result={"responses": responses, "events": notifications, "cancelled": cancelled})
+    elif method == "$/cancelRequest":
+        cancelled.append(params["id"])
+        send(id=params["id"], result="late")
+    elif method == "shutdown":
+        send(id=ident, result=None)
+    elif method == "exit":
+        break
+    else:
+        notifications.append([method, params])
