@@ -932,3 +932,47 @@ async fn shell_dispatch_requires_permission_for_every_command_before_any_member_
     }
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let env: Arc<dyn verona_exec::env::Environment> =
+        Arc::new(LocalEnvironment::new(dir.path()).unwrap());
+    let tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(verona_tools_fs::write::WriteTool::new(Arc::new(
+            verona_tools_fs::state::FileStateTracker::new(),
+        ))),
+        Arc::new(verona_exec::shell_tool::ShellTool::new()),
+    ];
+    let write =
+        |id: &str| Turn::new().tool_call(id, "write", json!({"path":id,"content":"updated"}));
+    let script = Script::new()
+        .turn(write("draft"))
+        .turn(write("marker"))
+        .turn(Turn::new().text("done"));
+    let mut agent = agent(script, tools, Some(EnvironmentHandle::new(env)));
+    agent
+        .session_mut()
+        .apply_config(
+            &verona_config::load::Loader::new()
+                .flags([
+                    "checks.after_edit=test -f marker",
+                    "permissions.default_mode=bypass",
+                ])
+                .load()
+                .unwrap(),
+        )
+        .unwrap();
+    agent.scheduler.secrets.add_credential("1");
+    agent.scheduler.secrets.add_credential("0");
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.operations.len(), 4);
+    for index in [1, 3] {
+        let check = recorded(&agent, outcome.operations[index]);
+        assert_eq!(check["structured"]["exit_code"], "[REDACTED]");
+    }
+    let state = agent.session().state();
+    assert!(state.context.stack().unwrap().top().is_none());
+    assert_eq!(state.scopes.scopes().count(), 1);
+}

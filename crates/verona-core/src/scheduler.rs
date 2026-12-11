@@ -385,6 +385,10 @@ impl AgentLoop {
             .await?
             .pop()
             .expect("one check");
+        let status = crate::checks::CheckStatus::from_result(
+            &result,
+            matches!(end, End::Known) && !self.steering.interrupted(),
+        );
         let spill = self.visible_result(spiller, "shell", result)?;
         self.settle(
             &op,
@@ -392,7 +396,7 @@ impl AgentLoop {
             &spill.result,
             spill.record,
             end,
-            ResultContext::Check(check),
+            ResultContext::Check(check, status),
         )?;
         Ok(op.id)
     }
@@ -942,16 +946,10 @@ impl AgentLoop {
         let (events, replaces_result) = match context {
             ResultContext::Tool(_) => (Vec::new(), false),
             ResultContext::Scope(events, replaces) => (events, replaces),
-            ResultContext::Check(check) => {
+            ResultContext::Check(check, status) => {
                 let state = self.session.preview(&drafts)?;
-                let events = check.after_result(
-                    &self.session,
-                    &state,
-                    op.id,
-                    cause,
-                    result,
-                    matches!(end, End::Known) && !self.steering.interrupted(),
-                )?;
+                let events =
+                    check.after_result(&self.session, &state, op.id, cause, result, status)?;
                 (events, true)
             }
         };
@@ -1036,7 +1034,7 @@ fn spill_output(
 enum ResultContext {
     Tool(Option<EventRef>),
     Scope(Vec<EventDraft>, bool),
-    Check(crate::checks::Check),
+    Check(crate::checks::Check, crate::checks::CheckStatus),
 }
 
 #[derive(Clone, Copy)]
