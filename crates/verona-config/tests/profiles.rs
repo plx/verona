@@ -183,7 +183,97 @@ fn restoring_an_empty_table_reports_both_the_table_and_removed_child() {
     assert_eq!(event.effective_keys, event.keys);
 }
 
+#[test]
+fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provenance() {
+    let dir = scratch("replacement");
+    let user = dir.join("user.toml");
+    let personal = dir.join("personal.toml");
+    fs::write(&user, "[credentials.anthropic]\nhelper=['fixture']\n").unwrap();
+    fs::write(
+        project_file(&dir),
+        "[credentials.anthropic]\nproject_only=true\n",
+    )
+    .unwrap();
+    fs::write(
+        &personal,
+        "credentials=0\n[profiles.safe.credentials.anthropic]\nkey_file='key.fixture'\n",
+    )
+    .unwrap();
+    let config = Loader::new()
+        .project_root(&dir)
+        .user_file(user)
+        .personal_file(&personal)
+        .profile("safe")
+        .load()
+        .unwrap();
+    let host = Config::from_layers(
+        config.schema().clone(),
+        config
+            .layers()
+            .iter()
+            .filter(|l| l.layer() != Layer::Project)
+            .cloned()
+            .collect(),
+    )
+    .unwrap();
+    let again = Config::from_layers(host.schema().clone(), host.layers().to_vec()).unwrap();
+    for selected in [&config, &host, &again] {
+        assert!(selected.get(&key("credentials.anthropic.helper")).is_none());
+        assert!(
+            selected
+                .get(&key("credentials.anthropic.project_only"))
+                .is_none()
+        );
+        let keyfile = key("credentials.anthropic.key_file");
+        assert_eq!(
+            selected.get(&keyfile).unwrap().as_str(),
+            Some("key.fixture")
+        );
+        assert_eq!(selected.provenance(&keyfile), config.provenance(&keyfile));
+    }
+
+    let mut watcher = ConfigWatcher::new(
+        Loader::new()
+            .project_root(&dir)
+            .personal_file(&personal)
+            .profile("safe"),
+    )
+    .unwrap();
+    // The personal profile's effective table stays the same. Removing its
+    // ordinary scalar allows values from lower layers to become visible.
+    fs::write(
+        personal,
+        "[profiles.safe.credentials.anthropic]\nkey_file='key.fixture'\n",
+    )
+    .unwrap();
+    let event = watcher.poll().unwrap().unwrap();
+    assert!(event.keys.contains(&key("credentials")));
+    assert!(
+        event
+            .effective_keys
+            .contains(&key("credentials.anthropic.project_only"))
+    );
+}
+
 proptest! {
+    #[test]
+    fn retained_layers_reproduce_values_and_sources_across_shape_changes(
+        lower in 0u8..5, base in 0u8..5, overlay in 0u8..5
+    ) {
+        fn shape(kind:u8)->&'static str {
+            match kind {0=>"9",1=>"[1,2]",2=>"{ x=1 }",3=>"{ y=2 }",_=>"{ nested={ flag=true } }"}
+        }
+        let defaults:toml::Table=format!("sample={}",shape(lower)).parse().expect("valid defaults");
+        let config=Loader::new().defaults(defaults)
+            .flag(format!("sample={}",shape(base)))
+            .flag(format!("profiles.fast.sample={}",shape(overlay)))
+            .profile("fast").load().unwrap();
+        let rebuilt=Config::from_layers(config.schema().clone(),config.layers().to_vec()).unwrap();
+        prop_assert_eq!(rebuilt.values(),config.values());
+        let root=KeyPath::root();
+        prop_assert!(rebuilt.provenance_under(&root).eq(config.provenance_under(&root)));
+    }
+
     #[test]
     fn effective_profile_values_agree_with_overlay_then_env_then_flags(
         base in any::<i16>(), overlay in prop::option::of(any::<i16>()), env in prop::option::of(any::<i16>()),

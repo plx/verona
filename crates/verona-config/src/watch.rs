@@ -180,27 +180,34 @@ fn changed_keys(before: &Config, after: &Config) -> Vec<KeyPath> {
 
 fn changed_layer_keys(before: &Config, after: &Config) -> BTreeSet<KeyPath> {
     fn leaves<'a>(
-        layer: Layer,
+        piece: (Layer, usize),
         prefix: &KeyPath,
         table: &'a toml::Table,
-        out: &mut BTreeMap<(Layer, KeyPath), &'a Value>,
+        out: &mut BTreeMap<((Layer, usize), KeyPath), &'a Value>,
     ) {
         for (key, value) in table {
             let path = prefix.child(key);
             match value {
                 Value::Table(children) if !children.is_empty() => {
-                    leaves(layer, &path, children, out);
+                    leaves(piece, &path, children, out);
                 }
                 _ => {
-                    out.insert((layer, path), value);
+                    out.insert((piece, path), value);
                 }
             }
         }
     }
-    fn values(config: &Config) -> BTreeMap<(Layer, KeyPath), &Value> {
+    fn values(config: &Config) -> BTreeMap<((Layer, usize), KeyPath), &Value> {
         let mut result = BTreeMap::new();
         for layer in config.layers() {
-            leaves(layer.layer(), &KeyPath::root(), layer.values(), &mut result);
+            for (index, piece) in layer.contributions().iter().enumerate() {
+                leaves(
+                    (layer.layer(), index),
+                    &KeyPath::root(),
+                    piece.values(),
+                    &mut result,
+                );
+            }
         }
         result
     }

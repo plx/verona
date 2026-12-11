@@ -312,6 +312,10 @@ pub struct LayerData {
     values: Table,
     key_origins: BTreeMap<KeyPath, Origin>,
     warnings: Vec<Warning>,
+    // Merging tables is order-sensitive when an intervening scalar removed
+    // an earlier table. Keep both contributions for filtered remerges, while
+    // values() continues to expose the one effective array per authority.
+    profile_parts: Option<Box<[Self; 2]>>,
 }
 
 impl LayerData {
@@ -324,6 +328,7 @@ impl LayerData {
             values: Table::new(),
             key_origins: BTreeMap::new(),
             warnings: Vec::new(),
+            profile_parts: None,
         }
     }
 
@@ -377,6 +382,7 @@ impl LayerData {
             values,
             key_origins,
             warnings: Vec::new(),
+            profile_parts: None,
         })
     }
 
@@ -588,10 +594,19 @@ impl LayerData {
     // Per-authority consumers (notably permission rules) read each source
     // independently. A profile's array replaces that file's base array.
     pub(crate) fn apply_profile(&mut self, overlay: Self) {
+        let parts = Box::new([self.clone(), overlay]);
+        let overlay = &parts[1];
         crate::load::merge(&mut self.values, &overlay.values);
-        self.key_origins.extend(overlay.key_origins);
+        self.key_origins.extend(overlay.key_origins.clone());
         self.key_origins
             .retain(|key, _| key.lookup(&self.values).is_some());
+        self.profile_parts = Some(parts);
+    }
+
+    pub(crate) fn contributions(&self) -> &[Self] {
+        self.profile_parts
+            .as_deref()
+            .map_or_else(|| std::slice::from_ref(self), |parts| parts.as_slice())
     }
 
     /// The layer this data belongs to.
@@ -606,7 +621,8 @@ impl LayerData {
         &self.origin
     }
 
-    /// The layer's values, before merging.
+    /// This layer's values after its selected profile and before combining
+    /// it with other layers.
     #[must_use]
     pub fn values(&self) -> &Table {
         &self.values

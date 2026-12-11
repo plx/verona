@@ -411,7 +411,11 @@ impl Config {
         let mut warnings = Vec::new();
         for layer in raw {
             let (mut base, overlay) = layer.split_profile(selected)?;
-            for piece in std::iter::once(&base).chain(overlay.as_ref()) {
+            if let Some(overlay) = overlay {
+                found = true;
+                base.apply_profile(overlay);
+            }
+            for piece in base.contributions() {
                 warnings.extend(piece.warnings().iter().cloned());
                 for key in piece.values().keys() {
                     if !schema.is_known(key) {
@@ -429,10 +433,6 @@ impl Config {
                     piece,
                     &mut provenance,
                 );
-            }
-            if let Some(overlay) = overlay {
-                found = true;
-                base.apply_profile(overlay);
             }
             layers.push(base);
         }
@@ -485,7 +485,9 @@ impl Config {
         &self.schema
     }
 
-    /// The layers that were present, lowest first, each with its own values.
+    /// The layers that were present, lowest first. Each exposes its own
+    /// profiled values and retains the operations needed to recompute a
+    /// filtered configuration with [`Self::from_layers`].
     #[must_use]
     pub fn layers(&self) -> &[LayerData] {
         &self.layers
