@@ -42,6 +42,10 @@ config-reference:
 doc *args:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps {{ args }}
 
+# Check the locked dependency graph against the license, advisory and ban policy.
+audit:
+    cargo deny --locked check advisories bans licenses
+
 # Build and open the docs in a browser.
 doc-open:
     cargo doc --workspace --no-deps --open

@@ -1,0 +1,24 @@
+# Dependency audit
+
+The Linux dependency audit checks the locked workspace with all workspace features, dev dependencies and target-specific dependencies. Install the same tool version used in CI and run the audit from the workspace root.
+
+```sh
+cargo install cargo-deny --version '=0.22.3' --locked
+just audit
+```
+
+The audit fetches RustSec’s advisory database. A vulnerability affecting a resolved version fails the job. Update or replace the affected crate, then rerun the audit. The bans check rejects wildcard versions for registry dependencies and reports duplicate crate versions with their dependency chains. Workspace path dependencies can omit a version. [RustSec](https://rustsec.org/advisories/) · [Audit configuration](../deny.toml)
+
+## License review
+
+A dependency must offer a license expression satisfied by the allowlist or a named exception. For an `OR` expression, one allowed alternative suffices. Each part of an `AND` expression must be covered. Code copied or ported into Verona still follows the attribution rules in the working agreement. [License configuration](https://embarkstudios.github.io/cargo-deny/checks/licenses/cfg.html) · [Working agreement](../AGENTS.md)
+
+| Dependency or group | What to review |
+| --- | --- |
+| `ar_archive_writer` | Uses Apache-2.0 with LLVM-exception. The exception in the audit applies only to this crate. [LLVM exception](https://spdx.org/licenses/LLVM-exception.html) |
+| `webpki-root-certs` | Contains trust-anchor data under CDLA-Permissive-2.0. Its audit exception applies only to this package. [Data license](https://spdx.org/licenses/CDLA-Permissive-2.0.html) |
+| ICU data, `unicode-ident` and related crates | Unicode-3.0 covers Unicode data and software. Some crates combine it with additional licenses. [Unicode license](https://spdx.org/licenses/Unicode-3.0.html) |
+| `aws-lc-sys`, `ring` and `encoding_rs` | The package metadata lists multiple required licenses. Check the package notices for the native or generated material when preparing a distribution. |
+| Proposed Monty integration | The roadmap records `MIT AND Python-2.0.1`. Review both terms before adding Monty to the graph. [Project license decision](https://github.com/plx/verona/issues/121) |
+
+Run `cargo deny --locked list` to inspect the current inventory. Keep each new license exception scoped to the package that needs it.
