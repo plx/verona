@@ -125,6 +125,25 @@ fn conflicted_path_is_counted_once() {
     assert!(!state.is_clean());
 }
 
+#[test]
+fn explicit_exclusions_and_hidden_untracked_directory_counts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("checkout");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    let excludes = temp.path().join("global excludes");
+    fs::write(&excludes, "ignored.txt\n").unwrap();
+    git(
+        &root,
+        &["config", "core.excludesFile", excludes.to_str().unwrap()],
+    );
+    git(&root, &["config", "status.showUntrackedFiles", "no"]);
+    fs::write(root.join("ignored.txt"), "ignored").unwrap();
+    assert!(inspect(&root).unwrap().is_clean());
+    fs::write(root.join("keep.txt"), "untracked").unwrap();
+    assert_eq!(inspect(&root).unwrap().untracked, 1);
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(24))]
     #[test]

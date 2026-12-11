@@ -80,11 +80,7 @@ impl fmt::Display for GitSummary {
 /// # Errors
 /// Returns an error outside a working tree and when Git metadata cannot be read.
 pub fn inspect(directory: &Path) -> Result<GitSummary> {
-    // Prompt construction runs before checkout approval. Disable repository-controlled programs, including filters and filesystem monitors.
-    let repo = gix::open::Options::isolated()
-        .filter_config_section(|_| false)
-        .discover(directory)
-        .context("discovering Git checkout")?;
+    let repo = open_for_status(directory)?;
     ensure!(
         repo.workdir().is_some(),
         "Git repository has no working tree"
@@ -98,8 +94,10 @@ pub fn inspect(directory: &Path) -> Result<GitSummary> {
         untracked: 0,
         conflicts: 0,
     };
+    let walk = repo.dirwalk_options()?;
     let status = repo
         .status(gix::progress::Discard)?
+        .index_worktree_options_mut(|options| options.dirwalk_options = Some(walk))
         .untracked_files(UntrackedFiles::Files)
         .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
         .index_worktree_rewrites(None)
@@ -130,4 +128,30 @@ pub fn inspect(directory: &Path) -> Result<GitSummary> {
         }
     }
     Ok(result)
+}
+
+fn open_for_status(directory: &Path) -> Result<gix::Repository> {
+    // Loading ignore rules requires the host's Git configuration and its HOME
+    // and XDG paths. Only our explicit override can supply a sensitive setting
+    // to the status engine, so checkout-controlled programs remain disabled.
+    let mut permissions = gix::open::Permissions::isolated();
+    permissions.config.user = true;
+    permissions.config.git = true;
+    permissions.config.system = true;
+    permissions.config.includes = true;
+    permissions.env.home = gix::sec::Permission::Allow;
+    permissions.env.xdg_config_home = gix::sec::Permission::Allow;
+    let mut repo = gix::open::Options::default()
+        .permissions(permissions)
+        .filter_config_section(|meta| meta.source == gix::config::Source::Api)
+        .discover(directory)
+        .context("discovering Git checkout")?;
+    if let Some(path) = repo.config_snapshot().string("core.excludesFile") {
+        let mut override_value = gix::bstr::BString::from("core.excludesFile=");
+        override_value.extend_from_slice(&path);
+        let mut config = repo.config_snapshot_mut();
+        config.append_config([override_value], gix::config::Source::Api)?;
+        config.commit()?;
+    }
+    Ok(repo)
 }

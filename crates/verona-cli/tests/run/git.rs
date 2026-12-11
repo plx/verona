@@ -18,9 +18,14 @@ async fn git_inspector_works_before_a_session_and_the_model_receives_the_change_
         .output()
         .unwrap();
     assert!(init.status.success());
+    let user = f.0.join("user");
+    std::fs::create_dir_all(user.join(".config/git")).unwrap();
+    std::fs::write(user.join(".config/git/ignore"), "generated.log\n").unwrap();
+    std::fs::write(f.0.join("generated.log"), "ignored globally").unwrap();
     std::fs::write(f.0.join(".gitignore"), "home/\nuser/\n").unwrap();
     let inspection = f
         .subcommand(&model.uri(), "inspect")
+        .env("XDG_CONFIG_HOME", user.join(".config"))
         .args(["git", "--json"])
         .output()
         .await
@@ -34,7 +39,13 @@ async fn git_inspector_works_before_a_session_and_the_model_receives_the_change_
     assert_eq!(git["branch"], "fixture-branch");
     assert_eq!(git["commit"], Value::Null);
     assert_eq!(git["untracked"], 2);
-    let answer = f.run(&model.uri(), "json").await;
+    let answer = f
+        .command(&model.uri())
+        .env("XDG_CONFIG_HOME", user.join(".config"))
+        .args(["Read the greeting.", "--output-format", "json"])
+        .output()
+        .await
+        .unwrap();
     assert!(
         answer.status.success(),
         "{}",
