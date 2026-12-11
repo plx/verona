@@ -3367,9 +3367,12 @@ name = "verona-decision"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "proptest",
+ "regex",
  "serde",
  "serde_json",
  "thiserror",
+ "verona-config",
  "verona-content",
 ]
 
