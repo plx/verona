@@ -12,7 +12,7 @@ use verona_model::{
     event::{JournalEvent, RawEvent},
     id::{AttemptId, ObjectRef},
     invocation::{InvocationInput, InvocationProgress},
-    operation::{OperationSettled, OperationState},
+    operation::{OperationOutcomeUnknown, OperationSettled, OperationState},
     refs::ActorRef,
     state::SessionState,
     transition::ContextTransition,
@@ -171,6 +171,12 @@ pub(super) fn project(
             };
             event
         }
+        Payload::OperationOutcomeUnknown(unknown) => {
+            let Some(event) = unknown_tool(store, state, unknown)? else {
+                return Ok(None);
+            };
+            event
+        }
         Payload::ContextTransitionCommitted(t) => {
             let Some(event) = scope_change(store, state, &t)? else {
                 return Ok(None);
@@ -211,6 +217,38 @@ fn settled_tool(
     Ok(Some(Durable::ToolCallFinished {
         operation: op.id,
         status,
+        result,
+    }))
+}
+
+fn unknown_tool(
+    store: &dyn ObjectStore,
+    state: &SessionState,
+    unknown: OperationOutcomeUnknown,
+) -> Result<Option<Durable>, ApiError> {
+    let Some(op) = state.operations.get(unknown.operation_id) else {
+        return Ok(None);
+    };
+    if op.origin_invocation_id.is_none() {
+        return Ok(None);
+    }
+    let result = if let Some(reference) = unknown.reason_ref {
+        let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+        if let Ok(result) = serde_json::from_slice::<ToolResult>(&object.bytes) {
+            output(result)?
+        } else if object.meta.media_type == verona_store::objects::MediaType::TEXT_UTF8 {
+            ToolOutput::text(String::from_utf8(object.bytes)?)
+        } else {
+            ToolOutput::text(format!(
+                "The external outcome is unknown. Recorded reason: {reference}"
+            ))
+        }
+    } else {
+        ToolOutput::text("The external outcome is unknown.")
+    };
+    Ok(Some(Durable::ToolCallFinished {
+        operation: op.id,
+        status: ToolCallStatus::Unknown,
         result,
     }))
 }
