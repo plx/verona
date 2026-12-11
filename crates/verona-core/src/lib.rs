@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod budgets;
+pub mod capabilities;
 pub mod checks;
 pub mod controls;
 pub mod decisions;
