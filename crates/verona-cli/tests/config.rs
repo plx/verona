@@ -255,7 +255,14 @@ fn watch_reports_one_profile_update_then_recovers_from_a_malformed_file() {
         json!({"event":"changed","keys":["sample.limit","sample.value"],"effective_keys":["sample.limit","sample.value"]})
     );
     p.write(file, "[broken");
-    assert_eq!(next()["event"], "error");
+    let diagnostic = next();
+    assert_eq!(diagnostic["event"], "error");
+    assert!(
+        diagnostic["error"]
+            .as_str()
+            .unwrap()
+            .contains("unclosed table")
+    );
     p.write(file, "[profiles.fast.sample]\nvalue=2\nlimit=20\n");
     assert_eq!(
         next(),
