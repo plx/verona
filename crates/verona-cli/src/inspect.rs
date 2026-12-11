@@ -1,6 +1,7 @@
 //! Read-only inspection of frozen invocations, context revisions and the
 //! scope/attempt tree. Owned by #114 (spec 3.5, 13.1 and 16.2).
 
+mod cache;
 mod diff;
 
 use std::collections::BTreeMap;
@@ -60,6 +61,8 @@ enum View {
         #[arg(long, value_name = "ID")]
         revision: Option<RevisionId>,
     },
+    /// Compare Messages cache expectations and reported token counts in session order.
+    Cache,
     /// Show the scope attempt tree and recorded outcomes.
     Scopes,
     /// Compare two recorded context revisions or frozen invocation inputs.
@@ -98,6 +101,7 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
             show_context(out, args.json, *first, &state, &objects)
         }
         View::Diff(target) => diff::show(out, args.json, target, project, &sessions, &objects),
+        View::Cache => cache::show(out, args.json, project, *first, &objects),
         View::Scopes => {
             let state = state_at(project, *first, None)?;
             show_scopes(out, args.json, *first, &state, &objects)

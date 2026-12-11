@@ -115,6 +115,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             verona_decision::local::LocalBackend::from_config(&host)?;
             let execution = config.execution_settings()?;
             verona_lsp::registry::Registry::from_config(&config)?;
+            verona_core::controls::anthropic_cache_ttl(config.values())?;
             settings::permission_mode(&config)?;
             settings::permission_mode(&host)?;
             let mut bases = PathBases::new(cwd);
