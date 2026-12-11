@@ -218,6 +218,17 @@ impl Settings {
             }
         }
         let choice = &body["tool_choice"];
+        let model = crate::lower::base_model_id(body["model"].as_str().unwrap_or_default());
+        let default_effort = match model {
+            "claude-opus-5-5" | "claude-haiku-5-5" => Some("medium"),
+            name if name.starts_with("claude-") => Some("high"),
+            _ => None,
+        };
+        let effort = body["output_config"]["effort"].as_str().or(default_effort);
+        let mut thinking = body["thinking"].clone();
+        if let Some(settings) = thinking.as_object_mut() {
+            settings.remove("display");
+        }
         let mut settings = Self {
             fast: body["speed"] == "fast",
             tool_choice: if choice.is_null() || *choice == serde_json::json!({"type":"auto"}) {
@@ -225,8 +236,8 @@ impl Settings {
             } else {
                 choice.clone()
             },
-            thinking: body["thinking"].clone(),
-            effort: body["output_config"]["effort"].clone(),
+            thinking,
+            effort: serde_json::json!(effort),
             ..Self::default()
         };
         for msg in body["messages"].as_array().into_iter().flatten() {
@@ -428,6 +439,20 @@ mod tests {
             assert_eq!(report.expected_through, None);
             assert_eq!(report.status, CacheStatus::NoKnownPrefix);
         }
+    }
+
+    #[test]
+    fn explicit_default_effort_and_summary_display_preserve_the_cached_prefix() {
+        let mut history = CacheHistory::default();
+        let mut body = body("static", "1h");
+        body["model"] = serde_json::json!("claude-opus-5-5");
+        body["thinking"] = serde_json::json!({"type":"adaptive","display":"omitted"});
+        history.observe("p", &body, &usage(Some(0), Some(4096)), 0);
+        body["thinking"]["display"] = serde_json::json!("summarized");
+        body["output_config"] = serde_json::json!({"effort":"medium"});
+        let next = history.observe("p", &body, &usage(Some(4096), Some(0)), 1);
+        assert_eq!(next.expected_through.as_deref(), Some("/system/0"));
+        assert_eq!(next.first_difference, None);
     }
 
     #[test]
