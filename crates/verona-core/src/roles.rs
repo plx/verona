@@ -116,6 +116,16 @@ pub struct RoleProvider {
     pub credentials: Credentials,
 }
 
+impl RoleProvider {
+    fn fingerprint(&self, session: verona_model::id::SessionId) -> Option<String> {
+        verona_provider::adapter::registration_fingerprint(
+            session.as_uuid().as_bytes(),
+            self.adapter.as_ref(),
+            &self.credentials,
+        )
+    }
+}
+
 /// Provider selections, in the resolver's priority order. A hard pin has no
 /// other candidate. Each fallback has its own trace and request settings.
 #[derive(Debug)]
@@ -239,7 +249,13 @@ impl RoleProviders {
                 provider_health: Some(change),
             }) = serde_json::from_slice(&object.bytes)
             {
-                self.observe_health(&change);
+                let outage = change.evidence();
+                if let Some(expected) = &outage.registration
+                    && let Some(transport) = self.get(&outage.provider)
+                    && transport.fingerprint(outage.session).as_ref() == Some(expected)
+                {
+                    self.observe_health(&change);
+                }
             }
         }
         Ok(())

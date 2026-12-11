@@ -927,6 +927,7 @@ struct Shared {
 /// [module documentation](self) for an example.
 #[derive(Debug, Clone)]
 pub struct ScriptedProvider {
+    deployment: String,
     shared: Arc<Mutex<Shared>>,
     chunking: Chunking,
     info: AdapterInfo,
@@ -937,7 +938,9 @@ impl ScriptedProvider {
     /// A provider that plays `script`.
     #[must_use]
     pub fn new(script: Script) -> Self {
+        use verona_model::id::{IdGen, SessionId, SystemIdGen};
         Self {
+            deployment: SystemIdGen.next_id::<SessionId>().to_string(),
             shared: Arc::new(Mutex::new(Shared {
                 turns: script.turns.into(),
                 ..Shared::default()
@@ -1074,6 +1077,10 @@ fn script_error(violation: &ScriptViolation) -> ProviderError {
 }
 
 impl ProviderAdapter for ScriptedProvider {
+    fn deployment_scope(&self) -> Option<Vec<&[u8]>> {
+        Some(vec![self.deployment.as_bytes()])
+    }
+
     fn info(&self) -> AdapterInfo {
         self.info.clone()
     }

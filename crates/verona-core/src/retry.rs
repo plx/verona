@@ -372,6 +372,7 @@ impl AgentLoop {
             let health = HealthChange::failed(
                 &self.session,
                 provider_id,
+                provider,
                 invocation,
                 &reason,
                 decision.err(),

@@ -691,3 +691,45 @@ async fn explicit_account_quota_failures_switch_provider_without_retrying_the_sa
         );
     }
 }
+
+#[tokio::test]
+async fn resuming_checks_both_the_account_and_deployment_before_restoring_an_outage() {
+    use verona_provider::adapter::{ProviderAdapter, Secret};
+    let clock = Arc::new(ManualClock::default());
+    let mut h = harness_with_clock(
+        vec![Turn::error(overload(Duration::from_secs(90)))],
+        vec![Turn::new().text("backup")],
+        clock,
+    );
+    let key = |value| Credentials::ApiKey(Secret::new(value));
+    h.agent
+        .providers
+        .register("one", h.first.clone(), key("old-fixture-only"));
+    let first = h.agent.run().await.unwrap().invocations[0];
+    let recorded = attempts(h.agent.session(), first).pop().unwrap();
+    let serialized = serde_json::to_string(&recorded).unwrap();
+    assert!(!serialized.contains("old-fixture-only"));
+    let setup = h.agent.setup.clone();
+    let old = h.agent.into_session();
+    let replacement = Arc::new(ScriptedProvider::new(
+        Script::new().adapter_info(h.first.info()),
+    ));
+    for (provider, credentials, expected) in [
+        (h.first.clone(), key("old-fixture-only"), "two"),
+        (h.first.clone(), key("replacement-fixture-only"), "one"),
+        (replacement, key("old-fixture-only"), "one"),
+    ] {
+        let mut registry = RoleProviders::new(Catalog::default());
+        registry.register("one", provider, credentials);
+        registry.register("two", h.next.clone(), Credentials::None);
+        let session = Session::open(old.env().clone(), old.id()).unwrap();
+        let agent =
+            AgentLoop::start_with_providers(session, setup.clone(), None, registry).unwrap();
+        let now = agent.session().env().clock.now();
+        let choices = agent
+            .providers
+            .candidates_at(&agent.session().settings().unwrap(), &"main".into(), now)
+            .unwrap();
+        assert_eq!(choices.primary.provider.as_str(), expected);
+    }
+}

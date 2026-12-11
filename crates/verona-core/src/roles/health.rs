@@ -18,6 +18,10 @@ use crate::r#loop::InvocationFailure;
 pub struct ProviderCooldown {
     /// Registration whose calls failed.
     pub provider: ProviderId,
+    /// Opaque scope for this account and deployment, specific to the originating
+    /// session. Without a stable identity the observation is live-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<String>,
     /// Session that observed the failure.
     pub session: SessionId,
     /// Invocation whose transport exhausted its policy.
@@ -95,6 +99,7 @@ impl HealthChange {
     pub(crate) fn failed(
         session: &crate::session::Session,
         provider: &ProviderId,
+        transport: &super::RoleProvider,
         invocation: InvocationId,
         reason: &InvocationFailure,
         stop: Option<GiveUpReason>,
@@ -131,6 +136,7 @@ impl HealthChange {
         let now = session.env().clock.now();
         Some(Self::CoolingDown(ProviderCooldown {
             provider: provider.clone(),
+            registration: transport.fingerprint(session.id()),
             session: session.id(),
             invocation,
             cause,
@@ -223,7 +229,7 @@ mod tests {
             let shorter_deadline = offset + duration;
             let initial = shorter_deadline + extra;
             let ids = SequentialIdGen::new();
-            let original = ProviderCooldown { provider:"one".into(), session:ids.next_id(),
+            let original = ProviderCooldown { provider:"one".into(), registration:None, session:ids.next_id(),
                 invocation:ids.next_id(), cause:HealthFailure::Overloaded, observed_at:Timestamp::from_millis(0),
                 retry_at:Timestamp::from_millis(initial), observed_through:Seq::new(5) };
             let overlap = ProviderCooldown { invocation:ids.next_id(), observed_through:Seq::new(7),
