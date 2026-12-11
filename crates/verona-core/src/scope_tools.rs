@@ -6,6 +6,7 @@ mod cuts;
 mod inputs;
 mod lifecycle;
 mod raise;
+mod records;
 mod retry;
 
 use std::sync::{Arc, LazyLock};
@@ -35,15 +36,19 @@ pub(crate) enum Command {
     Rewind,
     Fold,
     Raise,
+    Note,
+    Export,
 }
 
-const COMMANDS: [Command; 6] = [
+const COMMANDS: [Command; 8] = [
     Command::Enter,
     Command::Finish,
     Command::Retry,
     Command::Rewind,
     Command::Fold,
     Command::Raise,
+    Command::Note,
+    Command::Export,
 ];
 
 static TOOLS: LazyLock<Vec<(Command, Arc<dyn Tool>)>> = LazyLock::new(|| {
@@ -95,6 +100,16 @@ pub(crate) fn command(setup: &LoopSetup, name: &str) -> Option<Command> {
         .map(|(command, _)| *command)
 }
 
+impl Command {
+    pub(crate) fn changes_context(self, arguments: &Value) -> bool {
+        match self {
+            Self::Note | Self::Export => false,
+            Self::Rewind | Self::Fold => arguments.get("cut").is_some(),
+            Self::Enter | Self::Finish | Self::Retry | Self::Raise => true,
+        }
+    }
+}
+
 #[async_trait]
 impl Tool for Command {
     fn name(&self) -> &'static str {
@@ -105,11 +120,20 @@ impl Tool for Command {
             Self::Rewind => "scope_rewind",
             Self::Fold => "scope_fold",
             Self::Raise => "scope_raise",
+            Self::Note => "scope_note",
+            Self::Export => "scope_export",
         }
     }
 
     fn description(&self) -> &'static str {
         match self {
+            Self::Note => {
+                "Record a reusable discovery, limitation, or rejected alternative for the current attempt. Optionally attach metadata."
+            }
+            Self::Export => {
+                "Record an artifact or runtime capability produced by this attempt. Supply its kind and a descriptor of its contents, dependencies and lifetime."
+            }
+
             Self::Raise => {
                 "Report a finding beyond the current goal. Give the signal kind and finding. The harness selects a receiving ancestor, or escalates to the user. You may request an ancestor by its opening handle."
             }
@@ -135,6 +159,13 @@ impl Tool for Command {
 
     fn input_schema(&self) -> Value {
         match self {
+            Self::Note => {
+                json!({"type":"object","properties":{"text":{"type":"string","minLength":1},"metadata":{"type":"object"}},"required":["text"],"additionalProperties":false})
+            }
+            Self::Export => {
+                json!({"type":"object","properties":{"kind":{"type":"string","minLength":1},"descriptor":{"type":"object"}},"required":["kind","descriptor"],"additionalProperties":false})
+            }
+
             Self::Raise => {
                 json!({"type":"object","properties":{"kind":{"type":"string","minLength":1},"finding":{"type":"string","minLength":1},"requested_receiver":{"type":"string"}},"required":["kind","finding"],"additionalProperties":false})
             }

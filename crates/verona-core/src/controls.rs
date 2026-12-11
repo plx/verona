@@ -20,12 +20,10 @@ use verona_model::control::{ConfigApplied, ConfigLayer};
 use verona_model::id::ObjectRef;
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_protocol::command::{Control, Effort, PermissionMode};
-use verona_provider::request::ReasoningEffort;
 use verona_roles::config::{RolesConfigError, load_roles};
 use verona_store::objects::{Digest, ObjectError};
 
 use crate::r#loop::LoopConfig;
-use crate::prepare::ModelConfig;
 use crate::session::{EventDraft, Session, SessionError};
 
 /// Why a configuration snapshot could not be recorded or used.
@@ -63,14 +61,6 @@ pub enum SettingsError {
     /// The session has no recorded loop settings.
     #[error("the session has no starting loop configuration")]
     MissingLoop,
-    /// The active role selects a provider the single-adapter loop does not own.
-    #[error("session requires provider {required}, but the available adapter is {available}")]
-    Provider {
-        /// The selected provider.
-        required: String,
-        /// The available adapter.
-        available: String,
-    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -203,32 +193,11 @@ impl SessionSettings {
             .ok_or(SettingsError::MissingLoop)
     }
 
-    pub(crate) fn model(&self, adapter: &str) -> Result<ModelConfig, SettingsError> {
-        let (provider, base) = self.startup.as_ref().ok_or(SettingsError::MissingLoop)?;
-        let selection = self.overrides.get(&self.role);
-        let required = selection.map_or(provider.as_str(), |pin| &pin.provider);
-        if required != adapter {
-            return Err(SettingsError::Provider {
-                required: required.into(),
-                available: adapter.into(),
-            });
-        }
-        let mut model = base.model.clone();
-        if let Some(pin) = selection {
-            model.model = pin.model.clone().into();
-            if let Some(effort) = pin.effort {
-                model.reasoning.get_or_insert_with(Default::default).effort = Some(match effort {
-                    Effort::None => ReasoningEffort::None,
-                    Effort::Minimal => ReasoningEffort::Minimal,
-                    Effort::Low => ReasoningEffort::Low,
-                    Effort::Medium => ReasoningEffort::Medium,
-                    Effort::High => ReasoningEffort::High,
-                    Effort::Xhigh => ReasoningEffort::Xhigh,
-                    Effort::Max => ReasoningEffort::Max,
-                });
-            }
-        }
-        Ok(model)
+    pub(crate) fn startup_provider(&self) -> Result<&str, SettingsError> {
+        self.startup
+            .as_ref()
+            .map(|(provider, _)| provider.as_str())
+            .ok_or(SettingsError::MissingLoop)
     }
 }
 
@@ -464,8 +433,9 @@ mod tests {
 
     use super::*;
     use crate::r#loop::{AgentLoop, LoopSetup};
-    use crate::prepare::{FrozenModelConfig, RequestPreamble};
+    use crate::prepare::{FrozenModelConfig, ModelConfig, RequestPreamble};
     use crate::session::SessionEnv;
+    use verona_provider::request::ReasoningEffort;
 
     fn env() -> SessionEnv {
         SessionEnv::new(
@@ -506,7 +476,8 @@ mod tests {
         let provider = Arc::new(ScriptedProvider::new(
             Script::new()
                 .turn(Turn::new().text("first"))
-                .turn(Turn::new().text("second")),
+                .turn(Turn::new().text("second"))
+                .turn(Turn::new().text("third")),
         ));
         let mut agent = AgentLoop::start_configured(
             session,
@@ -551,17 +522,9 @@ mod tests {
                 effort: Some(Effort::High),
             })
             .expect("pin model");
-        assert_eq!(
-            agent
-                .session()
-                .settings()
-                .expect("settings")
-                .model(ADAPTER_ID)
-                .expect("model")
-                .model
-                .as_str(),
-            "original"
-        );
+        let settings = agent.session().settings().expect("settings");
+        assert_eq!(settings.role, "main");
+        assert_eq!(settings.overrides["reviewer"].model, "alternate");
         let change = agent
             .session_mut()
             .set_control(Control::Role {
@@ -596,23 +559,31 @@ mod tests {
             change
         );
 
-        verify_clear_and_replay(agent);
+        verify_clear_and_replay(agent, &provider).await;
     }
 
-    fn verify_clear_and_replay(mut agent: AgentLoop) {
+    async fn verify_clear_and_replay(mut agent: AgentLoop, provider: &ScriptedProvider) {
         agent
             .session_mut()
             .set_control(Control::ClearModelOverride {
                 role: "reviewer".into(),
             })
             .expect("clear pin");
+        agent
+            .submit(&Item::text(Role::User, "three"))
+            .expect("submit");
+        agent
+            .run()
+            .await
+            .expect("unpinned role uses its default preference");
+        assert_eq!(provider.canonical_requests()[2].model.as_str(), "original");
         let replayed =
             Session::open(agent.session().env().clone(), agent.session().id()).expect("reopen");
         let settings = replayed.settings().expect("load controls");
         assert_eq!(settings.role, "reviewer");
         assert!(settings.overrides.is_empty());
         assert_eq!(
-            settings.model(ADAPTER_ID).expect("model").model.as_str(),
+            settings.loop_config().expect("config").model.model.as_str(),
             "original"
         );
         assert_eq!(replayed.state(), agent.session().state());

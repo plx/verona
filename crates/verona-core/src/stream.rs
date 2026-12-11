@@ -43,15 +43,32 @@ impl InvocationEvents {
         if (self.0.receiver_count() != 0 || session.notices.receiver_count() != 0)
             && let Some(update) = live_update(invocation, event, counts)
         {
-            let preview: ClientEvent = EphemeralEvent::new(session.id(), update).into();
-            if session.notices.receiver_count() != 0 {
-                let _ = session.notices.send(crate::api::Notice::Preview {
-                    at: session.head(),
-                    event: std::sync::Arc::new(preview.clone()),
-                });
-            }
-            let _ = self.0.send(preview);
+            self.preview(session, update);
         }
+    }
+
+    fn preview(&self, session: &crate::session::Session, event: Ephemeral) {
+        let preview: ClientEvent = EphemeralEvent::new(session.id(), event).into();
+        if session.notices.receiver_count() != 0 {
+            let _ = session.notices.send(crate::api::Notice::Preview {
+                at: session.head(),
+                event: std::sync::Arc::new(preview.clone()),
+            });
+        }
+        let _ = self.0.send(preview);
+    }
+
+    pub(crate) fn role_error(
+        &self,
+        session: &crate::session::Session,
+        error: &crate::roles::RoleError,
+    ) {
+        self.preview(
+            session,
+            Ephemeral::Error {
+                error: ErrorInfo::new(ErrorKind::RoleResolution, error.to_string()),
+            },
+        );
     }
 
     pub(crate) fn durable(&self, row: &RawEvent, build: impl FnOnce() -> Durable) {
@@ -122,7 +139,11 @@ fn live_update(
     })
 }
 
-pub(crate) fn started(prepared: &PreparedInvocation, attempt: Option<AttemptId>) -> Durable {
+pub(crate) fn started(
+    prepared: &PreparedInvocation,
+    attempt: Option<AttemptId>,
+    resolution: &verona_roles::resolve::Resolution,
+) -> Durable {
     let effort = prepared
         .request
         .reasoning
@@ -131,8 +152,8 @@ pub(crate) fn started(prepared: &PreparedInvocation, attempt: Option<AttemptId>)
     Durable::InvocationStarted {
         invocation: prepared.input.invocation_id,
         attempt,
-        role: "main".into(),
-        provider: prepared.input.adapter_id.clone(),
+        role: resolution.role.to_string(),
+        provider: resolution.provider.to_string(),
         model: prepared.lowered.model.to_string(),
         effort: effort.map(|effort| match effort {
             ReasoningEffort::None => Effort::None,

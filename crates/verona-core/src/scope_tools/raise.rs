@@ -5,12 +5,10 @@ use super::materialize::StoreMaterializer;
 use super::retry::handles;
 use crate::session::{EventDraft, Session};
 use std::collections::BTreeMap;
-use verona_content::item::{Item, Role};
 use verona_model::apply::Payload;
 use verona_model::id::{AttemptId, PolicyId};
-use verona_model::outcome::{Elided, Outcome, Projection, Rung};
 use verona_model::proposal::{ResolutionVerdict, Signal};
-use verona_model::refs::{ActorRef, SourceRef};
+use verona_model::refs::ActorRef;
 use verona_model::scope::ClosureDisposition;
 use verona_model::unwind::{Unwind, resolve_default, unwind};
 use verona_tools::result::ToolResult;
@@ -29,7 +27,7 @@ impl ScopeCall<'_> {
         })?;
         let finding = args["finding"].as_str().expect("validated finding");
         let signal_id = s.next_id();
-        let raised = s.event_ref(s.next_id());
+        let signal_event = s.event_ref(s.next_id());
         let requested_receiver = args["requested_receiver"]
             .as_str()
             .map(|handle| {
@@ -45,10 +43,10 @@ impl ScopeCall<'_> {
             raised_by: raiser,
             payload_ref: s.put_json(&finding)?,
             requested_receiver,
-            defined_by: raised,
+            defined_by: signal_event,
         };
         let mut events = vec![EventDraft::new(
-            raised.event_id,
+            signal_event.event_id,
             author.clone(),
             Payload::SignalRaised(signal),
         )];
@@ -88,34 +86,8 @@ impl ScopeCall<'_> {
             .map(|frames| frames[1].attempt_id)
             .expect("receiver is an open ancestor");
         let at = s.event_ref(s.next_id());
-        let projection_id = s.next_id();
-        let projection = Projection {
-            id: projection_id,
-            rung: Rung::RESULT,
-            content_ref: Some(s.put_json(&Item::text(Role::User, finding))?),
-            selected_entries: Vec::new(),
-            stated_facts: Vec::new(),
-            elided: Elided::default(),
-            authored_by: author.clone(),
-            first_hand: true,
-            defined_by: at,
-        };
-        let outcome = Outcome {
-            id: s.next_id(),
-            attempt_id: child,
-            narrative_ref: Some(s.put_json(&finding)?),
-            structured_ref: None,
-            projections: vec![projection],
-            exports: vec![],
-            notes: vec![],
-            source_refs: vec![SourceRef::Invocation {
-                invocation_id: self.invocation,
-            }],
-            signal_id: Some(signal_id),
-            contract_check: None,
-            template_ref: None,
-            defined_by: at,
-        };
+        let (mut outcome, projection_id) = self.outcome(s, child, at, Some(finding), None)?;
+        outcome.signal_id = Some(signal_id);
         let rules = StoreMaterializer::new(s.store())
             .with_state(&state)
             .cut_rules()

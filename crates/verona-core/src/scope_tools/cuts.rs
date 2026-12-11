@@ -16,7 +16,6 @@ use verona_model::cut::{CutError, LegalCut};
 use verona_model::entry::EntryBody;
 use verona_model::fold::{Fold, fold};
 use verona_model::id::{CheckpointId, EntryId};
-use verona_model::outcome::{Elided, Outcome, Projection, Rung};
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::revision::{Trigger, TriggerKind};
 use verona_model::rewind::{Rewind, rewind};
@@ -79,9 +78,9 @@ impl ScopeCall<'_> {
         if let Some(message)=path.iter_rev().find(|e|matches!(&e.body,EntryBody::Content{source_refs,..} if source_refs.iter().any(|r|matches!(r,SourceRef::Message{..})))) {
             candidates.push((Some(message.id()),"Start of the current user request".into(),None));
         }
-        if let Some(after) = self.corrected_call(s)? {
+        if let Some(after) = Self::corrected_call(s)? {
             candidates.push((
-                after,
+                Some(after),
                 "Before a failed call that was corrected".into(),
                 None,
             ));
@@ -117,7 +116,7 @@ impl ScopeCall<'_> {
 
     /// The next invocation must repeat the failed tool with a changed argument
     /// and receive a successful result. Independent successes are not evidence.
-    fn corrected_call(&self, s: &Session) -> Result<Option<Option<EntryId>>, LoopError> {
+    fn corrected_call(s: &Session) -> Result<Option<EntryId>, LoopError> {
         let path = s.state().context.head().ok_or(LoopError::NoEpoch)?;
         let mut failed: Option<(
             verona_model::id::ProtocolGroupId,
@@ -173,7 +172,7 @@ impl ScopeCall<'_> {
                     && old.name == call.name
                     && old.arguments != call.arguments
                 {
-                    offered = Some(*after);
+                    offered = *after;
                     failed = None;
                 }
             }
@@ -183,7 +182,9 @@ impl ScopeCall<'_> {
 
     fn selected(&self, s: &Session) -> Result<Offer, DraftError> {
         let sought = self.call.arguments["cut"].as_str().expect("validated cut");
-        let current = self.offers(s).map_err(DraftError::Engine)?;
+        let current = self
+            .offers(s)
+            .map_err(|e| DraftError::Engine(Box::new(e)))?;
         let path = s.state().context.head().ok_or(TransitionError::NoEpoch)?;
         for e in path.iter_rev() {
             let EntryBody::Content { source_refs, .. } = &e.body else {
@@ -230,7 +231,7 @@ impl ScopeCall<'_> {
         s: &Session,
         at: EventRef,
         actor: &ActorRef,
-        decision: LifecycleDecision,
+        mut decision: LifecycleDecision,
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
         let chosen = self.selected(s)?;
         let trigger = Trigger {
@@ -243,6 +244,19 @@ impl ScopeCall<'_> {
             .cut_rules();
         let args = &self.call.arguments;
         if self.command == Command::Rewind {
+            let retained = state
+                .context
+                .head()
+                .and_then(|p| p.prefix_through(chosen.after))
+                .ok_or(TransitionError::NoEpoch)?;
+            let owner = retained
+                .stack()
+                .map_err(TransitionError::from)?
+                .top()
+                .map(|f| f.attempt_id);
+            if let LifecycleDecision::Embedded { proposal, .. } = &mut decision {
+                proposal.attempt_id = owner;
+            }
             let lessons = args["lessons"]
                 .as_str()
                 .map(|text| -> Result<_, DraftError> {
@@ -253,7 +267,7 @@ impl ScopeCall<'_> {
                             source_refs: vec![SourceRef::Operation {
                                 operation_id: self.operation,
                             }],
-                            origin_attempt_id: state.context.stack()?.top().map(|f| f.attempt_id),
+                            origin_attempt_id: owner,
                             protocol_group_id: None,
                         },
                     ))
@@ -280,6 +294,23 @@ impl ScopeCall<'_> {
             )?;
             return Ok((tx, ToolResult::text("Rewound to the selected cut.")));
         }
+        self.fold(s, at, actor, decision, &chosen, trigger)
+    }
+
+    fn fold(
+        &self,
+        s: &Session,
+        at: EventRef,
+        actor: &ActorRef,
+        decision: LifecycleDecision,
+        chosen: &Offer,
+        trigger: Trigger,
+    ) -> Result<(ContextTransition, ToolResult), DraftError> {
+        let state = s.state();
+        let rules = StoreMaterializer::new(s.store())
+            .with_state(state)
+            .cut_rules();
+        let args = &self.call.arguments;
         let after = chosen.after.ok_or_else(|| {
             DraftError::Refuse("A fold must keep an entry before its range.".into())
         })?;
@@ -295,46 +326,14 @@ impl ScopeCall<'_> {
             template_ref: None,
             defined_by: at,
         });
-        let projection_id = s.next_id();
         let attempt_id = s.next_id();
-        let rendered = args["narrative"]
-            .as_str()
-            .map(ToOwned::to_owned)
-            .into_iter()
-            .chain(args.get("structured").map(serde_json::Value::to_string))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let projection = Projection {
-            id: projection_id,
-            rung: Rung::RESULT,
-            content_ref: if rendered.is_empty() {
-                None
-            } else {
-                Some(s.put_json(&Item::text(Role::User, rendered))?)
-            },
-            selected_entries: vec![],
-            stated_facts: vec![],
-            elided: Elided::default(),
-            authored_by: actor.clone(),
-            first_hand: true,
-            defined_by: at,
-        };
-        let outcome = Outcome {
-            id: s.next_id(),
+        let (outcome, projection_id) = self.outcome(
+            s,
             attempt_id,
-            narrative_ref: args.get("narrative").map(|v| s.put_json(v)).transpose()?,
-            structured_ref: args.get("structured").map(|v| s.put_json(v)).transpose()?,
-            projections: vec![projection],
-            exports: vec![],
-            notes: vec![],
-            source_refs: vec![SourceRef::Invocation {
-                invocation_id: self.invocation,
-            }],
-            signal_id: None,
-            contract_check: None,
-            template_ref: None,
-            defined_by: at,
-        };
+            at,
+            args["narrative"].as_str(),
+            args.get("structured"),
+        )?;
         let disposition = ClosureDisposition::Completed;
         let rules = rules.with_outcome(&outcome, disposition);
         let tx = fold(

@@ -2,12 +2,12 @@
 
 use serde_json::{Value, json};
 use verona_content::block::{ContentBlock, ToolCallBlock, ToolResultBlock};
-use verona_content::item::{Item, Role};
+use verona_content::item::Item;
 use verona_model::apply::Payload;
 use verona_model::control::ApprovalMode;
 use verona_model::entry::EntryBody;
 use verona_model::id::{AttemptId, InvocationId, OperationId, PolicyId, ProtocolGroupId};
-use verona_model::outcome::{ContractCheck, ContractResult, Elided, Outcome, Projection, Rung};
+use verona_model::outcome::{ContractCheck, ContractResult};
 use verona_model::proposal::{
     Decision, InformedBy, Proposal, ProposalKind, ProposalSurface, Verdict,
 };
@@ -16,7 +16,7 @@ use verona_model::scope::{ClosureDisposition, Declaration, Scope, ScopeDraft};
 use verona_model::transition::{
     ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, enter, finish,
 };
-use verona_permissions::approval::{ApprovalFlow, ApprovalRequest};
+use verona_permissions::approval::{ApprovalOutcome, ApprovalRequest};
 use verona_permissions::matcher::Reason;
 use verona_tools::result::ToolResult;
 use verona_tools::tool::Tool;
@@ -46,18 +46,18 @@ pub(crate) struct ScopeAction {
 
 pub(super) enum DraftError {
     Refuse(String),
-    Engine(LoopError),
+    Engine(Box<LoopError>),
 }
 
 impl From<crate::session::SessionError> for DraftError {
     fn from(e: crate::session::SessionError) -> Self {
-        Self::Engine(e.into())
+        Self::Engine(Box::new(e.into()))
     }
 }
 
 impl From<crate::controls::SettingsError> for DraftError {
     fn from(e: crate::controls::SettingsError) -> Self {
-        Self::Engine(e.into())
+        Self::Engine(Box::new(e.into()))
     }
 }
 
@@ -68,28 +68,15 @@ impl From<verona_model::transition::TransitionError> for DraftError {
 }
 
 impl ScopeCall<'_> {
-    pub(crate) async fn propose(
+    pub(crate) fn propose(
         &self,
         session: &Session,
-        approvals: &ApprovalFlow,
+        answer: Option<&ApprovalOutcome>,
         refusal: Option<&str>,
         informed_by: Option<InformedBy>,
     ) -> Result<ScopeAction, LoopError> {
-        if matches!(self.command, Command::Rewind | Command::Fold)
-            && self.call.arguments.get("cut").is_none()
-            && refusal.is_none()
-        {
-            let schema = CompiledSchema::compile(&self.command.input_schema())
-                .expect("built-in scope schema");
-            let result = match schema.validate(&self.call.arguments) {
-                Ok(()) => self.offer_cuts(session)?,
-                Err(error) => ToolResult::error(error.to_string()),
-            };
-            return Ok(ScopeAction {
-                result,
-                events: Vec::new(),
-                replaces_result: false,
-            });
+        if !self.command.changes_context(&self.call.arguments) {
+            return self.record_or_offer(session, refusal);
         }
         let at = session.event_ref(session.next_id());
         let author = ActorRef::Model {
@@ -103,6 +90,7 @@ impl ScopeCall<'_> {
             Command::Rewind => ProposalKind::Rewind,
             Command::Fold => ProposalKind::Fold,
             Command::Raise => ProposalKind::Raise,
+            Command::Note | Command::Export => unreachable!("records are handled directly"),
         };
         let proposal = Proposal {
             id: session.next_id(),
@@ -132,12 +120,12 @@ impl ScopeCall<'_> {
             reason_ref: None,
             defined_by: at,
         };
-        let mut refusal = self.review(approvals, &mut verdict, refusal).await;
+        let mut refusal = self.review(answer, &mut verdict, refusal);
         if self.command == Command::Raise && refusal.is_none() {
             match self.raise(session, &author, &verdict.decided_by, top) {
                 Ok(action) => return Ok(action),
                 Err(DraftError::Refuse(message)) => refusal = Some(message),
-                Err(DraftError::Engine(e)) => return Err(e),
+                Err(DraftError::Engine(e)) => return Err(*e),
             }
         }
         if refusal.is_none() {
@@ -149,10 +137,15 @@ impl ScopeCall<'_> {
                 Ok((mut transition, result)) => {
                     let mut events = Vec::new();
                     if mode == ApprovalMode::Manual {
+                        let Some(LifecycleDecision::Embedded { proposal, verdict }) =
+                            transition.decision.take()
+                        else {
+                            unreachable!("the validated scope command has an embedded decision");
+                        };
                         transition.decision = Some(LifecycleDecision::Recorded {
                             proposal_id: proposal.id,
                         });
-                        events = separate_decision(session, proposal, verdict);
+                        events = separate_decision(session, *proposal, *verdict);
                     }
                     events.push(EventDraft::new(
                         at.event_id,
@@ -166,7 +159,7 @@ impl ScopeCall<'_> {
                     });
                 }
                 Err(DraftError::Refuse(message)) => refusal = Some(message),
-                Err(DraftError::Engine(e)) => return Err(e),
+                Err(DraftError::Engine(e)) => return Err(*e),
             }
         }
         let reason = refusal.expect("declined or failed scope proposal");
@@ -179,9 +172,28 @@ impl ScopeCall<'_> {
         })
     }
 
-    async fn review(
+    pub(crate) fn approval_request(&self, s: &Session) -> Option<ApprovalRequest> {
+        if !self.command.changes_context(&self.call.arguments) {
+            return None;
+        }
+        ((if self.command == Command::Raise {
+            s.state().controls.approval.signal_resolution
+        } else {
+            s.state().controls.approval.lifecycle_proposal
+        }) == ApprovalMode::Manual)
+            .then(|| ApprovalRequest {
+                id: self.operation.to_string().into(),
+                tool: self.call.name.clone(),
+                summary: self.call.arguments.to_string(),
+                reason: Reason::NotReadOnly,
+                explanation: "The session requires manual approval for scope proposals.".into(),
+                suggested_rule: None,
+            })
+    }
+
+    fn review(
         &self,
-        approvals: &ApprovalFlow,
+        answer: Option<&ApprovalOutcome>,
         verdict: &mut Verdict,
         refusal: Option<&str>,
     ) -> Option<String> {
@@ -199,15 +211,9 @@ impl ScopeCall<'_> {
                 Some("This session requires a reviewing model for lifecycle proposals.".into())
             }
             ApprovalMode::Manual => {
-                let request = ApprovalRequest {
-                    id: verdict.proposal_id.to_string().into(),
-                    tool: self.call.name.clone(),
-                    summary: self.call.arguments.to_string(),
-                    reason: Reason::NotReadOnly,
-                    explanation: "The session requires manual approval for scope proposals.".into(),
-                    suggested_rule: None,
+                let Some(answer) = answer else {
+                    return Some("Manual scope approval needs a user decision.".into());
                 };
-                let answer = approvals.ask(&request).await;
                 if answer.source.is_fallback() {
                     return Some(
                         answer
@@ -237,13 +243,13 @@ impl ScopeCall<'_> {
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
         match self.command {
             Command::Enter => self.enter(s, at, author, decision),
+            Command::Note | Command::Export => unreachable!("records are handled directly"),
             Command::Raise => unreachable!("raises use a signal resolution"),
             Command::Retry => self.retry(s, at, top, decision),
             Command::Rewind | Command::Fold => self.cut(s, at, author, decision),
             Command::Finish => self.finish(
                 s,
                 at,
-                author,
                 top.ok_or_else(|| DraftError::Refuse("There is no open scope to finish.".into()))?,
                 decision,
             ),
@@ -329,7 +335,6 @@ impl ScopeCall<'_> {
         &self,
         s: &Session,
         at: EventRef,
-        author: &ActorRef,
         attempt_id: AttemptId,
         decision: LifecycleDecision,
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
@@ -365,43 +370,9 @@ impl ScopeCall<'_> {
                 checked_by: ActorRef::Harness,
             });
         }
-        let summary: Vec<_> = narrative
-            .map(ToOwned::to_owned)
-            .into_iter()
-            .chain(structured.map(Value::to_string))
-            .collect();
-        let projection_id = s.next_id();
-        let projection = Projection {
-            id: projection_id,
-            rung: Rung::RESULT,
-            content_ref: if summary.is_empty() {
-                None
-            } else {
-                Some(s.put_json(&Item::text(Role::User, summary.join("\n")))?)
-            },
-            selected_entries: Vec::new(),
-            stated_facts: Vec::new(),
-            elided: Elided::default(),
-            authored_by: author.clone(),
-            first_hand: true,
-            defined_by: at,
-        };
-        let outcome = Outcome {
-            id: s.next_id(),
-            attempt_id,
-            narrative_ref: narrative.map(|v| s.put_json(&v)).transpose()?,
-            structured_ref: structured.map(|v| s.put_json(v)).transpose()?,
-            projections: vec![projection],
-            exports: Vec::new(),
-            notes: Vec::new(),
-            source_refs: vec![SourceRef::Invocation {
-                invocation_id: self.invocation,
-            }],
-            signal_id: None,
-            contract_check,
-            template_ref: None,
-            defined_by: at,
-        };
+        let (mut outcome, projection_id) =
+            self.outcome(s, attempt_id, at, narrative, structured)?;
+        outcome.contract_check = contract_check;
         let disposition = ClosureDisposition::Completed;
         let rules = StoreMaterializer::new(s.store())
             .with_state(s.state())

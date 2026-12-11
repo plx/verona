@@ -332,16 +332,27 @@ impl ToolRegistry {
     /// to an error result. Argument validation (#62) belongs before this
     /// call.
     pub async fn call(&self, name: &str, ctx: &ToolContext, args: Value) -> ToolResult {
-        let Some(entry) = self.get(name) else {
-            return ToolResult::error(format!("No tool named `{name}` is available."));
-        };
-        if ctx.is_cancelled() {
-            return ToolError::Cancelled.into_result();
-        }
-        match entry.tool.call(ctx, args).await {
-            Ok(result) => result,
-            Err(error) => error.into_result(),
-        }
+        self.try_call(name, ctx, args)
+            .await
+            .unwrap_or_else(ToolError::into_result)
+    }
+
+    /// Calls a tool while preserving its typed error for journal attribution.
+    ///
+    /// # Errors
+    ///
+    /// If the tool is missing, its context is cancelled, or its implementation fails.
+    pub async fn try_call(
+        &self,
+        name: &str,
+        ctx: &ToolContext,
+        args: Value,
+    ) -> Result<ToolResult, ToolError> {
+        let entry = self
+            .get(name)
+            .ok_or_else(|| ToolError::failed(format!("No tool named `{name}` is available.")))?;
+        ctx.check_cancelled()?;
+        entry.tool.call(ctx, args).await
     }
 }
 

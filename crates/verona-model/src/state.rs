@@ -327,6 +327,8 @@ pub struct InboxMessage {
     pub received: MessageReceived,
     /// The `message.received` event.
     pub received_by: EventRef,
+    /// Journal sequence of receipt, for stable delivery order after replay.
+    pub received_seq: Seq,
     /// Fact 2: the invocations whose frozen input included the message, in
     /// the order they were prepared. Read from each invocation's
     /// `included_source_refs` (spec 12.3: the invocation record identifies
@@ -373,12 +375,18 @@ impl InboxProjection {
         self.messages.values().filter(|m| m.is_pending())
     }
 
-    pub(crate) fn receive(&mut self, received: MessageReceived, received_by: EventRef) {
+    pub(crate) fn receive(
+        &mut self,
+        received: MessageReceived,
+        received_by: EventRef,
+        received_seq: Seq,
+    ) {
         self.messages.insert(
             received.message_id,
             InboxMessage {
                 received,
                 received_by,
+                received_seq,
                 presented_in: Vec::new(),
                 handled: None,
             },

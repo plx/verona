@@ -445,3 +445,159 @@ async fn raise_chooses_a_hinted_ancestor_and_escalates_at_root() {
         [receiver]
     );
 }
+
+#[tokio::test]
+async fn interrupt_before_scope_dispatch_or_during_lifecycle_approval_cannot_open_an_attempt() {
+    use verona_model::operation::OperationState;
+    use verona_permissions::approval::{
+        ApprovalConfig, ApprovalDecision, ApprovalFlow, ApprovalRequest, Approver,
+        ApproverUnavailable,
+    };
+    #[derive(Default, Debug)]
+    struct Waiting(tokio::sync::Notify);
+    #[async_trait]
+    impl Approver for Waiting {
+        async fn approve(
+            &self,
+            _: &ApprovalRequest,
+        ) -> Result<ApprovalDecision, ApproverUnavailable> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+    for during_lifecycle in [true, false] {
+        let mut turn =
+            Turn::new().tool_call("opening", "scope_enter", json!({"goal":"Check the build"}));
+        let mode = if during_lifecycle {
+            ApprovalMode::Manual
+        } else {
+            turn = turn.tool_call("other", "lookup", json!({"text":"sibling"}));
+            ApprovalMode::AcceptAll
+        };
+        let (mut agent, _) = engine(Script::new().turn(turn), mode);
+        if !during_lifecycle {
+            agent
+                .scheduler
+                .rules
+                .push(Layer::Session, Rule::ask(ToolSelector::name("lookup")));
+        }
+        let waiting = Arc::new(Waiting::default());
+        agent.scheduler.approvals =
+            ApprovalFlow::interactive(ApprovalConfig::default(), waiting.clone());
+        let steer = agent.steering();
+        let (run, ()) = tokio::join!(agent.run(), async {
+            waiting.0.notified().await;
+            steer.interrupt(None).await.unwrap();
+        });
+        let result = run.unwrap();
+        assert_eq!(result.stop, LoopStop::Interrupted);
+        let s = agent.session();
+        assert_eq!(s.state().attempts.attempts().count(), 0);
+        assert_eq!(
+            s.state()
+                .operations
+                .get(result.operations[0])
+                .unwrap()
+                .state,
+            OperationState::Cancelled
+        );
+        let starts = s
+            .env()
+            .journal
+            .read_events(&s.id(), Seq::ZERO)
+            .unwrap()
+            .into_iter()
+            .filter(|e| {
+                e.kind.as_str() == "operation.started"
+                    && e.data["operation_id"] == result.operations[0].to_string()
+            })
+            .count();
+        assert_eq!(starts, usize::from(during_lifecycle));
+    }
+}
+
+#[tokio::test]
+async fn notes_and_exports_record_original_artifacts_before_a_sibling_finish() {
+    let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "open",
+        "scope_enter",
+        json!({"goal":"Investigate"}),
+    )));
+    agent.run().await.unwrap();
+    p.push(
+        Turn::new()
+            .tool_call("finish", "scope_finish", json!({"narrative":"found it"}))
+            .tool_call(
+                "note",
+                "scope_note",
+                json!({"text":"The issue starts at row 8.","metadata":{"kind":"limitation"}}),
+            )
+            .tool_call(
+                "export",
+                "scope_export",
+                json!({"kind":"dataset","descriptor":{"path":"rows.csv","lifetime":"workspace"}}),
+            ),
+    );
+    let run = agent.run().await.unwrap();
+    for op in run.operations {
+        let result = recorded(&agent, op);
+        assert_ne!(result["is_error"], true, "{result}");
+    }
+    let s = agent.session();
+    let EntryBody::ScopeResult { outcome_id, .. } =
+        s.state().context.head().unwrap().head().unwrap().body
+    else {
+        panic!("expected a scope result")
+    };
+    let outcome = s.state().context.outcome(outcome_id).unwrap();
+    assert_eq!(outcome.notes.len(), 1);
+    assert_eq!(outcome.exports.len(), 1);
+    assert_eq!(outcome.notes[0].session_id, s.id());
+    assert_eq!(outcome.exports[0].kind, "dataset");
+    let descriptor: Value =
+        crate::controls::read_object(s, outcome.exports[0].descriptor_ref).unwrap();
+    assert_eq!(descriptor["path"], "rows.csv");
+    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    assert_eq!(reopened.state().context.outcome(outcome_id), Some(outcome));
+}
+
+#[tokio::test]
+async fn cut_offers_include_labeled_live_checkpoints_and_a_corrected_call() {
+    use verona_model::revision::ContextCheckpoint;
+    let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "wrong",
+        "scope_finish",
+        json!({"unknown":true}),
+    )));
+    agent.run().await.unwrap();
+    let s = agent.session();
+    let root = s.state().context.head().unwrap().entries()[0].id();
+    let cp = ContextCheckpoint {
+        id: s.next_id(),
+        epoch_id: s.epoch().unwrap().id,
+        after: Some(root),
+        label: Some("Saved request".into()),
+        defined_by: s.state().session.created_by.unwrap(),
+    };
+    agent.scheduler.scope_checkpoints.push(cp);
+    p.push(Turn::new().tool_call("enter", "scope_enter", json!({"goal":"test"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("bad-note", "scope_note", json!({"mismatch":true})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("good-note", "scope_note", json!({"text":"corrected"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("offers", "scope_rewind", json!({})));
+    let run = agent.run().await.unwrap();
+    let receipt = recorded(&agent, run.operations[0]);
+    let labels = receipt["structured"]["scope_cut_offers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["label"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(labels.contains(&"Saved request"));
+    assert!(
+        labels.contains(&"Before a failed call that was corrected"),
+        "{labels:?}"
+    );
+}

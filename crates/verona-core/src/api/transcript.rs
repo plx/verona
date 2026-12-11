@@ -20,8 +20,7 @@ use verona_model::{
 use verona_protocol::{
     command::{CommandId, InputPart},
     event::{
-        ClientEvent, Disposition, Durable, DurableEvent, ErrorInfo, InvocationOutcome,
-        ToolCallStatus, ToolContent, ToolOutput,
+        ClientEvent, Disposition, Durable, DurableEvent, ToolCallStatus, ToolContent, ToolOutput,
     },
 };
 use verona_provider::event::DecodedResponse;
@@ -29,7 +28,7 @@ use verona_store::objects::{Digest, ObjectStore};
 use verona_tools::result::{ToolContent as ResultContent, ToolResult};
 
 use super::ApiError;
-use crate::{r#loop::FailureRecord, prepare::FrozenModelConfig, stream};
+use crate::{r#loop::FailureRecord, prepare::FrozenModelConfig, roles::RecordedResolution, stream};
 
 fn read_object<T: DeserializeOwned>(
     store: &dyn ObjectStore,
@@ -145,14 +144,11 @@ pub(super) fn project(
                 return Ok(None);
             };
             let failure: FailureRecord = read_object(store, error_ref)?;
-            let outcome = InvocationOutcome::Failed {
-                error: ErrorInfo {
-                    kind: failure.kind,
-                    message: failure.message,
-                    request_id: failure.request_id,
-                },
-            };
-            stream::finished(step.invocation_id, outcome, failure.partial.as_ref())
+            stream::finished(
+                step.invocation_id,
+                failure.outcome(),
+                failure.partial.as_ref(),
+            )
         }
         Payload::OperationRequested(op) => {
             let Some(invocation) = op.origin_invocation_id else {
@@ -278,11 +274,17 @@ fn invocation_started(
         .and_then(|r| r.effort)
         .map(|e| serde_json::from_value(serde_json::to_value(e)?))
         .transpose()?;
+    let (role, provider) = if let Some(reference) = frozen.role_resolution_ref {
+        let resolution: RecordedResolution = read_object(store, reference)?;
+        (resolution.role.to_string(), resolution.provider.to_string())
+    } else {
+        ("main".to_owned(), input.adapter_id.clone())
+    };
     Ok(Durable::InvocationStarted {
         invocation: input.invocation_id,
         attempt,
-        role: "main".to_owned(),
-        provider: input.adapter_id.clone(),
+        role,
+        provider,
         model: frozen.config.model.to_string(),
         effort,
     })
