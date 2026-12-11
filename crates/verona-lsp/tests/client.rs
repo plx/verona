@@ -247,6 +247,8 @@ async fn real_clangd_reports_only_the_new_type_error_after_an_edit() {
     fs::write(&file, "int value(void) { return 1; }\n").unwrap();
     let config = verona_config::load::Loader::new()
         .flag("lsp.diagnostics.mode=auto")
+        // Hosted runners can spend several seconds building clangd's first preamble.
+        .flag("lsp.diagnostics.timeout_ms=30000")
         .flag("lsp.diagnostics.quiet_ms=30")
         .load()
         .unwrap();
