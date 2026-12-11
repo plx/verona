@@ -231,16 +231,40 @@ async fn an_approval_answer_reaches_the_active_writer_and_a_late_client_sees_the
     assert!(all.iter().any(|e| matches!(e,ClientEvent::Durable(e) if matches!(&e.event,Durable::ToolCallFinished{status:ToolCallStatus::Denied,..}))));
 }
 
-#[test]
-fn concurrent_engines_cannot_create_two_sessions_for_one_start_id() {
+#[tokio::test]
+async fn independent_engines_respect_the_writer_lease_and_reuse_the_original_start() {
     let f = Fixture::new();
-    let one = f.builder(Script::new()).build();
+    let one = f
+        .builder(Script::new().turn(Turn::new().text("owner is intact")))
+        .build();
     let two = f.builder(Script::new()).build();
-    std::thread::scope(|s| {
-        let a = s.spawn(|| one.open(start()).unwrap().id());
-        let b = s.spawn(|| two.open(start()).unwrap().id());
-        assert_eq!(a.join().unwrap(), b.join().unwrap());
-    });
+    let owner = one.open(start()).unwrap();
+    let id = owner.id();
+    let before = owner.reader().head().unwrap();
+    let resume = ClientCommand::new("resume-another", Command::ResumeSession { session: id });
+    for cmd in [start(), resume.clone()] {
+        let rejected = two.open(cmd.clone()).unwrap_err();
+        assert_eq!(rejected.command, cmd.id);
+        assert_eq!(rejected.error.kind, ErrorKind::InvalidCommand);
+        assert!(rejected.error.message.contains("active writer"));
+    }
+    assert_eq!(owner.reader().head().unwrap(), before);
+    owner.submit(message(&owner)).await.unwrap();
+    owner.wait_idle().await.unwrap();
+    drop(owner);
+    let acquired = two.open(start()).unwrap();
+    assert_eq!(acquired.id(), id);
+    two.open(resume).unwrap();
+    assert_eq!(
+        acquired
+            .reader()
+            .state()
+            .unwrap()
+            .invocations
+            .records()
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

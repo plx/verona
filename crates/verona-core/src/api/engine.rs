@@ -11,6 +11,7 @@ use crate::{
 use futures::FutureExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs::{File, OpenOptions, TryLockError},
     path::Path,
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
@@ -148,7 +149,8 @@ impl Engine {
     /// # Errors
     ///
     /// Returns a correlated rejection if the command is invalid, the session
-    /// is sealed or missing, or its journal or configuration cannot be used.
+    /// is sealed, missing or owned by another writer, or its journal or
+    /// configuration cannot be used.
     pub fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
         self.open_inner(&command)
             .map_err(|error| Rejection::new(command.id, command.command.session(), error))
@@ -193,8 +195,8 @@ impl Engine {
                 if let Some(id) = existing {
                     id
                 } else {
-                    let agent = self.create(&env, command)?;
-                    return Ok(self.attach(&mut sessions, agent));
+                    let (agent, lease) = self.create(&env, command)?;
+                    return Ok(self.attach(&mut sessions, agent, lease));
                 }
             }
             Command::ResumeSession { session } => *session,
@@ -207,6 +209,15 @@ impl Engine {
             }
             return Ok(handle);
         }
+        if env.journal.head(&id.to_string()).map_err(storage)? == Seq::ZERO {
+            return Err(ErrorInfo::new(
+                ErrorKind::UnknownSession,
+                format!("session {id} has no events"),
+            ));
+        }
+        // Take ownership before replay or any startup/resume append. A busy
+        // lease is an ordinary command rejection and leaves the owner intact.
+        let lease = self.lease(id)?;
         let session = Session::open(env, id).map_err(|e| match e {
             crate::session::SessionError::NotFound(_) => {
                 ErrorInfo::new(ErrorKind::UnknownSession, e.to_string())
@@ -222,10 +233,36 @@ impl Engine {
         if resume {
             record_resume(agent.session_mut(), &command.id)?;
         }
-        Ok(self.attach(&mut sessions, agent))
+        Ok(self.attach(&mut sessions, agent, lease))
     }
 
-    fn create(&self, env: &SessionEnv, command: &ClientCommand) -> Result<AgentLoop, ErrorInfo> {
+    fn lease(&self, id: SessionId) -> Result<File, ErrorInfo> {
+        let path = self
+            .builder
+            .store
+            .sessions_dir()
+            .join(format!("{id}.writer-lock"));
+        let lease = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(storage)?;
+        lease.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => {
+                invalid(format!("session {id} already has an active writer"))
+            }
+            TryLockError::Error(e) => storage(e),
+        })?;
+        Ok(lease)
+    }
+
+    fn create(
+        &self,
+        env: &SessionEnv,
+        command: &ClientCommand,
+    ) -> Result<(AgentLoop, File), ErrorInfo> {
         let Command::StartSession { cwd, controls } = &command.command else {
             return Err(invalid("expected start_session"));
         };
@@ -244,6 +281,7 @@ impl Engine {
         let mut staged = env.clone();
         staged.journal = staging.clone();
         let id = SessionId::from_uuid(env.ids.next_uuid());
+        let lease = self.lease(id)?;
         let mut session = Session::empty(staged, id);
         session.with_command(&command.id, |session| {
             session
@@ -271,7 +309,7 @@ impl Engine {
             .append_events(&id, Seq::ZERO, &rows)
             .map_err(storage)?;
         agent.session_mut().set_journal(env.journal.clone());
-        Ok(agent)
+        Ok((agent, lease))
     }
 
     fn start(&self, session: Session) -> Result<AgentLoop, ErrorInfo> {
@@ -289,6 +327,7 @@ impl Engine {
         &self,
         sessions: &mut BTreeMap<SessionId, Weak<Active>>,
         mut agent: AgentLoop,
+        lease: File,
     ) -> SessionHandle {
         let approvals = Arc::new(Approvals::default());
         let mut scheduler = self.builder.permissions.clone();
@@ -305,6 +344,7 @@ impl Engine {
             phase: watch::channel(RunState::Idle(Ok(None))).0,
             submissions: Mutex::default(),
             received: Mutex::default(),
+            _lease: lease,
         });
         sessions.insert(inner.reader.id(), Arc::downgrade(&inner));
         SessionHandle { inner }
@@ -364,6 +404,10 @@ struct Active {
     phase: watch::Sender<RunState>,
     submissions: Mutex<BTreeMap<CommandId, Vec<oneshot::Sender<CommandResult>>>>,
     received: Mutex<Receipts>,
+    // Keep the lock file itself across process restarts. The OS releases
+    // the advisory lock on close or crash; removing the inode could allow
+    // two independent writers to lock two different files at this path.
+    _lease: File,
 }
 
 /// Cloneable handle for one session. When the last handle and its active run
