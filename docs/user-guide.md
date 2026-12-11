@@ -16,7 +16,7 @@ verona doctor
 verona doctor -C ./example --json
 ```
 
-Each check names the setting or component it examined. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the bundled model catalog and the transports present in this build. It makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent.
+Each check names the setting or component it examined. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog and the transports present in this build. It makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent.
 
 The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider and unavailable OS sandbox enforcement are reported as warnings. The command checks server declarations under `mcp.servers` and in a project-root `.mcp.json` file. An enabled server fails its check while the MCP client is unavailable. The diagnostic does not start servers.
 
@@ -48,7 +48,7 @@ Choose another configured role with `--role`, override the model on its selected
 
 A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result.
 
-Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the bundled catalog. [Roles and model selection](roles.md)
+Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
 
 ## Work inside a scope
 
@@ -106,4 +106,4 @@ verona usage --all --json
 verona usage -C ./example --session ses_00000000000070008000000000000000
 ```
 
-The report groups invocations by project, session, role, provider and responding model. Input excludes cache reads and writes. Output includes reasoning. The report uses the bundled model catalog's prices and includes completed and partial responses with recorded usage. A group with missing usage or pricing keeps its recorded token counts and reports an unknown cost (`null` in JSON). An empty report has zero invocations and zero cost. Reading usage works offline and does not require provider credentials.
+The report groups invocations by project, session, role, provider and responding model. Input excludes cache reads and writes. Output includes reasoning. The report uses each session’s frozen catalog prices (the bundled snapshot for older sessions without a recorded version) and includes completed and partial responses with recorded usage. A group with missing usage or pricing keeps its recorded token counts and reports an unknown cost (`null` in JSON). An empty report has zero invocations and zero cost. Reading usage works offline and does not require provider credentials.

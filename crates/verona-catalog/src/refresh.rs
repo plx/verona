@@ -264,6 +264,19 @@ fn validate(bytes: &[u8]) -> Result<Catalog, RefreshError> {
             .into());
         }
     }
+    // Some upstream chat placeholders advertise zero context or output
+    // tokens. They cannot serve a role yet. Keep the usable models from
+    // the same feed, and reject an entirely unusable replacement.
+    let usable = |m: &Model| {
+        m.context_window > 0 && m.output_limit > 0 && m.output_limit <= m.context_window
+    };
+    if catalog.models().any(|m| !usable(m)) {
+        let available = Catalog::new(None, catalog.models().filter(|m| usable(m)).cloned())?;
+        if available.is_empty() {
+            return Err(CatalogError::Shape("no models with usable token limits".into()).into());
+        }
+        return Ok(available);
+    }
     Ok(catalog)
 }
 
@@ -293,6 +306,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn placeholder_limits_are_skipped_and_an_entirely_unusable_feed_is_rejected() {
+        let mut feed = feed(2);
+        feed["example"]["models"]["pending"] = json!({"limit":{"context":0,"output":0}});
+        let parsed = validate(&serde_json::to_vec(&feed).unwrap()).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed.get("example", "one").is_some());
+        feed["example"]["models"]
+            .as_object_mut()
+            .unwrap()
+            .remove("one");
+        assert!(validate(&serde_json::to_vec(&feed).unwrap()).is_err());
     }
 
     #[tokio::test]

@@ -901,3 +901,69 @@ async fn explicit_model_replaces_a_stale_preference_before_transport_selection()
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("Hello."));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
+    let fixture = Fixture::new();
+    let models = MockServer::start().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(2)
+        .mount(&provider)
+        .await;
+    let offline = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+            .current_dir(&fixture.0)
+            .env("VERONA_HOME", fixture.0.join("home"))
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("ANTHROPIC_API_KEY")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let mut versions = Vec::new();
+    let mut sessions = Vec::new();
+    for price in [1_000_000, 2_000_000] {
+        let mut feed: Value =
+            serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+        feed["anthropic"]["models"]["claude-opus-5-5"]["cost"] = json!({"input":price,"output":0});
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+            .expect(1)
+            .mount(&models)
+            .await;
+        let fresh = offline(&["models", "refresh", "--json", "--source", &models.uri()]);
+        versions.push(fresh["version"].clone());
+        let run = fixture
+            .command(&provider.uri())
+            .args(["--output-format", "json", "hello"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let result: Value = serde_json::from_slice(&run.stdout).unwrap();
+        sessions.push(result["session"].as_str().unwrap().to_owned());
+        models.verify().await;
+        models.reset().await;
+    }
+    assert_ne!(versions[0], versions[1]);
+    assert_eq!(offline(&["usage", "--json"])["total"]["cost_usd"], 24.0);
+    for (session, cost) in sessions.iter().zip([8.0, 16.0]) {
+        assert_eq!(
+            offline(&["usage", "--json", "--session", session])["total"]["cost_usd"],
+            cost
+        );
+    }
+}

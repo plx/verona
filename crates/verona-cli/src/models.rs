@@ -67,27 +67,7 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         if_older_than,
     } = &args.view
     {
-        let cache = CatalogCache::new(layout?.cache_dir());
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let http =
-            verona_provider::http::HttpClient::new(verona_provider::http::HttpConfig::default())?;
-        let loaded = runtime.block_on(cache.refresh(
-            &http,
-            source,
-            if_older_than.map(std::time::Duration::from_secs),
-        ))?;
-        let version = loaded.version()?;
-        if args.json {
-            write_json(
-                out,
-                &json!({"source":loaded.source, "version":version, "models":loaded.catalog.len()}),
-            )?;
-        } else {
-            writeln!(out, "{} models, catalog {version}", loaded.catalog.len())?;
-        }
-        return Ok(Exit::Success);
+        return refresh(&layout?, source, *if_older_than, args.json, out);
     }
     let catalog = match layout {
         Ok(layout) => CatalogCache::new(layout.cache_dir()).load()?.catalog,
@@ -174,6 +154,36 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         write_json(out, &json!({"roles":choices,"sources":sources}))?;
     } else {
         write_sources(out, &sources)?;
+    }
+    Ok(Exit::Success)
+}
+
+fn refresh(
+    layout: &StorageLayout,
+    source: &str,
+    if_older_than: Option<u64>,
+    json_output: bool,
+    out: &mut impl Write,
+) -> Result<Exit> {
+    let cache = CatalogCache::new(layout.cache_dir());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let http =
+        verona_provider::http::HttpClient::new(verona_provider::http::HttpConfig::default())?;
+    let loaded = runtime.block_on(cache.refresh(
+        &http,
+        source,
+        if_older_than.map(std::time::Duration::from_secs),
+    ))?;
+    let version = loaded.version()?;
+    if json_output {
+        write_json(
+            out,
+            &json!({"source":loaded.source, "version":version, "models":loaded.catalog.len()}),
+        )?;
+    } else {
+        writeln!(out, "{} models, catalog {version}", loaded.catalog.len())?;
     }
     Ok(Exit::Success)
 }
