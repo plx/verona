@@ -23,6 +23,7 @@ verona-decision = { workspace = true }
 verona-credentials = { workspace = true }
 verona-tokens = { workspace = true }
 verona-prompt = { workspace = true }
+verona-skills = { workspace = true }
 verona-instructions = { workspace = true }
 verona-context = { workspace = true }
 verona-tools = { workspace = true }

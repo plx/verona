@@ -21,12 +21,14 @@
 mod args;
 mod commands;
 mod config;
+mod credentials;
 mod doctor;
 mod inspect;
 mod models;
 mod run;
 mod sessions;
 mod settings;
+mod skills;
 mod trust;
 mod usage;
 
@@ -103,6 +105,9 @@ where
         args::Command::Run(args) => run::run(args, &cli.logging),
         args::Command::Trust(args) => trust::run(args).map(|()| Exit::Success),
         args::Command::Sessions(args) => sessions::run(args, &cli.logging),
+        args::Command::Credentials(args) => {
+            credentials::run(args, &mut out).map(|()| Exit::Success)
+        }
         args::Command::Commands(args) => commands::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Inspect(args) => inspect::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Usage(args) => usage::run(args, &mut out).map(|()| Exit::Success),

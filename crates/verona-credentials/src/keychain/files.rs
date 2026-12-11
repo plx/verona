@@ -1,0 +1,133 @@
+//! Owner-only, descriptor-relative file operations for credential storage (#164).
+
+use std::{
+    fs::{DirBuilder, File},
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::Path,
+};
+
+use rustix::{
+    fs::{self, AtFlags, Mode, OFlags},
+    io::Errno,
+    process::geteuid,
+};
+
+use super::{MAX_CREDENTIAL_BYTES, StoreError, check_name};
+
+pub(super) struct Directory {
+    fd: File,
+    service: String,
+}
+
+impl Directory {
+    pub(super) fn create(path: &Path) -> io::Result<Self> {
+        DirBuilder::new().mode(0o700).recursive(true).create(path)?;
+        Self::open(path)?.ok_or_else(|| io::Error::other("credential directory disappeared"))
+    }
+
+    pub(super) fn open(path: &Path) -> io::Result<Option<Self>> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = match fs::open(path, flags, Mode::empty()) {
+            Ok(fd) => File::from(fd),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let meta = fd.metadata()?;
+        if meta.uid() != geteuid().as_raw() || meta.mode() & 0o077 != 0 {
+            return Err(denied());
+        }
+        // Serialize initial backend selection and atomic file replacements across processes.
+        fd.lock()?;
+        let canonical = path.canonicalize()?;
+        let digest = blake3::hash(canonical.as_os_str().as_encoded_bytes());
+        Ok(Some(Self {
+            fd,
+            service: format!("org.verona.credentials.{digest}"),
+        }))
+    }
+
+    pub(super) fn service(&self) -> &str {
+        &self.service
+    }
+
+    pub(super) fn read(&self, name: &str) -> io::Result<Option<String>> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let file = match fs::openat(&self.fd, name, flags, Mode::empty()) {
+            Ok(fd) => File::from(fd),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.uid() != geteuid().as_raw()
+            || meta.mode() & 0o077 != 0
+            || meta.nlink() != 1
+        {
+            return Err(denied());
+        }
+        let mut value = String::new();
+        file.take((MAX_CREDENTIAL_BYTES + 1) as u64)
+            .read_to_string(&mut value)?;
+        if value.len() > MAX_CREDENTIAL_BYTES {
+            return Err(io::Error::other("oversized credential record"));
+        }
+        Ok(Some(value))
+    }
+
+    pub(super) fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        // A process may have exited between writing the private file and renaming it.
+        // The directory lock makes the staging name exclusive to this transaction.
+        const STAGING: &str = ".pending";
+        self.remove(STAGING)?;
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+        let mut file = File::from(fs::openat(
+            &self.fd,
+            STAGING,
+            flags,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        let result = (|| -> io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            fs::renameat(&self.fd, STAGING, &self.fd, name)?;
+            self.fd.sync_all()
+        })();
+        if result.is_err() {
+            let _ = self.remove(STAGING);
+        }
+        result
+    }
+
+    pub(super) fn remove(&self, name: &str) -> io::Result<bool> {
+        match fs::unlinkat(&self.fd, name, AtFlags::empty()) {
+            Ok(()) => {
+                self.fd.sync_all()?;
+                Ok(true)
+            }
+            Err(Errno::NOENT) => Ok(false),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub(super) fn names(&self) -> Result<Vec<String>, StoreError> {
+        let mut names = Vec::new();
+        for entry in fs::Dir::read_from(&self.fd).map_err(io::Error::from)? {
+            let entry = entry.map_err(io::Error::from)?;
+            if let Some(raw) = entry.file_name().to_bytes().strip_prefix(b"key.") {
+                let bytes = hex::decode(raw).map_err(|_| StoreError::Name)?;
+                let name = String::from_utf8(bytes).map_err(|_| StoreError::Name)?;
+                check_name(&name)?;
+                names.push(name);
+            }
+        }
+        Ok(names)
+    }
+}
+
+fn denied() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "credentials require owner-only files and directories",
+    )
+}

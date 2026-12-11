@@ -26,6 +26,8 @@ pub(super) enum Kind {
     TransportAttempt,
     Input,
     ToolResult,
+    Preamble,
+    SkillCatalog,
 }
 
 #[derive(Default)]
@@ -182,11 +184,12 @@ impl Edges {
                 self.add(p.content_ref, Kind::Input);
             }
             Payload::MessageSent(p) => self.add(p.content_ref, Kind::Input),
-            Payload::EpochStarted(p) => self.plain([p.preamble_ref]),
+            Payload::EpochStarted(p) => self.add(p.preamble_ref, Kind::Preamble),
             Payload::InvocationPrepared(p) => {
                 self.add(p.model_config_ref, Kind::ModelConfig);
+                self.add(p.preamble_ref, Kind::Preamble);
                 self.plain(
-                    [p.preamble_ref, p.request_ref]
+                    [p.request_ref]
                         .into_iter()
                         .chain(p.source_map_ref)
                         .chain(p.reported_transformations_ref),
@@ -254,6 +257,29 @@ impl Edges {
             return Ok(());
         };
         let (child, child_kind) = match kind {
+            Kind::Preamble => {
+                if let Some(index) = value.get("capability_index") {
+                    let entries = serde_json::from_value::<
+                        std::collections::BTreeMap<String, verona_model::capability::Listing>,
+                    >(index.clone())?;
+                    self.plain(entries.values().map(|entry| entry.reference));
+                }
+                (value.get("skill_catalog_ref"), Kind::SkillCatalog)
+            }
+            Kind::SkillCatalog => {
+                // The catalog records shadowed and over-budget sources alongside listed ones.
+                #[derive(serde::Deserialize)]
+                struct Source {
+                    manual_ref: ObjectRef,
+                }
+                #[derive(serde::Deserialize)]
+                struct Catalog {
+                    available: Vec<Source>,
+                }
+                let catalog: Catalog = serde_json::from_value(value)?;
+                self.plain(catalog.available.iter().map(|source| source.manual_ref));
+                return Ok(());
+            }
             Kind::Settings if value["verona_settings"] == "loop" => {
                 (value.get("catalog_ref"), Kind::Plain)
             }

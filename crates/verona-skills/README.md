@@ -6,6 +6,12 @@ Use `discover::standard_roots` for Verona, Codex and Claude layouts. It examines
 
 Each immediate package directory is checked for `SKILL.md`, with `skill.md` accepted as a fallback. Discovery returns every distinct valid manifest in search order, including separate packages that share a name. Each problem identifies the path and the failing constraint. Symlinked packages must resolve inside the boundary of their search root. The normal project boundary is the repository, so packages can share instructions from a common project directory.
 
+## Catalog snapshots
+
+`Snapshot::capture` records each available source and its immutable manual reference. It identifies earlier winners, shadowed sources and lines omitted by a byte limit. The model-visible index sorts selected names and includes complete descriptions. A line that will exceed the budget can be skipped while later, shorter lines still fit. The SDK accepts a byte limit with `RequestPreamble::index_skills`. Headless sessions use 8,192 bytes, including the heading and newlines.
+
+The epoch's stored preamble includes `skill_catalog_ref` and the selected metadata. Read the corresponding invocation's `request_ref` for the exact transmitted listing. Each manual retains the original source even after the manifest is edited or removed. [Agent Skills catalog and progressive disclosure](https://agentskills.io/client-implementation/adding-skills-support)
+
 ## Validator conformance
 
 Run `just skill-conformance` with Python 3.11 or newer to compare Verona and the upstream `skills-ref validate` CLI on each fixture. The job installs the pinned validator in a temporary virtual environment and removes it after testing. A validator execution error also fails the check. `just ci` checks the same corpus against the expected results offline.

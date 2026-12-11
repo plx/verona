@@ -127,6 +127,10 @@ pub struct RequestPreamble {
         skip_serializing_if = "verona_model::capability::Index::is_empty"
     )]
     pub(crate) capability_index: verona_model::capability::Index,
+    /// Recorded inventory and selection of installed skills. The provider receives
+    /// only the corresponding metadata block in the base preamble.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skill_catalog_ref: Option<ObjectRef>,
 }
 
 impl From<Preamble> for RequestPreamble {
@@ -135,6 +139,7 @@ impl From<Preamble> for RequestPreamble {
             base,
             variants: BTreeMap::new(),
             capability_index: verona_model::capability::Index::default(),
+            skill_catalog_ref: None,
         }
     }
 }
@@ -174,6 +179,7 @@ impl RequestPreamble {
             base: Preamble { system, tools },
             variants,
             capability_index: verona_model::capability::Index::default(),
+            skill_catalog_ref: None,
         }
     }
 
