@@ -1,0 +1,87 @@
+---
+source: crates/verona-core/../verona-testkit/tests/e2e/scenarios.rs
+description: "golden(json!({\"journal\":journal, \"transcript\":events}))"
+---
+{
+  "journal": [
+    "session.created",
+    "config.applied",
+    "epoch.started",
+    "message.received",
+    "context.transition_committed",
+    "invocation.prepared",
+    "invocation.dispatched",
+    "invocation.dispatched",
+    "invocation.dispatched",
+    "invocation.dispatched",
+    "invocation.completed",
+    "context.transition_committed"
+  ],
+  "transcript": [
+    {
+      "delivery": "durable",
+      "event": {
+        "type": "session_started"
+      },
+      "id": "[evt_1]",
+      "recorded_at_ms": 1767225600000,
+      "seq": 1,
+      "session": "[ses_1]"
+    },
+    {
+      "delivery": "durable",
+      "event": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Check availability."
+          }
+        ],
+        "message": "[msg_1]",
+        "type": "message_received"
+      },
+      "id": "[evt_2]",
+      "recorded_at_ms": 1767225600000,
+      "seq": 4,
+      "session": "[ses_1]"
+    },
+    {
+      "delivery": "durable",
+      "event": {
+        "invocation": "[inv_1]",
+        "model": "scripted",
+        "provider": "scripted",
+        "role": "main",
+        "type": "invocation_started"
+      },
+      "id": "[evt_3]",
+      "recorded_at_ms": 1767225600000,
+      "seq": 6,
+      "session": "[ses_1]"
+    },
+    {
+      "delivery": "durable",
+      "event": {
+        "invocation": "[inv_1]",
+        "outcome": {
+          "kind": "completed",
+          "stop": {
+            "kind": "end_turn"
+          }
+        },
+        "output": [
+          {
+            "kind": "text",
+            "text": "Available again."
+          }
+        ],
+        "type": "invocation_finished",
+        "usage": {}
+      },
+      "id": "[evt_4]",
+      "recorded_at_ms": 1767225600000,
+      "seq": 11,
+      "session": "[ses_1]"
+    }
+  ]
+}

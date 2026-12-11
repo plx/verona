@@ -1,0 +1,178 @@
+---
+source: crates/verona-core/../verona-testkit/tests/e2e/scenarios.rs
+description: golden(events)
+---
+[
+  {
+    "delivery": "durable",
+    "event": {
+      "type": "session_started"
+    },
+    "id": "[evt_1]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 1,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "content": [
+        {
+          "kind": "text",
+          "text": "Start the job."
+        }
+      ],
+      "message": "[msg_1]",
+      "type": "message_received"
+    },
+    "id": "[evt_2]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 4,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_1]",
+      "model": "scripted",
+      "provider": "scripted",
+      "role": "main",
+      "type": "invocation_started"
+    },
+    "id": "[evt_3]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 6,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_1]",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "tool_use"
+        }
+      },
+      "output": [
+        {
+          "arguments": {
+            "command": "echo working; touch ready; exec sleep 30"
+          },
+          "call": "work",
+          "kind": "tool_call",
+          "tool": "shell"
+        }
+      ],
+      "type": "invocation_finished",
+      "usage": {}
+    },
+    "id": "[evt_4]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 9,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "arguments": {
+        "command": "echo working; touch ready; exec sleep 30"
+      },
+      "call": "work",
+      "invocation": "[inv_1]",
+      "operation": "[opn_1]",
+      "tool": "shell",
+      "type": "tool_call_started"
+    },
+    "id": "[evt_5]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 11,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "operation": "[opn_1]",
+      "result": {
+        "content": [
+          {
+            "kind": "text",
+            "text": "Cancelled before it finished. The command and the processes it started were stopped.\nDuration: [duration]\nOutput:\nworking"
+          }
+        ],
+        "structured": {
+          "duration_ms": "[duration]",
+          "exit_code": null,
+          "omitted_bytes": 0,
+          "outcome": "cancelled",
+          "output": "working\n",
+          "output_bytes": 8,
+          "signal": 15
+        }
+      },
+      "status": {
+        "kind": "cancelled"
+      },
+      "type": "tool_call_finished"
+    },
+    "id": "[evt_6]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 15,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "content": [
+        {
+          "kind": "text",
+          "text": "Confirm it stopped."
+        }
+      ],
+      "message": "[msg_2]",
+      "type": "message_received"
+    },
+    "id": "[evt_7]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 17,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_2]",
+      "model": "scripted",
+      "provider": "scripted",
+      "role": "main",
+      "type": "invocation_started"
+    },
+    "id": "[evt_8]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 19,
+    "session": "[ses_1]"
+  },
+  {
+    "delivery": "durable",
+    "event": {
+      "invocation": "[inv_2]",
+      "outcome": {
+        "kind": "completed",
+        "stop": {
+          "kind": "end_turn"
+        }
+      },
+      "output": [
+        {
+          "kind": "text",
+          "text": "Stopped."
+        }
+      ],
+      "type": "invocation_finished",
+      "usage": {}
+    },
+    "id": "[evt_9]",
+    "recorded_at_ms": 1767225600000,
+    "seq": 22,
+    "session": "[ses_1]"
+  }
+]

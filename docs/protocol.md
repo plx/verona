@@ -23,4 +23,6 @@ A client sends a command envelope with a client-chosen string ID and a tagged co
 
 Durable sequence numbers can skip because the client sees a projection of the journal. Store the last processed sequence number per session. The session reader can catch up after a disconnect and then follow new events. A message receipt establishes that the engine recorded the message. A prepared invocation's input lists the messages presented to the model. An explicit disposition records handling.
 
+The `scope_entered.goal` field contains the display text of the scope’s brief, or the full goal when no brief exists. The reader decodes goals stored as JSON strings, including quotation marks and newlines in the text. Older goals stored as plain UTF-8 text are returned verbatim. Live delivery and replay use the same representation, including for existing sessions.
+
 The Rust protocol types and their JSON Schema exports define the fields and variants. The session reader exposes committed state, immutable objects and the event subscription. [Commands](../crates/verona-protocol/src/command.rs) · [Events](../crates/verona-protocol/src/event.rs) · [Session reader](../crates/verona-core/src/api.rs)
