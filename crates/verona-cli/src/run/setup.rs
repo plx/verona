@@ -87,7 +87,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         }
     }
     install_logging(logging, secrets)?;
-    let lsp = verona_lsp::registry::Registry::from_config(config.execution_settings()?.as_ref())?;
+    let lsp = verona_lsp::registry::Registry::from_config(&config)?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
     let tools = tools(diagnostics.as_deref())?;
     let family = if selection.provider.as_str() == "openai" {
