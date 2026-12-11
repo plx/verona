@@ -42,6 +42,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
+use crate::scope_tools::{self, ScopeCall};
 use crate::session::{EventDraft, SessionError};
 
 /// How a loop schedules calls. The default uses normal permission rules and
@@ -174,7 +175,7 @@ impl AgentLoop {
 
     pub(crate) async fn run_operations(
         &mut self,
-        mut calls: &[ToolCallBlock],
+        calls: &[ToolCallBlock],
         invocation: InvocationId,
         group: Option<ProtocolGroupId>,
         mut cause: EventRef,
@@ -202,21 +203,33 @@ impl AgentLoop {
             Arc::new(HeuristicEstimator::default()),
             self.scheduler.spill.clone(),
         );
-        let mut operations = Vec::with_capacity(calls.len());
-        while !calls.is_empty() {
-            let reads = calls
+        // A transition may remove this whole tool round. Settle its siblings
+        // first, so their results have the same fate as their original calls.
+        let lifecycle = calls
+            .iter()
+            .position(|call| scope_tools::command(&self.setup.tools, &call.name).is_some());
+        let ordered: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != lifecycle)
+            .chain(lifecycle.map(|index| (index, &calls[index])))
+            .collect();
+        let mut remaining = ordered.as_slice();
+        let mut operations = vec![None; calls.len()];
+        while !remaining.is_empty() {
+            let reads = remaining
                 .iter()
-                .take_while(|call| {
+                .take_while(|(_, call)| {
                     self.setup
                         .tools
                         .get(&call.name)
                         .is_some_and(|tool| tool.meta().concurrency == ConcurrencyClass::Read)
                 })
                 .count();
-            let (batch, rest) = calls.split_at(reads.max(1));
-            calls = rest;
+            let (batch, rest) = remaining.split_at(reads.max(1));
+            remaining = rest;
             let mut pending = Vec::with_capacity(batch.len());
-            for call in batch {
+            for &(index, call) in batch {
                 let mut op = self
                     .authorize(call, invocation, cause, &matcher, paths.as_ref())
                     .await?;
@@ -238,10 +251,42 @@ impl AgentLoop {
                         op.context = op.context.with_environment(access);
                     }
                 }
-                operations.push(op.id);
+                operations[index] = Some(op.id);
                 pending.push(op);
             }
             self.start_operations(&mut pending)?;
+            if let [(index, call)] = batch
+                && let Some(command) = scope_tools::command(&self.setup.tools, &call.name)
+            {
+                let op = &pending[0];
+                let refusal = op.denied.as_deref().or_else(|| {
+                    (Some(*index) != lifecycle).then_some(if command == scope_tools::Command::Enter
+                        && lifecycle.is_some_and(|i| calls[i].name == call.name) {
+                        "A response can enter only one scope."
+                    } else {
+                        "This response requested another scope transition on the same context. Propose this change after seeing its outcome."
+                    })
+                });
+                let facts = scope_tools::shown_inputs(&self.session, invocation, command)?;
+                let action = ScopeCall {
+                    command,
+                    call,
+                    invocation,
+                    operation: op.id,
+                    group,
+                }
+                .propose(&self.session, &self.scheduler.approvals, refusal, facts)
+                .await?;
+                cause = self.settle(
+                    op,
+                    group,
+                    &action.result,
+                    None,
+                    action.events,
+                    action.replaces_result,
+                )?;
+                continue;
+            }
             let results = join_all(
                 pending
                     .iter()
@@ -259,10 +304,13 @@ impl AgentLoop {
                         record: None,
                     }
                 };
-                cause = self.settle(&op, group, &spill.result, spill.record)?;
+                cause = self.settle(&op, group, &spill.result, spill.record, Vec::new(), false)?;
             }
         }
-        Ok(operations)
+        Ok(operations
+            .into_iter()
+            .map(|op| op.expect("scheduled operation"))
+            .collect())
     }
 
     fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {
@@ -400,13 +448,18 @@ impl AgentLoop {
             call,
             authorization,
         })?;
-        let record = OperationRecord::requested(
+        let mut record = OperationRecord::requested(
             id,
             self.session.id(),
             attribution.attempt_id,
             attribution.invocation_id,
             request_ref,
         );
+        if scope_tools::command(&self.setup.tools, &call.name).is_some() {
+            // A lifecycle call acts on the session. It may close its own
+            // originating attempt in the same commit that settles the call.
+            record.anchor = verona_model::operation::OperationAnchor::Session;
+        }
         Ok(self.session.commit(vec![
             EventDraft::new(
                 requested,
@@ -472,6 +525,8 @@ impl AgentLoop {
         group: Option<ProtocolGroupId>,
         result: &ToolResult,
         truncation: Option<TruncationRecord>,
+        events: Vec<EventDraft>,
+        replaces_result: bool,
     ) -> Result<EventRef, LoopError> {
         let result_ref = self.session.put_json(&RecordedResult {
             result,
@@ -489,10 +544,25 @@ impl AgentLoop {
         } else {
             Payload::OperationCompleted(settled)
         };
+        let settled_id = self.session.next_id();
+        let mut cause = self.session.event_ref(settled_id);
+        let mut drafts = vec![
+            EventDraft::new(settled_id, ActorRef::Harness, payload)
+                .caused_by(op.at)
+                .attributed(op.attribution.clone()),
+        ];
+        for event in events {
+            let id = event.id;
+            drafts.push(event.caused_by(cause).attributed(op.attribution.clone()));
+            cause = self.session.event_ref(id);
+        }
+        if replaces_result {
+            self.session.commit(drafts)?;
+            return Ok(cause);
+        }
         let mut block = ToolResultBlock::new(op.call.id.clone(), result_blocks(result));
         block.is_error = result.is_error;
         let content_ref = self.session.put_json(&Item::user(vec![block.into()]))?;
-        let settled_id = self.session.next_id();
         let committed = self.session.next_id();
         let transition = append(
             self.session.state(),
@@ -513,19 +583,17 @@ impl AgentLoop {
                 defined_by: self.session.event_ref(committed),
             },
         )?;
-        let refs = self.session.commit(vec![
-            EventDraft::new(settled_id, ActorRef::Harness, payload)
-                .caused_by(op.at)
-                .attributed(op.attribution.clone()),
+        drafts.push(
             EventDraft::new(
                 committed,
                 ActorRef::Harness,
                 Payload::ContextTransitionCommitted(Box::new(transition)),
             )
-            .caused_by(self.session.event_ref(settled_id))
+            .caused_by(cause)
             .attributed(op.attribution.clone()),
-        ])?;
-        Ok(refs[1])
+        );
+        self.session.commit(drafts)?;
+        Ok(self.session.event_ref(committed))
     }
 }
 

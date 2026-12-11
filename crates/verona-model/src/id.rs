@@ -353,6 +353,12 @@ pub trait IdGen {
     }
 }
 
+impl<G: IdGen + ?Sized> IdGen for &G {
+    fn next_uuid(&self) -> Uuid {
+        (**self).next_uuid()
+    }
+}
+
 /// Generates UUID version 7 ids from the system clock.
 ///
 /// Within one process the ids increase strictly, even when several are made

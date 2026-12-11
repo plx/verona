@@ -93,6 +93,8 @@ pub struct SessionState {
     pub invocations: InvocationIndex,
     /// The latest context pressure measurement (spec 10.1, 12), if any.
     pub pressure: Option<PressureMeasured>,
+    /// The journal event that recorded the latest pressure measurement.
+    pub pressure_event: Option<EventRef>,
 
     /// Scopes, by id. Filled by scope lifecycle events.
     pub scopes: ScopeIndex,

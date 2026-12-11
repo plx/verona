@@ -529,6 +529,15 @@ impl AgentLoop {
 
     /// Prepares an invocation from the live path (#100).
     fn prepare(&mut self) -> Result<PreparedInvocation, LoopError> {
+        if crate::scope_tools::command(&self.setup.tools, "scope_finish").is_some()
+            && self
+                .setup
+                .preamble
+                .tool_names()
+                .any(|name| name == "scope_finish")
+        {
+            crate::scope_tools::show_inputs(&mut self.session)?;
+        }
         let session = &self.session;
         let state = session.state();
         if let Some(active) = state
