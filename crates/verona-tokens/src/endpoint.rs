@@ -85,12 +85,13 @@ impl InputEstimate {
     /// Applies the previous request's framing and tool overhead residual exactly
     /// once. Callers supply a sample from the same adapter version and preamble.
     /// An incompatible provider, model or tokenizer leaves the baseline intact.
-    pub fn calibrate(&mut self, previous: &Reconciliation) {
+    /// Returns whether this sample was compatible.
+    pub fn calibrate(&mut self, previous: &Reconciliation) -> bool {
         let past = &previous.prediction;
         if (self.provider.as_str(), self.model.as_str(), &self.family)
             != (past.provider.as_str(), past.model.as_str(), &past.family)
         {
-            return;
+            return false;
         }
         self.estimated = if previous.reported >= past.baseline {
             self.baseline
@@ -99,6 +100,7 @@ impl InputEstimate {
             self.baseline
                 .saturating_sub(past.baseline - previous.reported)
         };
+        true
     }
 
     /// Compares the pre-dispatch prediction with total reported input. The

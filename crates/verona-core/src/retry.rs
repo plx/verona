@@ -4,7 +4,7 @@
 //! bytes. Switching providers freezes a fresh input with its own resolution
 //! trace, caused by the failed invocation. Neither creates a scope attempt.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, BinaryHeap};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -207,7 +207,7 @@ impl AgentLoop {
         // The epoch preamble fixes the tool set and the adapter version fixes the
         // lowering. Consult the latest comparable dispatch's durable observation
         // so opening the same session in a new process gives the same prediction.
-        let previous = self
+        let mut previous: BinaryHeap<_> = self
             .session
             .state()
             .invocations
@@ -223,16 +223,20 @@ impl AgentLoop {
                     *record.transport_attempts.last()?,
                 ))
             })
-            .max_by_key(|(seq, _)| *seq);
-        if let Some((_, reference)) = previous {
+            .collect();
+        // Read newest first. A missing counter or an intervening model switch
+        // must not mask an earlier observation for this provider and tokenizer.
+        while let Some((_, reference)) = previous.pop() {
             let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
             let object = self
                 .session
                 .store()
                 .get(&digest)
                 .map_err(crate::controls::SettingsError::from)?;
-            if let Some(sample) = TransportAttempt::reconciliation_from(&object.bytes) {
-                estimate.calibrate(&sample);
+            if let Some(sample) = TransportAttempt::reconciliation_from(&object.bytes)
+                && estimate.calibrate(&sample)
+            {
+                break;
             }
         }
         Ok(estimate)

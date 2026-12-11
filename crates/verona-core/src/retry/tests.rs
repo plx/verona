@@ -347,6 +347,56 @@ async fn reports_input_error_once_and_uses_previous_overhead_on_resume() {
 }
 
 #[tokio::test]
+async fn returning_to_a_model_uses_its_latest_known_observation() {
+    let mut h = harness(
+        vec![
+            Turn::new().text("a1").tokens(210, 2),
+            Turn::new().text("a2").tokens(310, 2),
+            Turn::new().text("b").tokens(2000, 2),
+            Turn::new().text("a without counters"),
+            Turn::new().text("a again").tokens(410, 2),
+        ],
+        vec![],
+    );
+    h.agent.run().await.unwrap();
+    let mut samples = Vec::new();
+    for change in [
+        None,
+        Some(Control::ModelOverride {
+            role: "main".into(),
+            provider: "one".into(),
+            model: "other".into(),
+            effort: None,
+        }),
+        Some(Control::ClearModelOverride {
+            role: "main".into(),
+        }),
+        None,
+    ] {
+        if let Some(control) = change {
+            h.agent.session_mut().set_control(control).unwrap();
+        }
+        h.agent.submit(&Item::text(Role::User, "continue")).unwrap();
+        let id = h.agent.run().await.unwrap().invocations[0];
+        samples.push(
+            attempts(h.agent.session(), id)[0]
+                .input_reconciliation
+                .clone(),
+        );
+    }
+    let previous = samples[0].as_ref().unwrap();
+    assert_eq!(previous.reported, 310);
+    assert_eq!(samples[1].as_ref().unwrap().prediction.model, "other");
+    assert!(samples[2].is_none());
+    let actual = &samples[3].as_ref().unwrap().prediction;
+    assert_eq!(actual.model, "alpha");
+    assert_eq!(
+        actual.estimated,
+        actual.baseline + previous.reported - previous.prediction.baseline
+    );
+}
+
+#[tokio::test]
 async fn partial_responses_record_known_input_and_preserve_missing_counts() {
     for input in [None, Some(0), Some(70)] {
         let turn = Turn::new()
