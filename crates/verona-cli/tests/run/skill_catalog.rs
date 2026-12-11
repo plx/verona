@@ -78,6 +78,25 @@ fn install_sources(f: &Fixture) -> std::path::PathBuf {
     dir
 }
 
+fn assert_portable(store: &ProjectStore, session: SessionId, destination: &ProjectStore) {
+    let mut bundle = Vec::new();
+    store
+        .export_session(session, &mut bundle)
+        .expect("export catalog");
+    destination
+        .import_session(&bundle[..])
+        .expect("restore catalog");
+    let original = evidence(store, session);
+    let restored = evidence(destination, session);
+    assert_eq!(restored.catalog, original.catalog);
+    for source in restored.catalog.available {
+        assert_eq!(
+            object::<Manual>(destination, source.manual_ref),
+            object::<Manual>(store, source.manual_ref)
+        );
+    }
+}
+
 #[tokio::test]
 async fn installed_skills_are_snapshotted_while_only_selected_metadata_reaches_the_provider() {
     let f = Fixture::new();
@@ -139,6 +158,8 @@ async fn installed_skills_are_snapshotted_while_only_selected_metadata_reaches_t
     let layout = StorageLayout::under_home(f.0.join("home"));
     let data = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).unwrap();
+    let imported = ProjectStore::open(f.0.join("imported"), Arc::new(ModelIndexer)).unwrap();
+    assert_portable(&store, sessions[0], &imported);
     let sent = server.received_requests().await.unwrap();
     let first: Value = sent[0].body_json().unwrap();
     let resumed: Value = sent[2].body_json().unwrap();
