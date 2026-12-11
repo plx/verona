@@ -141,6 +141,20 @@ async fn stdio_runs_a_prompt_and_replays_the_recorded_result_without_credentials
 }
 
 #[cfg(unix)]
+async fn delayed_provider() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(60))
+                .set_body_raw(response(), "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+#[cfg(unix)]
 fn signal(child: &Child, name: &str) {
     assert!(
         std::process::Command::new("kill")
@@ -155,15 +169,7 @@ fn signal(child: &Child, name: &str) {
 #[cfg(unix)]
 #[tokio::test]
 async fn sigint_with_an_open_stdin_pipe_settles_an_active_turn_before_exit() {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_delay(Duration::from_secs(60))
-                .set_body_raw(response(), "text/event-stream"),
-        )
-        .mount(&server)
-        .await;
+    let server = delayed_provider().await;
     let fixture = Fixture::new();
     let (mut child, mut client) = stdio(&fixture, &server.uri(), true);
     let session = client.prompt().await;
@@ -204,14 +210,14 @@ async fn sigint_with_an_open_stdin_pipe_settles_an_active_turn_before_exit() {
 #[tokio::test]
 async fn socket_accepts_separate_clients_and_releases_the_name_on_termination() {
     use tokio::net::UnixStream;
+    let server = delayed_provider().await;
     let fixture = Fixture::new();
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let path = dir.path().join("verona.sock");
     let mut child = fixture
-        .subcommand("http://127.0.0.1:1", "serve")
+        .subcommand(&server.uri(), "serve")
         .arg("--socket")
         .arg(&path)
-        .env_remove("ANTHROPIC_API_KEY")
         .spawn()
         .unwrap();
     let connect = || async {
@@ -240,10 +246,31 @@ async fn socket_accepts_separate_clients_and_releases_the_name_on_termination() 
         }
     };
     let mut first = connect().await;
-    first.initialize().await;
+    let session = first.prompt().await;
+    first
+        .until(|frame| frame["params"]["event"]["type"] == "invocation_started")
+        .await;
     let mut second = connect().await;
     second.initialize().await;
     drop(first);
+    second
+        .send(2, "session/subscribe", json!({"session":session}))
+        .await;
+    second.until(|frame| frame["id"] == 2).await;
+    second
+        .send(
+            3,
+            "session/interrupt",
+            json!({"session":session,"command_id":"reconnected-interrupt"}),
+        )
+        .await;
+    let finished = second
+        .until(|frame| frame["params"]["event"]["type"] == "invocation_finished")
+        .await;
+    assert_eq!(
+        finished["params"]["event"]["outcome"]["kind"],
+        "interrupted"
+    );
     signal(&child, "-TERM");
     assert!(
         timeout(DEADLINE, child.wait())
@@ -253,11 +280,9 @@ async fn socket_accepts_separate_clients_and_releases_the_name_on_termination() 
             .success()
     );
     assert!(!path.try_exists().unwrap());
-    assert!(
-        timeout(DEADLINE, second.lines.next_line())
-            .await
-            .unwrap()
-            .unwrap()
-            .is_none()
-    );
+    timeout(DEADLINE, async {
+        while second.lines.next_line().await.unwrap().is_some() {}
+    })
+    .await
+    .expect("server closes remaining clients");
 }
