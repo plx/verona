@@ -1,4 +1,7 @@
 //! Execute the headless CLI against scripted Anthropic events (#118).
+#[path = "run/secret_output.rs"]
+mod secret_output;
+
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,

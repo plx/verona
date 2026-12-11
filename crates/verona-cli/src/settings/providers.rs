@@ -81,8 +81,8 @@ impl HeadlessProviders {
             registry.register(provider, transport, credentials);
         }
         Ok(Self {
-            secret_env,
             registry,
+            secret_env,
             unavailable,
         })
     }
