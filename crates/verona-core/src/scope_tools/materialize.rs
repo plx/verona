@@ -13,12 +13,13 @@ use verona_content::block::ContentBlock;
 use verona_content::item::{Item, Role};
 use verona_model::cut::{CutError, ProtocolRules, protocol_group};
 use verona_model::entry::{ContextEntry, EntryBody};
-use verona_model::id::{AttemptId, EntryId, ObjectRef, ProtocolGroupId};
+use verona_model::id::{AttemptId, EntryId, InvocationId, ObjectRef, ProtocolGroupId};
 use verona_model::outcome::{Outcome, Rung};
 use verona_model::proposal::ProposalSurface;
 use verona_model::scope::ClosureDisposition;
 use verona_model::state::SessionState;
-use verona_provider_anthropic::cuts::group_complete_in;
+use verona_provider_anthropic::cuts as messages;
+use verona_provider_openai::cuts as responses;
 use verona_store::objects::ObjectStore;
 
 use crate::prepare::{
@@ -34,6 +35,7 @@ mod trace;
 pub struct StoreMaterializer<'a> {
     store: &'a dyn ObjectStore,
     state: Option<&'a SessionState>,
+    responses: bool,
 }
 
 impl std::fmt::Debug for StoreMaterializer<'_> {
@@ -46,7 +48,11 @@ impl<'a> StoreMaterializer<'a> {
     /// The materializer for ordinary content, which requires only the object store.
     #[must_use]
     pub const fn new(store: &'a dyn ObjectStore) -> Self {
-        Self { store, state: None }
+        Self {
+            store,
+            state: None,
+            responses: false,
+        }
     }
 
     /// Includes the session's outcome, attempt and entry projections for
@@ -55,6 +61,26 @@ impl<'a> StoreMaterializer<'a> {
     pub const fn with_state(mut self, state: &'a SessionState) -> Self {
         self.state = Some(state);
         self
+    }
+
+    /// Select the native trace and cut rules of the adapter that will lower
+    /// this sequence. Provider configuration aliases can name any adapter.
+    #[must_use]
+    pub fn with_adapter(mut self, adapter_id: &str) -> Self {
+        self.responses = adapter_id == verona_provider_openai::lower::PROVIDER;
+        self
+    }
+
+    pub(crate) fn for_invocation(
+        store: &'a dyn ObjectStore,
+        state: &'a SessionState,
+        invocation: Option<InvocationId>,
+    ) -> Self {
+        let materializer = Self::new(store).with_state(state);
+        match invocation.and_then(|id| state.invocations.get(id)) {
+            Some(record) => materializer.with_adapter(&record.input.adapter_id),
+            None => materializer,
+        }
     }
 
     fn state(&self) -> Result<&'a SessionState, MaterializeError> {
@@ -283,7 +309,7 @@ pub struct ScopeCutRules<'a> {
     materializer: StoreMaterializer<'a>,
     pending: Option<(&'a Outcome, ClosureDisposition)>,
     // The validator asks about many groups on the same before/after paths.
-    items: RefCell<HashMap<Vec<EntryId>, Vec<MaterializedItem>>>,
+    items: RefCell<HashMap<Vec<EntryId>, CutSequence>>,
 }
 
 impl<'a> ScopeCutRules<'a> {
@@ -331,39 +357,82 @@ impl Materialize for ScopeCutRules<'_> {
     }
 }
 
-impl ProtocolRules for ScopeCutRules<'_> {
-    fn check_sequence(&self, entries: &[&ContextEntry]) -> Result<(), CutError> {
-        let Some(first) = entries.first() else {
-            return Ok(());
-        };
+#[derive(Debug)]
+struct CutSequence {
+    items: Vec<MaterializedItem>,
+    invalid_output: Option<EntryId>,
+}
+
+impl ScopeCutRules<'_> {
+    fn materialized(
+        &self,
+        entries: &[&ContextEntry],
+    ) -> Result<std::cell::Ref<'_, CutSequence>, CutError> {
         let key: Vec<_> = entries.iter().map(|e| e.id()).collect();
         let mut cache = self.items.borrow_mut();
-        if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(key) {
-            let items = sequence::materialize(entries, first.base.epoch_id, self).map_err(
-                |(entry, error)| CutError::ProtocolInput {
-                    entry,
-                    reason: error.to_string(),
-                },
-            )?;
-            slot.insert(items.into_iter().flatten().collect());
+        if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(key.clone()) {
+            let segments = match entries.first() {
+                Some(first) => sequence::materialize(entries, first.base.epoch_id, self).map_err(
+                    |(entry, error)| CutError::ProtocolInput {
+                        entry,
+                        reason: error.to_string(),
+                    },
+                )?,
+                None => Vec::new(),
+            };
+            let invalid_output = if self.materializer.responses {
+                responses::invalid_prefix_item(
+                    segments
+                        .iter()
+                        .flatten()
+                        .map(|it| (it.group, &it.request.item)),
+                )
+                .and_then(|n| {
+                    entries
+                        .iter()
+                        .zip(&segments)
+                        .flat_map(|(e, items)| std::iter::repeat_n(e.id(), items.len()))
+                        .nth(n)
+                })
+            } else {
+                None
+            };
+            slot.insert(CutSequence {
+                items: segments.into_iter().flatten().collect(),
+                invalid_output,
+            });
+        }
+        drop(cache);
+        Ok(std::cell::Ref::map(self.items.borrow(), |cache| {
+            &cache[&key]
+        }))
+    }
+}
+
+impl ProtocolRules for ScopeCutRules<'_> {
+    fn check_sequence(&self, entries: &[&ContextEntry]) -> Result<(), CutError> {
+        if let Some(entry) = self.materialized(entries)?.invalid_output {
+            return Err(CutError::ProtocolInput {
+                entry,
+                reason: "invalid Responses function call or output".into(),
+            });
         }
         Ok(())
     }
 
     fn group_complete(&self, group: ProtocolGroupId, entries: &[&ContextEntry]) -> bool {
-        if self.check_sequence(entries).is_err() {
+        let Ok(sequence) = self.materialized(entries) else {
             return false;
+        };
+        let items = sequence
+            .items
+            .iter()
+            .map(|item| (item.group, &item.request.item));
+        if self.materializer.responses {
+            responses::group_complete_in(group, items)
+        } else {
+            messages::group_complete_in(group, items)
         }
-        let key: Vec<_> = entries.iter().map(|e| e.id()).collect();
-        let cache = self.items.borrow();
-        group_complete_in(
-            group,
-            cache
-                .get(&key)
-                .into_iter()
-                .flatten()
-                .map(|item| (item.group, &item.request.item)),
-        )
     }
 }
 

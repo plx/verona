@@ -3342,6 +3342,7 @@ dependencies = [
  "verona-protocol",
  "verona-provider",
  "verona-provider-anthropic",
+ "verona-provider-openai",
  "verona-roles",
  "verona-store",
  "verona-telemetry",
@@ -3537,6 +3538,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "verona-content",
+ "verona-model",
  "verona-provider",
  "wiremock",
 ]

@@ -397,10 +397,16 @@ impl Evidence<'_> {
             template_ref: None,
             defined_by: self.at,
         };
-        let rules = StoreMaterializer::new(s.store())
-            .with_state(self.state)
-            .cut_rules()
-            .with_outcome(&outcome, ClosureDisposition::Completed);
+        let rules = StoreMaterializer::for_invocation(
+            s.store(),
+            self.state,
+            self.state
+                .operations
+                .get(self.operation)
+                .and_then(|op| op.origin_invocation_id),
+        )
+        .cut_rules()
+        .with_outcome(&outcome, ClosureDisposition::Completed);
         let mut tx = finish(
             self.state,
             Finish {
@@ -485,7 +491,9 @@ impl Evidence<'_> {
                     path: &original,
                     config: &frozen.config,
                 },
-                &StoreMaterializer::new(s.store()).with_state(self.state),
+                &StoreMaterializer::new(s.store())
+                    .with_state(self.state)
+                    .with_adapter(&input.adapter_id),
             )?;
             let costs = RequestCosts::count(&built.request, &HeuristicEstimator::default());
             cost.tokens_billed_again = prefix

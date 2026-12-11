@@ -8,7 +8,7 @@ use verona_model::outcome::{Outcome, Projection};
 use verona_model::refs::{EntryRef, SourceRef};
 use verona_model::scope::ClosureDisposition;
 use verona_provider::request::{Provenance, RequestItem};
-use verona_provider_anthropic::cuts::trace_rounds_complete;
+
 use verona_store::objects::{Digest, MediaType};
 
 use super::StoreMaterializer;
@@ -83,7 +83,12 @@ impl StoreMaterializer<'_> {
             })
             .transpose()?;
         let items: Vec<_> = archived.iter().map(|i| &i.request.item).collect();
-        if !trace_rounds_complete(&items) || (archived.is_empty() && cached.is_some()) {
+        let complete = if self.responses {
+            verona_provider_openai::cuts::trace_rounds_complete(&items)
+        } else {
+            verona_provider_anthropic::cuts::trace_rounds_complete(&items)
+        };
+        if !complete || (archived.is_empty() && cached.is_some()) {
             let native = cached.ok_or_else(|| {
                 MaterializeError(
                     "selected trace has an incomplete tool round and no cached rendering".into(),

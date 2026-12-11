@@ -28,8 +28,9 @@ impl ScopeCall<'_> {
         at: EventRef,
     ) -> Result<Projection, DraftError> {
         let range = covered(s.state(), after, None)?;
-        let groups = selected_groups(s, &range, &self.call.arguments["trace_calls"])?;
-        let mat = StoreMaterializer::new(s.store()).with_state(s.state());
+
+        let mat = StoreMaterializer::for_invocation(s.store(), s.state(), Some(self.invocation));
+        let groups = selected_groups(s, mat, &range, &self.call.arguments["trace_calls"])?;
         let mut chosen = Vec::new();
         let mut operations = BTreeSet::new();
         let mut omitted_failures = BTreeSet::new();
@@ -114,6 +115,7 @@ pub(super) fn elision_text(elided: Elided) -> String {
 
 fn selected_groups(
     s: &Session,
+    mat: StoreMaterializer<'_>,
     range: &[&ContextEntry],
     calls: &Value,
 ) -> Result<BTreeSet<ProtocolGroupId>, DraftError> {
@@ -149,9 +151,7 @@ fn selected_groups(
             }
         }
     }
-    let rules = StoreMaterializer::new(s.store())
-        .with_state(s.state())
-        .cut_rules();
+    let rules = mat.cut_rules();
     let groups = requested
         .into_iter()
         .map(|id| {

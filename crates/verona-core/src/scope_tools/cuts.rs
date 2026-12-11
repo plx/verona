@@ -85,9 +85,8 @@ impl ScopeCall<'_> {
                 None,
             ));
         }
-        let rules = StoreMaterializer::new(s.store())
-            .with_state(state)
-            .cut_rules();
+        let rules =
+            StoreMaterializer::for_invocation(s.store(), state, Some(self.invocation)).cut_rules();
         let mut seen = HashSet::new();
         let mut offers = Vec::new();
         for (after, label, checkpoint) in candidates {
@@ -239,9 +238,8 @@ impl ScopeCall<'_> {
             evidence: Vec::new(),
         };
         let state = s.state();
-        let rules = StoreMaterializer::new(s.store())
-            .with_state(state)
-            .cut_rules();
+        let rules =
+            StoreMaterializer::for_invocation(s.store(), state, Some(self.invocation)).cut_rules();
         let args = &self.call.arguments;
         if self.command == Command::Rewind {
             let retained = state
@@ -307,9 +305,8 @@ impl ScopeCall<'_> {
         trigger: Trigger,
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
         let state = s.state();
-        let rules = StoreMaterializer::new(s.store())
-            .with_state(state)
-            .cut_rules();
+        let rules =
+            StoreMaterializer::for_invocation(s.store(), state, Some(self.invocation)).cut_rules();
         let args = &self.call.arguments;
         let after = chosen.after.ok_or_else(|| {
             DraftError::Refuse("A fold must keep an entry before its range.".into())
