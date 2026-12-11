@@ -132,8 +132,12 @@ pub(super) fn engine(
         home: settings::permission_home(),
         ..SchedulerConfig::default()
     };
+    let mut builder = EngineBuilder::new(store, assignment, setup);
+    if args.command.is_some() {
+        builder = builder.with_commands(crate::commands::registry(&layout, &cwd, claude));
+    }
     Ok((
-        EngineBuilder::new(store, assignment, setup)
+        builder
             .with_archive_tools()
             .with_child_tools(profiles)
             .roles(providers.registry)

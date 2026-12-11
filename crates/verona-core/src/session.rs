@@ -438,7 +438,45 @@ impl Session {
         let mut epoch = self.epoch.clone();
         let mut seq = self.head();
         let mut stored = Vec::with_capacity(drafts.len());
-        for draft in drafts {
+        let explicit_revocations: std::collections::BTreeSet<_> = drafts
+            .iter()
+            .filter_map(|draft| {
+                if let Payload::GrantRevoked(ended) = &draft.payload {
+                    Some(ended.grant_id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut drafts = std::collections::VecDeque::from(drafts);
+        while let Some(draft) = drafts.pop_front() {
+            if let Payload::ContextTransitionCommitted(tx) = &draft.payload {
+                use verona_model::control::{GrantEndReason, GrantEnded};
+                // These revocations are in the same append as their closure, including an unwind.
+                let mut expired = Vec::new();
+                for closure in &tx.closed {
+                    for grant in state.grants.ending_with(closure.attempt_id) {
+                        if !explicit_revocations.contains(&grant.id) {
+                            expired.push(
+                                EventDraft::new(
+                                    self.next_id(),
+                                    ActorRef::Harness,
+                                    Payload::GrantRevoked(GrantEnded {
+                                        grant_id: grant.id,
+                                        reason: GrantEndReason::AttemptClosed {
+                                            attempt_id: closure.attempt_id,
+                                        },
+                                    }),
+                                )
+                                .caused_by(self.event_ref(draft.id)),
+                            );
+                        }
+                    }
+                }
+                for revoked in expired.into_iter().rev() {
+                    drafts.push_front(revoked);
+                }
+            }
             seq = seq
                 .next()
                 .ok_or(SessionError::Journal(JournalError::OutOfRange(

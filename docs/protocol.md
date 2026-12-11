@@ -15,6 +15,10 @@ A client sends a command envelope with a client-chosen string ID and a tagged co
 
 ## Events and reconnects
 
+Send `invoke_command` to run a local Markdown definition registered by the engine host. Supply the target `session`, command `name` and its positional `arguments`. An optional `input` preserves original spelling and spacing for templates that use the whole input. The optional `grants` array explicitly approves a subset of the definition's requested tools for one contracted attempt.
+
+A command with a result contract enters the scope at an idle boundary. The entry records the template's exact source, rendered goal and contract. `scope_finish` validates the structured value and the durable outcome records its contract check. An explicit `scope_finish` grant for this attempt also satisfies its manual lifecycle approval. A definition without a contract follows the ordinary message path. Reusing a committed command ID returns the existing receipt after reconnection.
+
 | Delivery | What the client receives | Replay |
 | --- | --- | --- |
 | Durable | A committed journal fact, such as a message receipt or a finished invocation | Carries a session sequence number. Subscribe after the last number processed. |
