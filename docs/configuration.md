@@ -133,3 +133,17 @@ external_imports = ["/absolute/path/to/personal-instructions.md"]
 In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the configured instruction content cap. Oversized imports are recorded as skipped.
 
 Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
+
+## Local decision models
+
+A host can score typed questions with a model served by vLLM or llama.cpp's OpenAI-compatible chat endpoint. Each option is assigned a single letter in the prompt. The backend requests the first position's token log probabilities and normalizes the available scores over the offered options. If any option is missing or the question exceeds the endpoint's 20-alternative limit, the decision escalates. This path uses no provider key or bundled model weights.
+
+```toml
+[decision.local]
+endpoint = "http://127.0.0.1:8000/v1/chat/completions"
+model = "my-local-classifier"
+calibration_temperature = 1.0
+chat_template_kwargs = { enable_thinking = false }
+```
+
+Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)

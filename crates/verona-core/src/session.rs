@@ -40,7 +40,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::Map;
 use verona_content::item::Item;
-use verona_model::apply::{AnyEvent, ApplyError, Payload, SCHEMA_VERSION};
+use verona_model::apply::{AnyEvent, ApplyError, Payload};
 use verona_model::entry::{Anchor, EntryBody, Retention};
 use verona_model::epoch::{Epoch, EpochReason};
 use verona_model::event::{Attribution, DecodeError, JournalEvent, RawEvent, SessionEvent};
@@ -457,7 +457,7 @@ impl Session {
                 recorded_at: self.env.clock.now(),
                 occurred_at: None,
                 kind: draft.payload.kind(),
-                schema_version: SCHEMA_VERSION,
+                schema_version: draft.payload.current_schema_version(),
                 actor: draft.actor,
                 caused_by: draft.caused_by,
                 attribution: draft.attribution,
@@ -788,6 +788,36 @@ mod tests {
         let opened = Session::open(env, session.id()).expect("open");
         assert_eq!(opened.state(), session.state());
         assert_eq!(opened.epoch(), session.epoch());
+    }
+
+    #[test]
+    fn targeted_cancellation_is_written_at_its_own_version_and_replays_on_reopen() {
+        use verona_model::control::{CancellationRequested, CancellationTarget};
+
+        let env = env();
+        let mut session = Session::create(env.clone()).unwrap();
+        let target = CancellationTarget::Invocation {
+            invocation_id: session.next_id(),
+        };
+        session
+            .commit(vec![EventDraft::new(
+                session.next_id(),
+                ActorRef::User,
+                Payload::CancellationRequested(CancellationRequested {
+                    target: Some(target),
+                    reason_ref: None,
+                }),
+            )])
+            .unwrap();
+        let rows = env.journal.read_events(&session.id(), Seq::ZERO).unwrap();
+        assert_eq!(rows[0].schema_version, 1);
+        assert_eq!(rows[1].schema_version, 2);
+        assert_eq!(
+            rows[1].data["target"],
+            serde_json::to_value(target).unwrap()
+        );
+        let reopened = Session::open(env, session.id()).unwrap();
+        assert_eq!(reopened.state().controls.cancellation_target, Some(target));
     }
 
     #[test]

@@ -88,8 +88,19 @@ use crate::session::{
 use crate::state::{HandledMessage, ProjectAssignment, SealedSession, SessionState, SessionStatus};
 use crate::transition::{ContextTransition, TransitionError, apply_transition, start_epoch};
 
-/// The schema version this version reads and writes for every typed kind.
+/// The original journal schema version. New writers use
+/// [`Payload::current_schema_version`] to select the version of their kind.
 pub const SCHEMA_VERSION: u32 = 1;
+
+// The first cancellation payload was empty. Later v1 writers also recorded
+// an optional target and reason. Older readers interpreted even a targeted
+// request as session-wide. Writing this kind at v2 makes them keep it raw.
+const fn version_for_kind(kind: &EventKind) -> u32 {
+    match kind {
+        EventKind::ControlCancellationRequested => 2,
+        _ => SCHEMA_VERSION,
+    }
+}
 
 /// A session event with its typed payload.
 pub type Event = SessionEvent<Payload>;
@@ -116,6 +127,12 @@ macro_rules! payloads {
             /// Every kind this enum reads, in table order.
             pub const KINDS: &'static [EventKind] = &[$(EventKind::$kind),+];
 
+            /// The current wire version of this typed payload's event kind.
+            #[must_use]
+            pub fn current_schema_version(&self) -> u32 {
+                version_for_kind(&self.kind())
+            }
+
             /// The event kind this payload belongs to.
             #[must_use]
             pub const fn kind(&self) -> EventKind {
@@ -128,7 +145,7 @@ macro_rules! payloads {
         impl EventPayload for Payload {
             fn schema_version(kind: &EventKind) -> Option<u32> {
                 match kind {
-                    $( EventKind::$kind => Some(SCHEMA_VERSION), )+
+                    $( EventKind::$kind )|+ => Some(version_for_kind(kind)),
                     _ => None,
                 }
             }
@@ -138,6 +155,9 @@ macro_rules! payloads {
                 _schema_version: u32,
                 data: Value,
             ) -> Result<Self, serde_json::Error> {
+                // Historical shapes currently upcast through defaults on the record.
+                // In particular, CancellationRequested decodes both its empty v1
+                // form and the v1 writers that already carried a target and reason.
                 match kind {
                     $( EventKind::$kind => serde_json::from_value(data).map(Self::$variant), )+
                     other => Err(serde::de::Error::custom(format_args!(
@@ -766,8 +786,8 @@ mod tests {
             seq: Seq::new(seq),
             recorded_at: Timestamp::from_millis(1_765_400_000_000 + i64::try_from(seq).unwrap()),
             occurred_at: None,
+            schema_version: version_for_kind(&kind),
             kind,
-            schema_version: SCHEMA_VERSION,
             actor: ActorRef::User,
             caused_by: Vec::new(),
             attribution: None,
@@ -1033,7 +1053,12 @@ mod tests {
         assert_eq!(kinds.len(), Payload::KINDS.len());
         for kind in Payload::KINDS {
             assert!(kind.is_known(), "{kind}");
-            assert_eq!(Payload::schema_version(kind), Some(SCHEMA_VERSION));
+            let expected = if *kind == EventKind::ControlCancellationRequested {
+                2
+            } else {
+                1
+            };
+            assert_eq!(Payload::schema_version(kind), Some(expected));
         }
         for name in EventKind::KNOWN {
             if !kinds.contains(name) {
