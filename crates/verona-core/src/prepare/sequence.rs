@@ -69,27 +69,20 @@ pub(crate) fn materialize(
         }
         segments.push(segment);
     }
-    // Retained history and traces without a cached alternative take
-    // precedence. Replaying the same call id twice is invalid even if the
-    // calls happen to share identical content.
     if !segments.iter().any(|s| s.trace) {
         return Ok(segments.into_iter().map(|s| s.items).collect());
     }
+    // A later call must never rewrite an earlier native trace. In
+    // particular, retained signed reasoning was generated under that prefix.
     let mut calls = HashSet::new();
-    for segment in segments.iter().filter(|s| !s.trace) {
-        calls.extend(call_ids(&segment.items));
-    }
-    for has_cache in [false, true] {
-        for (entry, segment) in sequence.iter().zip(&mut segments) {
-            if !segment.trace || segment.cached.is_some() != has_cache {
-                continue;
-            }
-            let selected = call_ids(&segment.items);
-            if selected.iter().any(|id| calls.contains(id)) {
-                segment.items = segment.cached.take().ok_or_else(|| (entry.id(), MaterializeError("selected trace repeats a retained tool call id and has no cached rendering".into())))?;
-            } else {
-                calls.extend(selected);
-            }
+    for (entry, segment) in sequence.iter().zip(&mut segments) {
+        let selected = call_ids(&segment.items);
+        if segment.trace && selected.iter().any(|id| calls.contains(id)) {
+            segment.items = segment.cached.take().ok_or_else(|| {
+                (entry.id(), MaterializeError("selected trace repeats an earlier tool call id and has no cached rendering".into()))
+            })?;
+        } else {
+            calls.extend(selected);
         }
     }
     // Adapters require unique request source keys. Distinct placements can

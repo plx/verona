@@ -216,7 +216,23 @@ impl StoreMaterializer<'_> {
                     .head()
                     .and_then(verona_model::tree::Path::head_id)
             };
-            (attempt.and_then(|a| a.opened_by).map(|r| r.entry_id), head)
+            let after = if attempt.is_some() {
+                // Succession replaces the active marker but retains the original
+                // resume point. Replay the stack on the path before the closure.
+                let path = tree
+                    .path_to(head)
+                    .ok_or_else(|| MaterializeError(format!("missing covered path for {id}")))?;
+                let stack = path
+                    .stack()
+                    .map_err(|error| MaterializeError(error.to_string()))?;
+                stack
+                    .find(id)
+                    .ok_or_else(|| MaterializeError(format!("missing covered attempt {id}")))?
+                    .resume_point
+            } else {
+                None
+            };
+            (after, head)
         };
         let path = tree
             .path_to(through)

@@ -227,7 +227,10 @@ fn close_projection(
     Ok(())
 }
 
-fn frozen(s: &Session) -> crate::prepare::PreparedInvocation {
+fn with_input<T>(
+    s: &Session,
+    run: impl FnOnce(&PrepareInput<'_>, &StoreMaterializer<'_>) -> T,
+) -> T {
     let preamble = RequestPreamble::default();
     let config = ModelConfig::new("claude-sonnet-4-5");
     let state = s.state();
@@ -242,14 +245,20 @@ fn frozen(s: &Session) -> crate::prepare::PreparedInvocation {
         path: state.context.head().unwrap(),
         config: &config,
     };
-    prepare(
-        &input,
-        &StoreMaterializer::new(s.store()).with_state(state),
-        &NoHooks,
-        &AnthropicClient::new().unwrap(),
-        s.store(),
-    )
-    .unwrap()
+    run(&input, &StoreMaterializer::new(s.store()).with_state(state))
+}
+
+fn frozen(s: &Session) -> crate::prepare::PreparedInvocation {
+    with_input(s, |input, materializer| {
+        prepare(
+            input,
+            materializer,
+            &NoHooks,
+            &AnthropicClient::new().unwrap(),
+            s.store(),
+        )
+        .unwrap()
+    })
 }
 
 fn request(s: &Session) -> Value {
@@ -652,4 +661,76 @@ fn an_id_collision_with_retained_history_uses_the_cached_projection() {
         1
     );
     assert!(body.to_string().contains("cached account"));
+}
+
+#[test]
+fn a_later_call_id_collision_preserves_the_prefix_of_retained_thinking() {
+    let mut s = session();
+    let after = s.state().context.head().unwrap().head_id().unwrap();
+    let first = round(&mut s, "reused");
+    let event = s.next_id();
+    let projection = trace(&s, event, &first, 0, true);
+    fold_trace(&mut s, after, event, projection).unwrap();
+    round(&mut s, "intervening");
+    let before = frozen(&s);
+    assert!(String::from_utf8_lossy(&before.lowered.body).contains("private archived thinking"));
+    round(&mut s, "reused");
+    with_input(&s, |input, materializer| {
+        let later = crate::prepare::build_request(input, materializer).unwrap();
+        assert!(later.request.items.starts_with(&before.request.items));
+        let adapter = AnthropicClient::new().unwrap();
+        let refused = prepare(input, materializer, &NoHooks, &adapter, s.store()).unwrap_err();
+        assert!(refused.to_string().contains("reused"), "{refused}");
+    });
+}
+
+#[test]
+fn successor_trace_includes_retained_work_before_its_marker() {
+    use verona_model::transition::{Succeed, succeed};
+    let mut s = session();
+    let old = open_scope(&mut s, None);
+    let work = round(&mut s, "retained-work");
+    let event = s.next_id();
+    let at = s.event_ref(event);
+    let previous = s.state().attempts.get(old).unwrap();
+    let scope = s.state().scopes.get(previous.scope_id).unwrap();
+    let successor = scope.successor(ScopeDraft {
+        id: s.next_id(),
+        goal_ref: s.put_json(&"revised goal").unwrap(),
+        goal_brief_ref: None,
+        outcome_contract_ref: None,
+        signal_hints: vec![],
+        goal_authority: ActorRef::Harness,
+        declared: Declaration::Upfront,
+        revises: None,
+        template_ref: None,
+        defined_by: at,
+    });
+    let new = s.next_id();
+    let command = Succeed {
+        expected_head: s.state().head_revision_id,
+        revision_id: s.next_id(),
+        successor,
+        attempt_id: new,
+        marker_id: s.next_id(),
+        revised_goal: content(&s, &Item::text(Role::User, "revised goal"), None),
+        reason_ref: None,
+        operations: Vec::new(),
+        decision: accept(
+            &s,
+            event,
+            ProposalKind::Succeed,
+            ProposalSurface::Host,
+            Some(old),
+        ),
+        trigger: None,
+        defined_by: at,
+    };
+    let transition = succeed(s.state(), command).unwrap();
+    record(&mut s, event, transition);
+    let event = s.next_id();
+    let projection = trace(&s, event, &work, 3, false);
+    close_projection(&mut s, new, event, projection).unwrap();
+    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    assert!(request(&reopened).to_string().contains("retained-work"));
 }
