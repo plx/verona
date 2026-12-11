@@ -1,0 +1,51 @@
+---
+source: crates/verona-provider-openai/tests/stream.rs
+expression: "serde_json::to_string_pretty(&golden(fixture)).expect(\"fixture decodes\")"
+---
+{
+  "error": null,
+  "events": [
+    {
+      "event": "response_start",
+      "model": "fixture-model",
+      "response_id": "resp_fixture"
+    },
+    {
+      "block": {
+        "text": "",
+        "type": "text"
+      },
+      "event": "block_start",
+      "index": 0
+    },
+    {
+      "delta": {
+        "kind": "text",
+        "text": "Limited."
+      },
+      "event": "block_delta",
+      "index": 0
+    },
+    {
+      "event": "block_stop",
+      "index": 0
+    },
+    {
+      "event": "stop",
+      "reason": "max_output_tokens"
+    }
+  ],
+  "response": {
+    "blocks": [
+      {
+        "text": "Limited.",
+        "type": "text"
+      }
+    ],
+    "model": "fixture-model",
+    "response_id": "resp_fixture",
+    "started": true,
+    "stop": "max_output_tokens",
+    "usage": {}
+  }
+}

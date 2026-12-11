@@ -1,0 +1,231 @@
+//! Golden Responses wire transcripts and interrupted stream coverage (#156).
+
+use futures::{StreamExt, executor::block_on, stream};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use verona_content::block::ContentBlock;
+use verona_provider::{
+    adapter::CancelToken,
+    error::{ErrorDetail, ProviderError},
+    event::{ProviderEvent, ResponseAccumulator, StopReason},
+    sse::SseEvent,
+};
+use verona_provider_openai::stream::{MALFORMED_STREAM, StreamDecoder};
+
+const INTERLEAVED: &str = include_str!("fixtures/stream/interleaved.sse");
+const SNAPSHOT: &str = include_str!("fixtures/stream/snapshot-only.sse");
+const INCOMPLETE: &str = include_str!("fixtures/stream/incomplete.sse");
+const FAILED: &str = include_str!("fixtures/stream/failed.sse");
+
+fn wire(fixture: &str) -> Vec<u8> {
+    format!("{fixture}\n").into_bytes()
+}
+fn collect(
+    chunks: Vec<Result<Vec<u8>, ProviderError>>,
+) -> Vec<Result<ProviderEvent, ProviderError>> {
+    block_on(
+        StreamDecoder::new()
+            .with_request_id(Some("req_fixture".into()))
+            .into_stream(stream::iter(chunks), CancelToken::new())
+            .collect(),
+    )
+}
+fn golden(fixture: &str) -> Value {
+    let mut accumulator = ResponseAccumulator::new();
+    let mut events = Vec::new();
+    let mut error = None;
+    for next in collect(vec![Ok(wire(fixture))]) {
+        match next {
+            Ok(event) => {
+                accumulator.apply(&event).expect("valid canonical events");
+                events.push(event);
+            }
+            Err(ProviderError::StreamInterrupted { cause, decoded }) => {
+                assert_eq!(*decoded, accumulator.snapshot());
+                error = Some(cause.to_string());
+            }
+            Err(err) => panic!("unexpected error {err}"),
+        }
+    }
+    json!({"events":events, "response":accumulator.finish(), "error":error})
+}
+
+#[test]
+fn fixture_transcripts_match_canonical_events_and_responses() {
+    for (name, fixture) in [
+        ("interleaved", INTERLEAVED),
+        ("snapshot_only", SNAPSHOT),
+        ("incomplete", INCOMPLETE),
+        ("failed", FAILED),
+    ] {
+        insta::assert_snapshot!(
+            name,
+            serde_json::to_string_pretty(&golden(fixture)).expect("fixture decodes")
+        );
+    }
+}
+
+#[test]
+fn completed_reasoning_and_tool_arguments_are_replayable_and_usage_is_not_double_counted() {
+    let mut acc = ResponseAccumulator::new();
+    for event in collect(vec![Ok(wire(INTERLEAVED))]) {
+        acc.apply(&event.expect("complete fixture"))
+            .expect("canonical event");
+    }
+    let response = acc.finish();
+    assert_eq!(response.stop, Some(StopReason::ToolUse));
+    assert_eq!(response.usage.total_input_tokens(), 100);
+    assert_eq!(response.usage.reasoning_tokens, Some(7));
+    let ContentBlock::ToolCall(tool) = &response.blocks[1] else {
+        panic!("tool")
+    };
+    assert_eq!(tool.id, "call_fixture");
+    assert_eq!(tool.toolset.as_deref(), Some("workspace"));
+    assert_eq!(tool.arguments, json!({"path":"README.md"}));
+    let ContentBlock::Reasoning(r) = &response.blocks[2] else {
+        panic!("reasoning")
+    };
+    assert_eq!(r.provider_id.as_deref(), Some("rs_fixture"));
+    assert_eq!(r.encrypted.as_deref(), Some("encrypted-fixture"));
+    assert_eq!(r.summary, ["Checked the inputs.", "Ready."]);
+    assert_eq!(r.binding.as_ref().expect("bound replay").provider, "openai");
+}
+
+#[test]
+fn failures_preserve_partial_output_and_request_id_and_end_the_stream() {
+    let mut chunks = collect(vec![Ok(wire(FAILED))]);
+    let Err(ProviderError::StreamInterrupted { cause, decoded }) =
+        chunks.pop().expect("final error")
+    else {
+        panic!("partial error")
+    };
+    assert!(
+        matches!(*cause,ProviderError::Server(ErrorDetail{ref request_id,..}) if request_id.as_deref()==Some("req_fixture"))
+    );
+    assert_eq!(decoded.blocks, [ContentBlock::text("Partial")]);
+    assert!(!decoded.is_complete());
+    let prefix = wire(
+        FAILED
+            .split("data: {\"type\":\"response.failed\"")
+            .next()
+            .unwrap()
+            .trim_end(),
+    );
+    for tail in [
+        vec![],
+        vec![Err(ProviderError::Network(ErrorDetail::new(
+            "fixture disconnect",
+        )))],
+    ] {
+        let events = collect([vec![Ok([prefix.clone(), b"\n".to_vec()].concat())], tail].concat());
+        assert!(
+            matches!(events.last(),Some(Err(ProviderError::StreamInterrupted{decoded,..})) if decoded.blocks==[ContentBlock::text("Partial")])
+        );
+    }
+}
+
+fn frame(value: &Value) -> SseEvent {
+    SseEvent {
+        data: value.to_string(),
+        event: "message".into(),
+        id: String::new(),
+    }
+}
+#[test]
+fn rejects_bad_indices_and_preserves_unknown_events() {
+    let mut d = StreamDecoder::new();
+    let extra = json!({"type":"response.future","new_fields":[4,5]});
+    let unknown = d.decode(&frame(&extra)).expect("forward-compatible event");
+    assert!(
+        matches!(&unknown[..],[ProviderEvent::Passthrough(raw)] if raw.data==extra && raw.event_type.as_deref()==Some("response.future"))
+    );
+    d.decode(&frame(
+        &json!({"type":"response.created","response":{"id":"r"}}),
+    ))
+    .unwrap();
+    let err=d.decode(&frame(&json!({"type":"response.output_text.delta","output_index":7,"item_id":"missing","content_index":0,"delta":"x"}))).unwrap_err();
+    assert!(
+        matches!(err,ProviderError::Server(ErrorDetail{ref code,..}) if code.as_deref()==Some(MALFORMED_STREAM))
+    );
+    assert!(d.decode(&frame(&extra)).is_err());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(36))]
+    #[test]
+    fn canonical_events_and_failures_are_independent_of_transport_chunk_boundaries(sizes in prop::collection::vec(1usize..95,1..15), failed in any::<bool>()) {
+        let bytes=wire(if failed {FAILED}else{INTERLEAVED});
+        let expected=collect(vec![Ok(bytes.clone())]);
+        let mut cursor=0;
+        let chunks=sizes.into_iter().cycle().map_while(|size|{
+            if cursor==bytes.len(){return None;}
+            let end=(cursor+size).min(bytes.len());
+            let chunk=bytes[cursor..end].to_vec();
+            cursor=end;
+            Some(Ok(chunk))
+        }).collect();
+        prop_assert_eq!(collect(chunks),expected);
+    }
+}
+
+#[test]
+fn failed_terminal_snapshot_delivers_unstreamed_output_and_usage_before_the_error() {
+    let frames = [
+        json!({"type":"response.created","response":{"id":"r","model":"fixture"}}),
+        json!({"type":"response.failed","response":{"id":"r","error":{"code":"rate_limit_exceeded","message":"busy"},
+            "output":[{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"received only at failure","annotations":[]}]}],
+            "usage":{"input_tokens":5,"output_tokens":2}}}),
+    ];
+    let chunks = frames
+        .iter()
+        .map(|v| Ok(format!("data: {v}\n\n").into_bytes()))
+        .collect();
+    let events = collect(chunks);
+    let Some(Err(ProviderError::StreamInterrupted { cause, decoded })) = events.last() else {
+        panic!("missing partial failure")
+    };
+    assert!(matches!(**cause, ProviderError::RateLimited { .. }));
+    assert_eq!(
+        decoded.blocks,
+        [ContentBlock::text("received only at failure")]
+    );
+    assert_eq!(decoded.usage.input_tokens, Some(5));
+    assert!(!decoded.is_complete());
+}
+
+#[test]
+fn already_cancelled_stream_yields_no_events_and_errors_once() {
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let events = block_on(
+        StreamDecoder::new()
+            .into_stream(stream::iter([Ok(wire(INTERLEAVED))]), cancel)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(events, [Err(ProviderError::Cancelled)]);
+}
+
+#[test]
+fn duplicate_final_snapshots_cannot_change_the_identity_or_content_already_emitted() {
+    let start = json!({"type":"response.created","response":{"id":"r"}});
+    let call =
+        json!({"type":"function_call","id":"f","call_id":"c","name":"read","arguments":"{}"});
+    for changed in [
+        json!({"call_id":"wrong"}),
+        json!({"name":"changed"}),
+        json!({"arguments":"[]"}),
+        json!({"namespace":"other"}),
+    ] {
+        let mut decoder = StreamDecoder::new();
+        decoder.decode(&frame(&start)).unwrap();
+        let done = json!({"type":"response.output_item.done","output_index":0,"item":call});
+        decoder.decode(&frame(&done)).unwrap();
+        let mut final_call = call.clone();
+        for (key, value) in changed.as_object().unwrap() {
+            final_call[key] = value.clone();
+        }
+        let terminal =
+            json!({"type":"response.completed","response":{"id":"r","output":[final_call]}});
+        assert!(decoder.decode(&frame(&terminal)).is_err());
+    }
+}

@@ -1,0 +1,134 @@
+---
+source: crates/verona-provider-openai/tests/stream.rs
+expression: "serde_json::to_string_pretty(&golden(fixture)).expect(\"fixture decodes\")"
+---
+{
+  "error": null,
+  "events": [
+    {
+      "event": "response_start",
+      "model": "fixture-model",
+      "response_id": "resp_fixture"
+    },
+    {
+      "data": {
+        "item": {
+          "id": "native_fixture",
+          "payload": {
+            "value": 1
+          },
+          "type": "future_output"
+        },
+        "output_index": 0,
+        "sequence_number": 2,
+        "type": "response.output_item.added"
+      },
+      "event": "passthrough",
+      "event_type": "response.output_item.added",
+      "provider": "openai"
+    },
+    {
+      "block": {
+        "binding": {
+          "provider": "openai"
+        },
+        "provider": "openai",
+        "raw": {
+          "id": "native_fixture",
+          "payload": {
+            "value": 2
+          },
+          "type": "future_output"
+        },
+        "type": "opaque"
+      },
+      "event": "block_start",
+      "index": 0
+    },
+    {
+      "event": "block_stop",
+      "index": 0
+    },
+    {
+      "block": {
+        "text": "",
+        "type": "text"
+      },
+      "event": "block_start",
+      "index": 1
+    },
+    {
+      "delta": {
+        "kind": "text",
+        "text": "Unable to complete the request."
+      },
+      "event": "block_delta",
+      "index": 1
+    },
+    {
+      "event": "block_stop",
+      "index": 1
+    },
+    {
+      "event": "usage",
+      "input_tokens": 1,
+      "output_tokens": 2
+    },
+    {
+      "event": "stop",
+      "reason": {
+        "refusal": {}
+      }
+    }
+  ],
+  "response": {
+    "blocks": [
+      {
+        "binding": {
+          "provider": "openai"
+        },
+        "provider": "openai",
+        "raw": {
+          "id": "native_fixture",
+          "payload": {
+            "value": 2
+          },
+          "type": "future_output"
+        },
+        "type": "opaque"
+      },
+      {
+        "text": "Unable to complete the request.",
+        "type": "text"
+      }
+    ],
+    "model": "fixture-model",
+    "passthrough": [
+      {
+        "data": {
+          "item": {
+            "id": "native_fixture",
+            "payload": {
+              "value": 1
+            },
+            "type": "future_output"
+          },
+          "output_index": 0,
+          "sequence_number": 2,
+          "type": "response.output_item.added"
+        },
+        "event_type": "response.output_item.added",
+        "provider": "openai"
+      }
+    ],
+    "response_id": "resp_fixture",
+    "started": true,
+    "stop": {
+      "refusal": {}
+    },
+    "usage": {
+      "input_tokens": 1,
+      "output_tokens": 2
+    }
+  }
+}

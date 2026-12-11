@@ -1,0 +1,252 @@
+---
+source: crates/verona-provider-openai/tests/stream.rs
+expression: "serde_json::to_string_pretty(&golden(fixture)).expect(\"fixture decodes\")"
+---
+{
+  "error": null,
+  "events": [
+    {
+      "event": "response_start",
+      "model": "fixture-model",
+      "response_id": "resp_fixture"
+    },
+    {
+      "block": {
+        "text": "",
+        "type": "text"
+      },
+      "event": "block_start",
+      "index": 0
+    },
+    {
+      "delta": {
+        "kind": "text",
+        "text": "Café"
+      },
+      "event": "block_delta",
+      "index": 0
+    },
+    {
+      "block": {
+        "arguments": {},
+        "id": "call_fixture",
+        "name": "read",
+        "toolset": "workspace",
+        "type": "tool_call"
+      },
+      "event": "block_start",
+      "index": 1
+    },
+    {
+      "delta": {
+        "json": "{\"path\":",
+        "kind": "tool_arguments"
+      },
+      "event": "block_delta",
+      "index": 1
+    },
+    {
+      "block": {
+        "binding": {
+          "provider": "openai"
+        },
+        "provider_id": "rs_fixture",
+        "type": "reasoning"
+      },
+      "event": "block_start",
+      "index": 2
+    },
+    {
+      "delta": {
+        "kind": "reasoning_summary",
+        "part": 0,
+        "text": ""
+      },
+      "event": "block_delta",
+      "index": 2
+    },
+    {
+      "delta": {
+        "kind": "reasoning_summary",
+        "part": 0,
+        "text": "Checked"
+      },
+      "event": "block_delta",
+      "index": 2
+    },
+    {
+      "delta": {
+        "kind": "reasoning_summary",
+        "part": 0,
+        "text": " the inputs."
+      },
+      "event": "block_delta",
+      "index": 2
+    },
+    {
+      "delta": {
+        "kind": "text",
+        "text": "."
+      },
+      "event": "block_delta",
+      "index": 0
+    },
+    {
+      "delta": {
+        "citation": {
+          "native": {
+            "provider": "openai",
+            "value": {
+              "end_index": 4,
+              "start_index": 0,
+              "title": "Example",
+              "type": "url_citation",
+              "url": "https://example.org"
+            }
+          },
+          "target": {
+            "kind": "url",
+            "url": "https://example.org"
+          },
+          "title": "Example"
+        },
+        "kind": "citation"
+      },
+      "event": "block_delta",
+      "index": 0
+    },
+    {
+      "event": "block_stop",
+      "index": 0
+    },
+    {
+      "delta": {
+        "json": "\"README.md\"}",
+        "kind": "tool_arguments"
+      },
+      "event": "block_delta",
+      "index": 1
+    },
+    {
+      "delta": {
+        "kind": "reasoning_summary",
+        "part": 1,
+        "text": "Ready."
+      },
+      "event": "block_delta",
+      "index": 2
+    },
+    {
+      "delta": {
+        "data": "encrypted-fixture",
+        "kind": "encrypted"
+      },
+      "event": "block_delta",
+      "index": 2
+    },
+    {
+      "event": "block_stop",
+      "index": 2
+    },
+    {
+      "event": "block_stop",
+      "index": 1
+    },
+    {
+      "data": {
+        "detail": {
+          "revision": 7
+        },
+        "sequence_number": 19,
+        "type": "response.future.telemetry"
+      },
+      "event": "passthrough",
+      "event_type": "response.future.telemetry",
+      "provider": "openai"
+    },
+    {
+      "cache_read_tokens": 30,
+      "cache_write_tokens": 10,
+      "event": "usage",
+      "input_tokens": 60,
+      "output_tokens": 20,
+      "reasoning_tokens": 7
+    },
+    {
+      "event": "stop",
+      "reason": "tool_use"
+    }
+  ],
+  "response": {
+    "blocks": [
+      {
+        "citations": [
+          {
+            "native": {
+              "provider": "openai",
+              "value": {
+                "end_index": 4,
+                "start_index": 0,
+                "title": "Example",
+                "type": "url_citation",
+                "url": "https://example.org"
+              }
+            },
+            "target": {
+              "kind": "url",
+              "url": "https://example.org"
+            },
+            "title": "Example"
+          }
+        ],
+        "text": "Café.",
+        "type": "text"
+      },
+      {
+        "arguments": {
+          "path": "README.md"
+        },
+        "id": "call_fixture",
+        "name": "read",
+        "toolset": "workspace",
+        "type": "tool_call"
+      },
+      {
+        "binding": {
+          "provider": "openai"
+        },
+        "encrypted": "encrypted-fixture",
+        "provider_id": "rs_fixture",
+        "summary": [
+          "Checked the inputs.",
+          "Ready."
+        ],
+        "type": "reasoning"
+      }
+    ],
+    "model": "fixture-model",
+    "passthrough": [
+      {
+        "data": {
+          "detail": {
+            "revision": 7
+          },
+          "sequence_number": 19,
+          "type": "response.future.telemetry"
+        },
+        "event_type": "response.future.telemetry",
+        "provider": "openai"
+      }
+    ],
+    "response_id": "resp_fixture",
+    "started": true,
+    "stop": "tool_use",
+    "usage": {
+      "cache_read_tokens": 30,
+      "cache_write_tokens": 10,
+      "input_tokens": 60,
+      "output_tokens": 20,
+      "reasoning_tokens": 7
+    }
+  }
+}
