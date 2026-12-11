@@ -1,0 +1,103 @@
+//! Model-callable patch tool backed by the scheduler's per-call authorizations (#202).
+
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use verona_exec::env::Environment;
+use verona_tools::{
+    context::ToolContext,
+    meta::ToolMeta,
+    result::{ToolError, ToolResult},
+    tool::Tool,
+};
+use verona_tools_fs::state::FileStateTracker;
+
+use crate::{Change, Patch};
+
+/// The environment and physical targets checked for this individual operation.
+/// A path that changes target before a mutation requires new authorization.
+#[derive(Debug)]
+pub struct PatchAccess {
+    env: Arc<dyn Environment>,
+    paths: BTreeMap<PathBuf, PathBuf>,
+}
+
+impl PatchAccess {
+    /// Workspace spellings and authorized targets for per-file edit observers.
+    pub fn targets(&self) -> impl Iterator<Item = (&PathBuf, &PathBuf)> {
+        self.paths.iter()
+    }
+
+    /// Bind the authorized patch path spellings to the physical targets checked by the host.
+    #[must_use]
+    pub fn new(env: Arc<dyn Environment>, paths: BTreeMap<PathBuf, PathBuf>) -> Self {
+        Self { env, paths }
+    }
+}
+
+/// The built-in Codex-format patch tool, sharing read records with the other file tools.
+#[derive(Debug)]
+pub struct PatchTool(Arc<FileStateTracker>);
+
+impl PatchTool {
+    /// Use the session's existing file read tracker.
+    #[must_use]
+    pub fn new(files: Arc<FileStateTracker>) -> Self {
+        Self(files)
+    }
+}
+
+#[async_trait]
+impl Tool for PatchTool {
+    fn name(&self) -> &'static str {
+        "apply_patch"
+    }
+    fn description(&self) -> &'static str {
+        "Apply a contextual patch to workspace files. Wrap the patch in *** Begin Patch and *** End Patch. Use *** Add File: path with +lines, *** Delete File: path, or *** Update File: path with optional *** Move to: destination and @@ chunks. Prefix context lines with a space, removals with -, and additions with +. Read existing files before changing them."
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object","properties":{"patch":{"type":"string","description":"The complete Codex-format patch."}},"required":["patch"],"additionalProperties":false})
+    }
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::conservative().with_open_world(false)
+    }
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        ctx.check_cancelled()?;
+        let access = ctx.environment_as::<PatchAccess>()?;
+        let text = args["patch"]
+            .as_str()
+            .ok_or_else(|| ToolError::invalid_arguments("patch must be a string"))?;
+        let operations =
+            Patch::parse(text).map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
+        let applied = operations
+            .apply(access.env.as_ref(), &self.0, |given, real| {
+                !ctx.cancellation().is_cancelled()
+                    && access.paths.get(given).is_some_and(|p| p == real)
+            })
+            .await;
+        let (changes, error) = match applied {
+            Ok(changes) => (changes, None),
+            Err(failure) => (failure.completed, Some(failure.message)),
+        };
+        let mut lines = Vec::new();
+        let mut files = Vec::new();
+        for change in changes {
+            let (action, path) = match change {
+                Change::Written(p) => ("wrote", p),
+                Change::Removed(p) => ("removed", p),
+            };
+            let name = path
+                .strip_prefix(access.env.roots().primary())
+                .unwrap_or(&path);
+            lines.push(format!("{action} {}", name.display()));
+            files.push(json!({"action":action,"path":path}));
+        }
+        if let Some(message) = &error {
+            lines.push(message.clone());
+        }
+        Ok(ToolResult::text(lines.join("\n"))
+            .with_structured(json!({"files":files}))
+            .with_error(error.is_some()))
+    }
+}

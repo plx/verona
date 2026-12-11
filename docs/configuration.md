@@ -75,6 +75,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Language server commands and file detection. |
 | `[instructions]` | `verona-instructions` | Instruction file precedence and external imports. |
+| `[editing]` | `verona-tools-patch` | Per-model selection of patch or exact-replace editing. |
 | `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 | `[prompt_cache]` | `verona-provider-anthropic` | Cache lifetime for Anthropic prompt breakpoints. |
 
@@ -117,6 +118,21 @@ Run `verona trust -C <checkout>` to review the exact directory and answer the pr
 Verona stores trust under its host state directory. Each canonical checkout root has its own record, including linked Git worktrees. Reopening a session after a trust change re-evaluates executable settings and the configured permission mode. An active repair scope pauses its checkout-supplied check after revocation unless the host independently configures the same command. Explicit session controls remain recorded.
 
 Embedders can call `Config::execution_settings` for the hook and server configuration authorized by the host. For credential resolution, use `Config::host_settings`.
+
+## Editing tools by model
+
+By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. Each invocation records the interface sent to the selected model.
+
+```toml
+[editing]
+default = "exact-replace"
+
+[editing.families]
+gpt = "patch"
+claude = "exact-replace"
+```
+
+A more specific family such as `claude-opus` overrides `claude`. The longest matching family takes precedence over `default`. A patch can add, update, move or delete multiple files. Protected paths and permission rules apply to every source and destination. Read existing files before patching them.
 
 ## Anthropic prompt cache
 
@@ -177,7 +193,7 @@ deny = ["Bash(git clean:*)"]
 | `Bash(git:*)` or `Bash(git *)` | Shell command pattern `git *`, including bare `git` |
 | `Bash(printf 'two words')` | Shell command with a single argument containing a space |
 | `Read(~/notes/**)` in an allow list | The `read` tool on the home-relative `notes` directory and its descendants |
-| `Edit(/src/**)` in a project ask list | The `edit`, `multi_edit` and `write` tools on the workspace's `src` directory and its descendants |
+| `Edit(/src/**)` in a project ask list | The `edit`, `multi_edit`, `write` and `apply_patch` tools on the workspace's `src` directory and its descendants |
 | `Edit(//tmp/notes/**)` | File edits anchored at the absolute directory `/tmp/notes` |
 | `mcp__issues__list_*` | Registered MCP tool names matching the `list_` prefix on the `issues` server |
 

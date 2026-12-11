@@ -10,14 +10,13 @@ use verona_tools::registry::ToolOrigin;
 use verona_tools_fs::watch::{FileChange as Observed, FileWatch};
 
 impl AgentLoop {
-    pub(super) fn observe_local_file(&mut self, call: &ToolCallBlock) {
+    pub(super) fn observe_local_file(
+        &mut self,
+        call: &ToolCallBlock,
+        result: &verona_tools::result::ToolResult,
+    ) {
         let Some(tracker) = self.scheduler.file_tracker.as_ref() else {
             return;
-        };
-        let read = match call.name.as_str() {
-            "read" | "view_image" => true,
-            "write" | "edit" | "multi_edit" if self.file_watch.is_some() => false,
-            _ => return,
         };
         if self
             .setup
@@ -35,6 +34,36 @@ impl AgentLoop {
             .filter(|e| e.kind() == EnvironmentKind::Local)
         else {
             return;
+        };
+        if call.name == "apply_patch" {
+            if let Some(watch) = self.file_watch.as_mut()
+                && let Some(files) = result
+                    .structured
+                    .as_ref()
+                    .and_then(|v| v["files"].as_array())
+            {
+                for file in files {
+                    if let Some(path) = file["path"]
+                        .as_str()
+                        .and_then(|p| env.resolve(Path::new(p)).ok())
+                    {
+                        match file["action"].as_str() {
+                            Some("wrote") => watch.observe(&path, false),
+                            Some("removed") => watch.observe_removal(&path),
+                            _ => (),
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if result.is_error {
+            return;
+        }
+        let read = match call.name.as_str() {
+            "read" | "view_image" => true,
+            "write" | "edit" | "multi_edit" if self.file_watch.is_some() => false,
+            _ => return,
         };
         let Some(path) = call.arguments["path"]
             .as_str()

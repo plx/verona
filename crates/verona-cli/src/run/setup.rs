@@ -116,7 +116,7 @@ async fn builder(
         // The engine loads the complete frozen preamble for this epoch.
         RequestPreamble::default()
     } else {
-        preamble(
+        let mut preamble = preamble(
             &cwd,
             &layout,
             &tools,
@@ -124,7 +124,9 @@ async fn builder(
             instructions,
             &providers.secret_env,
             &store,
-        )?
+        )?;
+        preamble.editing = Some(config.section("editing")?.unwrap_or_default());
+        preamble
     };
     let environment: Arc<dyn Environment> =
         Arc::new(LocalEnvironment::new(&cwd)?.with_secret_environment(providers.secret_env));
@@ -369,6 +371,7 @@ fn tools(
         Arc::new(EditTool::new(files.clone())),
         Arc::new(MultiEditTool::new(files.clone())),
         Arc::new(WriteTool::new(files.clone())),
+        Arc::new(verona_tools_patch::tool::PatchTool::new(files.clone())),
         Arc::new(GlobTool::new()),
         Arc::new(ListTool::new()),
         Arc::new(GrepTool::new()),
@@ -410,7 +413,10 @@ fn preamble(
                 .definitions()
                 .into_iter()
                 // Family-specific guidance lives in the selected tool declaration.
-                .filter(|definition| definition.variants.is_empty())
+                .filter(|d| {
+                    d.variants.is_empty()
+                        && !matches!(d.name.as_str(), "edit" | "multi_edit" | "apply_patch")
+                })
                 .map(|d| ToolGuidance {
                     name: d.name,
                     guidance: d.description,

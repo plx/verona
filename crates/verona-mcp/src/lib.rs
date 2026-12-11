@@ -39,6 +39,7 @@ use url::Url;
 use verona_credentials::environment::SecretEnvironment;
 use verona_tools::{
     context::ToolContext,
+    meta::ToolMeta,
     result::{ToolContent, ToolError, ToolResult},
     source::ToolSource,
     tool::ToolDefinition,
@@ -251,6 +252,17 @@ impl ToolSource for McpSource {
                 definition.output_schema = tool
                     .output_schema
                     .map(|schema| Value::Object((*schema).clone()));
+                if let Some(hints) = tool.annotations {
+                    let behavior = if hints.read_only_hint.unwrap_or(false) {
+                        ToolMeta::read_only()
+                    } else {
+                        ToolMeta::conservative()
+                    };
+                    definition.meta = behavior
+                        .with_destructive(hints.is_destructive())
+                        .with_idempotent(hints.is_idempotent())
+                        .with_open_world(hints.open_world_hint.unwrap_or(true));
+                }
                 definition
             })
             .collect())

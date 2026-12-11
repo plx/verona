@@ -9,6 +9,8 @@ mod redact;
 mod skills;
 mod spill_reader;
 
+mod patch;
+
 pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::install_spill_reader;
 
@@ -155,11 +157,12 @@ impl ReadPathFilter for WalkPolicy {
 }
 
 struct DiagnosticTarget {
+    named: PathBuf,
     path: PathBuf,
     readable: bool,
 }
 
-type ExecutionResult = (ToolResult, End, Option<verona_lsp::diagnostics::Report>);
+type ExecutionResult = (ToolResult, End, Vec<verona_lsp::diagnostics::Report>);
 
 struct Pending<'a> {
     id: OperationId,
@@ -170,7 +173,7 @@ struct Pending<'a> {
     approval: Option<ApprovalOutcome>,
     denied: Option<String>,
     context: ToolContext,
-    diagnostic_path: Option<DiagnosticTarget>,
+    diagnostic_paths: Vec<DiagnosticTarget>,
 }
 
 impl Pending<'_> {
@@ -344,9 +347,9 @@ impl AgentLoop {
         group: Option<ProtocolGroupId>,
         spiller: &Spiller,
     ) -> Result<(EventRef, bool), LoopError> {
-        let (result, end, report) = outcome;
-        if matches!(end, End::Known) && !result.is_error {
-            self.observe_local_file(op.call);
+        let (result, end, reports) = outcome;
+        if matches!(end, End::Known) {
+            self.observe_local_file(op.call, &result);
         }
         let edited = matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
         let source = self.session.archive.as_ref().and_then(|archive| {
@@ -361,15 +364,15 @@ impl AgentLoop {
             end,
             ResultContext::Tool(source),
         )?;
-        self.queue_diagnostic(report)?;
+        self.queue_diagnostics(reports)?;
         Ok((cause, edited))
     }
 
-    fn queue_diagnostic(
+    fn queue_diagnostics(
         &mut self,
-        report: Option<verona_lsp::diagnostics::Report>,
+        reports: Vec<verona_lsp::diagnostics::Report>,
     ) -> Result<(), LoopError> {
-        if let Some(report) = report {
+        for report in reports {
             let notice =
                 crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
                     report: verona_telemetry::init::Redact::redact(
@@ -617,7 +620,13 @@ impl AgentLoop {
         if interrupted {
             return Ok(pending
                 .iter()
-                .map(|_| (ToolError::Cancelled.into_result(), End::Cancelled, None))
+                .map(|_| {
+                    (
+                        ToolError::Cancelled.into_result(),
+                        End::Cancelled,
+                        Vec::new(),
+                    )
+                })
                 .collect());
         }
         let tools = self.setup.tools.clone();
@@ -708,37 +717,35 @@ impl AgentLoop {
         let env = self.shared_environment();
         let info = tool_info(&self.setup.tools, &call.name, env);
         let mode = self.permission_mode()?;
-        let control_revision = self.session.state().controls.revision.or(self
-            .session
-            .state()
-            .session
-            .created_by);
-        let mut args = call.arguments.clone();
-        let mut denied = match source {
+        let state = self.session.state();
+        let control_revision = state.controls.revision.or(state.session.created_by);
+        let refusal = match source {
             RequestSource::Check => None,
-            RequestSource::Tool(reason) => reason.map(str::to_owned),
+            RequestSource::Tool(reason) => reason,
         };
-        if denied.is_none()
-            && let Some(paths) = paths
-        {
-            denied = check_argument_path(&info, &mut args, paths, env).err();
-        }
-        let decision = call_decision(matcher, &info, call, &args, mode);
-        if !self.setup.tools.contains(&call.name) {
-            denied = Some(format!("unknown tool {}", call.name));
-        }
-        if call.name == verona_tools_session::plan::NAME && !self.has_plan(&call.name) {
-            denied = Some("the session plan tool is unavailable in this epoch".into());
-        }
-        let diagnostic_path = self.diagnostic_path(call, env, paths, matcher, mode);
-        let readable = diagnostic_path
-            .as_ref()
-            .is_some_and(|target| target.readable);
-        if call.name == crate::diagnostics::TOOL && !readable {
-            denied.get_or_insert_with(|| {
-                "diagnostic report requires read access to a local workspace file".into()
-            });
-        }
+        let patch::Arguments {
+            args,
+            decision,
+            mut denied,
+            access,
+        } = self.checked_arguments(
+            &info,
+            call,
+            matcher,
+            paths.filter(|_| refusal.is_none()),
+            env,
+            mode,
+        );
+        let diagnostic_paths =
+            self.diagnostic_targets(call, access.as_ref(), env, paths, matcher, mode);
+        denied = self.tool_denial(
+            invocation,
+            &call.name,
+            refusal.map(str::to_owned).or(denied),
+            diagnostic_paths
+                .first()
+                .is_some_and(|target| target.readable),
+        );
         let mut approval = None;
         if denied.is_none() && !self.steering.interrupted() {
             match decision.effect {
@@ -763,8 +770,11 @@ impl AgentLoop {
                 control_revision,
             },
         )?;
-        let mut context = self.tool_context(id, &call.name, diagnostic_path.as_ref());
-        if let Some(plan) = self.plan_context(call, denied.is_none())? {
+        let mut context = self.tool_context(id, &call.name, diagnostic_paths.first());
+        if let Some(access) = access {
+            context =
+                context.with_environment(verona_tools::context::EnvironmentHandle::new(access));
+        } else if let Some(plan) = self.plan_context(call, denied.is_none())? {
             context = context.with_environment(plan);
         }
         if let Some(paths) = paths
@@ -793,8 +803,30 @@ impl AgentLoop {
             approval,
             denied,
             context,
-            diagnostic_path,
+            diagnostic_paths,
         })
+    }
+
+    fn tool_denial(
+        &self,
+        invocation: InvocationId,
+        name: &str,
+        initial: Option<String>,
+        readable: bool,
+    ) -> Option<String> {
+        if name == verona_tools_session::plan::NAME && !self.has_plan(name) {
+            return Some("the session plan tool is unavailable in this epoch".into());
+        }
+        if !self.setup.tools.contains(name) {
+            return Some(format!("unknown tool {name}"));
+        }
+        initial
+            .or_else(|| self.edit_denial(invocation, name))
+            .or_else(|| {
+                (name == crate::diagnostics::TOOL && !readable).then(|| {
+                    "diagnostic report requires read access to a local workspace file".into()
+                })
+            })
     }
 
     fn plan_context(
@@ -872,44 +904,72 @@ impl AgentLoop {
         }
     }
 
-    fn diagnostic_path(
+    fn diagnostic_targets(
         &self,
         call: &ToolCallBlock,
+        access: Option<&verona_tools_patch::tool::PatchAccess>,
+        env: Option<&SharedEnvironment>,
+        paths: Option<&Arc<PathPolicy>>,
+        matcher: &Matcher,
+        mode: Mode,
+    ) -> Vec<DiagnosticTarget> {
+        if self.scheduler.diagnostics.is_none() {
+            return Vec::new();
+        }
+        let diagnose = |args: &Value| self.diagnostic_path(args, env, paths, matcher, mode);
+        if let Some(patch) = access {
+            patch
+                .targets()
+                .filter_map(|(given, authorized)| {
+                    let target = diagnose(&serde_json::json!({"path":given}))?;
+                    (target.path == *authorized).then_some(target)
+                })
+                .collect()
+        } else if matches!(
+            call.name.as_str(),
+            "write" | "edit" | "multi_edit" | crate::diagnostics::TOOL
+        ) && self
+            .setup
+            .tools
+            .get(&call.name)
+            .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
+        {
+            diagnose(&call.arguments).into_iter().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn diagnostic_path(
+        &self,
+        args: &Value,
         env: Option<&SharedEnvironment>,
         paths: Option<&Arc<PathPolicy>>,
         matcher: &Matcher,
         mode: Mode,
     ) -> Option<DiagnosticTarget> {
         use verona_exec::env::EnvironmentKind;
-        use verona_tools::registry::ToolOrigin;
         let feedback = self.scheduler.diagnostics.as_ref()?;
         let env = env?;
-        if env.kind() != EnvironmentKind::Local
-            || !matches!(
-                call.name.as_str(),
-                "write" | "edit" | "multi_edit" | crate::diagnostics::TOOL
-            )
-            || !matches!(
-                self.setup.tools.get(&call.name)?.origin(),
-                ToolOrigin::Builtin
-            )
-        {
+        if env.kind() != EnvironmentKind::Local {
             return None;
         }
-        let path = feedback.path(&call.arguments)?;
+        let path = feedback.path(args)?;
         let read = ToolInfo::new("read").read_only().path_arg("path");
-        let mut canonical = call.arguments.clone();
-        let resolved = env
-            .resolve(Path::new(call.arguments.get("path")?.as_str()?))
-            .ok()?;
+        let mut canonical = args.clone();
+        let resolved = env.resolve(Path::new(args.get("path")?.as_str()?)).ok()?;
         if verona_permissions::paths::resolve(&resolved).ok()?.0 != path {
             return None;
         }
         let readable = check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok()
-            && [&canonical, &call.arguments]
+            && [&canonical, args]
                 .iter()
                 .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow);
-        Some(DiagnosticTarget { path, readable })
+        Some(DiagnosticTarget {
+            named: resolved,
+            path,
+            readable,
+        })
     }
 
     async fn ask_for_call(
@@ -1226,29 +1286,56 @@ async fn observed_execute(
     timeout: Duration,
     feedback: Option<&Arc<crate::diagnostics::DiagnosticFeedback>>,
     session: verona_model::id::SessionId,
-) -> (ToolResult, End, Option<verona_lsp::diagnostics::Report>) {
-    let observation = feedback
-        .zip(op.diagnostic_path.as_ref())
-        .filter(|_| op.denied.is_none() && op.call.name != crate::diagnostics::TOOL);
-    let Some((feedback, target)) = observation else {
+) -> (ToolResult, End, Vec<verona_lsp::diagnostics::Report>) {
+    let Some(feedback) = feedback.filter(|_| {
+        op.denied.is_none()
+            && op.call.name != crate::diagnostics::TOOL
+            && !op.diagnostic_paths.is_empty()
+    }) else {
         let (result, end) = execute(tools, op, timeout).await;
-        return (result, end, None);
+        return (result, end, Vec::new());
     };
     let token = op.context.cancellation();
-    let path = &target.path;
-    let baseline = if target.readable {
-        tokio::select! { () = token.cancelled() => None, b = feedback.before(path.clone()) => b }
-    } else {
-        None
-    };
+    let mut baselines = Vec::new();
+    for target in &op.diagnostic_paths {
+        let baseline = if target.readable {
+            tokio::select! { () = token.cancelled() => None, b = feedback.before(target.path.clone()) => b }
+        } else {
+            None
+        };
+        baselines.push((target, baseline));
+    }
     let (result, end) = execute(tools, op, timeout).await;
-    let report = if matches!(end, End::Known) && crate::checks::changed_file(op.call, &result) {
-        feedback.invalidate(session, path);
-        tokio::select! { () = token.cancelled() => None, r = feedback.finished(session,path.clone(),baseline) => r }
-    } else {
-        None
-    };
-    (result, end, report)
+    let mut reports = Vec::new();
+    if matches!(end, End::Known) && crate::checks::changed_file(op.call, &result) {
+        for (target, baseline) in baselines {
+            if op.call.name == "apply_patch"
+                && !result
+                    .structured
+                    .as_ref()
+                    .and_then(|v| v["files"].as_array())
+                    .is_some_and(|files| {
+                        files.iter().any(|v| {
+                            v["path"]
+                                .as_str()
+                                .is_some_and(|p| Path::new(p) == target.named)
+                        })
+                    })
+            {
+                continue;
+            }
+            feedback.invalidate(session, &target.path);
+            // Only read the same local file whose path and read policy were checked before the edit.
+            if baseline.is_some()
+                && verona_permissions::paths::resolve(&target.named)
+                    .is_ok_and(|(now, _)| now == target.path)
+            {
+                let report = tokio::select! { () = token.cancelled() => None, r = feedback.finished(session,target.path.clone(),baseline) => r };
+                reports.extend(report);
+            }
+        }
+    }
+    (result, end, reports)
 }
 
 async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (ToolResult, End) {
@@ -1309,6 +1396,7 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
             info.path_arg("path")
         }
         "write" | "edit" | "multi_edit" => info.path_arg("path").edits_files(),
+        "apply_patch" => info.path_arg("paths").edits_files(),
         "shell" => {
             let mut info = info.path_arg("cwd").command_arg("command");
             info.opaque_shell = !env.is_some_and(|env| {
@@ -1325,6 +1413,16 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
     }
 }
 
+fn stricter(current: Decision, other: Decision) -> Decision {
+    if other.effect == Effect::Deny
+        || (other.effect == Effect::Ask && current.effect == Effect::Allow)
+    {
+        other
+    } else {
+        current
+    }
+}
+
 // Aliases that reveal the same file bytes honor both the named tool rule
 // and the underlying read rule at the lexical and resolved paths.
 fn call_decision(
@@ -1334,15 +1432,6 @@ fn call_decision(
     canonical: &Value,
     mode: Mode,
 ) -> Decision {
-    fn stricter(current: Decision, other: Decision) -> Decision {
-        if other.effect == Effect::Deny
-            || (other.effect == Effect::Ask && current.effect == Effect::Allow)
-        {
-            other
-        } else {
-            current
-        }
-    }
     let named = stricter(
         matcher.decide(info, canonical, mode),
         matcher.decide(info, &call.arguments, mode),

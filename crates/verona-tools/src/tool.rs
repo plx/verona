@@ -171,15 +171,7 @@ impl ToolVariant {
         variants: &'a BTreeMap<ModelFamily, Self>,
         model: &str,
     ) -> Option<(&'a ModelFamily, &'a Self)> {
-        let name = model.rsplit('/').next()?;
-        variants
-            .iter()
-            .filter(|(family, _)| {
-                name.strip_prefix(family.as_str())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-            })
-            .max_by_key(|(family, _)| family.as_str().len())
-            .or_else(|| variants.get_key_value(&ModelFamily::for_model_id(model)?))
+        ModelFamily::select(variants, model)
     }
 }
 
