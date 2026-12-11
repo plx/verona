@@ -133,7 +133,18 @@ fn segment(
             capability_ref,
         } => materializer
             .capability(entry, *action, capability_ref)?
-            .map_or_else(|| Segment::placed(Vec::new()), single),
+            .map_or_else(
+                || Segment::placed(Vec::new()),
+                |item| {
+                    Segment::placed(vec![MaterializedItem::entry(
+                        entry,
+                        item,
+                        vec![SourceRef::Object {
+                            object: *capability_ref,
+                        }],
+                    )])
+                },
+            ),
         EntryBody::ScopeResult {
             represented_attempt_id,
             outcome_id,

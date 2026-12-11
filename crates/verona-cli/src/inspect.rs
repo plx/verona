@@ -320,10 +320,19 @@ fn context_row<'a>(
                 None => (0, None),
             }
         }
-        // Structural markers and capability changes carry no item by default.
-        EntryBody::ScopeOpen { .. }
-        | EntryBody::ScopeSuccession { .. }
-        | EntryBody::Capability { .. } => (0, None),
+        EntryBody::Capability {
+            action,
+            capability_ref,
+        } => {
+            let manual = serde_json::from_slice(&object(objects, *capability_ref)?.bytes)
+                .with_context(|| format!("decoding capability of entry {}", entry.id()))?;
+            let item = verona_core::capabilities::manual_item(&manual, *action);
+            (
+                RequestCosts::item_tokens(&item, estimator),
+                Some(serde_json::to_value(item)?),
+            )
+        }
+        EntryBody::ScopeOpen { .. } | EntryBody::ScopeSuccession { .. } => (0, None),
     };
     Ok(ContextRow {
         entry,

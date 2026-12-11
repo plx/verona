@@ -10,7 +10,8 @@ use thiserror::Error;
 use verona_config::{load::PROJECT_DIR, paths::StorageLayout};
 
 /// Configured source of a command file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Origin {
     /// Verona's user configuration directory.
     User,

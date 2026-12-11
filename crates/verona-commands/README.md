@@ -41,6 +41,12 @@ A profile defaults to the `child` role. Set `model: {provider: acme, model: fast
 
 Tool names are exact. Omitting `tools` permits tools the host offers, while `tools: []` selects an empty tool set. The allow-list can narrow the tools the host already permits. `discover::discover_agents` lists each valid profile, its path and origin, and reports individual rejected files.
 
+## List and invoke commands
+
+The command registry is available from `verona commands list`. Use `--json` to list source paths, descriptions, argument hints and shadowed definitions. Run `verona commands invoke /help` for the built-in listing or `verona commands invoke /review main` to print a local command’s expansion. With `--json`, invocation also returns the template identity, requested grants, loads and result contract. These operations work offline.
+
+Applications can add a connected MCP server’s advertised prompts with `Registry::register_mcp`. Its prompts appear as `/mcp__SERVER__PROMPT`. Invocation passes named arguments to the supplied `PromptClient` and returns the server's messages in order, preserving their roles and content blocks. Refreshing one server replaces only its previous entries. The standalone CLI currently discovers local files. [MCP prompt listing and invocation](https://ts.sdk.modelcontextprotocol.io/v2/clients/calling#get-a-prompt)
+
 ## Claude Code compatibility
 
 Use `claude::discover_commands` and `claude::discover_agents` to import project definitions under `.claude/commands` and `.claude/agents`. Pass the personal Claude configuration directory to include its definitions. Reports retain each file's path, origin and compatibility diagnostics. For example, `.claude/commands/maintenance/describe.md` defines `/maintenance:describe`. The filename selects a command and the YAML `name` selects a subagent. [Claude command file layouts](https://code.claude.com/docs/en/skills#how-a-skill-gets-its-command-name)
