@@ -301,6 +301,7 @@ async fn transient_refresh_errors_preserve_the_grant_for_a_successful_retry() {
     account
         .save(&Record {
             client_id: "public".into(),
+            resource: None,
             token_url: format!("{}/token", server.uri()),
             access_token: "previous".into(),
             refresh_token: Some("original".into()),

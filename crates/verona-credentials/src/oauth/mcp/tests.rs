@@ -45,6 +45,39 @@ fn form(bytes: &[u8]) -> BTreeMap<String, String> {
     url::form_urlencoded::parse(bytes).into_owned().collect()
 }
 
+async fn resource_server(issuer: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path("/.well-known/oauth-protected-resource"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "resource": AUDIENCE, "authorization_servers": [issuer]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(path("/mcp"))
+        .and(wiremock::matchers::header(
+            "authorization",
+            format!("Bearer {ACCESS}"),
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+fn advertised_target(base: &str) -> Target {
+    let metadata: serde_json::Value =
+        reqwest::blocking::get(format!("{base}/.well-known/oauth-protected-resource"))
+            .unwrap()
+            .json()
+            .unwrap();
+    Target::new(
+        metadata["authorization_servers"][0].as_str().unwrap(),
+        metadata["resource"].as_str().unwrap(),
+    )
+    .unwrap()
+}
+
 fn callback(url: &Url, expected_client: &str, issuer: Option<&str>) -> thread::JoinHandle<u16> {
     let args = form(url.query().unwrap().as_bytes());
     assert_eq!(args["client_id"], expected_client);
@@ -99,9 +132,12 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
 
     let (_home, native, store, client) = fixture();
     let server = metadata(&web.uri(), true);
+    let first = resource_server(&server.issuer).await;
+    let second = resource_server(&server.issuer).await;
+    let servers = [first.uri(), second.uri()];
     tokio::task::spawn_blocking(move || {
-        let original = Target::new(&server.issuer, AUDIENCE).unwrap();
-        let alias = Target::new(&server.issuer, "HTTPS://SERVICE.EXAMPLE:443/projects").unwrap();
+        let original = advertised_target(&servers[0]);
+        let alias = advertised_target(&servers[1]);
         let other_resource = Target::new(&server.issuer, "https://service.example/other").unwrap();
         let other_issuer = Target::new(&format!("{}/", server.issuer), AUDIENCE).unwrap();
         let mut browser = None;
@@ -121,6 +157,18 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
                 .expose_secret(),
             ACCESS
         );
+        for endpoint in servers {
+            let token = reopened
+                .access_token(&advertised_target(&endpoint))
+                .unwrap()
+                .unwrap();
+            let response = reqwest::blocking::Client::new()
+                .get(format!("{endpoint}/mcp"))
+                .bearer_auth(token.expose_secret())
+                .send()
+                .unwrap();
+            assert_eq!(response.status(), 200);
+        }
         let account = reopened.account(&alias);
         let mut record = account.read().unwrap().unwrap();
         record.refresh_at = Some(0);
@@ -239,7 +287,7 @@ async fn issuer_mismatch_or_missing_required_issuer_prevents_code_exchange() {
                 Ok(())
             });
             assert!(matches!(result, Err(McpError::OAuth(OAuthError::Exchange))));
-            browser.unwrap().join().unwrap();
+            assert_eq!(browser.unwrap().join().unwrap(), 400);
             assert!(store.access_token(&target).unwrap().is_none());
         }
     })

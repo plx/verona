@@ -4,6 +4,18 @@
 //! metadata. Server aliases serving the same protected resource share a grant.
 //! Access tokens are audience-bound, so neither a different resource at the
 //! same issuer nor an identical resource at a new issuer can reuse that grant.
+//!
+//! A host publishes its public client document at its own HTTPS address:
+//!
+//! ```
+//! use verona_credentials::oauth::mcp::ClientMetadata;
+//!
+//! let address = "https://client.example/oauth/verona.json";
+//! let client = ClientMetadata::new(address, "Verona")?;
+//! let document = client.document();
+//! assert_eq!(document["client_id"], address);
+//! # Ok::<(), verona_credentials::oauth::mcp::McpError>(())
+//! ```
 
 mod registration;
 #[cfg(test)]

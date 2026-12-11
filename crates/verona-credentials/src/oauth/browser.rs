@@ -88,10 +88,9 @@ fn wait(
         };
         let _ = socket.set_write_timeout(Some(Duration::from_secs(1)));
         let outcome = parse_callback(&mut socket, address, state, expected_issuer, deadline);
-        let (status, body) = if outcome.is_some() {
-            ("200 OK", "You may return to Verona.")
-        } else {
-            ("400 Bad Request", "Invalid callback.")
+        let (status, body) = match &outcome {
+            Some(Ok(_) | Err(OAuthError::Denied)) => ("200 OK", "You may return to Verona."),
+            _ => ("400 Bad Request", "Invalid callback."),
         };
         let _ = write!(
             socket,

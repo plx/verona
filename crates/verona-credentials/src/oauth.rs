@@ -256,9 +256,7 @@ impl OAuthAccount {
                     if let Some(resource) = &client.resource {
                         refresh = refresh.add_extra_param("resource", resource);
                     }
-                    refresh
-                        .request(&http::Http::new()?)
-                        .map_err(refresh_error)
+                    refresh.request(&http::Http::new()?).map_err(refresh_error)
                 })
                 .join()
                 .map_err(|_| OAuthError::Transport)?
