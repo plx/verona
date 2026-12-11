@@ -1,1 +1,719 @@
-//! Stub owned by #109: Name a role on every invocation and record its resolution.
+//! Runtime role resolution and the provenance of a model invocation (#109).
+//!
+//! At preparation the engine reads role definitions, provider priority and
+//! user pins from the session's recorded settings. The resolver checks those
+//! against the registered transports and model catalog. The frozen model
+//! configuration references the chosen resolution and its immutable trace.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use verona_catalog::model::{Catalog, CatalogError, Modality, ModelKind};
+use verona_config::layer::LayerData;
+use verona_config::load::{Config, ConfigError};
+use verona_config::schema::Schema;
+use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
+use verona_credentials::secret::ExposeSecret;
+use verona_model::id::ObjectRef;
+use verona_protocol::command::Effort as ClientEffort;
+use verona_provider::adapter::{Credentials, ProviderAdapter, Secret};
+use verona_provider::request::ReasoningEffort;
+use verona_roles::config::{RolesConfigError, load_roles};
+use verona_roles::prefs::{
+    Effort, ModelId, ParamValue, ProviderId, ProviderPreferences, RolePreference, SessionOverride,
+    Settings,
+};
+use verona_roles::resolve::{
+    Availability, ModelCatalog, ModelInfo, ProviderAvailability, Resolution, ResolveError,
+    Resolver, ResolverInput,
+};
+use verona_roles::role::{RoleDef, RoleId, RoleKind};
+
+use crate::controls::{SessionSettings, SettingsError};
+use crate::prepare::ModelConfig;
+use crate::session::{Session, SessionError};
+
+/// The immutable record of why an invocation used this provider and model.
+/// The invocation's `model_config_ref` points to a configuration that names
+/// this record. The trace is its own content-addressed object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordedResolution {
+    /// The role requested by the caller.
+    pub role: RoleId,
+    /// The role that served the call after following any role fallbacks.
+    pub served_by: RoleId,
+    /// The provider selected from the registered transports.
+    pub provider: ProviderId,
+    /// The provider's model id.
+    pub model: ModelId,
+    /// Effective role and provider settings.
+    pub settings: Settings,
+    /// Content digest of the resolver's ordered decision trace.
+    pub trace_ref: ObjectRef,
+}
+
+impl RecordedResolution {
+    pub(crate) fn record(
+        session: &Session,
+        choice: &Resolution,
+    ) -> Result<ObjectRef, SessionError> {
+        let trace_ref = session.put_json(&choice.trace)?;
+        session.put_json(&Self {
+            role: choice.role.clone(),
+            served_by: choice.served_by.clone(),
+            provider: choice.provider.clone(),
+            model: choice.model.clone(),
+            settings: choice.settings.clone(),
+            trace_ref,
+        })
+    }
+}
+
+/// Why the engine could not choose or configure a provider for this role.
+#[derive(Debug, thiserror::Error)]
+pub enum RoleError {
+    /// The model catalog could not be loaded.
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
+    /// The bundled role definitions could not be loaded.
+    #[error(transparent)]
+    Defaults(#[from] toml::de::Error),
+    /// The recorded configuration could not be read.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    /// The stored configuration does not have the expected shape.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    /// A role definition or preference was invalid.
+    #[error(transparent)]
+    Definitions(#[from] RolesConfigError),
+    /// No eligible provider or model was found. The resolver includes the trace.
+    #[error(transparent)]
+    Resolve(#[from] ResolveError),
+    /// A selected parameter could not be represented in the request.
+    #[error("invalid parameter {parameter} for role {role}: {detail}")]
+    Parameter {
+        /// The requested role.
+        role: RoleId,
+        /// The parameter's name.
+        parameter: String,
+        /// The type or value required.
+        detail: String,
+    },
+}
+
+/// A transport the engine may select. Credentials are held in memory.
+#[derive(Debug, Clone)]
+pub struct RoleProvider {
+    /// The selected adapter.
+    pub adapter: Arc<dyn ProviderAdapter>,
+    /// The credentials for this transport, including `None` for a local provider.
+    pub credentials: Credentials,
+}
+
+/// Provider selections, in the resolver's priority order. A hard pin has no
+/// other candidate. Each fallback has its own trace and request settings.
+#[derive(Debug)]
+pub struct RoleCandidates {
+    /// The first eligible choice.
+    pub primary: Resolution,
+    /// Remaining eligible choices after excluding earlier providers.
+    pub fallbacks: Vec<Resolution>,
+}
+
+/// The available transports and the catalog used to resolve roles for an agent.
+/// Register providers whose credentials are available. A local provider that
+/// needs no credentials may be registered with [`Credentials::None`].
+#[derive(Debug)]
+pub struct RoleProviders {
+    providers: BTreeMap<ProviderId, RoleProvider>,
+    catalog: Catalog,
+}
+
+impl RoleProviders {
+    /// An empty registry with the given model catalog.
+    #[must_use]
+    pub fn new(catalog: Catalog) -> Self {
+        Self {
+            providers: BTreeMap::new(),
+            catalog,
+        }
+    }
+
+    /// Registers a callable transport and its credentials under the provider
+    /// id used in role preferences. Returns the prior registration, if any.
+    pub fn register(
+        &mut self,
+        id: impl Into<ProviderId>,
+        adapter: Arc<dyn ProviderAdapter>,
+        credentials: Credentials,
+    ) -> Option<RoleProvider> {
+        self.providers.insert(
+            id.into(),
+            RoleProvider {
+                adapter,
+                credentials,
+            },
+        )
+    }
+
+    /// Registers a keyed adapter if its provider has a usable credential
+    /// from the configured resolver. A missing key removes any old registration
+    /// for that id and returns `false`.
+    ///
+    /// # Errors
+    ///
+    /// When a configured key source fails, such as an unreadable key file.
+    pub fn register_api_key<E: EnvSource>(
+        &mut self,
+        id: impl Into<ProviderId>,
+        adapter: Arc<dyn ProviderAdapter>,
+        resolver: &CredentialResolver<E>,
+    ) -> Result<bool, CredentialError> {
+        let id = id.into();
+        match resolver.resolve(id.as_str()) {
+            Ok(key) => {
+                self.register(
+                    id,
+                    adapter,
+                    Credentials::ApiKey(Secret::new(key.key.expose_secret())),
+                );
+                Ok(true)
+            }
+            Err(CredentialError::NotFound { .. }) => {
+                self.providers.remove(&id);
+                Ok(false)
+            }
+            Err(error) => {
+                self.providers.remove(&id);
+                Err(error)
+            }
+        }
+    }
+
+    /// Looks up the callable transport for a resolution.
+    #[must_use]
+    pub fn get(&self, provider: &ProviderId) -> Option<&RoleProvider> {
+        self.providers.get(provider)
+    }
+
+    /// Resolves a named role against the session's journaled settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns the resolver's typed failure when no candidate can serve the
+    /// role, or an error materializing its configuration.
+    pub fn candidates(
+        &self,
+        settings: &SessionSettings,
+        role: &RoleId,
+    ) -> Result<RoleCandidates, RoleError> {
+        let input = resolver_input(settings)?;
+        let mut available = RemainingProviders {
+            registry: self,
+            selected: BTreeSet::new(),
+        };
+        let primary = Resolver::new(&input, &available, self).resolve(role)?;
+        available.selected.insert(primary.provider.clone());
+        let mut fallbacks = Vec::new();
+        while available.selected.len() < self.providers.len() {
+            let Ok(candidate) = Resolver::new(&input, &available, self).resolve(role) else {
+                break;
+            };
+            available.selected.insert(candidate.provider.clone());
+            fallbacks.push(candidate);
+        }
+        Ok(RoleCandidates { primary, fallbacks })
+    }
+}
+
+struct RemainingProviders<'a> {
+    registry: &'a RoleProviders,
+    selected: BTreeSet<ProviderId>,
+}
+
+impl ProviderAvailability for RemainingProviders<'_> {
+    fn availability(&self, provider: &ProviderId) -> Availability {
+        if self.selected.contains(provider) {
+            Availability::Unavailable {
+                reason: "selected earlier in the fallback order".into(),
+            }
+        } else if self.registry.get(provider).is_some() {
+            Availability::Available
+        } else {
+            Availability::Unavailable {
+                reason: "no callable transport and credentials registered".into(),
+            }
+        }
+    }
+}
+
+impl ModelCatalog for RoleProviders {
+    fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo> {
+        let found = self.catalog.get(provider.as_str(), model.as_str())?;
+        Some(ModelInfo {
+            kind: match found.kind {
+                ModelKind::Llm => RoleKind::Llm,
+                ModelKind::Decision => RoleKind::Decision,
+            },
+            tools: found.features.tools,
+            reasoning: found.features.reasoning,
+            vision: found.modalities.accepts(&Modality::Image),
+            context_window: Some(found.context_window),
+        })
+    }
+}
+
+fn resolver_input(settings: &SessionSettings) -> Result<ResolverInput, RoleError> {
+    let config = Config::from_layers(
+        Schema::builtin(),
+        vec![LayerData::defaults(settings.ambient.clone())],
+    )?;
+    let mut input = load_roles(&config)?.input;
+    if !settings.ambient.contains_key("roles") && !settings.ambient.contains_key("providers") {
+        // Journals from the single-adapter API record one default model
+        // and allow the client to choose a role. Express that as a normal
+        // preference so these invocations go through the same resolver.
+        let provider = ProviderId::from(settings.startup_provider()?);
+        let model = settings.loop_config()?.model.model.as_str();
+        input.roles.insert("main".into(), RoleDef::default());
+        input
+            .roles
+            .insert(settings.role.as_str().into(), RoleDef::default());
+        for pinned in settings.overrides.keys() {
+            input
+                .roles
+                .insert(pinned.as_str().into(), RoleDef::default());
+        }
+        input.priority.global.push(provider.clone());
+        input.providers.insert(
+            provider,
+            ProviderPreferences {
+                default: Some(RolePreference::new(model)),
+                ..Default::default()
+            },
+        );
+    }
+    for (id, pin) in &settings.overrides {
+        let mut selection = SessionOverride::new(pin.provider.as_str(), pin.model.as_str());
+        selection.effort = pin.effort.map(|effort| match effort {
+            ClientEffort::None => Effort::None,
+            ClientEffort::Minimal => Effort::Minimal,
+            ClientEffort::Low => Effort::Low,
+            ClientEffort::Medium => Effort::Medium,
+            ClientEffort::High => Effort::High,
+            ClientEffort::Xhigh => Effort::Xhigh,
+            ClientEffort::Max => Effort::Max,
+        });
+        input.overrides.insert(RoleId::from(id.as_str()), selection);
+    }
+    Ok(input)
+}
+
+pub(crate) fn model_config(
+    base: &ModelConfig,
+    resolution: &Resolution,
+    adapter_id: &str,
+) -> Result<ModelConfig, RoleError> {
+    let mut model = base.clone();
+    model.model = resolution.model.as_str().into();
+    if let Some(effort) = resolution.settings.effort {
+        model.reasoning.get_or_insert_with(Default::default).effort = Some(match effort {
+            Effort::None => ReasoningEffort::None,
+            Effort::Minimal => ReasoningEffort::Minimal,
+            Effort::Low => ReasoningEffort::Low,
+            Effort::Medium => ReasoningEffort::Medium,
+            Effort::High => ReasoningEffort::High,
+            Effort::Xhigh => ReasoningEffort::Xhigh,
+            Effort::Max => ReasoningEffort::Max,
+        });
+    }
+    for (name, value) in &resolution.settings.params {
+        let invalid = |detail: &str| RoleError::Parameter {
+            role: resolution.role.clone(),
+            parameter: name.clone(),
+            detail: detail.into(),
+        };
+        match (name.as_str(), value) {
+            ("max_output_tokens", ParamValue::Integer(max)) => {
+                model.output.max_output_tokens = Some(
+                    (*max)
+                        .try_into()
+                        .map_err(|_| invalid("expected a nonnegative 32-bit integer"))?,
+                );
+            }
+            ("max_output_tokens", _) => {
+                return Err(invalid("expected a nonnegative 32-bit integer"));
+            }
+            ("parallel_tool_calls", ParamValue::Bool(enabled)) => {
+                model.parallel_tool_calls = Some(*enabled);
+            }
+            ("parallel_tool_calls", _) => return Err(invalid("expected a boolean")),
+            ("stop_sequences", ParamValue::List(items)) => {
+                model.output.stop_sequences = items
+                    .iter()
+                    .map(|v| match v {
+                        ParamValue::String(s) => Ok(s.clone()),
+                        _ => Err(invalid("expected an array of strings")),
+                    })
+                    .collect::<Result<_, _>>()?;
+            }
+            ("stop_sequences", _) => return Err(invalid("expected an array of strings")),
+            _ => {
+                let value =
+                    serde_json::to_value(value).map_err(|error| invalid(&error.to_string()))?;
+                if contains_null(&value) {
+                    // ParamValue has no null variant. JSON produces null only for
+                    // a non-finite TOML float, which cannot go in a request.
+                    return Err(invalid("non-finite number in provider settings"));
+                }
+                model
+                    .extras
+                    .entry(adapter_id.to_owned())
+                    .or_default()
+                    .insert(name.clone(), value);
+            }
+        }
+    }
+    Ok(model)
+}
+
+fn contains_null(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => true,
+        serde_json::Value::Array(items) => items.iter().any(contains_null),
+        serde_json::Value::Object(items) => items.values().any(contains_null),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use verona_config::load::Loader;
+    use verona_content::item::{Item, Role};
+    use verona_model::id::InvocationId;
+    use verona_protocol::command::Control;
+    use verona_protocol::event::{ClientEvent, Durable, Ephemeral, ErrorKind};
+    use verona_provider::adapter::AdapterInfo;
+    use verona_roles::resolve::Trace;
+    use verona_store::journal::SqliteJournal;
+    use verona_store::objects::MemoryObjectStore;
+    use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
+    use verona_tools::registry::ToolRegistry;
+
+    use super::*;
+    use crate::controls::read_object;
+    use crate::r#loop::{AgentLoop, LoopConfig, LoopError, LoopSetup};
+    use crate::prepare::{FrozenModelConfig, RequestPreamble};
+    use crate::session::SessionEnv;
+
+    fn configured(order: &[&str]) -> Config {
+        let config = toml::toml! {
+            [roles.main]
+            params = { max_output_tokens = 20, parallel_tool_calls = false }
+            [roles.summary]
+            fallback = "main"
+            [providers.alpha.roles.main]
+            model = "one"
+            effort = "low"
+            [providers.beta.roles.main]
+            model = "two"
+            effort = "high"
+            params = { temperature = 0.25, max_output_tokens = 42 }
+        };
+        let order: Vec<_> = order.iter().map(|name| format!("'{name}'")).collect();
+        Loader::new()
+            .defaults(config)
+            .flag(format!("providers.priority.global=[{}]", order.join(",")))
+            .load()
+            .expect("config")
+    }
+
+    fn scripted(name: &str) -> Arc<ScriptedProvider> {
+        Arc::new(ScriptedProvider::new(
+            Script::new()
+                .adapter_info(AdapterInfo::new(name, "test"))
+                .turns((0..4).map(|_| Turn::new().text("done"))),
+        ))
+    }
+
+    struct Harness {
+        agent: AgentLoop,
+        alpha: Arc<ScriptedProvider>,
+        beta: Arc<ScriptedProvider>,
+    }
+
+    fn harness(config: &Config) -> Harness {
+        let alpha = scripted("adapter-a");
+        let beta = scripted("adapter-b");
+        let mut providers = RoleProviders::new(Catalog::default());
+        providers.register("alpha", alpha.clone(), Credentials::None);
+        providers.register("beta", beta.clone(), Credentials::None);
+        let session = Session::create(SessionEnv::new(
+            Arc::new(SqliteJournal::open_in_memory().expect("journal")),
+            Arc::new(MemoryObjectStore::new()),
+        ))
+        .expect("session");
+        let setup = LoopSetup {
+            adapter: alpha.clone(),
+            credentials: Credentials::None,
+            preamble: RequestPreamble::default(),
+            tools: Arc::new(ToolRegistry::new()),
+            environment: None,
+            config: LoopConfig::new(ModelConfig::new("legacy-default")),
+        };
+        let agent = AgentLoop::start_with_providers(session, setup, Some(config), providers)
+            .expect("engine");
+        Harness { agent, alpha, beta }
+    }
+
+    async fn invoke(agent: &mut AgentLoop) -> InvocationId {
+        agent.submit(&Item::text(Role::User, "go")).expect("submit");
+        agent.run().await.expect("run").invocations[0]
+    }
+
+    fn recorded(session: &Session, invocation: InvocationId) -> RecordedResolution {
+        let input = &session
+            .state()
+            .invocations
+            .get(invocation)
+            .expect("invocation")
+            .input;
+        let frozen: FrozenModelConfig =
+            read_object(session, input.model_config_ref).expect("frozen model");
+        let record: RecordedResolution =
+            read_object(session, frozen.role_resolution_ref.expect("role ref")).expect("role");
+        let trace: Trace = read_object(session, record.trace_ref).expect("trace");
+        assert_ne!(trace.steps(), []);
+        assert_eq!(frozen.config.model.as_str(), record.model.as_str());
+        record
+    }
+
+    #[test]
+    fn the_shipped_roles_resolve_against_the_bundled_catalog() {
+        let mut registry =
+            RoleProviders::new(verona_catalog::snapshot::bundled().expect("catalog"));
+        registry.register("openai", scripted("openai"), Credentials::None);
+        let mut settings = SessionSettings::default();
+        settings.ambient = verona_roles::defaults::builtin_table().expect("role definitions");
+        let candidate = registry
+            .candidates(&settings, &"main".into())
+            .expect("openai serves main")
+            .primary;
+        assert_eq!(candidate.provider.as_str(), "openai");
+        assert_eq!(candidate.role.as_str(), "main");
+        assert!(
+            registry
+                .model_info(&candidate.provider, &candidate.model)
+                .expect("in catalog")
+                .tools
+        );
+    }
+
+    #[test]
+    fn only_transports_with_resolved_keys_enter_the_registry() {
+        use verona_credentials::resolve::CredentialsConfig;
+        let mut providers = RoleProviders::new(Catalog::default());
+        let adapter = scripted("keyed");
+        let config = CredentialsConfig::default();
+        let available = CredentialResolver::with_env(
+            config.clone(),
+            BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), "test-only".to_owned())]),
+        );
+        let missing = CredentialResolver::with_env(config, BTreeMap::new());
+        assert!(
+            providers
+                .register_api_key("anthropic", adapter.clone(), &available)
+                .expect("available")
+        );
+        assert!(
+            matches!(&providers.get(&"anthropic".into()).expect("registered").credentials, Credentials::ApiKey(key) if key.expose() == "test-only")
+        );
+        assert!(
+            !providers
+                .register_api_key("anthropic", adapter, &missing)
+                .expect("unavailable")
+        );
+        assert!(providers.get(&"anthropic".into()).is_none());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn candidates_follow_the_order_of_distinct_callable_providers(
+            order in proptest::collection::vec(0usize..3, 0..12),
+            registered in (proptest::bool::ANY, proptest::bool::ANY),
+        ) {
+            let ids = ["alpha", "beta", "missing"];
+            let order: Vec<_> = order.iter().map(|i| ids[*i]).collect();
+            let mut settings = SessionSettings::default();
+            settings.ambient = configured(&order).values().clone();
+            let mut registry = RoleProviders::new(Catalog::default());
+            for (id, enabled) in [("alpha", registered.0), ("beta", registered.1)] {
+                if enabled {
+                    registry.register(id, scripted(id), Credentials::None);
+                }
+            }
+            let mut expected = Vec::new();
+            for id in order {
+                if registry.get(&id.into()).is_some() && !expected.contains(&id) {
+                    expected.push(id);
+                }
+            }
+            let candidates = registry.candidates(&settings, &"main".into());
+            if expected.is_empty() {
+                let unresolved = matches!(candidates, Err(RoleError::Resolve(ResolveError::Unresolved { .. })));
+                proptest::prop_assert!(unresolved);
+            } else {
+                let candidates = candidates.expect("eligible");
+                let actual: Vec<_> = std::iter::once(&candidates.primary).chain(&candidates.fallbacks)
+                    .map(|r| r.provider.as_str()).collect();
+                proptest::prop_assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn nonfinite_nested_request_settings_fail_before_dispatch() {
+        let configured = Loader::new()
+            .defaults(configured(&["alpha"]).values().clone())
+            .flag("providers.alpha.roles.main.params.scores=[1.0, nan]")
+            .load()
+            .expect("config");
+        let mut h = harness(&configured);
+        h.agent
+            .submit(&Item::text(Role::User, "go"))
+            .expect("submit");
+        assert!(
+            matches!(h.agent.run().await, Err(LoopError::Role(RoleError::Parameter { parameter, .. })) if parameter == "scores")
+        );
+        assert_eq!(h.alpha.canonical_requests(), []);
+    }
+
+    #[tokio::test]
+    async fn recorded_priority_selects_the_transport_and_its_request_settings() {
+        let mut h = harness(&configured(&["unavailable", "alpha", "beta"]));
+        let first = invoke(&mut h.agent).await;
+        assert_eq!(h.alpha.canonical_requests()[0].model.as_str(), "one");
+        assert_eq!(h.beta.canonical_requests(), []);
+        h.agent
+            .session_mut()
+            .apply_config(&configured(&["beta", "alpha"]))
+            .expect("new priority");
+        let second = invoke(&mut h.agent).await;
+        let requests = h.beta.canonical_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].model.as_str(), "two");
+        assert_eq!(requests[0].output.max_output_tokens, Some(42));
+        assert_eq!(requests[0].parallel_tool_calls, Some(false));
+        assert_eq!(requests[0].extras["adapter-b"]["temperature"], 0.25);
+        assert_eq!(
+            requests[0].reasoning.expect("reasoning").effort,
+            Some(ReasoningEffort::High)
+        );
+
+        let session = h.agent.into_session();
+        let replay = Session::open(session.env().clone(), session.id()).expect("replay");
+        let one = recorded(&replay, first);
+        let two = recorded(&replay, second);
+        assert_eq!(one.role.as_str(), "main");
+        assert_eq!(one.provider.as_str(), "alpha");
+        assert_eq!(two.provider.as_str(), "beta");
+        assert_eq!(two.settings.effort, Some(Effort::High));
+        assert_ne!(one.trace_ref, two.trace_ref);
+        assert_eq!(session.state(), replay.state());
+    }
+
+    #[tokio::test]
+    async fn fallback_role_and_user_pin_are_visible_in_the_stream_and_record() {
+        let mut h = harness(&configured(&["alpha", "beta"]));
+        let mut events = h.agent.subscribe();
+        h.agent
+            .session_mut()
+            .set_control(Control::Role {
+                role: "summary".into(),
+            })
+            .expect("role");
+        let first = invoke(&mut h.agent).await;
+        let original = recorded(h.agent.session(), first);
+        assert_eq!(original.role.as_str(), "summary");
+        assert_eq!(original.served_by.as_str(), "main");
+        assert!(
+            matches!(events.try_recv().expect("start"), ClientEvent::Durable(event) if matches!(&event.event, Durable::InvocationStarted { role, provider, .. } if role == "summary" && provider == "alpha"))
+        );
+
+        h.agent
+            .session_mut()
+            .set_control(Control::ModelOverride {
+                role: "summary".into(),
+                provider: "beta".into(),
+                model: "pinned".into(),
+                effort: Some(ClientEffort::Max),
+            })
+            .expect("pin");
+        let second = invoke(&mut h.agent).await;
+        let pinned = recorded(h.agent.session(), second);
+        assert_eq!(pinned.served_by.as_str(), "summary");
+        assert_eq!(pinned.provider.as_str(), "beta");
+        assert_eq!(pinned.model.as_str(), "pinned");
+        assert_eq!(pinned.settings.effort, Some(Effort::Max));
+        assert_eq!(recorded(h.agent.session(), first), original);
+        assert_eq!(h.beta.canonical_requests()[0].model.as_str(), "pinned");
+
+        let reader = h.agent.session().reader();
+        drop(h.agent);
+        let replay: Vec<_> = futures::TryStreamExt::try_collect(
+            reader
+                .subscribe(verona_model::id::Seq::ZERO)
+                .expect("history"),
+        )
+        .await
+        .expect("project history");
+        let starts: Vec<_> = replay
+            .into_iter()
+            .filter_map(|e| match e {
+                ClientEvent::Durable(e) => match e.event {
+                    Durable::InvocationStarted {
+                        role,
+                        provider,
+                        model,
+                        ..
+                    } => Some((role, provider, model)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                ("summary".to_owned(), "alpha".to_owned(), "one".to_owned()),
+                ("summary".to_owned(), "beta".to_owned(), "pinned".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_resolver_failure_reaches_the_client_before_dispatch() {
+        let mut h = harness(&configured(&["alpha"]));
+        let mut events = h.agent.subscribe();
+        h.agent
+            .session_mut()
+            .set_control(Control::Role {
+                role: "typo".into(),
+            })
+            .expect("role");
+        h.agent
+            .submit(&Item::text(Role::User, "go"))
+            .expect("submit");
+        assert!(
+            matches!(h.agent.run().await, Err(LoopError::Role(RoleError::Resolve(ResolveError::UnknownRole { role, .. }))) if role.as_str() == "typo")
+        );
+        assert!(
+            matches!(events.try_recv().expect("error"), ClientEvent::Ephemeral(event) if matches!(&event.event, Ephemeral::Error { error } if error.kind == ErrorKind::RoleResolution && error.message.contains("typo")))
+        );
+        assert_eq!(h.agent.session().state().invocations.records().count(), 0);
+        assert_eq!(h.alpha.canonical_requests(), []);
+        assert_eq!(h.beta.canonical_requests(), []);
+    }
+}

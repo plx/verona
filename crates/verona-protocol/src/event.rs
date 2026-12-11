@@ -1192,6 +1192,8 @@ pub enum ErrorKind {
     UnknownSession,
     /// A command answered an approval request that is not pending.
     UnknownApproval,
+    /// The requested role could not be resolved to a usable provider, model and settings.
+    RoleResolution,
     /// The provider rejected the credentials.
     Auth,
     /// The provider is limiting this account's requests.

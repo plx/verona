@@ -1245,6 +1245,11 @@ expression: event_schema()
           "type": "string"
         },
         {
+          "const": "role_resolution",
+          "description": "The requested role could not be resolved to a usable provider, model and settings.",
+          "type": "string"
+        },
+        {
           "const": "auth",
           "description": "The provider rejected the credentials.",
           "type": "string"
