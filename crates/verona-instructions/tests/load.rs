@@ -598,3 +598,29 @@ fn a_shared_import_rechecks_descendants_in_each_scope() {
             .any(|skip| skip.path == rules && skip.reason.contains("authorization"))
     );
 }
+
+#[test]
+fn touching_an_imported_claude_file_promotes_it_to_a_fresh_discovery_root() {
+    let tmp = TempDir::new();
+    tmp.write("CLAUDE.md", "@a");
+    tmp.write("a", "@b");
+    tmp.write("b", "@c");
+    tmp.write("c", "@sub/CLAUDE.md");
+    tmp.write("sub/CLAUDE.md", "@rules");
+    let rules = tmp.write("sub/rules", "Deep instructions");
+    let loader = InstructionLoader::new(tmp.path());
+    let mut session = loader.load().unwrap();
+    assert!(!session.contains(&rules));
+    let fresh = loader
+        .load_closest(Path::new("sub/file.rs"), &session)
+        .unwrap()
+        .unwrap();
+    assert_eq!(paths(&fresh), [rules]);
+    session.files.extend(fresh.files);
+    assert!(
+        loader
+            .load_closest(Path::new("sub/again.rs"), &session)
+            .unwrap()
+            .is_none()
+    );
+}

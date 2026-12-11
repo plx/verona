@@ -351,27 +351,48 @@ impl InstructionLoader {
     ) -> Result<Option<InstructionSnapshot>, LoadError> {
         let loaded_paths = loaded.resolved_paths();
         let plan = self.plan()?;
-        let mut discovery =
-            plan.closest_ordered(path, &loaded_paths, self.import_settings.precedence)?;
-        discovery.skipped.retain(|s| !loaded.skipped.contains(s));
-        if discovery.files.is_empty() && discovery.skipped.is_empty() {
-            return Ok(None);
+        // A CLAUDE file first reached as an import can become a discovery
+        // root when its directory is touched. Revisit such roots when the
+        // old snapshot recorded omissions. Track searched roots separately
+        // from the content already presented to the model.
+        let mut visited = if loaded.skipped.is_empty() {
+            loaded_paths.clone()
+        } else {
+            HashSet::new()
+        };
+        loop {
+            let mut discovery =
+                plan.closest_ordered(path, &visited, self.import_settings.precedence)?;
+            discovery.skipped.retain(|s| !loaded.skipped.contains(s));
+            if discovery.files.is_empty() && discovery.skipped.is_empty() {
+                return Ok(None);
+            }
+            let previous_count = visited.len();
+            visited.extend(
+                discovery
+                    .files
+                    .iter()
+                    .filter_map(|f| f.path.canonicalize().ok()),
+            );
+            let mut snapshot = crate::imports::read(
+                &plan,
+                discovery,
+                &self.import_settings,
+                loaded_paths.clone(),
+                self.cap_bytes,
+            );
+            let previous = snapshot.skipped.len();
+            snapshot.skipped.retain(|s| !loaded.skipped.contains(s));
+            if snapshot.skipped.len() != previous {
+                snapshot.digest = snapshot.compute_digest();
+            }
+            if !snapshot.files.is_empty() || !snapshot.skipped.is_empty() {
+                return Ok(Some(snapshot));
+            }
+            if visited.len() == previous_count {
+                return Ok(None);
+            }
         }
-        // A previous failed import may be reachable at a shallower depth or
-        // with a fresh byte budget. Only successfully loaded paths are final.
-        let mut snapshot = crate::imports::read(
-            &plan,
-            discovery,
-            &self.import_settings,
-            loaded_paths,
-            self.cap_bytes,
-        );
-        let previous = snapshot.skipped.len();
-        snapshot.skipped.retain(|s| !loaded.skipped.contains(s));
-        if snapshot.skipped.len() != previous {
-            snapshot.digest = snapshot.compute_digest();
-        }
-        Ok((!snapshot.files.is_empty() || !snapshot.skipped.is_empty()).then_some(snapshot))
     }
 }
 
