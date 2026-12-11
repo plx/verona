@@ -266,3 +266,60 @@ async fn interrupt_running_shell_and_continue() {
     normalize_duration(&mut events);
     assert_golden!("interrupt_shell", events);
 }
+
+#[tokio::test]
+async fn a_server_overload_retries_the_same_frozen_input() {
+    use std::time::Duration;
+    use verona_core::retry::{TransportAttempt, TransportOutcome};
+    use verona_provider::error::{ErrorDetail, ProviderError};
+
+    let script = Script::new()
+        .turn(Turn::error(ProviderError::Overloaded {
+            detail: ErrorDetail::new("busy"),
+            retry_after: Some(Duration::ZERO),
+        }))
+        .turn(Turn::new().text("Available again."));
+    let mut s = Scenario::start(script, vec![]);
+    s.agent
+        .submit(&Item::text(Role::User, "Check availability."))
+        .unwrap();
+    let run = s.agent.run().await.unwrap();
+    assert_eq!(run.stop, LoopStop::EndTurn);
+    let [id] = run.invocations[..] else {
+        panic!("expected a single logical invocation")
+    };
+    let sends = s.model.requests();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0], sends[1]);
+    let session = s.agent.session();
+    let reader = session.reader();
+    let record = session.state().invocations.get(id).unwrap();
+    let attempts: Vec<TransportAttempt> = record
+        .transport_attempts
+        .iter()
+        .map(|reference| serde_json::from_slice(&reader.object(*reference).unwrap().bytes).unwrap())
+        .collect();
+    let [first, second] = &attempts[..] else {
+        panic!("expected both transport attempts")
+    };
+    assert_eq!((first.number, second.number), (1, 2));
+    assert!(
+        matches!(first.outcome, TransportOutcome::RetryScheduled { delay, .. } if delay.is_zero())
+    );
+    assert!(
+        matches!(second.outcome, TransportOutcome::Succeeded { output_ref } if Some(output_ref) == record.output_ref)
+    );
+    let journal: Vec<_> = session
+        .env()
+        .journal
+        .read_events(&session.id(), Seq::ZERO)
+        .unwrap()
+        .into_iter()
+        .map(|event| event.kind.as_str().to_owned())
+        .collect();
+    let events = s.replay().await;
+    assert_golden!(
+        "overload_then_success",
+        json!({"journal":journal, "transcript":events})
+    );
+}
