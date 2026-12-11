@@ -26,6 +26,7 @@ mod inspect;
 mod models;
 mod run;
 mod settings;
+mod skills;
 mod usage;
 
 use std::process::ExitCode;

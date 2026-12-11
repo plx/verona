@@ -19,6 +19,8 @@ struct Fixture(PathBuf);
 
 #[path = "run/commands.rs"]
 mod commands;
+#[path = "run/skill_catalog.rs"]
+mod skill_catalog;
 
 impl Fixture {
     fn new() -> Self {

@@ -4224,6 +4224,7 @@ dependencies = [
  "verona-provider-anthropic",
  "verona-provider-openai",
  "verona-roles",
+ "verona-skills",
  "verona-store",
  "verona-telemetry",
  "verona-testkit",
@@ -4490,6 +4491,7 @@ dependencies = [
  "thiserror",
  "unicode-normalization",
  "verona-config",
+ "verona-model",
 ]
 
 [[package]]

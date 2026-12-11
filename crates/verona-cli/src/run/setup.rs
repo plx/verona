@@ -99,7 +99,9 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     };
     let instructions = settings::instruction_settings(&config, &host)?;
     let claude = instructions.sources.claude;
-    let preamble = preamble(&cwd, &layout, &tools, family, instructions)?;
+    let paths = layout.project_data(&project);
+    let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
+    let preamble = preamble(&cwd, &layout, &tools, family, instructions, &store)?;
     let environment: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&cwd)?);
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
@@ -113,7 +115,6 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     }
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
-    let paths = layout.project_data(&project);
     let basis = match paths.source() {
         ProjectSource::Origin(_) => ProjectBasis::OriginUrl,
         ProjectSource::RepositoryRoot(_) => ProjectBasis::RepositoryRoot,
@@ -138,7 +139,6 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         home: settings::permission_home(),
         ..SchedulerConfig::default()
     };
-    let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if args.command.is_some() {
         builder = builder.with_commands(crate::commands::registry(&layout, &cwd, claude));
@@ -217,6 +217,7 @@ fn preamble(
     tools: &ToolRegistry,
     family: &str,
     instructions: verona_instructions::imports::InstructionSettings,
+    store: &ProjectStore,
 ) -> Result<RequestPreamble> {
     let prompt = system::assemble(
         &system::system_registry()?,
@@ -242,8 +243,19 @@ fn preamble(
         },
     )?;
     let mut preamble = RequestPreamble::assemble(&prompt, tools);
-    let instructions =
-        settings::instruction_loader(cwd, layout, instructions, HarnessHomes::from_env()).load()?;
+    let homes = HarnessHomes::from_env();
+    let loader = settings::instruction_loader(cwd, layout, instructions, homes.clone());
+    let skills =
+        crate::skills::discover(layout, &loader.plan()?, &homes, &loader.harness_layouts()?);
+    for problem in &skills.problems {
+        eprintln!("verona skills: {problem}");
+    }
+    preamble.index_skills(
+        store.objects().as_ref(),
+        &skills,
+        verona_skills::snapshot::DEFAULT_LISTING_BYTES,
+    )?;
+    let instructions = loader.load()?;
     if !instructions.text.is_empty() {
         preamble.base.system.push(SystemBlock::new(
             "preamble:project-instructions",
