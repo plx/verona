@@ -1,1 +1,538 @@
-//! Stub owned by #155: OpenAI Responses: wire types and request lowering.
+//! Offline lowering of canonical requests to OpenAI Responses (#155).
+
+use serde_json::{Map, Value, json};
+use thiserror::Error;
+use verona_content::block::{ContentBlock, DocumentBlock, MediaSource, ToolResultBlock};
+use verona_provider::adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation};
+use verona_provider::error::{LowerError, ProtocolError};
+use verona_provider::request::{
+    CanonicalRequest, Provenance, ReasoningSummary, RequestItem, SourceRef, ToolChoice, ToolSpec,
+};
+
+use crate::wire::{Body, sdk};
+
+/// Provider identity used for binding checks and request extras.
+pub const PROVIDER: &str = "openai";
+
+/// Stable identity recorded with frozen Responses bodies.
+#[must_use]
+pub fn adapter_info() -> AdapterInfo {
+    AdapterInfo::new(PROVIDER, "1")
+}
+
+/// A canonical request could not be represented faithfully on the wire.
+#[derive(Debug, Error)]
+pub enum Rejection {
+    /// Violations reported by the canonical protocol validator.
+    #[error("invalid canonical request: {0:?}")]
+    Protocol(Vec<ProtocolError>),
+    /// A block or tool definition could not be represented.
+    #[error("invalid {at} (block {block:?}): {reason}")]
+    Element {
+        /// Canonical source reference.
+        at: SourceRef,
+        /// Block position, when the source is an item.
+        block: Option<usize>,
+        /// The unsupported or invalid field.
+        reason: &'static str,
+    },
+    /// A top-level parameter was invalid or conflicted with the frozen request.
+    #[error("unsupported Responses setting: {0}")]
+    Setting(String),
+    /// JSON could not be encoded.
+    #[error(transparent)]
+    Encode(#[from] serde_json::Error),
+}
+
+impl From<Rejection> for LowerError {
+    fn from(value: Rejection) -> Self {
+        match value {
+            Rejection::Protocol(errors) => Self::Protocol(errors),
+            Rejection::Encode(error) => Self::Encode {
+                message: error.to_string(),
+            },
+            other => Self::Unsupported {
+                what: other.to_string(),
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+struct Sources {
+    map: SourceMap,
+    changes: Vec<Transformation>,
+}
+
+impl Sources {
+    fn changed(&mut self, source: &SourceRef, block: Option<usize>, change: Change) {
+        self.changes.push(Transformation {
+            source: source.clone(),
+            block,
+            change,
+        });
+    }
+    fn omitted(&mut self, source: &SourceRef, block: usize, why: &str) {
+        self.changed(source, Some(block), Change::Omitted { reason: why.into() });
+    }
+    fn cache(&mut self, source: &SourceRef, marked: bool) {
+        if marked {
+            self.changed(
+                source,
+                None,
+                Change::CacheBreakpointDropped {
+                    reason: "Explicit cache placement is not mapped by this adapter".into(),
+                },
+            );
+        }
+    }
+}
+
+fn invalid(source: &SourceRef, block: Option<usize>, reason: &'static str) -> Rejection {
+    Rejection::Element {
+        at: source.clone(),
+        block,
+        reason,
+    }
+}
+
+/// Freeze a complete, stateless streaming request, with JSON pointers back to
+/// each canonical source and a record of each omission or conversion.
+///
+/// # Errors
+///
+/// Rejects invalid call/result pairings, incompatible content, unsupported
+/// control settings and extras that could replace the canonical history.
+pub fn lower(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
+    request.validate().map_err(Rejection::Protocol)?;
+    if request.model.as_str().is_empty() {
+        return Err(Rejection::Setting("empty model".into()));
+    }
+    if !request.output.stop_sequences.is_empty() {
+        return Err(Rejection::Setting("stop_sequences".into()));
+    }
+    if request.output.max_output_tokens == Some(0) {
+        return Err(Rejection::Setting("zero max_output_tokens".into()));
+    }
+    let mut sources = Sources::default();
+    let mut body = Body {
+        model: request.model.as_str(),
+        stream: true,
+        store: false,
+        include: ["reasoning.encrypted_content"],
+        instructions: None,
+        input: Vec::new(),
+        tools: Vec::new(),
+        parallel_tool_calls: request.parallel_tool_calls,
+        max_output_tokens: request.output.max_output_tokens,
+        reasoning: None,
+        extras: extras(request)?,
+        tool_choice: tool_choice(request)?,
+    };
+    if let Some(controls) = &request.reasoning {
+        if controls.budget_tokens.is_some() {
+            return Err(Rejection::Setting("reasoning.budget_tokens".into()));
+        }
+        let mut reasoning = Map::new();
+        if let Some(effort) = controls.effort {
+            reasoning.insert("effort".into(), json!(effort));
+        }
+        if let Some(summary) = controls.summary
+            && summary != ReasoningSummary::Omitted
+        {
+            reasoning.insert("summary".into(), json!(summary));
+        }
+        if !reasoning.is_empty() {
+            body.reasoning = Some(Value::Object(reasoning));
+        }
+    }
+    for (n, system) in request.preamble.system.iter().enumerate() {
+        // The top-level field is a single string. Keep subsequent blocks as
+        // separate instruction messages so each source has a distinct pointer.
+        let pointer = if n == 0 {
+            body.instructions = Some(&system.text);
+            "/instructions".into()
+        } else {
+            let index = body.input.len();
+            body.input
+                .push(json!({"type":"message","role":"system","content":system.text}));
+            format!("/input/{index}")
+        };
+        sources.map.push(pointer, system.source.clone(), None);
+        sources.cache(&system.source, system.cache_breakpoint.is_some());
+    }
+    lower_tools(&request.preamble.tools, &mut body.tools, &mut sources)?;
+    for item in &request.items {
+        lower_item(item, body.model, &mut body.input, &mut sources)?;
+        sources.cache(&item.source, item.cache_breakpoint.is_some());
+    }
+    let mut lowered = LoweredRequest::new(
+        adapter_info(),
+        request.model.clone(),
+        serde_json::to_vec(&body)?,
+        sources.map,
+    );
+    lowered.transformations = sources.changes;
+    Ok(lowered)
+}
+
+fn tool_choice(request: &CanonicalRequest) -> Result<Option<Value>, Rejection> {
+    let choice = match &request.tool_choice {
+        ToolChoice::Auto => return Ok(None),
+        ToolChoice::None => json!("none"),
+        ToolChoice::Required if request.preamble.tools.is_empty() => {
+            return Err(Rejection::Setting(
+                "required tool choice without tools".into(),
+            ));
+        }
+        ToolChoice::Required => json!("required"),
+        ToolChoice::Tool { name } => {
+            let tool = request
+                .preamble
+                .tools
+                .iter()
+                .find(|t| t.spec.name() == name)
+                .ok_or_else(|| Rejection::Setting(format!("unknown tool {name}")))?;
+            match &tool.spec {
+                ToolSpec::Function { .. } => json!({"type":"function","name":name}),
+                ToolSpec::Native { definition, .. } => {
+                    let selector = json!({"type":definition["type"]});
+                    serde_json::from_value::<sdk::ToolChoiceTypes>(selector.clone()).map_err(
+                        |_| {
+                            invalid(
+                                &tool.source,
+                                None,
+                                "this native tool cannot be forced by type alone",
+                            )
+                        },
+                    )?;
+                    selector
+                }
+            }
+        }
+    };
+    Ok(Some(choice))
+}
+
+fn lower_tools(
+    tools: &[verona_provider::request::ToolDefinition],
+    out: &mut Vec<Value>,
+    sources: &mut Sources,
+) -> Result<(), Rejection> {
+    for tool in tools {
+        let wire = match &tool.spec {
+            ToolSpec::Function {
+                name,
+                description,
+                input_schema,
+            } => {
+                if name.is_empty() || !input_schema.is_object() {
+                    return Err(invalid(
+                        &tool.source,
+                        None,
+                        "function needs a name and an object schema",
+                    ));
+                }
+                serde_json::to_value(sdk::Tool::Function(sdk::FunctionTool {
+                    name: name.clone(),
+                    description: Some(description.clone()),
+                    parameters: Some(input_schema.clone()),
+                    strict: Some(false),
+                    ..Default::default()
+                }))?
+            }
+            ToolSpec::Native {
+                provider,
+                definition,
+                ..
+            } if provider == PROVIDER && definition["type"].is_string() => definition.clone(),
+            ToolSpec::Native { .. } => {
+                return Err(invalid(
+                    &tool.source,
+                    None,
+                    "not an OpenAI native tool definition",
+                ));
+            }
+        };
+        sources
+            .map
+            .push(format!("/tools/{}", out.len()), tool.source.clone(), None);
+        out.push(wire);
+        sources.cache(&tool.source, tool.cache_breakpoint.is_some());
+    }
+    Ok(())
+}
+
+fn extras(request: &CanonicalRequest) -> Result<Map<String, Value>, Rejection> {
+    let Some(fields) = request.extras.get(PROVIDER) else {
+        return Ok(Map::new());
+    };
+    for key in fields.keys() {
+        if !matches!(
+            key.as_str(),
+            "temperature"
+                | "top_p"
+                | "top_logprobs"
+                | "text"
+                | "metadata"
+                | "service_tier"
+                | "prompt_cache_key"
+                | "prompt_cache_retention"
+                | "safety_identifier"
+        ) {
+            return Err(Rejection::Setting(key.clone()));
+        }
+    }
+    // Validate the pinned SDK's field types independently of opaque native
+    // input items, whose unknown fields must survive a request round trip.
+    let mut sample = fields.clone();
+    sample.insert("input".into(), json!(""));
+    serde_json::from_value::<sdk::CreateResponse>(Value::Object(sample))
+        .map_err(|error| Rejection::Setting(error.to_string()))?;
+    Ok(fields.clone())
+}
+
+fn flush_message(
+    input: &mut Vec<Value>,
+    sources: &mut Sources,
+    item: &RequestItem,
+    parts: &mut Vec<(usize, Value)>,
+) {
+    if parts.is_empty() {
+        return;
+    }
+    let index = input.len();
+    let mut content = Vec::with_capacity(parts.len());
+    for (position, part) in parts.drain(..) {
+        sources.map.push(
+            format!("/input/{index}/content/{}", content.len()),
+            item.source.clone(),
+            Some(position),
+        );
+        content.push(part);
+    }
+    sources
+        .map
+        .push(format!("/input/{index}"), item.source.clone(), None);
+    input.push(json!({"type":"message","role":item.item.role.as_str(),"content":content}));
+}
+
+fn lower_item(
+    item: &RequestItem,
+    model: &str,
+    input: &mut Vec<Value>,
+    sources: &mut Sources,
+) -> Result<(), Rejection> {
+    let mut parts = Vec::new();
+    for (n, block) in item.item.content.iter().enumerate() {
+        let at = &item.source;
+        let original = item.provenance == Provenance::Original;
+        if block
+            .binding()
+            .is_some_and(|b| !original || !b.readable_by(PROVIDER, model))
+        {
+            sources.changed(at, Some(n), Change::OmittedBound);
+            continue;
+        }
+        let wire = match block {
+            ContentBlock::Text(_) | ContentBlock::Image(_) | ContentBlock::Document(_) => {
+                parts.push((n, content_part(block, item, n, sources)?));
+                continue;
+            }
+            ContentBlock::ToolCall(call) => {
+                if call.caller.is_some() {
+                    return Err(invalid(
+                        at,
+                        Some(n),
+                        "unsupported server caller on function call",
+                    ));
+                }
+                let arguments = call
+                    .arguments
+                    .as_str()
+                    .map_or_else(|| call.arguments.to_string(), str::to_owned);
+                serde_json::to_value(sdk::Item::FunctionCall(sdk::FunctionToolCall {
+                    arguments,
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                    namespace: call.toolset.clone(),
+                    ..Default::default()
+                }))?
+            }
+            ContentBlock::ToolResult(result) => function_output(result, item, n, sources)?,
+            ContentBlock::Reasoning(reasoning) => {
+                if !original || reasoning.binding.is_none() || reasoning.encrypted.is_none() {
+                    sources.omitted(
+                        at,
+                        n,
+                        "stateless replay requires original, OpenAI-bound encrypted reasoning",
+                    );
+                    continue;
+                }
+                let summary = reasoning
+                    .summary
+                    .iter()
+                    .map(|s| json!({"type":"summary_text","text":s}))
+                    .collect::<Vec<_>>();
+                let mut wire = json!({"type":"reasoning","summary":summary,"encrypted_content":reasoning.encrypted});
+                if let Some(id) = &reasoning.provider_id {
+                    wire["id"] = json!(id);
+                }
+                if !reasoning.text.is_empty() {
+                    wire["content"] = json!([{"type":"reasoning_text","text":reasoning.text}]);
+                }
+                wire
+            }
+            ContentBlock::Opaque(opaque) => {
+                if !original || opaque.provider != PROVIDER {
+                    sources.changed(at, Some(n), Change::OmittedBound);
+                    continue;
+                }
+                if !opaque.raw["type"].is_string() {
+                    return Err(invalid(at, Some(n), "native item needs a type"));
+                }
+                opaque.raw.clone()
+            }
+            ContentBlock::ServerToolCall(_) | ContentBlock::ServerToolResult(_) => {
+                return Err(invalid(
+                    at,
+                    Some(n),
+                    "native server tool needs its original Responses item",
+                ));
+            }
+        };
+        flush_message(input, sources, item, &mut parts);
+        sources
+            .map
+            .push(format!("/input/{}", input.len()), at.clone(), Some(n));
+        input.push(wire);
+    }
+    flush_message(input, sources, item, &mut parts);
+    Ok(())
+}
+
+fn function_output(
+    result: &ToolResultBlock,
+    item: &RequestItem,
+    n: usize,
+    sources: &mut Sources,
+) -> Result<Value, Rejection> {
+    let mut output = Vec::new();
+    if result.is_error {
+        output.push(json!({"type":"input_text","text":"Tool execution failed."}));
+        sources.changed(
+            &item.source,
+            Some(n),
+            Change::Converted {
+                reason: "represented the tool error flag in output text".into(),
+            },
+        );
+    }
+    for block in &result.content {
+        output.push(content_part(block, item, n, sources)?);
+    }
+    // Empty results remain explicit and can still answer the originating call.
+    let output = if output.is_empty() {
+        json!("")
+    } else {
+        Value::Array(output)
+    };
+    Ok(json!({"type":"function_call_output","call_id":result.call_id,"output":output}))
+}
+
+fn content_part(
+    block: &ContentBlock,
+    item: &RequestItem,
+    n: usize,
+    sources: &mut Sources,
+) -> Result<Value, Rejection> {
+    let at = &item.source;
+    match block {
+        ContentBlock::Text(text) => {
+            if !text.citations.is_empty() {
+                sources.omitted(at, n, "input text cannot carry output citation annotations");
+            }
+            Ok(json!({"type":"input_text","text":text.text}))
+        }
+        ContentBlock::Image(image) => {
+            let mut part = json!({"type":"input_image","detail":"auto"});
+            match &image.source {
+                MediaSource::Url { url } => part["image_url"] = json!(url),
+                MediaSource::File { provider, file_id } if provider == PROVIDER => {
+                    part["file_id"] = json!(file_id);
+                }
+                MediaSource::Base64 { media_type, data } if media_type.starts_with("image/") => {
+                    part["image_url"] = json!(format!("data:{media_type};base64,{data}"));
+                }
+                _ => return Err(invalid(at, Some(n), "unsupported image source")),
+            }
+            Ok(part)
+        }
+        ContentBlock::Document(doc) => document(doc, item, n, sources),
+        _ => Err(invalid(
+            at,
+            Some(n),
+            "tool outputs can contain only text, images and documents",
+        )),
+    }
+}
+
+fn document(
+    doc: &DocumentBlock,
+    item: &RequestItem,
+    n: usize,
+    sources: &mut Sources,
+) -> Result<Value, Rejection> {
+    if doc.context.is_some() || doc.enable_citations {
+        return Err(invalid(
+            &item.source,
+            Some(n),
+            "document context or citation controls unavailable",
+        ));
+    }
+    let mut part = json!({"type":"input_file"});
+    match &doc.source {
+        MediaSource::Url { url } => part["file_url"] = json!(url),
+        MediaSource::File { provider, file_id } if provider == PROVIDER => {
+            part["file_id"] = json!(file_id);
+        }
+        MediaSource::Base64 { media_type, data } => {
+            part["file_data"] = json!(format!("data:{media_type};base64,{data}"));
+            let name = doc
+                .title
+                .as_deref()
+                .or(match media_type.as_str() {
+                    "application/pdf" => Some("document.pdf"),
+                    "text/plain" => Some("document.txt"),
+                    _ => None,
+                })
+                .ok_or_else(|| invalid(&item.source, Some(n), "inline file needs a filename"))?;
+            part["filename"] = json!(name);
+        }
+        MediaSource::Text { text, .. } => {
+            sources.changed(
+                &item.source,
+                Some(n),
+                Change::Converted {
+                    reason: "lowered an inline text document to input text".into(),
+                },
+            );
+            let text = doc
+                .title
+                .as_ref()
+                .map_or_else(|| text.clone(), |title| format!("{title}\n{text}"));
+            return Ok(json!({"type":"input_text","text":text}));
+        }
+        MediaSource::File { .. } => {
+            return Err(invalid(
+                &item.source,
+                Some(n),
+                "file is bound to a different provider",
+            ));
+        }
+    }
+    Ok(part)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,51 @@
+---
+source: crates/verona-provider-openai/src/lower/tests.rs
+expression: body
+---
+{
+  "include": [
+    "reasoning.encrypted_content"
+  ],
+  "input": [
+    {
+      "content": "Keep file paths intact.",
+      "role": "system",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "Describe the workspace.",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "It is a Rust workspace.",
+          "type": "input_text"
+        }
+      ],
+      "role": "assistant",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "Now inspect its tests.",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "instructions": "Use terse answers.",
+  "max_output_tokens": 120,
+  "model": "fixture-model",
+  "store": false,
+  "stream": true
+}
