@@ -1273,6 +1273,42 @@ mod tests {
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
         assert_eq!(pdf.get_pages().len(), 1);
         assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "second page text");
+        let page = *pdf.get_pages().get(&1).unwrap();
+        let (resources, _) = pdf.get_page_resources(page).unwrap();
+        let drawings = resources
+            .unwrap()
+            .get_deref(b"XObject", &pdf)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert_eq!(drawings.len(), 1);
+        let form = drawings
+            .get_deref(b"SelectedForm", &pdf)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        let nested = form
+            .dict
+            .get_deref(b"Resources", &pdf)
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get_deref(b"XObject", &pdf)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert_eq!(nested.len(), 1);
+        assert_eq!(
+            nested
+                .get_deref(b"Visible", &pdf)
+                .unwrap()
+                .as_stream()
+                .unwrap()
+                .content,
+            b"ABCDEF>\n"
+        );
+        assert!(!String::from_utf8_lossy(&bytes).contains("private omitted form contents"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("DECADE>"));
         assert!(!String::from_utf8_lossy(&bytes).contains("third page text"));
         assert!(!String::from_utf8_lossy(&bytes).contains("first page text"));
         assert_eq!(

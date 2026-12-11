@@ -1,4 +1,6 @@
 //! A native PDF selected by the headless read tool reaches the following Messages request (#227).
+use base64::prelude::{BASE64_STANDARD, Engine as _};
+
 use super::{
     Fixture, Mock, MockServer, ResponseTemplate, Value, json, method, response, response_with,
 };
@@ -46,6 +48,11 @@ async fn read_sends_only_the_requested_pdf_page_as_a_document() {
     assert_eq!(parts[1]["type"], "document");
     assert_eq!(parts[1]["source"]["media_type"], "application/pdf");
     let pdf = parts[1]["source"]["data"].as_str().expect("inline PDF");
+    let bytes = BASE64_STANDARD.decode(pdf).expect("native PDF bytes");
+    let objects = String::from_utf8_lossy(&bytes);
+    assert!(objects.contains("ABCDEF>"), "selected page image");
+    assert!(!objects.contains("DECADE>"), "omitted page image");
+    assert!(!objects.contains("private omitted form contents"));
     assert_eq!(
         verona_tools_fs::documents::extract_pdf_text(pdf)
             .unwrap()

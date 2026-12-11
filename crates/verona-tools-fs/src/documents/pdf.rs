@@ -3,10 +3,12 @@
 use std::collections::BTreeSet;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
-use lopdf::{Document, LoadOptions, Object, ObjectId, dictionary};
+use lopdf::{Document, LoadOptions, ObjectId};
 use verona_tools::result::{ToolContent, ToolError};
 
 use super::{MAX_INPUT, View, selected};
+
+mod slice;
 
 const MAX_PAGES: usize = 4096;
 const PAGE_LIMIT: usize = 100;
@@ -28,7 +30,7 @@ fn load(bytes: &[u8]) -> Result<(Document, Vec<ObjectId>), ToolError> {
             "PDF page count must be between 1 and 4096",
         ));
     }
-    // Deletion and text extraction walk the parent chain for inherited properties.
+    // Page export and text extraction walk the parent chain for inherited properties.
     let mut checked = BTreeSet::new();
     for page in &pages {
         let mut current = *page;
@@ -58,36 +60,14 @@ pub(super) fn read(
     offset: usize,
     limit: usize,
 ) -> Result<View, ToolError> {
-    let (mut doc, pages) = load(&bytes)?;
+    let (doc, pages) = load(&bytes)?;
     let total = pages.len();
     let window = selected(total, offset, limit.min(PAGE_LIMIT))?;
     let returned = window.len();
     let bytes = if returned == total {
         bytes
     } else {
-        let omitted = (0..total)
-            .filter(|n| !window.contains(n))
-            .map(|n| u32::try_from(n + 1).expect("bounded PDF page count"))
-            .collect::<Vec<_>>();
-        doc.delete_pages(&omitted);
-        // Discard document-wide metadata, attachments and outlines from a partial read.
-        let pages_ref = doc
-            .catalog()
-            .and_then(|catalog| catalog.get(b"Pages"))
-            .and_then(Object::as_reference)
-            .map_err(|e| ToolError::failed(format!("Invalid PDF page tree: {e}")))?;
-        let root = doc.add_object(dictionary! {"Type"=>"Catalog", "Pages"=>pages_ref});
-        doc.trailer = dictionary! {"Root"=>root};
-        doc.prune_objects();
-        let mut buffer = Vec::new();
-        doc.save_to(&mut buffer)
-            .map_err(|e| ToolError::failed(format!("Cannot encode PDF page range: {e}")))?;
-        if buffer.len() > MAX_INPUT {
-            return Err(ToolError::failed(
-                "PDF page range exceeds the 32 MiB output limit",
-            ));
-        }
-        buffer
+        slice::pages(&doc, &pages[window.clone()])?
     };
     let mut content = vec![ToolContent::text(format!(
         "PDF pages {}–{} of {total}.",
