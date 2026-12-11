@@ -13,6 +13,7 @@ verona-provider = { workspace = true }
 verona-content = { workspace = true }
 verona-model = { workspace = true }
 insta = { workspace = true }
+turmoil = { workspace = true }
 wiremock = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 futures = { workspace = true }
