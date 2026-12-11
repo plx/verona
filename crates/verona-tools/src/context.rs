@@ -14,6 +14,7 @@
 use std::any::Any;
 use std::fmt;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -154,6 +155,13 @@ impl Drop for Cancelled {
     }
 }
 
+/// The session's read policy for individual entries discovered by a tool
+/// that walks a directory. A directory refused here is pruned from the walk.
+pub trait ReadPathFilter: fmt::Debug + Send + Sync {
+    /// Whether the tool may visit this path.
+    fn allows(&self, path: &Path) -> bool;
+}
+
 /// A progress update from a running tool.
 ///
 /// The fields follow MCP progress notifications: an amount done so far, an
@@ -291,6 +299,7 @@ pub struct ToolContext {
     cancellation: CancellationToken,
     progress: Arc<dyn ProgressSink>,
     environment: Option<EnvironmentHandle>,
+    read_filter: Option<Arc<dyn ReadPathFilter>>,
 }
 
 impl ToolContext {
@@ -303,7 +312,21 @@ impl ToolContext {
             cancellation: CancellationToken::new(),
             progress: Arc::new(NoopProgress),
             environment: None,
+            read_filter: None,
         }
+    }
+
+    /// Applies the session's path policy to entries discovered during a walk.
+    #[must_use]
+    pub fn with_read_filter(mut self, filter: Arc<dyn ReadPathFilter>) -> Self {
+        self.read_filter = Some(filter);
+        self
+    }
+
+    /// The path filter for a directory walk, if the caller supplied one.
+    #[must_use]
+    pub fn read_filter(&self) -> Option<Arc<dyn ReadPathFilter>> {
+        self.read_filter.clone()
     }
 
     /// Uses this cancellation token.

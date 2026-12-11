@@ -257,6 +257,7 @@ impl Tool for GlobTool {
         ctx.check_cancelled()?;
 
         let scan = GlobScan {
+            read_filter: ctx.read_filter(),
             dir: dir.clone(),
             matcher,
             ignore,
@@ -357,6 +358,7 @@ fn pattern_depth(pattern: &str) -> Option<usize> {
 
 /// One glob walk, ready to run on a blocking thread.
 struct GlobScan {
+    read_filter: Option<Arc<dyn verona_tools::context::ReadPathFilter>>,
     dir: PathBuf,
     matcher: GlobMatcher,
     ignore: IgnoreOptions,
@@ -383,7 +385,7 @@ struct GlobFound {
 
 impl GlobScan {
     fn run(self, cancel: &CancellationToken) -> Result<GlobFound, ToolError> {
-        let mut builder = self.ignore.walk_builder(&self.dir);
+        let mut builder = self.ignore.filtered_walk(&self.dir, self.read_filter);
         builder
             .follow_links(false)
             .max_depth(self.max_depth)

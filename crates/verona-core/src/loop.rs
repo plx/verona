@@ -23,8 +23,8 @@
 //!    then the tool runs, then `operation.completed` or `operation.failed`
 //!    together with a transition that appends the result entry. The call's
 //!    entry and its results share a protocol group, so no later cut can
-//!    divide them (spec 4.4). Tools run one at a time, in the order the
-//!    model called them.
+//!    divide them (spec 4.4). The scheduler checks permissions and runs
+//!    adjacent reads together. Results are committed in call order.
 //!
 //! Then the loop prepares the next invocation. It stops when the model ends
 //! its turn, when the model stops for another reason, or when the iteration
@@ -43,8 +43,7 @@
 //!
 //! # Not yet here
 //!
-//! Permission checks and parallel tool
-//! scheduling (#111), retry and fallback (#112), the scope tools (#113),
+//! Retry and fallback (#112), the scope tools (#113),
 //! and interrupts and cancellation are later work. Preparation places cache
 //! breakpoints with [`CachePlacement`] but does not yet run the fit check
 //! ([`crate::prepare::ContextFit`]), which needs the model's limits from the
@@ -57,9 +56,7 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use verona_config::load::Config;
-use verona_content::block::{
-    ContentBlock, ImageBlock, MediaSource, ToolCallBlock, ToolResultBlock,
-};
+use verona_content::block::{ContentBlock, ImageBlock, MediaSource, ToolCallBlock};
 use verona_content::item::Item;
 use verona_context::cache::CachePlan;
 use verona_model::apply::Payload;
@@ -69,14 +66,13 @@ use verona_model::id::{AttemptId, InvocationId, OperationId, ProtocolGroupId};
 use verona_model::invocation::{
     DispatchStatus, InvocationInput, InvocationProgress, InvocationProgressed,
 };
-use verona_model::operation::{OperationRecord, OperationSettled, OperationStarted};
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
 use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
-use verona_tools::context::{EnvironmentHandle, ToolContext};
+use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
 
@@ -85,6 +81,7 @@ use crate::prepare::{
     CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
     prepare,
 };
+use crate::scheduler::{ScheduleError, SchedulerConfig};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
 
@@ -151,7 +148,7 @@ pub struct LoopSetup {
     /// this preamble.
     pub preamble: RequestPreamble,
     /// The execution environment every tool call gets, through its
-    /// [`ToolContext`]. Tools that touch files or run commands read it.
+    /// [`ToolContext`](verona_tools::context::ToolContext). Tools that touch files or run commands read it.
     pub environment: Option<EnvironmentHandle>,
     /// How the loop runs.
     pub config: LoopConfig,
@@ -194,6 +191,9 @@ pub struct RunOutcome {
 /// Why a run stopped with an error. The loop is idle again.
 #[derive(Debug, thiserror::Error)]
 pub enum LoopError {
+    /// The tool scheduler could not prepare its policy or record a result.
+    #[error(transparent)]
+    Schedule(#[from] ScheduleError),
     /// The session has no epoch.
     #[error("the session has no epoch")]
     NoEpoch,
@@ -328,8 +328,9 @@ struct Accepted {
 /// The agent loop for one session (#105).
 #[derive(Debug)]
 pub struct AgentLoop {
-    session: Session,
-    setup: LoopSetup,
+    pub(crate) session: Session,
+    pub(crate) setup: LoopSetup,
+    pub(crate) scheduler: SchedulerConfig,
     state: LoopState,
     cache_plan: Option<CachePlan>,
     events: InvocationEvents,
@@ -362,7 +363,10 @@ impl AgentLoop {
         session.initialize_settings(setup.adapter.info().id, &setup.config, ambient)?;
         if let Some(epoch) = session.epoch() {
             setup.preamble = read_object(&session, epoch.preamble_ref)?;
-        } else {
+        }
+        crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
+            .map_err(ScheduleError::from)?;
+        if session.epoch().is_none() {
             session.start_epoch(&setup.preamble)?;
         }
         Ok(Self {
@@ -371,6 +375,7 @@ impl AgentLoop {
             state: LoopState::Idle,
             cache_plan: None,
             events: InvocationEvents::new(),
+            scheduler: SchedulerConfig::default(),
         })
     }
 
@@ -469,14 +474,15 @@ impl AgentLoop {
 
             if !accepted.calls.is_empty() {
                 self.enter(LoopState::RunningOperations);
-                let mut cause = accepted.at;
-                for call in &accepted.calls {
-                    let (operation_id, at) = self
-                        .run_operation(call, invocation_id, accepted.group, cause)
-                        .await?;
-                    operations.push(operation_id);
-                    cause = at;
-                }
+                operations.extend(
+                    self.run_operations(
+                        &accepted.calls,
+                        invocation_id,
+                        accepted.group,
+                        accepted.at,
+                    )
+                    .await?,
+                );
                 continue;
             }
             match response.stop {
@@ -508,7 +514,7 @@ impl AgentLoop {
             .map(|frame| frame.attempt_id))
     }
 
-    fn attribution(
+    pub(crate) fn attribution(
         &self,
         invocation_id: InvocationId,
         operation_id: Option<OperationId>,
@@ -822,100 +828,6 @@ impl AgentLoop {
         }
         Ok(())
     }
-
-    /// Runs one tool call as an operation and appends its result (spec
-    /// 12.2). Returns the operation and the event that appended the result.
-    async fn run_operation(
-        &mut self,
-        call: &ToolCallBlock,
-        invocation_id: InvocationId,
-        group: Option<ProtocolGroupId>,
-        cause: EventRef,
-    ) -> Result<(OperationId, EventRef), LoopError> {
-        let operation_id: OperationId = self.session.next_id();
-        let attribution = self.attribution(invocation_id, Some(operation_id))?;
-        let request_ref = self.session.put_json(call)?;
-        let requested = self.session.next_id();
-        let started = self.session.next_id();
-        self.session.commit(vec![
-            EventDraft::new(
-                requested,
-                ActorRef::Harness,
-                Payload::OperationRequested(OperationRecord::requested(
-                    operation_id,
-                    self.session.id(),
-                    attribution.attempt_id,
-                    Some(invocation_id),
-                    request_ref,
-                )),
-            )
-            .caused_by(cause)
-            .attributed(attribution.clone()),
-            EventDraft::new(
-                started,
-                ActorRef::Harness,
-                Payload::OperationStarted(OperationStarted { operation_id }),
-            )
-            .caused_by(self.session.event_ref(requested))
-            .attributed(attribution.clone()),
-        ])?;
-
-        let mut context = ToolContext::new(operation_id.to_string());
-        if let Some(environment) = &self.setup.environment {
-            context = context.with_environment(environment.clone());
-        }
-        let result = self
-            .setup
-            .tools
-            .call(&call.name, &context, call.arguments.clone())
-            .await;
-
-        let result_ref = self.session.put_json(&result)?;
-        let settled = OperationSettled {
-            operation_id,
-            result_ref: Some(result_ref),
-        };
-        let settled_payload = if result.is_error {
-            Payload::OperationFailed(settled)
-        } else {
-            Payload::OperationCompleted(settled)
-        };
-        let mut block = ToolResultBlock::new(call.id.clone(), result_blocks(&result));
-        block.is_error = result.is_error;
-        let content_ref = self.session.put_json(&Item::user(vec![block.into()]))?;
-        let settled_id = self.session.next_id();
-        let committed = self.session.next_id();
-        let transition = append(
-            self.session.state(),
-            Append {
-                expected_head: self.session.state().head_revision_id,
-                revision_id: self.session.next_id(),
-                added: vec![NewEntry::new(
-                    self.session.next_id(),
-                    EntryBody::Content {
-                        content_ref,
-                        source_refs: vec![SourceRef::Operation { operation_id }],
-                        origin_attempt_id: attribution.attempt_id,
-                        protocol_group_id: group,
-                    },
-                )],
-                defined_by: self.session.event_ref(committed),
-            },
-        )?;
-        let refs = self.session.commit(vec![
-            EventDraft::new(settled_id, ActorRef::Harness, settled_payload)
-                .caused_by(self.session.event_ref(started))
-                .attributed(attribution.clone()),
-            EventDraft::new(
-                committed,
-                ActorRef::Harness,
-                Payload::ContextTransitionCommitted(Box::new(transition)),
-            )
-            .caused_by(self.session.event_ref(settled_id))
-            .attributed(attribution.clone()),
-        ])?;
-        Ok((operation_id, refs[1]))
-    }
 }
 
 /// Whether an invocation in this status may still produce output: it was
@@ -932,7 +844,7 @@ const fn is_active(status: DispatchStatus) -> bool {
 
 /// The content blocks a tool result shows the model. A result with no
 /// content but a structured value shows the value as JSON text.
-fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
+pub(crate) fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
     let mut blocks: Vec<ContentBlock> = result
         .content
         .iter()
@@ -962,6 +874,7 @@ mod tests {
     use crate::prepare::load_item;
     use async_trait::async_trait;
     use serde_json::{Value, json};
+    use verona_content::block::ToolResultBlock;
     use verona_content::item::Role;
     use verona_model::apply::AnyEvent;
     use verona_model::id::{Seq, SequentialIdGen, SessionId};
@@ -973,6 +886,7 @@ mod tests {
     use verona_store::journal::SqliteJournal;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
+    use verona_tools::context::ToolContext;
     use verona_tools::meta::ToolMeta;
     use verona_tools::registry::ToolOrigin;
     use verona_tools::result::ToolError;
@@ -1000,7 +914,7 @@ mod tests {
         }
 
         fn meta(&self) -> ToolMeta {
-            ToolMeta::conservative()
+            ToolMeta::read_only()
         }
 
         async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
@@ -1106,6 +1020,12 @@ mod tests {
                     .with_max_iterations(NonZeroUsize::new(max_iterations).expect("nonzero")),
             };
             let mut agent = AgentLoop::start(session, setup).expect("start");
+            agent.scheduler.rules.push(
+                verona_permissions::rule::Layer::Session,
+                verona_permissions::rule::Rule::allow(
+                    verona_permissions::rule::ToolSelector::name("meddle"),
+                ),
+            );
             agent
                 .submit(&Item::text(Role::User, "What do a.txt and b.txt say?"))
                 .expect("submit");
