@@ -60,6 +60,18 @@ fn engine(dir: &Path) -> Engine {
         environment: None,
         config: LoopConfig::new(ModelConfig::new("scripted")),
     };
+    let setup = setup.with_scope_tools().expect("register lifecycle tools");
+    let mut commands = verona_commands::registry::Registry::new();
+    let path = dir.join("queued.md");
+    let definition = "---\ndescription: A fixture command\nresult_contract: {type: string}\n---\nReturn a fixture result.";
+    commands
+        .register_file(verona_commands::discover::LocatedCommand {
+            command: verona_commands::command::Command::parse(&path, definition)
+                .expect("parse contracted command"),
+            path,
+            origin: verona_commands::discover::Origin::Project,
+        })
+        .expect("register contracted command");
     EngineBuilder::new(
         Arc::new(ProjectStore::open(dir, Arc::new(ModelIndexer)).expect("project store")),
         SessionProjectAssigned {
@@ -70,6 +82,7 @@ fn engine(dir: &Path) -> Engine {
         },
         setup,
     )
+    .with_commands(commands)
     .interactive_approvals()
     .build()
 }
@@ -108,20 +121,23 @@ impl Client {
         }
     }
 
-    async fn call(&mut self, id: i32, method: &str, params: Value) -> Value {
+    async fn send(&mut self, id: i32, method: &str, params: Value) {
         let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         self.input
             .write_all(format!("{request}\n").as_bytes())
             .await
             .expect("write request");
-        loop {
-            let line = self.next().await;
-            if line["id"] == id {
-                assert!(line.get("error").is_none(), "{line}");
-                return line["result"].clone();
-            }
-            self.seen.push(line);
-        }
+    }
+
+    async fn reply(&mut self, id: i32) -> Value {
+        let line = self.until(|line| line["id"] == id).await;
+        assert!(line.get("error").is_none(), "{line}");
+        line["result"].clone()
+    }
+
+    async fn call(&mut self, id: i32, method: &str, params: Value) -> Value {
+        self.send(id, method, params).await;
+        self.reply(id).await
     }
 
     async fn next(&mut self) -> Value {
@@ -256,6 +272,40 @@ async fn scenario() {
     second.close().await;
 }
 
+async fn a_pending_contracted_command_allows_approval_on_the_same_connection() {
+    let dir = tempfile::tempdir().expect("project directory");
+    let mut client = Client::new(dir.path());
+    client.initialize().await;
+    let opened = client
+        .call(2, "session/start_session", json!({"command_id":"open"}))
+        .await;
+    let session = &opened["session"];
+    client
+        .call(3, "session/subscribe", json!({"session":session}))
+        .await;
+    client.call(4,"session/send_message",json!({"command_id":"turn","session":session,"content":[{"kind":"text","text":"run example"}]})).await;
+    client
+        .send(
+            5,
+            "session/invoke_command",
+            json!({"command_id":"queued","session":session,"name":"queued"}),
+        )
+        .await;
+    let question = client
+        .until(|n| {
+            n["method"] == "session/approvals" && n["params"]["pending"][0]["tool"] == "example"
+        })
+        .await;
+    assert!(
+        !client.seen.iter().any(|n| n["id"] == 5),
+        "the contracted command needs an idle turn"
+    );
+    let approval = &question["params"]["pending"][0]["approval"];
+    client.call(6,"session/answer_approval",json!({"command_id":"answer","session":session,"approval":approval,"answer":{"kind":"allow_once"}})).await;
+    assert_eq!(client.reply(5).await["session"], *session);
+    client.close().await;
+}
+
 async fn reconnect_during_approval() {
     use futures::StreamExt;
     use verona_protocol::{
@@ -336,6 +386,7 @@ async fn main() {
         tokio::time::timeout(Duration::from_secs(30), async {
             scenario().await;
             reconnect_during_approval().await;
+            a_pending_contracted_command_allows_approval_on_the_same_connection().await;
         })
         .await
         .expect("stdio integration timed out");

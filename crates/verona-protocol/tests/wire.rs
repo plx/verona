@@ -13,6 +13,7 @@ use verona_protocol::{
     wire::{self, Subscribe, Subscription, WireEngine, WireSession},
 };
 
+#[derive(Clone)]
 struct Example;
 impl WireEngine for Example {
     type Session = Self;
@@ -56,6 +57,10 @@ fn request(id: impl Into<Value>, method: &str, params: impl Into<Value>) -> Valu
 }
 
 async fn frames(data: &[u8], chunk: usize) -> io::Result<Vec<Value>> {
+    exchange(&Example, data, chunk).await
+}
+
+async fn exchange(host: &impl WireEngine, data: &[u8], chunk: usize) -> io::Result<Vec<Value>> {
     let (client, server) = tokio::io::duplex(512);
     let (mut input, mut output) = tokio::io::split(client);
     let (incoming, outgoing) = tokio::io::split(server);
@@ -67,7 +72,7 @@ async fn frames(data: &[u8], chunk: usize) -> io::Result<Vec<Value>> {
         output.shutdown().await
     };
     tokio::try_join!(
-        wire::serve(&Example, incoming, outgoing),
+        wire::serve(host, incoming, outgoing),
         send,
         input.read_to_end(&mut received)
     )?;
@@ -232,4 +237,85 @@ async fn a_subscription_read_error_closes_that_feed_and_keeps_the_connection_ava
     };
     let (result, ()) = tokio::join!(host, talk);
     result.unwrap();
+}
+
+#[derive(Clone)]
+struct Queued(std::sync::Arc<tokio::sync::Semaphore>);
+
+impl WireEngine for Queued {
+    type Session = Self;
+    fn interactive_approvals(&self) -> bool {
+        false
+    }
+    fn open(&self, _: ClientCommand) -> Result<Self, Rejection> {
+        Ok(self.clone())
+    }
+    fn subscribe(
+        &self,
+        request: Subscribe,
+        approvals: bool,
+    ) -> Result<Subscription<Self>, ErrorInfo> {
+        Ok(Subscription {
+            active: Some(self.clone()),
+            feed: Example.subscribe(request, approvals)?.feed,
+        })
+    }
+}
+
+#[async_trait]
+impl WireSession for Queued {
+    fn id(&self) -> SessionId {
+        Example.id()
+    }
+    async fn submit(&self, command: ClientCommand) -> Result<(), Rejection> {
+        match command.command {
+            verona_protocol::command::Command::Interrupt { .. } => self.0.add_permits(70),
+            _ => self.0.acquire().await.expect("open gate").forget(),
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_batch_of_pending_requests_leaves_capacity_for_an_interrupt() {
+    let engine = Queued(std::sync::Arc::new(tokio::sync::Semaphore::new(0)));
+    let session = engine.id();
+    let mut batch = vec![
+        request("init", "initialize", json!({"version":1})),
+        request(
+            "open",
+            "session/start_session",
+            json!({"command_id":"open"}),
+        ),
+    ];
+    for id in 0..70 {
+        batch.push(request(
+            id,
+            "session/send_message",
+            json!({"command_id":format!("m/{id}"),"session":session,"content":[]}),
+        ));
+    }
+    batch.push(request(
+        "release",
+        "session/interrupt",
+        json!({"session":session,"command_id":"release"}),
+    ));
+    let data = format!("{}\n", Value::Array(batch));
+    let replies = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        exchange(&engine, data.as_bytes(), 128),
+    )
+    .await
+    .expect("batch should settle")
+    .unwrap();
+    let batch = replies[0].as_array().unwrap();
+    assert_eq!(batch.len(), 73);
+    assert_eq!(batch.last().unwrap()["result"]["session"], json!(session));
+    let rejected: Vec<_> = batch.iter().filter_map(|r| r.get("error")).collect();
+    assert_eq!(rejected.len(), 6);
+    assert!(
+        rejected
+            .iter()
+            .all(|err| err["code"] == jsonrpsee::types::ErrorCode::ServerIsBusy.code())
+    );
 }

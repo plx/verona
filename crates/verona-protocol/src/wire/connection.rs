@@ -1,10 +1,10 @@
 //! Stream transport and connection-owned subscriptions (#286).
 
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, sync::Arc};
 
 use futures::{
-    StreamExt, future,
-    stream::{self, AbortHandle, BoxStream, SelectAll},
+    FutureExt, StreamExt, future,
+    stream::{self, AbortHandle, BoxStream, FuturesUnordered, SelectAll},
 };
 use jsonrpsee::types::{ErrorCode, ErrorObjectOwned, Notification};
 use serde_json::{Value, json};
@@ -18,6 +18,8 @@ pub(super) struct Connection<'a, E: WireEngine> {
     pub(super) engine: &'a E,
     pub(super) initialized: Option<Initialized>,
     pub(super) sessions: BTreeMap<SessionId, E::Session>,
+    pub(super) submissions: Arc<tokio::sync::Semaphore>,
+    pub(super) steering: Arc<tokio::sync::Semaphore>,
     subscriptions: BTreeMap<SessionId, AbortHandle>,
     feeds: SelectAll<BoxStream<'static, (SessionId, Option<Value>)>>,
 }
@@ -95,16 +97,37 @@ pub async fn serve<E: WireEngine>(
         engine,
         initialized: None,
         sessions: BTreeMap::new(),
+        submissions: Arc::new(tokio::sync::Semaphore::new(64)),
+        // A queue of commands waiting for idle must leave room to answer or interrupt the active turn.
+        steering: Arc::new(tokio::sync::Semaphore::new(16)),
         subscriptions: BTreeMap::new(),
         feeds: SelectAll::new(),
     };
+    let mut replies = FuturesUnordered::new();
     let mut input = FramedRead::new(input, LinesCodec::new_with_max_length(MAX_FRAME_LEN));
     loop {
         let frame = tokio::select! {
             item = input.next() => match item {
-                None => return output.shutdown().await,
+                None => {
+                    while let Some(Some(frame)) = replies.next().now_or_never() {
+                        if let Some(frame) = frame {
+                            write(&mut output, &frame).await?;
+                        }
+                    }
+                    return output.shutdown().await;
+                },
                 Some(Ok(line)) => match serde_json::from_str(&line) {
-                    Ok(value) => connection.frame(value).await,
+                    Ok(value) => {
+                        let mut response = connection.frame(value);
+                        // Complete ordinary synchronous requests in input order. Park
+                        // a receipt that needs more time and keep serving this client.
+                        if let Some(frame) = response.as_mut().now_or_never() {
+                            frame
+                        } else {
+                            replies.push(response);
+                            None
+                        }
+                    },
                     Err(_) => Some(rpc::failure(&Value::Null, &rpc::standard(ErrorCode::ParseError))),
                 },
                 Some(Err(error)) => {
@@ -117,6 +140,7 @@ pub async fn serve<E: WireEngine>(
                     return output.shutdown().await;
                 }
             },
+            frame = replies.next(), if !replies.is_empty() => frame.flatten(),
             item = connection.feeds.next(), if !connection.feeds.is_empty() => match item {
                 Some((_, Some(frame))) => Some(frame),
                 Some((session, None)) => {

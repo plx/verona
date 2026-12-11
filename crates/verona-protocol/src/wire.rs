@@ -197,7 +197,7 @@ pub trait WireEngine: Send + Sync {
 
 /// A session attached to the wire connection.
 #[async_trait]
-pub trait WireSession: Send + Sync {
+pub trait WireSession: Clone + Send + Sync + 'static {
     /// The durable session identifier.
     fn id(&self) -> SessionId;
 

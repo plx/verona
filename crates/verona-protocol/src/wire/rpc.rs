@@ -1,5 +1,9 @@
 //! JSON-RPC framing-independent request dispatch (#286).
 
+use futures::{
+    FutureExt,
+    future::{self, BoxFuture},
+};
 use jsonrpsee::types::{ErrorCode, ErrorObjectOwned, TwoPointZero};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -14,6 +18,11 @@ use crate::{
 };
 
 type Reply = Result<Value, ErrorObjectOwned>;
+type PendingReply = BoxFuture<'static, Reply>;
+
+fn complete(value: Value) -> PendingReply {
+    future::ready(Ok(value)).boxed()
+}
 const COMMANDS: &[&str] = &[
     "session/start_session",
     "session/resume_session",
@@ -49,23 +58,34 @@ fn unavailable(message: &str) -> ErrorObjectOwned {
 }
 
 impl<E: WireEngine> Connection<'_, E> {
-    pub(super) async fn frame(&mut self, value: Value) -> Option<Value> {
+    pub(super) fn frame(&mut self, value: Value) -> BoxFuture<'static, Option<Value>> {
         match value {
             Value::Array(batch) if !batch.is_empty() => {
-                let mut replies = Vec::new();
-                for item in batch {
-                    if let Some(reply) = self.request(item).await {
-                        replies.push(reply);
-                    }
+                // Apply connection-local setup in batch order. Commands awaiting
+                // the writer can then finish independently, even within one batch.
+                let requests: Vec<_> = batch.into_iter().map(|item| self.request(item)).collect();
+                async move {
+                    let replies: Vec<_> = future::join_all(requests)
+                        .await
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    (!replies.is_empty()).then_some(Value::Array(replies))
                 }
-                (!replies.is_empty()).then_some(Value::Array(replies))
+                .boxed()
             }
-            other => self.request(other).await,
+            other => self.request(other),
         }
     }
 
-    async fn request(&mut self, value: Value) -> Option<Value> {
-        let bad = || Some(failure(&Value::Null, &standard(ErrorCode::InvalidRequest)));
+    fn request(&mut self, value: Value) -> BoxFuture<'static, Option<Value>> {
+        let bad = || {
+            future::ready(Some(failure(
+                &Value::Null,
+                &standard(ErrorCode::InvalidRequest),
+            )))
+            .boxed()
+        };
         let Value::Object(mut request) = value else {
             return bad();
         };
@@ -82,14 +102,21 @@ impl<E: WireEngine> Connection<'_, E> {
         };
         let params = request.remove("params").unwrap_or_else(|| json!({}));
         let result = if params.is_array() || params.is_object() {
-            self.dispatch(&method, params).await
+            self.dispatch(&method, params)
         } else {
             Err(invalid("params must be an object or array"))
         };
-        id.map(|id| match result {
-            Ok(value) => json!({"jsonrpc":TwoPointZero, "id":id, "result":value}),
-            Err(error) => failure(&id, &error),
-        })
+        async move {
+            let result = match result {
+                Ok(pending) => pending.await,
+                Err(error) => Err(error),
+            };
+            id.map(|id| match result {
+                Ok(value) => json!({"jsonrpc":TwoPointZero, "id":id, "result":value}),
+                Err(error) => failure(&id, &error),
+            })
+        }
+        .boxed()
     }
 
     fn initialize(&mut self, params: Value) -> Reply {
@@ -126,9 +153,9 @@ impl<E: WireEngine> Connection<'_, E> {
         Ok(value)
     }
 
-    async fn dispatch(&mut self, method: &str, params: Value) -> Reply {
+    fn dispatch(&mut self, method: &str, params: Value) -> Result<PendingReply, ErrorObjectOwned> {
         if method == "initialize" {
-            return self.initialize(params);
+            return self.initialize(params).map(complete);
         }
         let hello = self
             .initialized
@@ -138,14 +165,14 @@ impl<E: WireEngine> Connection<'_, E> {
             "session/subscribe" => {
                 let sub: Subscribe = decode(params)?;
                 self.follow(sub)?;
-                return Ok(json!(SessionRef {
+                return Ok(complete(json!(SessionRef {
                     session: sub.session
-                }));
+                })));
             }
             "session/unsubscribe" => {
                 let target: SessionRef = decode(params)?;
                 self.stop(target.session);
-                return Ok(json!(target));
+                return Ok(complete(json!(target)));
             }
             _ if !hello.commands.iter().any(|name| name == method) => {
                 return Err(standard(ErrorCode::MethodNotFound));
@@ -188,10 +215,23 @@ impl<E: WireEngine> Connection<'_, E> {
                         ),
                     ))
                 })?;
-                handle.submit(command).await.map_err(|e| rejected(&e))?;
-                id
+                let slots = match command.command {
+                    Command::AnswerApproval { .. } | Command::Interrupt { .. } => &self.steering,
+                    _ => &self.submissions,
+                };
+                let permit = slots
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| standard(ErrorCode::ServerIsBusy))?;
+                let handle = handle.clone();
+                return Ok(async move {
+                    let _permit = permit;
+                    handle.submit(command).await.map_err(|e| rejected(&e))?;
+                    Ok(json!(SessionRef { session: id }))
+                }
+                .boxed());
             }
         };
-        Ok(json!(SessionRef { session }))
+        Ok(complete(json!(SessionRef { session })))
     }
 }
