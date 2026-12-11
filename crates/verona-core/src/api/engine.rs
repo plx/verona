@@ -2,10 +2,12 @@
 
 use super::{SessionReader, approvals::Approvals};
 use crate::{
+    interrupt::{Steering, SteeringError},
     r#loop::{AgentLoop, LoopError, LoopSetup},
     scheduler::SchedulerConfig,
     session::{EventDraft, Session, SessionEnv},
 };
+use futures::FutureExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -31,6 +33,8 @@ use verona_protocol::{
 use verona_store::{
     journal::{Journal, SqliteJournal},
     layout::ProjectStore,
+    projections::{open_read_only, session_creation},
+    schema::StoreOptions,
 };
 
 type CommandResult = Result<(), ErrorInfo>;
@@ -158,13 +162,19 @@ impl Engine {
                 file.lock().map_err(storage)?;
                 let mut existing = None;
                 for session in store.session_ids().map_err(storage)? {
-                    let rows = env
-                        .journal
-                        .read_events(&session, Seq::ZERO)
-                        .map_err(storage)?;
-                    if rows.first().is_some_and(|row| {
-                        super::transcript::client_id(row).as_ref() == Some(&command.id)
-                    }) {
+                    let db =
+                        open_read_only(&store.session_path(&session), &StoreOptions::default())
+                            .map_err(storage)?;
+                    let row = session_creation(&db, &session).map_err(storage)?;
+                    if row
+                        .map(|r| r.to_raw())
+                        .transpose()
+                        .map_err(storage)?
+                        .as_ref()
+                        .and_then(super::transcript::client_id)
+                        .as_ref()
+                        == Some(&command.id)
+                    {
                         existing = Some(session);
                         break;
                     }
@@ -329,7 +339,7 @@ impl Receipts {
 
 #[derive(Debug, Clone)]
 enum RunState {
-    Running,
+    Running(Steering),
     Idle(CommandResult),
 }
 
@@ -462,36 +472,99 @@ impl SessionHandle {
             lock(&self.inner.received).commands.insert(command.id);
             return Ok(());
         }
-        let mut writer = lock(&self.inner.writer);
-        let agent = writer.as_mut().ok_or_else(|| invalid("turn is active"))?;
-        match command.command {
-            Command::SendMessage { content, .. } => {
-                let item = user_item(content)?;
-                agent
-                    .session_mut()
-                    .with_command(&command.id, |s| s.receive_user_message(&item))
-                    .map_err(storage)?;
-                let mut agent = writer.take().expect("writer checked above");
-                self.inner.phase.send_replace(RunState::Running);
-                let inner = self.inner.clone();
-                tokio::spawn(async move {
-                    let result = agent.run().await.map(|_| ()).map_err(run_error);
-                    let mut writer = lock(&inner.writer);
-                    *writer = Some(agent);
-                    inner.phase.send_replace(RunState::Idle(result));
-                });
-                Ok(())
+        let action = match command.command {
+            Command::SendMessage { content, .. } => Action::Message(user_item(content)?),
+            Command::SetControl { control, .. } => Action::Control(control),
+            Command::Interrupt { .. } => Action::Interrupt,
+            Command::Shutdown { .. } => return Err(invalid("durable shutdown is not supported")),
+            _ => return Err(invalid("unsupported session command")),
+        };
+        loop {
+            let mut phase = self.inner.phase.subscribe();
+            let Some(steering) = self.dispatch_idle(&command.id, &action)? else {
+                return Ok(());
+            };
+            let id = Some(command.id.clone());
+            let result = match &action {
+                Action::Message(item) => steering.send(item.clone(), id).await.map(|_| ()),
+                Action::Control(control) => {
+                    steering.set_control(control.clone(), id).await.map(|_| ())
+                }
+                Action::Interrupt => steering.interrupt(id).await.map(|_| ()),
+            };
+            match result {
+                Err(SteeringError::RunEnded) if !matches!(&action, Action::Interrupt) => {
+                    // Finishing the old run may race an accepted caller. Try
+                    // the same untouched command against the next idle writer.
+                    phase
+                        .changed()
+                        .await
+                        .map_err(|_| invalid("writer closed"))?;
+                }
+                Err(SteeringError::RunEnded) => return Err(invalid("the session is idle")),
+                Err(e) => return Err(storage(e)),
+                Ok(()) => return Ok(()),
             }
-            Command::SetControl { control, .. } => agent
-                .session_mut()
-                .with_command(&command.id, |s| s.set_control(control))
-                .map(|_| ())
-                .map_err(storage),
-            Command::Interrupt { .. } => Err(invalid("the session is idle")),
-            Command::Shutdown { .. } => Err(invalid("durable shutdown is not supported")),
-            _ => Err(invalid("unsupported session command")),
         }
     }
+
+    fn dispatch_idle(
+        &self,
+        id: &CommandId,
+        action: &Action,
+    ) -> Result<Option<Steering>, ErrorInfo> {
+        let mut writer = lock(&self.inner.writer);
+        let Some(agent) = writer.as_mut() else {
+            return match &*self.inner.phase.borrow() {
+                RunState::Running(steering) => Ok(Some(steering.clone())),
+                RunState::Idle(_) => Err(invalid("the session writer has stopped")),
+            };
+        };
+        match action {
+            Action::Message(item) => {
+                agent
+                    .session_mut()
+                    .with_command(id, |s| s.receive_user_message(item))
+                    .map_err(storage)?;
+                let mut agent = writer.take().expect("writer checked above");
+                self.inner
+                    .phase
+                    .send_replace(RunState::Running(agent.steering()));
+                let inner = self.inner.clone();
+                tokio::spawn(async move {
+                    let result = std::panic::AssertUnwindSafe(agent.run())
+                        .catch_unwind()
+                        .await;
+                    let mut writer = lock(&inner.writer);
+                    let outcome = match result {
+                        Ok(result) => {
+                            *writer = Some(agent);
+                            result.map(|_| ()).map_err(run_error)
+                        }
+                        Err(_) => Err(ErrorInfo::new(
+                            ErrorKind::Internal,
+                            "session writer panicked",
+                        )),
+                    };
+                    inner.phase.send_replace(RunState::Idle(outcome));
+                });
+            }
+            Action::Control(control) => {
+                agent
+                    .session_mut()
+                    .with_command(id, |s| s.set_control(control.clone()))
+                    .map_err(storage)?;
+            }
+            Action::Interrupt => return Err(invalid("the session is idle")),
+        }
+        Ok(None)
+    }
+}
+
+enum Action {
+    Message(Item),
+    Control(verona_protocol::command::Control),
+    Interrupt,
 }
 
 fn user_item(parts: Vec<InputPart>) -> Result<Item, ErrorInfo> {

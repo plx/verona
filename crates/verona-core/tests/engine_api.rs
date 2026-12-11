@@ -242,3 +242,59 @@ fn concurrent_engines_cannot_create_two_sessions_for_one_start_id() {
         assert_eq!(a.join().unwrap(), b.join().unwrap());
     });
 }
+
+#[tokio::test]
+async fn active_controls_input_and_interrupt_commit_without_waiting_for_an_approval() {
+    let f = Fixture::new();
+    let engine = f
+        .builder(Script::new().turn(Turn::new().tool_call("call-1", "change", json!({}))))
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).unwrap();
+    let id = handle.id();
+    let mut requests = handle.approvals();
+    handle.submit(message(&handle)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), requests.wait_for(|q| !q.is_empty()))
+        .await
+        .unwrap()
+        .unwrap();
+    let reader = handle.reader();
+    let head = reader.head().unwrap();
+    let actions = [
+        ClientCommand::new(
+            "input-2",
+            Command::SendMessage {
+                session: id,
+                content: vec![InputPart::text("During approval.")],
+            },
+        ),
+        ClientCommand::new(
+            "control-2",
+            Command::SetControl {
+                session: id,
+                control: Control::PermissionMode {
+                    mode: PermissionMode::Plan,
+                },
+            },
+        ),
+        ClientCommand::new("interrupt", Command::Interrupt { session: id }),
+    ];
+    for command in actions.clone() {
+        tokio::time::timeout(Duration::from_secs(5), handle.submit(command))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    handle.wait_idle().await.unwrap();
+    assert!(requests.borrow().is_empty());
+    let interrupted = reader.head().unwrap();
+    for command in actions {
+        handle.submit(command).await.unwrap();
+    }
+    assert_eq!(reader.head().unwrap(), interrupted);
+    let live = reader.subscribe(head).unwrap();
+    drop(handle);
+    let events: Vec<_> = live.try_collect().await.unwrap();
+    assert!(events.iter().any(|e|matches!(e,ClientEvent::Durable(e) if e.command.as_ref().is_some_and(|id|id.as_str()=="input-2"))));
+    assert!(events.iter().any(|e|matches!(e,ClientEvent::Durable(e) if e.command.as_ref().is_some_and(|id|id.as_str()=="control-2"))));
+}
