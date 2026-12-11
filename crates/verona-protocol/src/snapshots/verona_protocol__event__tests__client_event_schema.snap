@@ -1973,6 +1973,19 @@ expression: event_schema()
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "description": "The harness stopped waiting and cannot establish the external outcome.\nA later reconciliation can report the same operation's actual result.",
+          "properties": {
+            "kind": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },

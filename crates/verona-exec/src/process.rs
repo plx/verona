@@ -619,6 +619,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn headless_processes_get_nonterminal_standard_streams() {
+        let command = "test ! -t 0 && test ! -t 1 && test ! -t 2";
+        for spec in [
+            CommandSpec::shell(command),
+            CommandSpec::shell(command).stdin(b"input".to_vec()),
+        ] {
+            assert!(run(&spec, pending()).await.expect("run on host").success());
+        }
+    }
+
+    #[tokio::test]
     async fn runs_a_program_without_a_shell() {
         let spec = CommandSpec::program("printf", ["%s-%s", "a b", "c"]);
         let output = run(&spec, pending()).await.expect("run");

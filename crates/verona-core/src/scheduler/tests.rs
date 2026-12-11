@@ -541,6 +541,8 @@ async fn interrupt_during_tools_preserves_completed_results_and_answers_unstarte
 
 #[tokio::test]
 async fn an_unresponsive_tool_has_an_unknown_outcome_and_a_model_visible_answer() {
+    use futures::StreamExt;
+    use verona_protocol::event::{ClientEvent, Durable, ToolCallStatus};
     let trace = Arc::new(Timeline::default());
     let mut agent = agent(
         two_turns(
@@ -550,6 +552,8 @@ async fn an_unresponsive_tool_has_an_unknown_outcome_and_a_model_visible_answer(
         probes(&trace),
         None,
     );
+    let after = agent.session.head();
+    let mut live = agent.session.reader().subscribe(after).unwrap();
     let steer = agent.steering();
     let (outcome, _) = tokio::join!(agent.run(), async {
         while trace.seen.lock().unwrap().is_empty() {
@@ -569,6 +573,39 @@ async fn an_unresponsive_tool_has_an_unknown_outcome_and_a_model_visible_answer(
             .state,
         OperationState::Unknown
     );
+    let mut replay = crate::api::SessionReader::open(agent.session.env(), agent.session.id())
+        .unwrap()
+        .subscribe(after)
+        .unwrap();
+    let mut finishes = Vec::new();
+    for stream in [&mut live, &mut replay] {
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(1), stream.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let ClientEvent::Durable(row) = event
+                && let Durable::ToolCallFinished {
+                    operation,
+                    status,
+                    result,
+                } = row.event
+            {
+                assert_eq!(operation, outcome.operations[0]);
+                assert_eq!(status, ToolCallStatus::Unknown);
+                assert!(
+                    json!(result)["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("external outcome is unknown")
+                );
+                finishes.push((row.seq, result));
+                break;
+            }
+        }
+    }
+    assert_eq!(finishes[0], finishes[1]);
     assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
 }
 
