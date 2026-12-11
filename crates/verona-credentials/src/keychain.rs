@@ -88,6 +88,14 @@ impl CredentialStore {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn simulated(layout: &StorageLayout) -> Self {
+        Self {
+            native: Arc::new(tests::Memory::default()),
+            ..Self::new(layout)
+        }
+    }
+
     /// OAuth refresh tokens have a separate native-only namespace.
     pub(crate) fn oauth_vault(&self) -> Self {
         Self {

@@ -382,8 +382,14 @@ impl ProviderAdapter for AnthropicClient {
 pub fn resolve_credentials<E: EnvSource>(
     resolver: &CredentialResolver<E>,
 ) -> Result<Credentials, CredentialError> {
-    let key = resolver.resolve(PROVIDER)?.key;
-    Ok(api_key_credentials(&key))
+    let key = resolver.resolve(PROVIDER)?;
+    if matches!(key.source, verona_credentials::resolve::KeySource::OAuth(_)) {
+        Ok(Credentials::BearerToken(Secret::new(
+            key.key.expose_secret(),
+        )))
+    } else {
+        Ok(api_key_credentials(&key.key))
+    }
 }
 
 /// `key` as API-key [`Credentials`], sent as the `x-api-key` header.

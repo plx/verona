@@ -142,6 +142,7 @@ pub struct RoleCandidates {
 #[derive(Debug, Clone)]
 pub struct RoleProviders {
     providers: BTreeMap<ProviderId, (RoleProvider, health::Health)>,
+    oauth: BTreeMap<ProviderId, verona_credentials::oauth::OAuthAccount>,
     pub(crate) catalog: Arc<Catalog>,
 }
 
@@ -151,6 +152,7 @@ impl RoleProviders {
     pub fn new(catalog: Catalog) -> Self {
         Self {
             providers: BTreeMap::new(),
+            oauth: BTreeMap::new(),
             catalog: Arc::new(catalog),
         }
     }
@@ -178,9 +180,11 @@ impl RoleProviders {
         adapter: Arc<dyn ProviderAdapter>,
         credentials: Credentials,
     ) -> Option<RoleProvider> {
+        let id = id.into();
+        self.oauth.remove(&id);
         self.providers
             .insert(
-                id.into(),
+                id,
                 (
                     RoleProvider {
                         adapter,
@@ -190,6 +194,31 @@ impl RoleProviders {
                 ),
             )
             .map(|(transport, _)| transport)
+    }
+
+    /// Registers a resolved API key or refreshable OAuth account.
+    pub fn register_resolved(
+        &mut self,
+        id: impl Into<ProviderId>,
+        adapter: Arc<dyn ProviderAdapter>,
+        key: verona_credentials::resolve::ResolvedKey,
+    ) -> Option<RoleProvider> {
+        let id = id.into();
+        let token = Secret::new(key.key.expose_secret());
+        if let verona_credentials::resolve::KeySource::OAuth(account) = key.source {
+            let prior = self.register(id.clone(), adapter, Credentials::BearerToken(token));
+            self.oauth.insert(id, account);
+            prior
+        } else {
+            self.register(id, adapter, Credentials::ApiKey(token))
+        }
+    }
+
+    pub(crate) fn oauth_account(
+        &self,
+        provider: &ProviderId,
+    ) -> Option<verona_credentials::oauth::OAuthAccount> {
+        self.oauth.get(provider).cloned()
     }
 
     /// Registers a keyed adapter if its provider has a usable credential
@@ -208,19 +237,17 @@ impl RoleProviders {
         let id = id.into();
         match resolver.resolve(id.as_str()) {
             Ok(key) => {
-                self.register(
-                    id,
-                    adapter,
-                    Credentials::ApiKey(Secret::new(key.key.expose_secret())),
-                );
+                self.register_resolved(id, adapter, key);
                 Ok(true)
             }
             Err(CredentialError::NotFound { .. }) => {
                 self.providers.remove(&id);
+                self.oauth.remove(&id);
                 Ok(false)
             }
             Err(error) => {
                 self.providers.remove(&id);
+                self.oauth.remove(&id);
                 Err(error)
             }
         }

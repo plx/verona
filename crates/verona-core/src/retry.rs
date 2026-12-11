@@ -335,7 +335,9 @@ impl AgentLoop {
         for number in 1..=max_attempts {
             self.enter(LoopState::Streaming);
             let started = Instant::now();
-            let result = self.stream(invocation, request.clone(), provider).await;
+            let result = self
+                .stream(invocation, request.clone(), provider_id, provider)
+                .await;
             let elapsed = started.elapsed();
             self.enter(LoopState::Committing);
             let attempt = |outcome, input_reconciliation, provider_health| TransportAttempt {

@@ -6,6 +6,8 @@
 
 mod browser;
 mod http;
+#[cfg(test)]
+mod tests;
 
 use std::{
     thread,
@@ -109,6 +111,7 @@ impl OAuthClient {
 
     /// Binds a loopback callback, presents the authorization URL, and stores the resulting grant.
     /// A CLI may print the URL or open the system browser in `present`.
+    /// This is a blocking operation. Async hosts should run it on a blocking worker.
     ///
     /// # Errors
     /// Reports invalid configuration, timeout, denial, transport or storage errors.
@@ -124,6 +127,7 @@ impl OAuthClient {
     }
 
     /// Requests a device code, presents its verification URI and user code, and polls until done.
+    /// This is a blocking operation. Async hosts should run it on a blocking worker.
     ///
     /// # Errors
     /// Reports invalid configuration, a denied or expired grant, or storage errors.
@@ -302,7 +306,12 @@ impl Record {
         instant: u64,
     ) -> Result<Self, OAuthError> {
         let access = response.access_token().secret();
-        if response.token_type() != &BasicTokenType::Bearer || access.trim().is_empty() {
+        if response.token_type() != &BasicTokenType::Bearer
+            || access.trim().is_empty()
+            || response
+                .expires_in()
+                .is_some_and(|duration| duration.is_zero())
+        {
             return Err(OAuthError::Exchange);
         }
         let ttl = response.expires_in().map(|d| d.as_secs());

@@ -852,17 +852,50 @@ impl AgentLoop {
 
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
+    async fn stream_credentials(
+        &mut self,
+        invocation: InvocationId,
+        provider_id: &verona_roles::prefs::ProviderId,
+        provider: &RoleProvider,
+    ) -> Result<Credentials, ProviderError> {
+        let Some(account) = self.providers.oauth_account(provider_id) else {
+            return Ok(provider.credentials.clone());
+        };
+        let refresh = tokio::task::spawn_blocking(move || account.access_token());
+        let token = self
+            .steering
+            .wait(&mut self.session, Some(invocation), refresh)
+            .await
+            .ok_or(ProviderError::Cancelled)?
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .ok_or_else(|| {
+                ProviderError::Auth(verona_provider::error::ErrorDetail::new(
+                    "OAuth authorization is unavailable; sign in again",
+                ))
+            })?;
+        let access = verona_credentials::secret::ExposeSecret::expose_secret(&token);
+        Ok(Credentials::BearerToken(
+            verona_provider::adapter::Secret::new(access),
+        ))
+    }
+
     pub(crate) async fn stream(
         &mut self,
         invocation: InvocationId,
         lowered: LoweredRequest,
+        provider_id: &verona_roles::prefs::ProviderId,
         provider: &RoleProvider,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
+        let credentials = self
+            .stream_credentials(invocation, provider_id, provider)
+            .await
+            .map_err(|error| StreamFailure::new(InvocationFailure::Provider(error), None))?;
         let cancel = CancelToken::new();
-        let mut events =
-            provider
-                .adapter
-                .stream(lowered, provider.credentials.clone(), cancel.clone());
+        let mut events = provider
+            .adapter
+            .stream(lowered, credentials, cancel.clone());
         let mut accumulator = ResponseAccumulator::new();
         loop {
             let decoded = |accumulator: &ResponseAccumulator| {
