@@ -29,7 +29,7 @@ For role definitions, model names and provider priority examples, see the [model
 
 ## Checks after edits
 
-Set a command in your Verona configuration to run it once after a batch of successful file edits. The command runs in the workspace under the session's shell permissions.
+Set a command in your user configuration, personal project configuration, environment, or CLI overrides to run it once after a batch of successful file edits. The command runs in the workspace under the session's shell permissions. Tracked and checkout-local configuration cannot provide this command.
 
 ```toml
 [checks]

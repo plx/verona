@@ -320,16 +320,13 @@ impl Session {
         if let Some(value) = config.get(&mode_path) {
             parse_mode(value)?;
         }
-        crate::checks::command(config.values())?;
         let layers = config.layers();
         let mut contributions = vec![toml::Table::new(); layers.len()];
         for (key, provenance) in config.provenance_under(&KeyPath::root()) {
-            if key.segments() != ["checks", "after_edit"]
-                && !matches!(
-                    key.segments().first().map(String::as_str),
-                    Some("roles" | "providers" | "permissions")
-                )
-            {
+            if !matches!(
+                key.segments().first().map(String::as_str),
+                Some("roles" | "providers" | "permissions")
+            ) {
                 continue;
             }
             // Repeated applications can have the same layer and origin.
@@ -341,6 +338,24 @@ impl Session {
                 })
             {
                 insert(&mut contributions[index], key.segments(), value.clone());
+            }
+        }
+        // An automatic shell command needs a host-controlled source, just
+        // like a credential helper. A checkout cannot replace the user's
+        // check or enable one via its tracked or checkout-local file.
+        for (index, layer) in layers
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, layer)| !matches!(layer.layer(), Layer::Project | Layer::Local))
+        {
+            if let Some(command) = crate::checks::command(layer.values())? {
+                insert(
+                    &mut contributions[index],
+                    KeyPath::new(["checks", "after_edit"]).segments(),
+                    toml::Value::String(command.to_owned()),
+                );
+                break;
             }
         }
         let mut drafts = Vec::new();
@@ -593,6 +608,48 @@ mod tests {
             "original"
         );
         assert_eq!(replayed.state(), agent.session().state());
+    }
+
+    #[test]
+    fn a_checkout_cannot_opt_in_to_a_command_or_override_a_host_check() {
+        use verona_config::schema::Schema;
+        let layer = |source: Layer, value: &str| {
+            LayerData::from_toml(
+                source,
+                "config.toml",
+                &format!("[checks]\nafter_edit={value}"),
+            )
+            .unwrap()
+        };
+        let mut session = Session::create(env()).unwrap();
+        let config = |layers| Config::from_layers(Schema::builtin(), layers).unwrap();
+        let project = layer(Layer::Project, "'cargo check -p local'");
+        session
+            .apply_config(&config(vec![project.clone()]))
+            .unwrap();
+        assert_eq!(
+            crate::checks::command(&session.settings().unwrap().ambient).unwrap(),
+            None
+        );
+        let user = layer(Layer::User, "'cargo test'");
+        session
+            .apply_config(&config(vec![
+                user,
+                project,
+                layer(Layer::Local, "'cargo check'"),
+            ]))
+            .unwrap();
+        assert_eq!(
+            crate::checks::command(&session.settings().unwrap().ambient).unwrap(),
+            Some("cargo test")
+        );
+        let before = session.head();
+        assert!(
+            session
+                .apply_config(&config(vec![layer(Layer::Personal, "0")]))
+                .is_err()
+        );
+        assert_eq!(before, session.head());
     }
 
     #[test]

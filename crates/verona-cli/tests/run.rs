@@ -349,3 +349,189 @@ async fn a_model_tool_call_reads_the_selected_workspace_before_the_next_request(
         second["messages"]
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn after_edit_check_opens_a_repair_scope_and_inspects_its_passing_headline() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    let turn = AtomicUsize::new(0);
+    Mock::given(method("POST")).respond_with(move |_: &wiremock::Request| {
+        let response = match turn.fetch_add(1, Ordering::SeqCst) {
+            n @ 0..=2 => {
+                let path = ["draft", "second draft", "fixed flag"][n];
+                response_with(&json!({"type":"tool_use","id":format!("w{n}"),"name":"write","input":{}}),
+                              &json!({"type":"input_json_delta","partial_json":json!({"path":path,"content":"ok"}).to_string()}), "tool_use")
+            }
+            _ => response()
+        };
+        ResponseTemplate::new(200).set_body_raw(response,"text/event-stream")
+    }).expect(4).mount(&server).await;
+    let check = "test -f 'fixed flag' || { echo missing-marker; exit 1; }";
+    let out = fixture
+        .command(&server.uri())
+        .args([
+            "--permission-mode",
+            "bypass",
+            "-c",
+            &format!("checks.after_edit={check}"),
+            "Make the check pass.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = server.received_requests().await.unwrap();
+    for (i, request) in requests.iter().enumerate().skip(1) {
+        let messages = request.body_json::<Value>().unwrap()["messages"].to_string();
+        if i < 3 {
+            assert!(
+                messages.contains("Repair the failed check") && messages.contains("missing-marker"),
+                "{messages}"
+            );
+        } else {
+            assert!(messages.contains("Check passed:"), "{messages}");
+            assert!(!messages.contains("Repair the failed check"), "{messages}");
+        }
+    }
+    let inspect = |view| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+            .current_dir(&fixture.0)
+            .env("VERONA_HOME", fixture.0.join("home"))
+            .args(["inspect", view, "--json"])
+            .output()
+            .unwrap()
+    };
+    let scopes = inspect("scopes");
+    assert!(
+        scopes.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scopes.stderr)
+    );
+    let value: Value = serde_json::from_slice(&scopes.stdout).unwrap();
+    let attempts = value["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 1);
+    let attempt = &attempts[0];
+    assert_eq!(attempt["scope"]["goal_authority"]["type"], "harness");
+    assert_eq!(attempt["closure"]["disposition"], "completed");
+    let outcome = &attempt["outcome"];
+    assert_eq!(outcome["contract_check"]["result"], "met");
+    let projections = outcome["projections"].as_array().unwrap();
+    assert_eq!(
+        projections.iter().map(|p| &p["rung"]).collect::<Vec<_>>(),
+        [&json!("result"), &json!("headline")]
+    );
+    let context = inspect("context");
+    assert!(context.status.success());
+    let value: Value = serde_json::from_slice(&context.stdout).unwrap();
+    let selected = &value["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["entry"]["kind"] == "scope_result")
+        .unwrap()["entry"]["projection_id"];
+    assert_eq!(selected, &projections[1]["id"]);
+    assert_check_journal(&fixture, attempt);
+}
+
+#[cfg(unix)]
+fn assert_check_journal(fixture: &Fixture, attempt: &Value) {
+    use std::sync::Arc;
+    use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
+    use verona_model::id::Seq;
+    use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
+    let layout = StorageLayout::under_home(fixture.0.join("home"));
+    let project =
+        layout.project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project"));
+    let store =
+        ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store");
+    let rows = store
+        .read_events(&store.session_ids().expect("fixture session")[0], Seq::ZERO)
+        .expect("recorded events");
+    let policy = rows
+        .iter()
+        .find(|row| row.kind.as_str() == "policy.selected")
+        .expect("active policy set");
+    assert_eq!(policy.data.as_object().expect("policy set").len(), 6);
+    let mut commands = Vec::new();
+    let mut transitions = Vec::new();
+    for event in &rows {
+        let name = event.kind.as_str();
+        if name == "operation.requested"
+            && event
+                .attribution
+                .as_ref()
+                .and_then(|a| a.policy_id.as_ref())
+                .is_some_and(|id| id.name() == "scope.after_edit_check")
+        {
+            assert!(event.data.get("origin_invocation_id").is_none());
+            commands.push(&event.data);
+        }
+        if name == "context.transition_committed" && event.data.get("trigger").is_some() {
+            assert!(event.data["cost"]["tokens_billed_again"].is_u64());
+            assert_eq!(
+                event.data["trigger"]["evidence"]
+                    .as_array()
+                    .expect("check trigger evidence")
+                    .len(),
+                1
+            );
+            transitions.push(
+                event.data["trigger"]["kind"]
+                    .as_str()
+                    .expect("trigger kind"),
+            );
+        }
+    }
+    assert_eq!(commands.len(), 3);
+    for op in &commands[1..] {
+        assert_eq!(op["origin_attempt_id"], attempt["attempt"]["id"]);
+        assert_eq!(op["anchor"], attempt["attempt"]["id"]);
+    }
+    assert_eq!(transitions, ["check_failed", "check_passed"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn denied_check_is_a_diagnostic_and_creates_no_repair_attempt() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(|request:&wiremock::Request| {
+        let body:Value=request.body_json().unwrap();
+        let stream=if body["messages"].to_string().contains("tool_result") { response() } else {
+            response_with(&json!({"type":"tool_use","id":"write","name":"write","input":{}}), &json!({"type":"input_json_delta","partial_json":json!({"path":"draft","content":"ok"}).to_string()}), "tool_use")
+        };
+        ResponseTemplate::new(200).set_body_raw(stream,"text/event-stream")
+    }).expect(2).mount(&server).await;
+    let fixture = Fixture::new();
+    let out = fixture
+        .command(&server.uri())
+        .args([
+            "--permission-mode",
+            "accept-edits",
+            "-c",
+            "checks.after_edit=touch unintended",
+            "Please write a draft.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(fixture.0.join("draft").is_file());
+    assert!(!fixture.0.join("unintended").exists());
+    let requests = server.received_requests().await.unwrap();
+    let messages = requests[1].body_json::<Value>().unwrap()["messages"].to_string();
+    assert!(
+        messages.contains("Permission denied") && messages.contains("did not produce an exit code"),
+        "{messages}"
+    );
+    assert!(!messages.contains("Repair the failed check"));
+}
