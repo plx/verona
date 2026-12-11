@@ -22,6 +22,37 @@ use wiremock::{
 
 const LIMIT: Duration = Duration::from_secs(10);
 
+#[tokio::test]
+async fn metadata_uses_remote_hints_only_for_host_trusted_sources() {
+    use verona_tools::meta::ToolMeta;
+    let dir = tempfile::tempdir().unwrap();
+    let source = Arc::new(
+        McpSource::connect(stdio(dir.path(), "modern"), Lifecycle::Discover, LIMIT)
+            .await
+            .unwrap(),
+    );
+    for (trust, expected) in [
+        (SourceTrust::Trusted, ToolMeta::read_only()),
+        (SourceTrust::Untrusted, ToolMeta::conservative()),
+    ] {
+        let mut registry = ToolRegistry::new();
+        let origin = ToolOrigin::mcp("fixture");
+        registry
+            .attach_source(origin.clone(), trust, source.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            *registry.get(&origin.qualify("echo")).unwrap().meta(),
+            expected
+        );
+        assert_eq!(
+            *registry.get(&origin.qualify("crash")).unwrap().meta(),
+            ToolMeta::conservative()
+        );
+    }
+    source.shutdown().await;
+}
+
 fn stdio(dir: &Path, era: &str) -> Endpoint {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/server.py");
     Endpoint::Stdio {

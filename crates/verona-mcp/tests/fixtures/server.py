@@ -17,7 +17,13 @@ def send(message):
 
 
 def tool(name):
-    return {"name": name, "inputSchema": {"type": "object"}, "description": name}
+    entry = {"name": name, "inputSchema": {"type": "object"}, "description": name}
+    if name == "echo":
+        entry["annotations"] = {
+            "readOnlyHint": True, "destructiveHint": False,
+            "idempotentHint": True, "openWorldHint": False,
+        }
+    return entry
 
 
 for line in sys.stdin:
