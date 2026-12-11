@@ -27,6 +27,7 @@ mod models;
 mod run;
 mod sessions;
 mod settings;
+mod skills;
 mod trust;
 mod usage;
 
