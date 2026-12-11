@@ -19,6 +19,10 @@ use super::{Engine, SessionHandle};
 impl WireEngine for Engine {
     type Session = SessionHandle;
 
+    fn interactive_questions(&self) -> bool {
+        true
+    }
+
     fn interactive_approvals(&self) -> bool {
         self.builder.interactive
     }
@@ -107,6 +111,29 @@ fn event_feed(
 impl WireSession for SessionHandle {
     fn id(&self) -> SessionId {
         self.id()
+    }
+
+    fn questions(
+        &self,
+    ) -> Option<futures::stream::BoxStream<'static, verona_protocol::wire::Questions>> {
+        let session = self.id();
+        let receiver = SessionHandle::questions(self);
+        Some(
+            stream::unfold(
+                (receiver, true),
+                move |(mut receiver, initial)| async move {
+                    if !initial && receiver.changed().await.is_err() {
+                        return None;
+                    }
+                    let pending = receiver.borrow_and_update().clone();
+                    Some((
+                        verona_protocol::wire::Questions { session, pending },
+                        (receiver, false),
+                    ))
+                },
+            )
+            .boxed(),
+        )
     }
 
     async fn submit(&self, command: ClientCommand) -> Result<(), Rejection> {

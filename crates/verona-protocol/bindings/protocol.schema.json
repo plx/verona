@@ -506,6 +506,34 @@
           "type": "object"
         },
         {
+          "description": "Answer a pending structured question. The writer records the reply as a message.",
+          "properties": {
+            "answer": {
+              "$ref": "#/$defs/QuestionAnswer",
+              "description": "A numbered option or a permitted free-text alternative."
+            },
+            "operation": {
+              "$ref": "#/$defs/OperationId",
+              "description": "The ask-user operation being answered."
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId",
+              "description": "Session that issued the question."
+            },
+            "type": {
+              "const": "answer_question",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session",
+            "operation",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Change a session control.",
           "properties": {
             "control": {
@@ -1932,6 +1960,26 @@
               "const": "2.0"
             },
             "method": {
+              "const": "session/questions"
+            },
+            "params": {
+              "$ref": "#/$defs/Questions"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
               "const": "session/subscription_closed"
             },
             "params": {
@@ -2114,6 +2162,37 @@
       ],
       "type": "object"
     },
+    "PendingQuestion": {
+      "description": "One structured question awaiting a person at a live writer.",
+      "properties": {
+        "allow_free_text": {
+          "description": "Whether the client may submit a written alternative.",
+          "type": "boolean"
+        },
+        "operation": {
+          "$ref": "#/$defs/OperationId",
+          "description": "Stable operation ID for the reply."
+        },
+        "options": {
+          "description": "Two to four ordered choices, numbered from one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "question": {
+          "description": "Text presented to the person.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation",
+        "question",
+        "options",
+        "allow_free_text"
+      ],
+      "type": "object"
+    },
     "PermissionMode": {
       "description": "How permissive a session is for tool calls that no rule settles.\n\nModes are spelled as in configuration: `default`, `accept-edits`, `plan`\nand `bypass`.",
       "oneOf": [
@@ -2138,6 +2217,73 @@
           "type": "string"
         }
       ]
+    },
+    "QuestionAnswer": {
+      "description": "A client response to a pending ask-user operation.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Select an option from the question.",
+          "properties": {
+            "kind": {
+              "const": "option",
+              "type": "string"
+            },
+            "number": {
+              "description": "One-based position in the displayed list.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "number"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Supply a different answer when the question permits one.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "description": "The person's complete answer.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Questions": {
+      "description": "Complete replacement snapshot of a session's outstanding structured questions.",
+      "properties": {
+        "pending": {
+          "description": "Current questions. An empty array withdraws all previous ones.",
+          "items": {
+            "$ref": "#/$defs/PendingQuestion"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session to send answers to."
+        }
+      },
+      "required": [
+        "session",
+        "pending"
+      ],
+      "type": "object"
     },
     "Rejection": {
       "description": "A command the engine did not carry out, and why.\n\nA rejected command changed nothing and recorded nothing. A command that\ncreates a session, such as a `start_session` with a working directory\nthat does not exist, is rejected before any session exists, so the\nrejection names no session.",
@@ -2702,6 +2848,57 @@
               "required": [
                 "session",
                 "approval",
+                "answer",
+                "command_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
+              "const": "session/answer_question"
+            },
+            "params": {
+              "description": "Answer a pending structured question. The writer records the reply as a message.",
+              "not": {
+                "required": [
+                  "type"
+                ]
+              },
+              "properties": {
+                "answer": {
+                  "$ref": "#/$defs/QuestionAnswer",
+                  "description": "A numbered option or a permitted free-text alternative."
+                },
+                "command_id": {
+                  "$ref": "#/$defs/CommandId"
+                },
+                "operation": {
+                  "$ref": "#/$defs/OperationId",
+                  "description": "The ask-user operation being answered."
+                },
+                "session": {
+                  "$ref": "#/$defs/SessionId",
+                  "description": "Session that issued the question."
+                }
+              },
+              "required": [
+                "session",
+                "operation",
                 "answer",
                 "command_id"
               ],

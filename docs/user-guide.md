@@ -290,3 +290,7 @@ The report groups invocations by project, session, role, provider and responding
 The `update_plan` tool records an ordered task list for the session. The client receives each task's text and status along with a plain-text checklist. A call with an `items` array replaces the list, including completed tasks that should remain visible. An empty array clears it. A call with `{}` returns the latest committed list.
 
 The list survives a context rewind and reopening the session. A failed or denied update leaves the previous list available.
+
+### Answer a structured question
+
+A model can call `ask_user` with two to four numbered choices. A headless run uses option 1 by default. To select another option for a new session, run `verona run -c ask_user.default_option=2 "Help me choose a test strategy"`. Native wire clients can negotiate structured questions and send a selection or an allowed written reply. [Question protocol](protocol.md#structured-questions) · [Default and timeout settings](configuration.md#structured-question-defaults)

@@ -415,6 +415,7 @@ pub struct AgentLoop {
     pub(crate) file_watch: Option<verona_tools_fs::watch::FileWatch>,
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
+    pub(crate) questions: Arc<crate::questions::Broker>,
     pub(crate) budgets: crate::budgets::Meter,
     pub(crate) family: crate::budgets::family::Family,
     state: LoopState,
@@ -554,6 +555,7 @@ impl AgentLoop {
             scheduler,
             file_watch: None,
             steering: RunInput::default(),
+            questions: Arc::default(),
             budgets: crate::budgets::Meter::default(),
             family: crate::budgets::family::Family::default(),
         })

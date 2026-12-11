@@ -814,8 +814,14 @@ impl AgentLoop {
         initial: Option<String>,
         readable: bool,
     ) -> Option<String> {
-        if name == verona_tools_session::plan::NAME && !self.has_plan(name) {
-            return Some("the session plan tool is unavailable in this epoch".into());
+        if matches!(
+            name,
+            verona_tools_session::plan::NAME | verona_tools_session::ask_user::NAME
+        ) && !self.has_frozen_builtin(name)
+        {
+            return Some(format!(
+                "the session tool {name} is unavailable in this epoch"
+            ));
         }
         if !self.setup.tools.contains(name) {
             return Some(format!("unknown tool {name}"));
@@ -869,12 +875,14 @@ impl AgentLoop {
     }
 
     fn has_plan(&self, name: &str) -> bool {
-        name == verona_tools_session::plan::NAME
-            && self
-                .setup
-                .tools
-                .get(name)
-                .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
+        name == verona_tools_session::plan::NAME && self.has_frozen_builtin(name)
+    }
+
+    fn has_frozen_builtin(&self, name: &str) -> bool {
+        self.setup
+            .tools
+            .get(name)
+            .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
             && self
                 .setup
                 .preamble
@@ -891,6 +899,15 @@ impl AgentLoop {
         target: Option<&DiagnosticTarget>,
     ) -> ToolContext {
         let context = ToolContext::new(id.to_string());
+        if name == verona_tools_session::ask_user::NAME && self.has_frozen_builtin(name) {
+            let host: Arc<dyn verona_tools_session::ask_user::QuestionHost> =
+                Arc::new(crate::questions::Host {
+                    broker: self.questions.clone(),
+                    writer: self.steering(),
+                    secrets: self.scheduler.secrets.clone(),
+                });
+            return context.with_environment(verona_tools::context::EnvironmentHandle::new(host));
+        }
         if name == crate::diagnostics::TOOL
             && let Some(target) = target.filter(|t| t.readable)
             && let Some(feedback) = &self.scheduler.diagnostics

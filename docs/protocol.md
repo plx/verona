@@ -84,3 +84,9 @@ Editors can launch `verona serve --acp` for ACP v1 over stdio. The agent impleme
 Run `just acp-conformance` to exercise the production binary from the pinned official Rust SDK client. The client builds in its own Cargo workspace so its JSON serialization features cannot change Verona’s recorded provider requests or generated bindings.
 
 ACP resolves prompt attachments without blocking requests for other sessions. Cancelling while an attachment is still downloading discards the pending message. If a live subscriber falls behind, the editor fills the rest of the turn from committed output.
+
+## Structured questions
+
+Request the `structured_questions` capability during initialization and subscribe to the session before sending a message. Each `session/questions` notification replaces the list of pending questions for that session. Show each question's text, its two to four numbered options and, when `allow_free_text` is true, a text field. A newly attached subscriber receives the outstanding questions immediately. An empty list withdraws earlier questions.
+
+Send `session/answer_question` with the session, operation and a fresh command ID. A one-based choice uses `{"kind":"option","number":2}`. A written response uses `{"kind":"text","text":"My answer"}`. The writer acknowledges the command after committing its message. Retrying that command ID after reconnecting returns the original receipt. A withdrawn operation rejects a new answer.

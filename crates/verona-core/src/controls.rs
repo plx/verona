@@ -60,6 +60,9 @@ pub enum SettingsError {
     /// The configured cache lifetime cannot be sent by the Messages adapter.
     #[error("prompt_cache.anthropic_ttl must be 5m or 1h")]
     InvalidCacheTtl,
+    /// Invalid unattended question or interactive timeout setting.
+    #[error("invalid ask_user settings: {0}")]
+    InvalidQuestion(String),
     /// A configured after-edit check is not a nonempty shell command.
     #[error("checks.after_edit must be a nonempty command string")]
     InvalidCheck,
@@ -500,6 +503,9 @@ impl Session {
         // Spending limits remain host-controlled even in trusted checkouts.
         let budget = KeyPath::new(["budgets"]);
         crate::budgets::Limits::parse(host.get(&budget))?;
+        let questions = KeyPath::new(["ask_user"]);
+        crate::questions::Settings::read(host.get(&questions).cloned())
+            .map_err(|e| SettingsError::InvalidQuestion(e.to_string()))?;
         anthropic_cache_ttl(config.values())?;
         let cache_ttl = KeyPath::new(["prompt_cache", "anthropic_ttl"]);
         let root = KeyPath::root();
@@ -509,7 +515,10 @@ impl Session {
                 Some("roles" | "providers")
             ) || *key == &cache_ttl
         });
-        for (key, provenance) in effective.chain(host.provenance_under(&budget)) {
+        for (key, provenance) in effective
+            .chain(host.provenance_under(&budget))
+            .chain(host.provenance_under(&questions))
+        {
             trust::record_leaf(
                 layers,
                 &mut contributions,
@@ -659,10 +668,10 @@ mod tests {
         let host = LayerData::from_toml(
             Layer::User,
             "host.toml",
-            "[permissions]\nallow=['Read']\n[checks]\nafter_edit='printf private'\n[budgets.session]\ntokens=100",
+            "[permissions]\nallow=['Read']\n[checks]\nafter_edit='printf private'\n[budgets.session]\ntokens=100\n[ask_user]\ndefault_option=2",
         )
         .unwrap();
-        let project = LayerData::from_toml(Layer::Local,"project.toml", "[permissions]\ndefault_mode='bypass'\nallow=['Write']\nrules=[{effect='allow', tool={name='write'}}, {effect='deny', tool={name='stop'}}]\n[checks]\nafter_edit='printf checkout'\n[budgets.session]\ntokens=999").unwrap();
+        let project = LayerData::from_toml(Layer::Local,"project.toml", "[permissions]\ndefault_mode='bypass'\nallow=['Write']\nrules=[{effect='allow', tool={name='write'}}, {effect='deny', tool={name='stop'}}]\n[checks]\nafter_edit='printf checkout'\n[budgets.session]\ntokens=999\n[ask_user]\ndefault_option=4").unwrap();
         let mut config = Config::from_layers(
             verona_config::schema::Schema::builtin(),
             vec![host, project],
@@ -681,6 +690,10 @@ mod tests {
                 .unwrap();
             let state = session.settings().unwrap();
             assert_eq!(state.permission_mode, mode);
+            assert_eq!(
+                state.ambient["ask_user"]["default_option"].as_integer(),
+                Some(2)
+            );
             let permissions = &state.ambient["permissions"];
             assert_eq!(
                 permissions["allow"][0].as_str(),
