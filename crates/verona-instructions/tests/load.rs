@@ -565,3 +565,36 @@ fn a_new_instruction_root_can_reach_previously_depth_or_budget_limited_imports()
     assert!(later.contains(&big));
     assert!(!later.contains(&tmp.path().join("d")));
 }
+
+#[test]
+fn a_shared_import_rechecks_descendants_in_each_scope() {
+    use verona_instructions::imports::InstructionSettings;
+    let tmp = TempDir::new();
+    let shared = tmp.write("project/shared.md", "@rules.md");
+    let rules = tmp.write("project/rules.md", "Project descendant.");
+    tmp.write("user/CLAUDE.md", &format!("@{}", shared.display()));
+    tmp.write("project/CLAUDE.md", "@shared.md");
+    let snapshot = InstructionLoader::new(tmp.path().join("project"))
+        .with_user_dir(tmp.path().join("user"))
+        .with_settings(InstructionSettings {
+            external_imports: vec![shared.clone()],
+            ..InstructionSettings::default()
+        })
+        .load()
+        .unwrap();
+    assert!(snapshot.contains(&rules));
+    assert_eq!(
+        snapshot
+            .files
+            .iter()
+            .filter(|file| file.path == shared)
+            .count(),
+        1
+    );
+    assert!(
+        snapshot
+            .skipped
+            .iter()
+            .any(|skip| skip.path == rules && skip.reason.contains("authorization"))
+    );
+}

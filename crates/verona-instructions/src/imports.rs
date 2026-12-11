@@ -110,7 +110,7 @@ struct Reader<'a> {
     direct: HashMap<PathBuf, (usize, Candidate)>,
     excluded: HashSet<PathBuf>,
     loaded: HashMap<PathBuf, (usize, usize)>,
-    expanded: HashMap<PathBuf, usize>,
+    expanded: HashMap<(PathBuf, InstructionScope), usize>,
     active: Vec<PathBuf>,
     external: HashSet<PathBuf>,
     groups: Vec<Vec<Entry>>,
@@ -120,6 +120,7 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn visit(&mut self, file: Candidate, group: usize, expand: bool, depth: usize) {
+        let scope = file.scope;
         let path = match file.path.canonicalize() {
             Ok(path) => path,
             Err(e) => {
@@ -167,21 +168,21 @@ impl Reader<'_> {
             self.loaded.insert(path.clone(), location);
             location
         };
+        let route = (path.clone(), scope);
         if !expand
             || self
                 .expanded
-                .get(&path)
+                .get(&route)
                 .is_some_and(|&prior| prior <= depth)
         {
             return;
         }
         // A later, shorter route can reach descendants beyond an earlier
         // path's depth limit. Reuse the same bytes and provenance entry.
-        self.expanded.insert(path.clone(), depth);
-        let Entry { file, bytes, .. } = &self.groups[group][index];
+        self.expanded.insert(route, depth);
+        let bytes = &self.groups[group][index].bytes;
         let paths = imports(&String::from_utf8_lossy(bytes));
-        let scope = file.scope;
-        let parent = file.path.parent().unwrap_or(&file.path).to_owned();
+        let parent = path.parent().unwrap_or(&path).to_owned();
         self.active.push(path);
         for import in paths {
             let path = if let Ok(relative) = import.strip_prefix("~") {
@@ -254,33 +255,40 @@ fn imports(markdown: &str) -> Vec<PathBuf> {
             Event::Start(Tag::CodeBlock(_))
             | Event::Code(_)
             | Event::Html(_)
-            | Event::InlineHtml(_) => hidden.push(span),
+            | Event::InlineHtml(_) => hidden.push((span, true)),
             Event::Start(tag @ (Tag::Emphasis | Tag::Strong))
                 if markdown[span.clone()].contains('@') =>
             {
                 let width = if tag == Tag::Strong { 2 } else { 1 };
-                hidden.push(span.start..span.start + width);
-                hidden.push(span.end - width..span.end);
+                hidden.push((span.start..span.start + width, false));
+                hidden.push((span.end - width..span.end, false));
             }
             _ => {}
         }
     }
-    hidden.sort_unstable_by_key(|span| span.start);
-    for span in hidden {
+    hidden.sort_unstable_by_key(|(span, _)| span.start);
+    let mut preceding = None;
+    for (span, literal) in hidden {
         if span.start > cursor {
-            scan(&markdown[cursor..span.start], &mut paths);
+            let visible = &markdown[cursor..span.start];
+            scan(visible, preceding, &mut paths);
+            preceding = visible.chars().next_back();
+        }
+        if literal {
+            preceding = Some('`');
         }
         cursor = cursor.max(span.end);
     }
-    scan(&markdown[cursor..], &mut paths);
+    scan(&markdown[cursor..], preceding, &mut paths);
     paths
 }
 
-fn scan(raw: &str, paths: &mut Vec<PathBuf>) {
+fn scan(raw: &str, preceding: Option<char>, paths: &mut Vec<PathBuf>) {
     for (offset, _) in raw.match_indices('@') {
         if raw[..offset]
             .chars()
             .next_back()
+            .or(preceding)
             .is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '['))
         {
             continue;
@@ -323,6 +331,16 @@ mod tests {
         assert_eq!(
             imports(text),
             ["rules.md", "more_rules.md", "nested.md"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn formatting_preserves_the_boundary_before_a_reference() {
+        assert_eq!(
+            imports(
+                r#""**@quoted.md**" and '___@quoted2.md___' and word**@word.md** and (**@yes.md**)"#
+            ),
+            [PathBuf::from("yes.md")]
         );
     }
 
