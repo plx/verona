@@ -1,0 +1,243 @@
+//! End-to-end language detection, per-root isolation and crash recovery (#182).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use lsp_types::request::Request;
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use verona_config::load::Loader;
+use verona_lsp::manager::{Error, Manager};
+use verona_lsp::registry::{Definition, Registry, RegistryError};
+
+struct Workspace(PathBuf);
+impl Workspace {
+    fn new() -> Self {
+        static ID: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "verona-lsp-roots-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).expect("create workspace");
+        Self(root.canonicalize().expect("resolve workspace path"))
+    }
+}
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+enum Probe {}
+impl Request for Probe {
+    type Params = Value;
+    type Result = Value;
+    const METHOD: &'static str = "test/probe";
+}
+
+fn definition() -> Definition {
+    serde_json::from_value(json!({
+        "command":"python3", "args":[concat!(env!("CARGO_MANIFEST_DIR"),"/tests/server.py")],
+        "languages":{"plaintext":["txt"],"other":["alt"]}
+    }))
+    .expect("decode fixture server definition")
+}
+fn registry(def: Definition) -> Registry {
+    Registry::new([("test".into(), def)].into()).expect("index fixture languages")
+}
+async fn probe(manager: &mut Manager, path: &Path, argument: &str) -> Value {
+    manager
+        .client(path)
+        .await
+        .expect("start fixture server")
+        .request::<Probe>(json!(argument))
+        .await
+        .expect("read fixture state")
+}
+
+#[tokio::test]
+async fn crashed_server_reopens_only_live_buffers_with_their_latest_text_and_root() {
+    let space = Workspace::new();
+    let root = &space.0;
+    let nested = root.join("nested workspace");
+    fs::create_dir(&nested).unwrap();
+    let mut manager = Manager::new(registry(definition()), [root.to_owned(), nested.clone()])
+        .unwrap()
+        .with_timeout(Duration::from_secs(4));
+    let outside = root.join("outer.txt");
+    let file = nested.join("notes #1.txt");
+    let other = nested.join("more.alt");
+    let closed = nested.join("closed.txt");
+    manager.open(&outside, "other root".into()).await.unwrap();
+    manager.open(&file, "disk version".into()).await.unwrap();
+    manager.replace(&file, "unsaved 🦀".into()).await.unwrap();
+    manager
+        .open(&other, "second language".into())
+        .await
+        .unwrap();
+    manager.open(&closed, "close me".into()).await.unwrap();
+    manager.close(&closed).unwrap();
+    let before = probe(&mut manager, &file, "snapshot").await;
+    assert_eq!(
+        before["responses"]["folders"]["result"][0]["name"],
+        "nested workspace"
+    );
+    let failure = manager
+        .client(&file)
+        .await
+        .unwrap()
+        .request::<Probe>(json!("disconnect"))
+        .await;
+    assert!(failure.is_err());
+    let after = probe(&mut manager, &file, "snapshot").await;
+    let opens: Vec<_> = after["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e[0] == "textDocument/didOpen")
+        .map(|e| &e[1])
+        .collect();
+    assert_eq!(opens.len(), 2);
+    assert!(
+        opens.iter().any(|d| d["text"] == "unsaved 🦀"
+            && d["uri"].as_str().unwrap().ends_with("/notes%20%231.txt"))
+    );
+    assert!(
+        opens
+            .iter()
+            .any(|d| d["languageId"] == "other" && d["text"] == "second language")
+    );
+    let outer = probe(&mut manager, &outside, "snapshot").await;
+    assert_eq!(
+        outer["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e[0] == "textDocument/didOpen")
+            .count(),
+        1
+    );
+    manager.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
+    let space = Workspace::new();
+    let executable = space.0.join("local-stdio-peer");
+    let input = space.0.join("text.txt");
+    let mut def = definition();
+    def.command = executable.clone();
+    def.install = vec![
+        "python3".into(),
+        "-c".into(),
+        "import os,sys; os.symlink(sys.executable,sys.argv[1])".into(),
+        executable.to_str().unwrap().into(),
+    ];
+    let mut manager = Manager::new(registry(def), [space.0.clone()]).unwrap();
+    assert!(matches!(
+        manager.client(&input).await,
+        Err(Error::Registry(RegistryError::Missing(_)))
+    ));
+    assert!(!executable.exists());
+    let mut manager = manager.with_installation(true);
+    manager.open(&input, "installed".into()).await.unwrap();
+    assert!(executable.exists());
+    manager.shutdown().await.unwrap();
+}
+
+#[test]
+fn host_config_selects_server_definitions_and_project_commands_cannot_replace_them() {
+    let space = Workspace::new();
+    let host = space.0.join("host.toml");
+    fs::write(
+        &host,
+        "[lsp.servers.peer]\ncommand='host-peer'\nlanguages={text=['txt']}\n",
+    )
+    .unwrap();
+    fs::create_dir(space.0.join(".verona")).unwrap();
+    fs::write(
+        space.0.join(".verona/config.toml"),
+        "[lsp.servers.peer]\ncommand='./project-peer'\nlanguages={other=['alt']}\n",
+    )
+    .unwrap();
+    let config = Loader::new()
+        .user_file(&host)
+        .project_root(&space.0)
+        .load()
+        .unwrap();
+    let registry = Registry::from_config(&config).unwrap();
+    assert_eq!(
+        registry.detect(Path::new("greeting.TXT")),
+        Some(("peer", "text"))
+    );
+    assert_eq!(registry.detect(Path::new("file.alt")), None);
+    assert_eq!(
+        registry.detect(Path::new("src/main.rs")),
+        Some(("rust-analyzer", "rust"))
+    );
+    let invalid = Loader::new()
+        .user_file(&host)
+        .flag("lsp.servers.peer.languages.text=['rs']")
+        .load()
+        .unwrap();
+    assert!(matches!(
+        Registry::from_config(&invalid),
+        Err(RegistryError::Invalid(_))
+    ));
+}
+
+proptest! {
+    #[test]
+    fn extension_detection_is_case_insensitive_and_filename_local(
+        dirs in prop::collection::vec("[a-z.]{1,12}", 0..4),
+        stem in "[a-zA-Z0-9_.]{1,18}", uppercase in prop::array::uniform3(any::<bool>()),
+    ) {
+        let suffix: String = "txt".chars().zip(uppercase).map(|(c, upper)| if upper { c.to_ascii_uppercase() } else { c }).collect();
+        let path = dirs.iter().collect::<PathBuf>().join(format!("{stem}.{suffix}"));
+        let registry = registry(definition());
+        prop_assert_eq!(registry.detect(&path), Some(("test", "plaintext")));
+        prop_assert_eq!(registry.detect(&path.with_extension("unknown")), None);
+    }
+}
+
+#[tokio::test]
+async fn editor_buffers_survive_directory_renames_and_close_even_after_disconnect() {
+    let space = Workspace::new();
+    let dir = space.0.join("before");
+    fs::create_dir(&dir).unwrap();
+    let kept = dir.join("kept.txt");
+    let closed = dir.join("closed.txt");
+    let mut manager = Manager::new(registry(definition()), [space.0.clone()]).unwrap();
+    manager.open(&kept, "initial".into()).await.unwrap();
+    manager.open(&closed, "discard".into()).await.unwrap();
+    fs::rename(&dir, space.0.join("after")).unwrap();
+    manager
+        .replace(&kept, "editor contents".into())
+        .await
+        .unwrap();
+    assert!(
+        manager
+            .client(&closed)
+            .await
+            .unwrap()
+            .request::<Probe>(json!("disconnect"))
+            .await
+            .is_err()
+    );
+    manager.close(&closed).unwrap();
+    let snapshot = probe(&mut manager, &kept, "snapshot").await;
+    let opens: Vec<_> = snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e[0] == "textDocument/didOpen")
+        .collect();
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0][1]["text"], "editor contents");
+    manager.close(&kept).unwrap();
+    manager.shutdown().await.unwrap();
+}

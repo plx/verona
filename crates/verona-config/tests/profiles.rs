@@ -1,0 +1,294 @@
+//! Profile authority, load order, and effective change notifications (#192).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use proptest::prelude::*;
+use verona_config::layer::{KeyPath, Layer, Origin};
+use verona_config::load::{Config, Loader, local_file, project_file};
+use verona_config::watch::ConfigWatcher;
+
+fn scratch(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("profile-watch")
+        .join(name);
+    if path.exists() {
+        fs::remove_dir_all(&path).expect("clear previous test files");
+    }
+    fs::create_dir_all(path.join(".verona")).expect("create test configuration directory");
+    path
+}
+
+fn key(path: &str) -> KeyPath {
+    KeyPath::parse(path).expect("valid fixture key")
+}
+
+#[test]
+fn profiles_keep_source_lines_and_layer_precedence_including_host_only_remerges() {
+    let base = scratch("sources");
+    let user = base.join("user.toml");
+    fs::write(&user,"[permissions]\nmode='base'\n[profiles.'fast.v1'.permissions]\nmode='user-fast'\nextra=true\n[profiles.other.permissions]\nmode='user-other'\n").unwrap();
+    fs::write(
+        project_file(&base),
+        "[permissions]\nmode='project'\n[profiles.'fast.v1'.permissions]\nmode='project-fast'\n",
+    )
+    .unwrap();
+    let loader = Loader::new().project_root(&base).user_file(&user);
+    let selected = loader
+        .clone()
+        .env([("VERONA_PROFILE", "fast.v1")])
+        .load()
+        .unwrap();
+    let mode = key("permissions.mode");
+    assert_eq!(selected.get(&mode).unwrap().as_str(), Some("project-fast"));
+    assert!(selected.get(&key("profiles")).is_none());
+    let provenance = selected.provenance(&mode).unwrap();
+    assert_eq!(provenance.effective.layer, Layer::Project);
+    assert!(
+        matches!(provenance.effective.origin,Origin::File {location:Some(at),..} if at.line==4)
+    );
+    let host = Config::from_layers(
+        selected.schema().clone(),
+        selected
+            .layers()
+            .iter()
+            .filter(|layer| layer.layer() != Layer::Project)
+            .cloned()
+            .collect(),
+    )
+    .unwrap();
+    assert_eq!(host.get(&mode).unwrap().as_str(), Some("user-fast"));
+    assert_eq!(
+        loader
+            .clone()
+            .profile("other")
+            .load()
+            .unwrap()
+            .get(&mode)
+            .unwrap()
+            .as_str(),
+        Some("project")
+    );
+    assert_eq!(
+        loader
+            .clone()
+            .profile("fast.v1")
+            .env([("VERONA_PROFILE", "other")])
+            .flag("permissions.mode=flag")
+            .load()
+            .unwrap()
+            .get(&mode)
+            .unwrap()
+            .as_str(),
+        Some("flag")
+    );
+    assert_eq!(
+        loader
+            .clone()
+            .profile("absent")
+            .flag("profile=fast.v1")
+            .load()
+            .unwrap()
+            .get(&mode)
+            .unwrap()
+            .as_str(),
+        Some("project-fast")
+    );
+    assert!(
+        loader
+            .clone()
+            .profile("typo")
+            .load()
+            .unwrap_err()
+            .to_string()
+            .contains("unknown configuration profile")
+    );
+    fs::write(&user, "[profiles]\nbroken=1\n").unwrap();
+    let err = loader.load().unwrap_err().to_string();
+    assert!(err.contains("profiles.broken") && err.contains("user.toml:2:"));
+}
+
+#[test]
+fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
+    let dir = scratch("changes");
+    let path = project_file(&dir);
+    let loader = Loader::new()
+        .project_root(&dir)
+        .defaults(toml::toml! {[sample] masked=0})
+        .flag("sample.masked=9");
+    let mut watch = ConfigWatcher::new(loader).unwrap();
+    assert!(watch.poll().unwrap().is_none());
+    fs::write(&path, "[sample]\na=1\nb=[{ x=nan }]\nmasked=2\n").unwrap();
+    assert_eq!(
+        watch.poll().unwrap().unwrap().effective_keys,
+        [key("sample.a"), key("sample.b")]
+    );
+    assert!(watch.poll().unwrap().is_none());
+    fs::write(&path, "# comment\n[sample]\na=1\nb=[{ x=nan }]\nmasked=3\n").unwrap();
+    let masked = watch.poll().unwrap().unwrap();
+    assert_eq!(masked.keys, [key("sample.masked")]);
+    assert_eq!(masked.effective_keys, Vec::<KeyPath>::new());
+    fs::write(
+        dir.join("atomic"),
+        "[sample]\na=2\nb=[{ x=nan }]\nmasked=3\n",
+    )
+    .unwrap();
+    fs::rename(dir.join("atomic"), &path).unwrap();
+    assert_eq!(
+        watch.poll().unwrap().unwrap().effective_keys,
+        [key("sample.a")]
+    );
+    fs::write(&path, "[invalid").unwrap();
+    assert!(watch.poll().is_err());
+    assert!(watch.poll().unwrap().is_none());
+    assert_eq!(
+        watch.current().get(&key("sample.a")).unwrap().as_integer(),
+        Some(2)
+    );
+    fs::write(&path, "[sample.a]\nnested=true\n").unwrap();
+    assert_eq!(
+        watch.poll().unwrap().unwrap().effective_keys,
+        [key("sample.a"), key("sample.a.nested"), key("sample.b")]
+    );
+    fs::write(local_file(&dir), "[sample.a]\nnested=true\n").unwrap();
+    assert_eq!(
+        watch.poll().unwrap().unwrap().effective_keys,
+        [key("sample.a.nested")]
+    );
+    fs::remove_file(&path).unwrap();
+    let shadowed = watch.poll().unwrap().unwrap();
+    assert_eq!(shadowed.keys, [key("sample.a.nested")]);
+    assert_eq!(shadowed.effective_keys, Vec::<KeyPath>::new());
+    fs::remove_file(local_file(&dir)).unwrap();
+    assert_eq!(
+        watch.poll().unwrap().unwrap().effective_keys,
+        [key("sample.a.nested")]
+    );
+}
+
+#[test]
+fn restoring_an_empty_table_reports_both_the_table_and_removed_child() {
+    let dir = scratch("empty");
+    let path = project_file(&dir);
+    fs::write(&path, "[sample]\nchild=1\n").unwrap();
+    let mut watch = ConfigWatcher::new(
+        Loader::new()
+            .defaults(toml::toml! {[sample]})
+            .project_root(&dir),
+    )
+    .unwrap();
+    fs::remove_file(path).unwrap();
+    let event = watch.poll().unwrap().unwrap();
+    assert_eq!(event.keys, [key("sample"), key("sample.child")]);
+    assert_eq!(event.effective_keys, event.keys);
+}
+
+#[test]
+fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provenance() {
+    let dir = scratch("replacement");
+    let user = dir.join("user.toml");
+    let personal = dir.join("personal.toml");
+    fs::write(&user, "[credentials.anthropic]\nhelper=['fixture']\n").unwrap();
+    fs::write(
+        project_file(&dir),
+        "[credentials.anthropic]\nproject_only=true\n",
+    )
+    .unwrap();
+    fs::write(
+        &personal,
+        "credentials=0\n[profiles.safe.credentials.anthropic]\nkey_file='key.fixture'\n",
+    )
+    .unwrap();
+    let config = Loader::new()
+        .project_root(&dir)
+        .user_file(user)
+        .personal_file(&personal)
+        .profile("safe")
+        .load()
+        .unwrap();
+    let host = Config::from_layers(
+        config.schema().clone(),
+        config
+            .layers()
+            .iter()
+            .filter(|l| l.layer() != Layer::Project)
+            .cloned()
+            .collect(),
+    )
+    .unwrap();
+    let again = Config::from_layers(host.schema().clone(), host.layers().to_vec()).unwrap();
+    for selected in [&config, &host, &again] {
+        assert!(selected.get(&key("credentials.anthropic.helper")).is_none());
+        assert!(
+            selected
+                .get(&key("credentials.anthropic.project_only"))
+                .is_none()
+        );
+        let keyfile = key("credentials.anthropic.key_file");
+        assert_eq!(
+            selected.get(&keyfile).unwrap().as_str(),
+            Some("key.fixture")
+        );
+        assert_eq!(selected.provenance(&keyfile), config.provenance(&keyfile));
+    }
+
+    let mut watcher = ConfigWatcher::new(
+        Loader::new()
+            .project_root(&dir)
+            .personal_file(&personal)
+            .profile("safe"),
+    )
+    .unwrap();
+    // The personal profile's effective table stays the same. Removing its
+    // ordinary scalar allows values from lower layers to become visible.
+    fs::write(
+        personal,
+        "[profiles.safe.credentials.anthropic]\nkey_file='key.fixture'\n",
+    )
+    .unwrap();
+    let event = watcher.poll().unwrap().unwrap();
+    assert!(event.keys.contains(&key("credentials")));
+    assert!(
+        event
+            .effective_keys
+            .contains(&key("credentials.anthropic.project_only"))
+    );
+}
+
+proptest! {
+    #[test]
+    fn retained_layers_reproduce_values_and_sources_across_shape_changes(
+        lower in 0u8..5, base in 0u8..5, overlay in 0u8..5
+    ) {
+        fn shape(kind:u8)->&'static str {
+            match kind {0=>"9",1=>"[1,2]",2=>"{ x=1 }",3=>"{ y=2 }",_=>"{ nested={ flag=true } }"}
+        }
+        let defaults:toml::Table=format!("sample={}",shape(lower)).parse().expect("valid defaults");
+        let config=Loader::new().defaults(defaults)
+            .flag(format!("sample={}",shape(base)))
+            .flag(format!("profiles.fast.sample={}",shape(overlay)))
+            .profile("fast").load().unwrap();
+        let rebuilt=Config::from_layers(config.schema().clone(),config.layers().to_vec()).unwrap();
+        prop_assert_eq!(rebuilt.values(),config.values());
+        let root=KeyPath::root();
+        prop_assert!(rebuilt.provenance_under(&root).eq(config.provenance_under(&root)));
+    }
+
+    #[test]
+    fn effective_profile_values_agree_with_overlay_then_env_then_flags(
+        base in any::<i16>(), overlay in prop::option::of(any::<i16>()), env in prop::option::of(any::<i16>()),
+        flag in prop::option::of(any::<i16>()), active in any::<bool>()
+    ){
+        let mut defaults = toml::toml!{[sample] value=0 [profiles.fast.sample] active=true};
+        defaults["sample"].as_table_mut().unwrap().insert("value".into(),i64::from(base).into());
+        if let Some(n)=overlay {defaults["profiles"].as_table_mut().unwrap()["fast"].as_table_mut().unwrap()["sample"].as_table_mut().unwrap().insert("value".into(),i64::from(n).into());}
+        let mut loader=Loader::new().defaults(defaults);
+        if active{loader=loader.profile("fast");}
+        if let Some(n)=env{loader=loader.env([("VERONA_SAMPLE__VALUE",n.to_string())]);}
+        if let Some(n)=flag{loader=loader.flag(format!("sample.value={n}"));}
+        let expected=flag.or(env).or(if active{overlay}else{None}).unwrap_or(base);
+        let cfg=loader.load().unwrap();
+        prop_assert_eq!(cfg.get(&key("sample.value")).unwrap().as_integer(),Some(i64::from(expected)));
+        prop_assert!(cfg.get(&key("profiles")).is_none());
+    }
+}

@@ -34,6 +34,8 @@ pub(crate) struct ConfigArgs {
 
 #[derive(Debug, Subcommand)]
 enum View {
+    /// Follow changes to effective configuration keys.
+    Watch,
     /// Print the merged configuration.
     Show,
     /// Show the effective and overridden sources of a dotted key.
@@ -62,8 +64,12 @@ pub(crate) fn run(args: &ConfigArgs, out: &mut impl Write) -> Result<Exit> {
 
 fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
+    if matches!(args.view, View::Watch) {
+        return watch(args, &cwd, out);
+    }
     let (config, host) = settings::load(&cwd, &StorageLayout::from_env()?, &args.overrides)?;
     match &args.view {
+        View::Watch => unreachable!("watch runs against an ongoing loader"),
         View::Show => {
             if args.json {
                 write_json(
@@ -105,6 +111,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
         View::Validate => {
             let roles = load_roles(&config)?;
             verona_decision::rules::RulesBackend::from_config(&config)?;
+            verona_lsp::registry::Registry::from_config(&host)?;
             settings::permission_mode(&config)?;
             settings::permission_mode(&host)?;
             let mut bases = PathBases::new(cwd);
@@ -160,6 +167,50 @@ fn origin(source: &Source) -> Value {
 }
 
 // JSON has no native date, NaN or infinity. Preserve their TOML spelling.
+fn watch(args: &ConfigArgs, cwd: &std::path::Path, out: &mut impl Write) -> Result<()> {
+    let loader = settings::loader(cwd, &StorageLayout::from_env()?, &args.overrides)?;
+    let mut watcher = verona_config::watch::ConfigWatcher::new(loader)?;
+    if args.json {
+        writeln!(out, "{}", json!({"event":"ready"}))?;
+    } else {
+        writeln!(out, "Watching configuration")?;
+    }
+    out.flush()?;
+    loop {
+        match watcher.wait_for_change() {
+            Ok(event) => {
+                let keys: Vec<_> = event.keys.iter().map(ToString::to_string).collect();
+                if args.json {
+                    let effective: Vec<_> = event
+                        .effective_keys
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
+                    writeln!(
+                        out,
+                        "{}",
+                        json!({"event":"changed","keys":keys,"effective_keys":effective})
+                    )?;
+                } else {
+                    writeln!(out, "Changed {}", keys.join(", "))?;
+                }
+            }
+            Err(error) => {
+                if args.json {
+                    writeln!(
+                        out,
+                        "{}",
+                        json!({"event":"error","error":error.to_string()})
+                    )?;
+                } else {
+                    writeln!(out, "Configuration error: {error}")?;
+                }
+            }
+        }
+        out.flush()?;
+    }
+}
+
 fn config_json(value: &toml::Value) -> Value {
     match value {
         toml::Value::Datetime(date) => json!(date.to_string()),

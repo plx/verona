@@ -20,6 +20,29 @@ Run `verona config show` for the merged TOML. To see which file, environment var
 
 All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
+## Named profiles and live changes
+
+Define a named profile alongside ordinary settings in a TOML file. Each layer applies its selected profile after its ordinary keys. Higher-priority layers still override lower ones, and a profile's values retain the authority of the file that supplied them.
+
+```toml
+[providers.anthropic.roles.main]
+effort = "medium"
+
+[profiles.careful.providers.anthropic.roles.main]
+effort = "high"
+```
+
+Select a profile for a command with `-c profile=careful`, or set `VERONA_PROFILE=careful` for the commands in a shell. The flag takes precedence. An unknown profile produces an error. Profile names match exactly. A TOML quoted key lets a name contain a dot. Unselected declarations stay outside effective values and session configuration snapshots.
+
+```sh
+verona config explain providers.anthropic.roles.main.effort -c profile=careful
+VERONA_PROFILE=careful verona config watch --json
+```
+
+The watcher prints a ready event and then a JSON line with two sorted lists. `keys` lists changes in the selected layers, including host settings shadowed by a project file. `effective_keys` identifies changes in the merged values or their winning layers. Arrays count as one key. It samples the configured file paths every 250 ms, including files created or atomically replaced after startup. A malformed edit produces an error event, and watching continues from the last valid snapshot. Press Ctrl-C to stop.
+
+Library clients can use `verona_config::watch::ConfigWatcher` to receive the same updates. To refresh an existing engine session, pass the watcher's current configuration to `Session::apply_config` at a session-writing boundary. The engine journals the refresh so the session can replay the settings it actually used.
+
 ## Built-in sections
 
 <!-- BEGIN generated configuration sections -->
@@ -31,10 +54,13 @@ All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. JSON
 | `[permissions]` | `verona-permissions` | Permission rules, modes and approvals. |
 | `[checks]` | `verona-core` | Check commands to run after file edits. |
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
+| `[lsp]` | `verona-lsp` | Language server commands and file detection. |
 
 <!-- END generated configuration sections -->
 
 For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
+
+The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation.
 
 ## Shell permission rules
 
@@ -76,7 +102,7 @@ A nonzero exit opens a repair scope with the check output. Later edits rerun the
 
 A double underscore separates nested configuration keys. For example, `VERONA_PROVIDERS__ANTHROPIC__ROLES__MAIN__EFFORT=high` sets `providers.anthropic.roles.main.effort`.
 
-`VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging. The loader reserves both names. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
+`VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging. The loader reserves those names and uses `VERONA_PROFILE` to select a named profile. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
 
 ## Offline decision rules
 

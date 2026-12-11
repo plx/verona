@@ -3345,12 +3345,15 @@ version = "0.1.0"
 name = "verona-catalog"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "proptest",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "verona-model",
  "verona-provider",
+ "wiremock",
 ]
 
 [[package]]
@@ -3380,6 +3383,7 @@ dependencies = [
  "verona-decision",
  "verona-exec",
  "verona-instructions",
+ "verona-lsp",
  "verona-model",
  "verona-permissions",
  "verona-prompt",
@@ -3407,6 +3411,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "etcetera",
+ "proptest",
  "serde",
  "thiserror",
  "toml",
@@ -3534,9 +3539,12 @@ dependencies = [
  "async-lsp",
  "lsp-types 0.97.0",
  "proptest",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "url",
+ "verona-config",
 ]
 
 [[package]]

@@ -20,7 +20,7 @@ verona models roles -C ./example
 verona models resolve main --explain --json
 ```
 
-`list` reads the bundled catalog offline and requires no credentials. `roles` lists the merged role definitions and the model each role could use in a new headless run. `resolve` reports one choice and exits with code 1 if the role cannot be served. Add `--explain` to see the providers tried, reasons for skipping them, fallback roles, and the effective configuration layer for each preference. All three views support `--json`.
+`list` reads the active model catalog offline and requires no credentials. `roles` lists the merged role definitions and the model each role could use in a new headless run. `resolve` reports one choice and exits with code 1 if the role cannot be served. Add `--explain` to see the providers tried, reasons for skipping them, fallback roles, and the effective configuration layer for each preference. All three views support `--json`.
 
 The role views use the same host credential sources, Anthropic and OpenAI transports, and model catalog as `verona run`. They make no model requests. A catalog entry can describe a provider whose transport is unavailable in the current build. Pass the same working directory and `-c KEY=VALUE` overrides as the run you want to inspect.
 
@@ -120,3 +120,13 @@ Engine clients can call `SessionReader::usage()` to read the provider’s record
 Use `InvocationUsage::cost_usd`, `SessionUsage::total`, or `SessionUsage::by_role` with the catalog snapshot and price overrides for the run. Pass `RunOutcome::invocations` to `SessionUsage::for_invocations` to price one run within a session. These estimates use the catalog’s USD base prices per million tokens for uncached input, cache reads, cache writes, and output. Output includes reasoning. The catalog covers token charges only.
 
 A missing model, a missing price for a used category, or a missing input or output count leaves the cost unknown. A group that contains an unknown invocation also has an unknown cost. Its reported token counts remain available. An explicitly free price produces a known zero.
+
+## Refresh the model catalog
+
+`verona models refresh` retrieves the public models.dev feed, validates it and atomically replaces the model catalog in Verona’s cache. It prints the effective catalog’s content digest and model count. Pass `--json` for machine-readable output or `--source URL` for a models.dev-compatible mirror.
+
+To schedule refreshes, invoke `verona models refresh --if-older-than 86400` from a periodic job. A fresh, valid cache avoids the download. Failed downloads and invalid feeds leave the previous catalog in place. Model listing, role resolution, diagnostics and headless runs read the cache offline, falling back to the bundled catalog if the cache is missing or damaged.
+
+The refresh skips upstream placeholder models with unusable token limits and rejects an empty replacement.
+
+Each new session stores its effective catalog as an immutable project object and records that object’s reference in its starting loop configuration. Resuming restores the original catalog. Usage reports price each session from its recorded version, even after a refresh. Older sessions that predate versioning use bundled pricing.

@@ -39,8 +39,9 @@ pub const ENV_SEPARATOR: &str = "__";
 /// `VERONA_*` variables that are not configuration keys.
 ///
 /// `VERONA_HOME` relocates Verona's storage (#69) and `VERONA_LOG` sets the
-/// log filter. The loader skips them without a warning.
-pub const RESERVED_ENV_VARS: &[&str] = &["VERONA_HOME", "VERONA_LOG"];
+/// log filter. `VERONA_PROFILE` selects a configuration profile. These names
+/// are omitted from ordinary configuration values.
+pub const RESERVED_ENV_VARS: &[&str] = &["VERONA_HOME", "VERONA_LOG", crate::load::PROFILE_ENV];
 
 /// One configuration layer.
 ///
@@ -311,6 +312,10 @@ pub struct LayerData {
     values: Table,
     key_origins: BTreeMap<KeyPath, Origin>,
     warnings: Vec<Warning>,
+    // Merging tables is order-sensitive when an intervening scalar removed
+    // an earlier table. Keep both contributions for filtered remerges, while
+    // values() continues to expose the one effective array per authority.
+    profile_parts: Option<Box<[Self; 2]>>,
 }
 
 impl LayerData {
@@ -323,6 +328,7 @@ impl LayerData {
             values: Table::new(),
             key_origins: BTreeMap::new(),
             warnings: Vec::new(),
+            profile_parts: None,
         }
     }
 
@@ -376,6 +382,7 @@ impl LayerData {
             values,
             key_origins,
             warnings: Vec::new(),
+            profile_parts: None,
         })
     }
 
@@ -388,14 +395,9 @@ impl LayerData {
     /// [`ConfigError::Parse`] when it is not valid TOML.
     pub fn read_file(layer: Layer, path: impl AsRef<Path>) -> Result<Option<Self>, ConfigError> {
         let path = path.as_ref();
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::from_toml(layer, path, &text).map(Some),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(ConfigError::Io {
-                path: path.to_owned(),
-                source,
-            }),
-        }
+        read_text(path)?
+            .map(|text| Self::from_toml(layer, path, &text))
+            .transpose()
     }
 
     /// The environment layer, from `(name, value)` pairs such as
@@ -521,6 +523,92 @@ impl LayerData {
         self.key_origins.insert(key, origin);
     }
 
+    pub(crate) fn take_profile_selector(&mut self) -> Result<Option<String>, ConfigError> {
+        let key = KeyPath::new(["profile"]);
+        let source = self.source_of(&key);
+        match self.values.remove("profile") {
+            None => Ok(None),
+            Some(Value::String(name)) if !name.is_empty() => Ok(Some(name)),
+            Some(_) => Err(ConfigError::Invalid {
+                key,
+                at: Some(source),
+                message: "expected a nonempty profile name".into(),
+            }),
+        }
+    }
+
+    // Each overlay keeps its file authority and maps relative keys back to
+    // the original nested TOML positions for explanations and journaling.
+    pub(crate) fn split_profile(
+        mut self,
+        selected: Option<&str>,
+    ) -> Result<(Self, Option<Self>), ConfigError> {
+        let profiles = KeyPath::new(["profiles"]);
+        let Some(definitions) = self.values.remove("profiles") else {
+            return Ok((self, None));
+        };
+        let invalid = |key: KeyPath, message: &str| ConfigError::Invalid {
+            at: Some(self.source_of(&key)),
+            key,
+            message: message.into(),
+        };
+        let Value::Table(definitions) = definitions else {
+            return Err(invalid(profiles, "expected a table of named profiles"));
+        };
+        let mut chosen = None;
+        for (name, value) in definitions {
+            let prefix = profiles.child(&name);
+            let Value::Table(values) = value else {
+                return Err(invalid(prefix, "expected a profile table"));
+            };
+            if values.contains_key("profiles") {
+                return Err(invalid(
+                    prefix.child("profiles"),
+                    "a profile cannot define nested profiles",
+                ));
+            }
+            if selected == Some(&name) {
+                let mut overlay = Self::empty(self.layer, self.origin.clone());
+                overlay.values = values;
+                for (path, origin) in self
+                    .key_origins
+                    .iter()
+                    .filter(|(path, _)| path.starts_with(&prefix))
+                {
+                    let relative = KeyPath::new(
+                        path.segments()
+                            .iter()
+                            .skip(prefix.segments().len())
+                            .cloned(),
+                    );
+                    overlay.key_origins.insert(relative, origin.clone());
+                }
+                chosen = Some(overlay);
+            }
+        }
+        self.key_origins
+            .retain(|path, _| !path.starts_with(&profiles));
+        Ok((self, chosen))
+    }
+
+    // Per-authority consumers (notably permission rules) read each source
+    // independently. A profile's array replaces that file's base array.
+    pub(crate) fn apply_profile(&mut self, overlay: Self) {
+        let parts = Box::new([self.clone(), overlay]);
+        let overlay = &parts[1];
+        crate::load::merge(&mut self.values, &overlay.values);
+        self.key_origins.extend(overlay.key_origins.clone());
+        self.key_origins
+            .retain(|key, _| key.lookup(&self.values).is_some());
+        self.profile_parts = Some(parts);
+    }
+
+    pub(crate) fn contributions(&self) -> &[Self] {
+        self.profile_parts
+            .as_deref()
+            .map_or_else(|| std::slice::from_ref(self), |parts| parts.as_slice())
+    }
+
     /// The layer this data belongs to.
     #[must_use]
     pub fn layer(&self) -> Layer {
@@ -533,7 +621,8 @@ impl LayerData {
         &self.origin
     }
 
-    /// The layer's values, before merging.
+    /// This layer's values after its selected profile and before combining
+    /// it with other layers.
     #[must_use]
     pub fn values(&self) -> &Table {
         &self.values
@@ -565,6 +654,17 @@ impl LayerData {
             layer: self.layer,
             origin: origin.clone(),
         }
+    }
+}
+
+pub(crate) fn read_text(path: &Path) -> Result<Option<String>, ConfigError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(ConfigError::Io {
+            path: path.to_owned(),
+            source,
+        }),
     }
 }
 
