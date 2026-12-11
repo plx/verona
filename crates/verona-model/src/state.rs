@@ -31,8 +31,8 @@ use std::collections::BTreeMap;
 
 use crate::control::{ConfigApplied, ConfigLayer, CurrentControlState, Grant, GrantEnded};
 use crate::id::{
-    AttemptId, EpochId, GrantId, InvocationId, MessageId, OperationId, RevisionId, ScopeId, Seq,
-    SessionId,
+    AttemptId, EpochId, GrantId, InvocationId, MessageId, NoteId, OperationId, RevisionId, ScopeId,
+    Seq, SessionId,
 };
 use crate::invocation::InvocationRecord;
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
@@ -104,6 +104,8 @@ pub struct SessionState {
     /// outcomes, and proposals (spec 4, 5, 7). Filled by epochs, proposals,
     /// and context transitions (#97).
     pub context: ContextState,
+    /// Journaled notes by identity, including facts selected by trace projections.
+    pub notes: BTreeMap<NoteId, crate::outcome::Note>,
     /// The policies the session selected (spec 17), once one is selected.
     pub policies: Option<PolicySet>,
     /// Signals raised, their resolutions, and the unwinds that carried them

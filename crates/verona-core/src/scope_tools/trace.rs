@@ -3,7 +3,7 @@
 use super::lifecycle::{DraftError, ScopeCall};
 use super::materialize::StoreMaterializer;
 use crate::controls::read_object;
-use crate::prepare::{Materialize, ScopeResultRef};
+use crate::prepare::sequence;
 use crate::session::{Session, SessionError};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,7 +30,7 @@ impl ScopeCall<'_> {
         let range = covered(s.state(), after, None)?;
         let groups = selected_groups(s, &range, &self.call.arguments["trace_calls"])?;
         let mat = StoreMaterializer::new(s.store()).with_state(s.state());
-        let mut selected_entries = Vec::new();
+        let mut chosen = Vec::new();
         let mut operations = BTreeSet::new();
         let mut omitted_failures = BTreeSet::new();
         let mut text = Vec::new();
@@ -47,17 +47,9 @@ impl ScopeCall<'_> {
             };
             let selected = group.is_some_and(|g| groups.contains(&g));
             if selected {
-                selected_entries.push(EntryRef {
-                    session_id: s.id(),
-                    entry_id: entry.id(),
-                });
+                chosen.push(*entry);
             }
-            if let EntryBody::Content {
-                source_refs,
-                content_ref,
-                ..
-            } = &entry.body
-            {
+            if let EntryBody::Content { source_refs, .. } = &entry.body {
                 for source in source_refs {
                     if let SourceRef::Operation { operation_id } = source {
                         operations.insert(*operation_id);
@@ -71,28 +63,21 @@ impl ScopeCall<'_> {
                         }
                     }
                 }
-                if selected {
-                    let item: Item = read_object(s, *content_ref)?;
-                    render_fallback(&item, &mut text);
-                }
-            } else if selected
-                && let EntryBody::ScopeResult {
-                    represented_attempt_id,
-                    outcome_id,
-                    projection_id,
-                } = entry.body
-            {
-                let result = mat
-                    .scope_result(
-                        entry,
-                        ScopeResultRef {
-                            represented_attempt_id,
-                            outcome_id,
-                            projection_id,
-                        },
-                    )
-                    .map_err(|e| DraftError::Refuse(e.to_string()))?;
-                render_fallback(&result.into_item(), &mut text);
+            }
+        }
+        let selected_entries: Vec<_> = chosen
+            .iter()
+            .map(|entry| EntryRef {
+                session_id: s.id(),
+                entry_id: entry.id(),
+            })
+            .collect();
+        if let Some(first) = chosen.first() {
+            let items = sequence::materialize(&chosen, first.base.epoch_id, &mat).map_err(
+                |(entry, error)| DraftError::Refuse(format!("trace entry {entry}: {error}")),
+            )?;
+            for item in items.into_iter().flatten() {
+                render_fallback(&item.request.item, &mut text);
             }
         }
         let stated_facts = notes(
@@ -105,10 +90,7 @@ impl ScopeCall<'_> {
             entries: (range.len() - selected_entries.len()) as u64,
             failed_operations: omitted_failures.len() as u64,
         };
-        text.push(format!(
-            "Trace omitted {} entries and {} failed operations.",
-            elided.entries, elided.failed_operations
-        ));
+        text.push(elision_text(elided));
         Ok(Projection {
             id: s.next_id(),
             rung: Rung::TRACE,
@@ -121,6 +103,13 @@ impl ScopeCall<'_> {
             defined_by: at,
         })
     }
+}
+
+pub(super) fn elision_text(elided: Elided) -> String {
+    format!(
+        "Trace omitted {} entries and {} failed operations.",
+        elided.entries, elided.failed_operations
+    )
 }
 
 fn selected_groups(

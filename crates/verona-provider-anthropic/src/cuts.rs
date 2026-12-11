@@ -146,48 +146,87 @@ impl<'a, C: EntryContent + ?Sized> MessagesRules<'a, C> {
 
 impl<C: EntryContent + ?Sized> ProtocolRules for MessagesRules<'_, C> {
     fn group_complete(&self, group: ProtocolGroupId, sequence: &[&ContextEntry]) -> bool {
-        let items: Vec<Option<Cow<'_, Item>>> = sequence
+        let items: Vec<_> = sequence
             .iter()
-            .map(|entry| {
+            .filter_map(|entry| {
                 self.content
                     .item(entry)
-                    .filter(|item| !item.content.iter().all(lowers_to_nothing))
+                    .map(|item| (protocol_group(entry), item))
             })
             .collect();
-        let members = || {
-            sequence
-                .iter()
-                .zip(&items)
-                .enumerate()
-                .filter(move |(_, (entry, _))| protocol_group(entry) == Some(group))
-                .filter_map(|(at, (_, item))| item.as_deref().map(|item| (at, item)))
-        };
-
-        let calls: Vec<(usize, &str)> = members()
-            .filter(|(_, item)| item.role == Role::Assistant)
-            .flat_map(|(at, item)| item.tool_calls().map(move |call| (at, call.id.as_str())))
-            .collect();
-
-        // Every result the group holds answers one of its own calls.
-        let orphan = members()
-            .flat_map(|(_, item)| item.tool_results())
-            .any(|result| !calls.iter().any(|(_, id)| *id == result.call_id));
-        if orphan {
-            return false;
-        }
-
-        // Every call is answered exactly once in the whole sequence, and
-        // that answer is in the user message right after the call's.
-        calls.iter().all(|&(at, call_id)| {
-            let answers = items
-                .iter()
-                .flatten()
-                .flat_map(|item| item.tool_results())
-                .filter(|result| result.call_id == call_id)
-                .count();
-            answers == 1 && answered_next(&items, at).contains(&call_id)
-        })
+        group_complete_in(
+            group,
+            items.iter().map(|(group, item)| (*group, item.as_ref())),
+        )
     }
+}
+
+/// Checks one protocol group in a materialized sequence. An entry such as a
+/// scope trace can supply several items with different archived group ids.
+#[must_use]
+pub fn group_complete_in<'a>(
+    group: ProtocolGroupId,
+    sequence: impl IntoIterator<Item = (Option<ProtocolGroupId>, &'a Item)>,
+) -> bool {
+    let items: Vec<_> = sequence
+        .into_iter()
+        .filter(|(_, item)| !item.content.iter().all(lowers_to_nothing))
+        .collect();
+    let members = || {
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, (g, _))| *g == Some(group))
+            .map(|(at, (_, item))| (at, *item))
+    };
+    let calls: Vec<_> = members()
+        .filter(|(_, item)| item.role == Role::Assistant)
+        .flat_map(|(at, item)| item.tool_calls().map(move |call| (at, call.id.as_str())))
+        .collect();
+    if members()
+        .flat_map(|(_, item)| item.tool_results())
+        .any(|result| !calls.iter().any(|(_, id)| *id == result.call_id))
+    {
+        return false;
+    }
+    let sequence: Vec<_> = items.iter().map(|(_, item)| *item).collect();
+    calls.iter().all(|&(at, call_id)| {
+        let answers = sequence
+            .iter()
+            .flat_map(|item| item.tool_results())
+            .filter(|result| result.call_id == call_id)
+            .count();
+        answers == 1 && answered_next(&sequence, at).contains(&call_id)
+    })
+}
+
+/// Whether a selected trace can stand as a self-contained sequence of
+/// native calls and observations under Messages adjacency and identity rules.
+#[must_use]
+pub fn trace_rounds_complete(items: &[&Item]) -> bool {
+    let items: Vec<_> = items
+        .iter()
+        .copied()
+        .filter(|item| !item.content.iter().all(lowers_to_nothing))
+        .collect();
+    let mut calls = std::collections::HashSet::new();
+    let mut results = std::collections::HashSet::new();
+    for (at, item) in items.iter().enumerate() {
+        for call in item.tool_calls() {
+            if item.role != Role::Assistant
+                || !calls.insert(call.id.as_str())
+                || !answered_next(&items, at).contains(&call.id.as_str())
+            {
+                return false;
+            }
+        }
+        for result in item.tool_results() {
+            if item.role != Role::User || !results.insert(result.call_id.as_str()) {
+                return false;
+            }
+        }
+    }
+    calls == results
 }
 
 /// Whether lowering always drops `block`, wherever it stands: empty text,
@@ -206,11 +245,11 @@ fn lowers_to_nothing(block: &ContentBlock) -> bool {
 /// after other content in its message does not count, and neither does
 /// anything after a system item, which ends the assistant message without a
 /// user message to answer it.
-fn answered_next<'a>(items: &'a [Option<Cow<'_, Item>>], call_at: usize) -> Vec<&'a str> {
+fn answered_next<'a>(items: &[&'a Item], call_at: usize) -> Vec<&'a str> {
     let mut answered = Vec::new();
     let mut in_results = false;
     let mut after_other = false;
-    for item in items.iter().skip(call_at + 1).flatten() {
+    for item in items.iter().skip(call_at + 1) {
         match item.role {
             Role::Assistant if !in_results => {}
             Role::Assistant | Role::System => break,

@@ -745,4 +745,30 @@ async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
     assert!(text.contains("Earlier outcome retained"));
     assert!(text.contains("The old report was stale."));
     assert!(text.contains("omitted"));
+    p.push(Turn::new().text("Done."));
+    agent.run().await.unwrap();
+    let requests = p.canonical_requests();
+    let sent = &requests.last().unwrap().items;
+    let calls: Vec<_> = sent
+        .iter()
+        .flat_map(|item| item.item.tool_calls())
+        .map(|call| call.id.as_str())
+        .collect();
+    assert!(calls.contains(&"lookup") && calls.contains(&"scope"));
+    assert_eq!(
+        sent.iter()
+            .flat_map(|item| item.item.tool_results())
+            .filter(|result| result.call_id == "scope")
+            .count(),
+        1
+    );
+    assert_eq!(
+        sent.iter()
+            .flat_map(|item| &item.item.content)
+            .filter(|block| {
+                matches!(block, verona_content::block::ContentBlock::Text(t) if t.text == "The old report was stale.")
+            })
+            .count(),
+        1
+    );
 }

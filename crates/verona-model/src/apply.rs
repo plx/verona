@@ -68,7 +68,7 @@ use serde_json::Value;
 use crate::control::{CancellationRequested, ConfigApplied, ControlChange, Grant, GrantEnded};
 use crate::epoch::Epoch;
 use crate::event::{EventKind, EventPayload, JournalEvent, SessionEvent};
-use crate::id::{GrantId, InvocationId, MessageId, OperationId, Seq, SessionId};
+use crate::id::{GrantId, InvocationId, MessageId, NoteId, OperationId, Seq, SessionId};
 use crate::invocation::{InvocationInput, InvocationProgressed, InvocationRecord};
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
 use crate::operation::{
@@ -276,6 +276,9 @@ pub enum ApplyError {
     /// A message with this id was already received.
     #[error("message {0} was already received")]
     DuplicateMessage(MessageId),
+    /// A second note used an existing immutable note identity.
+    #[error("note {0} has already been recorded")]
+    DuplicateNote(NoteId),
     /// A message with this id was already sent.
     #[error("message {0} was already sent")]
     DuplicateSentMessage(MessageId),
@@ -558,11 +561,18 @@ fn apply_payload(
         // Extension points: later issues apply these. They decode here so
         // that a journal holding them is typed.
         Payload::SignalRaised(signal) => crate::unwind::record_signal(state, signal)?,
-        Payload::SignalResolved(resolution) => {
-            crate::unwind::record_resolution(state, resolution)?;
-        }
-        Payload::NoteRecorded(_) | Payload::ExportRecorded(_) => {}
+        Payload::SignalResolved(r) => crate::unwind::record_resolution(state, r)?,
+        Payload::NoteRecorded(note) => record_note(state, note)?,
+        Payload::ExportRecorded(_) => {}
     }
+    Ok(())
+}
+
+fn record_note(state: &mut SessionState, note: &Note) -> Result<(), ApplyError> {
+    if state.notes.contains_key(&note.id) {
+        return Err(ApplyError::DuplicateNote(note.id));
+    }
+    state.notes.insert(note.id, note.clone());
     Ok(())
 }
 

@@ -421,3 +421,18 @@ fn a_fold_never_copies_into_an_open_round() {
         Err(TransitionError::Cut(_))
     ));
 }
+
+proptest::proptest! {
+    #[test]
+    fn trace_accepts_exactly_the_ordered_subsets_of_its_covered_entries(
+        positions in proptest::collection::vec(0_usize..8, 0..9),
+    ) {
+        let mut s = Session::new();
+        let before = s.work(1)[0];
+        let covered = s.work(8);
+        let selected: Vec<_> = positions.iter().map(|index| covered[*index]).collect();
+        let projection = trace(&s, &selected, 8 - u64::try_from(selected.len()).unwrap());
+        let result = fold(&s.state, command(&s, before, None, vec![projection]), &Rules, &s.ids);
+        proptest::prop_assert_eq!(result.is_ok(), positions.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+}

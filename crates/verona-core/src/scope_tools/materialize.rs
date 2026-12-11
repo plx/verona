@@ -7,21 +7,26 @@
 //! tool result can contain. Placement is independent of that rendering.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 
 use verona_content::block::ContentBlock;
 use verona_content::item::{Item, Role};
 use verona_model::cut::{CutError, ProtocolRules, protocol_group};
 use verona_model::entry::{ContextEntry, EntryBody};
 use verona_model::id::{AttemptId, EntryId, ObjectRef, ProtocolGroupId};
-use verona_model::outcome::Outcome;
+use verona_model::outcome::{Outcome, Rung};
 use verona_model::proposal::ProposalSurface;
 use verona_model::scope::ClosureDisposition;
 use verona_model::state::SessionState;
-use verona_provider_anthropic::cuts::MessagesRules;
+use verona_provider_anthropic::cuts::group_complete_in;
 use verona_store::objects::ObjectStore;
 
-use crate::prepare::{Materialize, MaterializeError, ResultLowering, ScopeResultRef, load_item};
+use crate::prepare::{
+    Materialize, MaterializeError, MaterializedItem, ResultLowering, ScopeResultRef, load_item,
+    sequence,
+};
+
+mod trace;
 
 /// Materializes content from immutable objects and scope results from the
 /// selected session state. A request never needs to rerun an operation.
@@ -59,6 +64,7 @@ impl<'a> StoreMaterializer<'a> {
 
     fn render(
         self,
+        entry: &ContextEntry,
         result: ScopeResultRef,
         outcome: &Outcome,
         disposition: ClosureDisposition,
@@ -79,6 +85,15 @@ impl<'a> StoreMaterializer<'a> {
                     outcome.id, result.projection_id
                 ))
             })?;
+        let answer = if prospective_fold {
+            None
+        } else {
+            self.opening_answer(result.represented_attempt_id)?
+                .map(|(id, _)| id)
+        };
+        if projection.rung == Rung::TRACE {
+            return self.trace(entry, outcome, projection, answer.as_deref(), disposition);
+        }
         let item = match projection.content_ref {
             Some(reference) => load_item(self.store, &reference)?,
             None if projection.selected_entries.is_empty()
@@ -113,12 +128,6 @@ impl<'a> StoreMaterializer<'a> {
                 projection.id
             )));
         }
-        let answer = if prospective_fold {
-            None
-        } else {
-            self.opening_answer(result.represented_attempt_id)?
-                .map(|(id, _)| id)
-        };
         Ok(match answer {
             Some(call_id) => ResultLowering::AnswersCall {
                 call_id,
@@ -245,7 +254,7 @@ impl Materialize for StoreMaterializer<'_> {
 
     fn scope_result(
         &self,
-        _entry: &ContextEntry,
+        entry: &ContextEntry,
         result: ScopeResultRef,
     ) -> Result<ResultLowering, MaterializeError> {
         let state = self.state()?;
@@ -263,7 +272,7 @@ impl Materialize for StoreMaterializer<'_> {
             .context
             .outcome(result.outcome_id)
             .ok_or_else(|| MaterializeError(format!("missing outcome {}", result.outcome_id)))?;
-        self.render(result, outcome, closure.disposition, false)
+        self.render(entry, result, outcome, closure.disposition, false)
     }
 }
 
@@ -274,7 +283,7 @@ pub struct ScopeCutRules<'a> {
     materializer: StoreMaterializer<'a>,
     pending: Option<(&'a Outcome, ClosureDisposition)>,
     // The validator asks about many groups on the same before/after paths.
-    items: RefCell<HashMap<EntryId, Item>>,
+    items: RefCell<HashMap<Vec<EntryId>, Vec<MaterializedItem>>>,
 }
 
 impl<'a> ScopeCutRules<'a> {
@@ -289,66 +298,72 @@ impl<'a> ScopeCutRules<'a> {
         self.pending = Some((outcome, disposition));
         self
     }
+}
 
-    fn item(&self, entry: &ContextEntry) -> Result<Option<Item>, MaterializeError> {
-        match entry.body {
-            EntryBody::Content { content_ref, .. } => {
-                self.materializer.content(entry, &content_ref).map(Some)
-            }
-            EntryBody::ScopeResult {
-                represented_attempt_id,
-                outcome_id,
-                projection_id,
-            } => {
-                let result = ScopeResultRef {
-                    represented_attempt_id,
-                    outcome_id,
-                    projection_id,
-                };
-                let placement = if let Some((outcome, disposition)) =
-                    self.pending.filter(|(o, _)| o.id == outcome_id)
-                {
-                    let new_attempt = self
-                        .materializer
-                        .state()?
-                        .attempts
-                        .get(represented_attempt_id)
-                        .is_none();
-                    self.materializer
-                        .render(result, outcome, disposition, new_attempt)?
-                } else {
-                    self.materializer.scope_result(entry, result)?
-                };
-                Ok(Some(placement.into_item()))
-            }
-            EntryBody::ScopeOpen { .. }
-            | EntryBody::ScopeSuccession { .. }
-            | EntryBody::Capability { .. } => Ok(None),
+impl Materialize for ScopeCutRules<'_> {
+    fn content(
+        &self,
+        entry: &ContextEntry,
+        reference: &ObjectRef,
+    ) -> Result<Item, MaterializeError> {
+        self.materializer.content(entry, reference)
+    }
+
+    fn scope_result(
+        &self,
+        entry: &ContextEntry,
+        result: ScopeResultRef,
+    ) -> Result<ResultLowering, MaterializeError> {
+        if let Some((outcome, disposition)) =
+            self.pending.filter(|(o, _)| o.id == result.outcome_id)
+        {
+            let prospective_fold = self
+                .materializer
+                .state()?
+                .attempts
+                .get(result.represented_attempt_id)
+                .is_none();
+            self.materializer
+                .render(entry, result, outcome, disposition, prospective_fold)
+        } else {
+            self.materializer.scope_result(entry, result)
         }
     }
 }
 
 impl ProtocolRules for ScopeCutRules<'_> {
-    fn check_sequence(&self, sequence: &[&ContextEntry]) -> Result<(), CutError> {
-        let mut items = self.items.borrow_mut();
-        for &entry in sequence {
-            if let Entry::Vacant(slot) = items.entry(entry.id())
-                && let Some(item) = self.item(entry).map_err(|error| CutError::ProtocolInput {
-                    entry: entry.id(),
+    fn check_sequence(&self, entries: &[&ContextEntry]) -> Result<(), CutError> {
+        let Some(first) = entries.first() else {
+            return Ok(());
+        };
+        let key: Vec<_> = entries.iter().map(|e| e.id()).collect();
+        let mut cache = self.items.borrow_mut();
+        if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(key) {
+            let items = sequence::materialize(entries, first.base.epoch_id, self).map_err(
+                |(entry, error)| CutError::ProtocolInput {
+                    entry,
                     reason: error.to_string(),
-                })?
-            {
-                slot.insert(item);
-            }
+                },
+            )?;
+            slot.insert(items.into_iter().flatten().collect());
         }
         Ok(())
     }
 
-    fn group_complete(&self, group: ProtocolGroupId, sequence: &[&ContextEntry]) -> bool {
-        // LegalCut has resolved both complete sequences. The direct query
-        // also works for callers testing a standalone, readable group.
-        self.check_sequence(sequence).is_ok()
-            && MessagesRules::new(&*self.items.borrow()).group_complete(group, sequence)
+    fn group_complete(&self, group: ProtocolGroupId, entries: &[&ContextEntry]) -> bool {
+        if self.check_sequence(entries).is_err() {
+            return false;
+        }
+        let key: Vec<_> = entries.iter().map(|e| e.id()).collect();
+        let cache = self.items.borrow();
+        group_complete_in(
+            group,
+            cache
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .map(|item| (item.group, &item.request.item)),
+        )
     }
 }
 

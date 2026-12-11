@@ -385,20 +385,19 @@ fn check_trace(
     covered: &[&ContextEntry],
 ) -> Result<(), TransitionError> {
     let op = TransitionOperation::Fold;
-    let mut seen = Vec::with_capacity(projection.selected_entries.len());
+    let mut remaining = covered.iter();
     for selected in &projection.selected_entries {
-        let occurred = selected.session_id == session_id
-            && covered.iter().any(|entry| entry.id() == selected.entry_id);
-        if !occurred || seen.contains(&selected.entry_id) {
+        if selected.session_id != session_id
+            || !remaining.any(|entry| entry.id() == selected.entry_id)
+        {
             return Err(malformed(
                 op,
-                "has a trace that selects an entry outside the covered range",
+                "has a trace that selects an entry outside the covered range or out of order",
             ));
         }
-        seen.push(selected.entry_id);
     }
     if projection.rung == Rung::TRACE {
-        let left_out = covered.len() - seen.len();
+        let left_out = covered.len() - projection.selected_entries.len();
         if u64::try_from(left_out).ok() != Some(projection.elided.entries) {
             return Err(malformed(
                 op,
