@@ -1106,11 +1106,7 @@ pub(crate) fn prepare_resolved(
     } = build_request(input, materializer)?;
 
     let capabilities = adapter.capabilities(&request.model);
-    let conversions = if capabilities.documents {
-        Vec::new()
-    } else {
-        pdf::text_results(&mut request)
-    };
+    let conversions = pdf::fit_tool_media(&mut request, &capabilities);
     hooks.place_cache_breakpoints(&mut request, &resume_points, &capabilities);
     hooks.check_fit(input.path, &request, &capabilities)?;
 

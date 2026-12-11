@@ -3936,6 +3936,7 @@ dependencies = [
  "futures",
  "httpdate",
  "insta",
+ "lopdf",
  "proptest",
  "serde",
  "serde_json",

@@ -101,3 +101,101 @@ async fn notebook_image_budget_keeps_the_following_messages_request_valid() {
     assert!(text.contains("the final cell"), "{text}");
     assert_eq!(text.matches("figure").count(), 81);
 }
+
+fn paginated_manual() -> Vec<u8> {
+    use lopdf::{Dictionary, Document, Object, Stream, dictionary};
+    let mut doc = Document::with_version("1.5");
+    let parent = doc.new_object_id();
+    let font =
+        doc.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"});
+    let mut children = Vec::new();
+    for page in 1..=101 {
+        let body = format!("BT /F1 12 Tf (Manual page {page}.) Tj ET");
+        let contents = doc.add_object(Stream::new(Dictionary::new(), body.into_bytes()));
+        let id = doc.add_object(dictionary! {"Type"=>"Page","Parent"=>parent,"Contents"=>contents});
+        children.push(Object::Reference(id));
+    }
+    doc.set_object(
+        parent,
+        dictionary! {"Type"=>"Pages","Count"=>101,"Kids"=>children,
+        "Resources"=>dictionary!{"Font"=>dictionary!{"F1"=>font}},
+        "MediaBox"=>vec![0.into(),0.into(),300.into(),300.into()]},
+    );
+    let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>parent});
+    doc.trailer.set("Root", root);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("save generated manual");
+    bytes
+}
+
+#[tokio::test]
+async fn reading_101_pages_keeps_the_newest_window_native_on_a_200k_model() {
+    let fixture = Fixture::new();
+    let server = MockServer::start().await;
+    std::fs::write(fixture.0.join("manual.pdf"), paginated_manual()).unwrap();
+    Mock::given(method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = req.body_json().expect("Messages request");
+            let messages = body["messages"].to_string();
+            let next = if !messages.contains("first-window") {
+                Some(("first-window", json!({"path":"manual.pdf"})))
+            } else if !messages.contains("last-window") {
+                Some(("last-window", json!({"path":"manual.pdf","offset":101})))
+            } else {
+                None
+            };
+            let sse = next.map_or_else(response, |(id, args)| {
+                response_with(
+                    &json!({"type":"tool_use","id":id,"name":"read","input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":args.to_string()}),
+                    "tool_use",
+                )
+            });
+            ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream")
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let out = fixture
+        .command(&server.uri())
+        .args(["--model", "claude-haiku-4-5", "Read every page."])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = server.received_requests().await.unwrap();
+    let result = |index: usize, id: &str| {
+        let body: Value = requests[index].body_json().unwrap();
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["content"].as_array().into_iter().flatten())
+            .find(|p| p["tool_use_id"] == id)
+            .unwrap()["content"]
+            .clone()
+    };
+    let first = result(1, "first-window");
+    assert_eq!(first[1]["type"], "document");
+    let final_first = result(2, "first-window");
+    assert_eq!(final_first[1]["type"], "text");
+    assert!(
+        final_first[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Manual page 100.")
+    );
+    let last = result(2, "last-window");
+    assert_eq!(last[1]["type"], "document");
+    let data = last[1]["source"]["data"].as_str().unwrap();
+    assert_eq!(
+        verona_tools_fs::documents::extract_pdf_text(data)
+            .unwrap()
+            .trim(),
+        "Manual page 101."
+    );
+}

@@ -90,18 +90,38 @@ pub(super) fn read(
     })
 }
 
+/// Count pages charged to the provider for a bounded inline PDF.
+///
+/// # Errors
+/// Returns an error on oversized, malformed or encrypted PDF input.
+pub fn pdf_page_count(data: &str) -> Result<usize, ToolError> {
+    let bytes = inline_bytes(data)?;
+    let info = Document::load_metadata_mem(&bytes)
+        .map_err(|e| ToolError::failed(format!("Invalid PDF metadata: {e}")))?;
+    if info.encrypted || info.page_count == 0 {
+        return Err(ToolError::failed(
+            "PDF must be unencrypted and contain at least one page",
+        ));
+    }
+    Ok(info.page_count as usize)
+}
+
+fn inline_bytes(data: &str) -> Result<Vec<u8>, ToolError> {
+    if data.len() > MAX_INPUT.div_ceil(3) * 4 {
+        return Err(ToolError::failed("PDF exceeds the 32 MiB input limit"));
+    }
+    BASE64_STANDARD
+        .decode(data)
+        .map_err(|_| ToolError::failed("Invalid base64 PDF"))
+}
+
 /// Extract bounded readable text from an inline PDF tool result when a provider cannot accept PDFs.
 /// Page selection has already been applied to the stored bytes.
 ///
 /// # Errors
 /// Returns an error for an unreadable PDF or one outside the document read limits.
 pub fn extract_pdf_text(base64: &str) -> Result<String, ToolError> {
-    if base64.len() > MAX_INPUT.div_ceil(3) * 4 {
-        return Err(ToolError::failed("PDF exceeds the 32 MiB input limit"));
-    }
-    let bytes = BASE64_STANDARD
-        .decode(base64)
-        .map_err(|_| ToolError::failed("Invalid base64 PDF"))?;
+    let bytes = inline_bytes(base64)?;
     let (doc, pages) = load(&bytes)?;
     if pages.len() > PAGE_LIMIT {
         return Err(ToolError::failed("PDF text window exceeds 100 pages"));

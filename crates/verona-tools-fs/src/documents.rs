@@ -18,7 +18,7 @@ use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 mod notebook;
 mod pdf;
 
-pub use pdf::extract_pdf_text;
+pub use pdf::{extract_pdf_text, pdf_page_count};
 
 const MAX_INPUT: usize = 32 * 1024 * 1024;
 static WORKERS: Semaphore = Semaphore::const_new(2);

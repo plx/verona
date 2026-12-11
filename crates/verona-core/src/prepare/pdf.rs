@@ -1,37 +1,205 @@
-//! Extract PDF tool results only for a target without native document input (#227).
+//! Fit retained tool media to the target model without changing its canonical receipt (#227).
 
 use verona_content::block::{ContentBlock, MediaSource};
 use verona_provider::{
-    adapter::{Change, Transformation},
+    adapter::{Capabilities, Change, MediaLimits, Transformation},
     request::CanonicalRequest,
 };
+use verona_tools_fs::documents::{extract_pdf_text, pdf_page_count};
 
-pub(super) fn text_results(request: &mut CanonicalRequest) -> Vec<Transformation> {
+#[derive(Default)]
+struct Cost {
+    images: usize,
+    pages: usize,
+    bytes: usize,
+}
+
+impl Cost {
+    fn of(block: &ContentBlock) -> Self {
+        let (source, images) = match block {
+            ContentBlock::Image(image) => (&image.source, 1),
+            ContentBlock::Document(document) => (&document.source, 0),
+            ContentBlock::Opaque(block) if block.raw["type"] == "image" => {
+                return Self {
+                    images: 1,
+                    ..Self::default()
+                };
+            }
+            _ => return Self::default(),
+        };
+        let (bytes, pages) = match source {
+            MediaSource::Base64 { media_type, data } => {
+                let pages = if images == 0 && media_type == "application/pdf" {
+                    // The adapter handles invalid source attachments. Unreadable
+                    // tool PDFs cannot displace a valid native page window.
+                    pdf_page_count(data).unwrap_or(usize::MAX)
+                } else {
+                    0
+                };
+                (data.len(), pages)
+            }
+            MediaSource::Text { text, .. } => (text.len(), 0),
+            MediaSource::Url { .. } | MediaSource::File { .. } => (0, 0),
+        };
+        Self {
+            images,
+            pages,
+            bytes,
+        }
+    }
+
+    fn fits(&self, remaining: &MediaLimits) -> bool {
+        self.images <= remaining.images
+            && self.pages <= remaining.pdf_pages
+            && self.bytes <= remaining.inline_bytes
+    }
+
+    fn reserve(&self, remaining: &mut MediaLimits) {
+        remaining.images = remaining.images.saturating_sub(self.images);
+        remaining.pdf_pages = remaining.pdf_pages.saturating_sub(self.pages);
+        remaining.inline_bytes = remaining.inline_bytes.saturating_sub(self.bytes);
+    }
+}
+
+fn adaptable(block: &ContentBlock) -> bool {
+    match block {
+        ContentBlock::Image(_) => true,
+        ContentBlock::Document(d) => {
+            matches!(&d.source, MediaSource::Base64 {media_type,..} if media_type=="application/pdf")
+        }
+        _ => false,
+    }
+}
+
+fn replacement(
+    block: &ContentBlock,
+    capabilities: &Capabilities,
+    remaining: &mut Option<MediaLimits>,
+) -> Option<(String, &'static str)> {
+    if !adaptable(block) {
+        return None;
+    }
+    let no_pdf = matches!(block, ContentBlock::Document(_)) && !capabilities.documents;
+    if !no_pdf {
+        let limit = remaining.as_mut()?;
+        let cost = Cost::of(block);
+        if cost.fits(limit) {
+            cost.reserve(limit);
+            return None;
+        }
+    }
+    match block {
+        ContentBlock::Document(document) => {
+            let MediaSource::Base64 { data, .. } = &document.source else {
+                return None;
+            };
+            let text = extract_pdf_text(data)
+                .unwrap_or_else(|e| format!("[PDF text extraction unavailable: {e}]"));
+            let reason = if no_pdf {
+                "Rendered PDF tool result as text for a model without document input"
+            } else {
+                "Rendered PDF tool result as text to fit request-wide media limits"
+            };
+            Some((text, reason))
+        }
+        ContentBlock::Image(_) => Some((
+            "[Earlier tool image omitted to fit the request's media limit]".into(),
+            "Replaced tool image to fit request-wide media limits",
+        )),
+        _ => None,
+    }
+}
+
+pub(super) fn fit_tool_media(
+    request: &mut CanonicalRequest,
+    capabilities: &Capabilities,
+) -> Vec<Transformation> {
+    let mut remaining = capabilities.media_limits;
+    if let Some(limit) = &mut remaining {
+        // Preserve user attachments and all media the tool renderer cannot adapt.
+        for block in request.items.iter().flat_map(|item| &item.item.content) {
+            if let ContentBlock::ToolResult(result) = block {
+                for part in result.content.iter().filter(|p| !adaptable(p)) {
+                    Cost::of(part).reserve(limit);
+                }
+            } else {
+                Cost::of(block).reserve(limit);
+            }
+        }
+    }
     let mut changes = Vec::new();
-    for item in &mut request.items {
-        for (block, content) in item.item.content.iter_mut().enumerate() {
+    for (item_index, item) in request.items.iter_mut().enumerate().rev() {
+        for (block, content) in item.item.content.iter_mut().enumerate().rev() {
             let ContentBlock::ToolResult(result) = content else {
                 continue;
             };
             for (part, output) in result.content.iter_mut().enumerate() {
-                let ContentBlock::Document(document) = output else {
-                    continue;
-                };
-                let MediaSource::Base64 { media_type, data } = &document.source else {
-                    continue;
-                };
-                if media_type != "application/pdf" {
-                    continue;
+                if let Some((text, reason)) = replacement(output, capabilities, &mut remaining) {
+                    *output = ContentBlock::text(text);
+                    changes.push((
+                        (item_index, block, part),
+                        Transformation {
+                            source: item.source.clone(),
+                            block: Some(block),
+                            change: Change::Converted {
+                                reason: format!("{reason} (part {part})"),
+                            },
+                        },
+                    ));
                 }
-                let text = verona_tools_fs::documents::extract_pdf_text(data)
-                    .unwrap_or_else(|err| format!("[PDF text extraction unavailable: {err}]"));
-                *output = ContentBlock::text(text);
-                changes.push(Transformation{
-                    source:item.source.clone(),block:Some(block),
-                    change:Change::Converted{reason:format!("Rendered PDF tool result part {part} as text for a model without document input")}
-                });
             }
         }
     }
-    changes
+    changes.sort_unstable_by_key(|(position, _)| *position);
+    changes.into_iter().map(|(_, change)| change).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use verona_content::{
+        block::{ImageBlock, ToolResultBlock},
+        item::Item,
+    };
+    use verona_provider::request::RequestItem;
+
+    fn image() -> ContentBlock {
+        ContentBlock::Image(ImageBlock {
+            source: MediaSource::Url {
+                url: "https://example.invalid/figure.png".into(),
+            },
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn user_images_keep_priority_and_the_newest_tool_receipts_fit(
+            limit in 0usize..22, pinned in 0usize..8, counts in proptest::collection::vec(0usize..7,0..12)
+        ) {
+            let mut request = CanonicalRequest::new("model");
+            for (n,count) in counts.iter().copied().enumerate() {
+                let result = ToolResultBlock::new(n.to_string(),vec![image();count]);
+                request.items.push(RequestItem::new(format!("read-{n}"),Item::user(vec![result.into()])));
+            }
+            request.items.push(RequestItem::new("attachment",Item::user(vec![image();pinned])));
+            let caps = Capabilities {
+                images:true, documents:true,
+                media_limits:Some(MediaLimits{images:limit,pdf_pages:100,inline_bytes:usize::MAX}),
+                ..Capabilities::default()
+            };
+            let changes=fit_tool_media(&mut request,&caps);
+            let mut remaining=limit.saturating_sub(pinned);
+            let mut omitted=0;
+            for (item,&count) in request.items.iter().zip(&counts).rev() {
+                let ContentBlock::ToolResult(result) = &item.item.content[0] else { panic!("tool result") };
+                let kept=result.content.iter().filter(|p| matches!(p,ContentBlock::Image(_))).count();
+                prop_assert_eq!(kept,count.min(remaining));
+                remaining-=kept;
+                omitted+=count-kept;
+            }
+            prop_assert_eq!(omitted,changes.len());
+            prop_assert_eq!(&request.items.last().unwrap().item.content,&vec![image();pinned]);
+        }
+    }
 }
