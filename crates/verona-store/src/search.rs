@@ -1,0 +1,256 @@
+//! Full-text archive search across a project's sessions (spec 9.5 and 16.1).
+//! Owned by #251. Queries follow recorded attempt relationships, including
+//! closed attempts, independently of which entries remain on the current path.
+
+//! The index uses SQLite FTS5. A projected project append updates it in the
+//! event's transaction. Search catches up sessions written directly to the
+//! journal. Searchable text comes from stored objects and can be rebuilt
+//! without rerunning tools or contacting a provider.
+//!
+//! ```no_run
+//! use verona_store::{layout::ProjectStore, search::{ArchiveQuery, SearchError}};
+//!
+//! fn find_past_work(store: &ProjectStore) -> Result<(), SearchError> {
+//!     let query = ArchiveQuery { limit: 10, ..ArchiveQuery::new("migration plan") };
+//!     for hit in store.search(&query)?.hits {
+//!         println!("{} {}  {}", hit.event.session_id, hit.record_id, hit.snippet);
+//!     }
+//!     Ok(())
+//! }
+//! ```
+
+use rusqlite::{Connection, OptionalExtension, params};
+use verona_model::{
+    id::{ScopeId, SessionId},
+    refs::{EventRef, Timestamp},
+};
+
+use crate::{
+    journal::{Journal, JournalError, Seq},
+    layout::{LayoutError, ProjectStore},
+    projections::{ProjectionError, Projector, open_read_only},
+    schema::StoreOptions,
+};
+
+pub(crate) mod index;
+
+/// A literal full-text phrase and optional filters. Results default to the 50
+/// newest matching records in this project. A scope includes descendant attempts.
+#[derive(Debug, Clone)]
+pub struct ArchiveQuery<'a> {
+    /// Words to find as a phrase using SQLite's Unicode tokenizer.
+    pub text: &'a str,
+    /// Restrict to the session's recorded project assignment.
+    pub project: Option<&'a str>,
+    /// Restrict to one session database in this project.
+    pub session: Option<SessionId>,
+    /// Restrict to work attributed to this scope or its descendants.
+    pub scope: Option<ScopeId>,
+    /// Maximum number of hits across all selected sessions.
+    pub limit: usize,
+}
+
+impl<'a> ArchiveQuery<'a> {
+    /// Searches all sessions in the opened project.
+    #[must_use]
+    pub const fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            project: None,
+            session: None,
+            scope: None,
+            limit: 50,
+        }
+    }
+}
+
+/// One directly indexed record, with a link to the event that recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveHit {
+    /// The event to open in history.
+    pub event: EventRef,
+    /// Its sequence number within the session.
+    pub seq: Seq,
+    /// Its recorded time, used for ordering hits across sessions.
+    pub recorded_at: Timestamp,
+    /// One of `message_received`, `message_sent`, `content`, `note`, `outcome` or `export`.
+    pub kind: String,
+    /// The stable ID of the message, entry, note, outcome or export.
+    pub record_id: String,
+    /// An excerpt of the indexed text around the phrase.
+    pub snippet: String,
+}
+
+/// Results from the session-local indexes. Referenced objects may arrive after
+/// their journal rows, for example during a store restore.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ArchiveResults {
+    /// Matching records, newest recorded time first, with stable ties.
+    pub hits: Vec<ArchiveHit>,
+    /// Events in the selected sessions with at least one missing search object.
+    /// A future query retries these objects, even if no events have been added.
+    pub incomplete_events: usize,
+}
+
+/// Failure to synchronize or query a session archive index.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SearchError {
+    /// The project's session databases could not be enumerated.
+    #[error(transparent)]
+    Layout(#[from] LayoutError),
+    /// The journal could not be read.
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+    /// The session could not be projected from its events and objects.
+    #[error(transparent)]
+    Projection(#[from] ProjectionError),
+    /// Repeated journal-only appends kept the archive behind during this read.
+    #[error("session {0} advanced repeatedly while catching up its archive index")]
+    HeadMoved(SessionId),
+    /// The full-text index could not be queried.
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+impl ProjectStore {
+    /// Searches the project's archived records, catching up journals written
+    /// without projections and indexing newly available objects. A session that
+    /// does not exist produces no hits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a journal or object is corrupt, a session cannot be
+    /// projected, or the full-text query fails.
+    pub fn search(&self, query: &ArchiveQuery<'_>) -> Result<ArchiveResults, SearchError> {
+        let mut result = ArchiveResults::default();
+        let text = query.text.trim().replace('\0', " ");
+        if text.trim().is_empty() || query.limit == 0 {
+            return Ok(result);
+        }
+        let phrase = format!("\"{}\"", text.replace('"', "\"\""));
+        let sessions = match query.session {
+            Some(id) if self.head(&id.to_string())? == Seq::ZERO => return Ok(result),
+            Some(id) => vec![id],
+            None => self.session_ids()?,
+        };
+        let projector = Projector::new();
+        for id in sessions {
+            let conn = open_read_only(&self.session_path(&id), &StoreOptions::default())?;
+            let key = id.to_string();
+            let tx = snapshot(&conn, self, &projector, id)?;
+            let project: Option<String> = tx
+                .query_row(
+                    "SELECT project_id FROM projection_sessions WHERE session_id=?1",
+                    [&key],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            if query
+                .project
+                .is_some_and(|expected| Some(expected) != project.as_deref())
+            {
+                continue;
+            }
+            let missing: i64 = tx.query_row(
+                "SELECT count(*) FROM archive_pending WHERE session=?1",
+                [&key],
+                |r| r.get(0),
+            )?;
+            result.incomplete_events += usize::try_from(missing)
+                .map_err(|_| ProjectionError::OutOfRange("pending archive count"))?;
+            result.hits.extend(query_session(&tx, id, query, &phrase)?);
+            // Keep memory bounded by the global limit as well as the per-session limit.
+            result.hits.sort_by(|a, b| {
+                b.recorded_at
+                    .cmp(&a.recorded_at)
+                    .then_with(|| a.event.session_id.cmp(&b.event.session_id))
+                    .then_with(|| b.seq.cmp(&a.seq))
+                    .then_with(|| a.kind.cmp(&b.kind))
+                    .then_with(|| a.record_id.cmp(&b.record_id))
+            });
+            result.hits.truncate(query.limit);
+        }
+        Ok(result)
+    }
+}
+
+// Check the frontier and query records in the same read transaction. A
+// journal-only append racing catch-up cannot mix new scope metadata with older hits.
+fn snapshot<'a>(
+    conn: &'a Connection,
+    project: &ProjectStore,
+    projector: &Projector,
+    session: SessionId,
+) -> Result<rusqlite::Transaction<'a>, SearchError> {
+    let key = session.to_string();
+    for attempt in 0..=8 {
+        let tx = conn.unchecked_transaction()?;
+        if index::current(&tx, &key, attempt > 0)? {
+            return Ok(tx);
+        }
+        drop(tx);
+        if attempt < 8 {
+            projector.catch_up(project, &session)?;
+        }
+    }
+    Err(SearchError::HeadMoved(session))
+}
+
+fn query_session(
+    conn: &Connection,
+    session: SessionId,
+    query: &ArchiveQuery<'_>,
+    phrase: &str,
+) -> Result<Vec<ArchiveHit>, SearchError> {
+    let mut stmt = conn.prepare_cached(
+        "WITH RECURSIVE subtree(id) AS (
+            SELECT attempt_id FROM projection_attempts WHERE session_id=?1 AND scope_id=?2
+            UNION SELECT a.attempt_id FROM projection_attempts a JOIN subtree s
+                ON a.parent_attempt_id=s.id WHERE a.session_id=?1
+        )
+        SELECT r.event,r.seq,r.recorded_at,r.kind,r.id,snippet(archive_text,0,'','',' … ',20)
+        FROM archive_text JOIN archive_records r ON r.rowid=archive_text.rowid
+        WHERE archive_text MATCH ?3 AND r.session=?1 AND (?2 IS NULL OR EXISTS (
+            SELECT 1 FROM archive_owners o JOIN subtree s ON s.id=o.attempt
+            WHERE o.session=r.session AND o.kind=r.kind AND o.id=r.id
+        ))
+        ORDER BY r.recorded_at DESC,r.seq DESC,r.kind,r.id LIMIT ?4",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            session.to_string(),
+            query.scope.map(|s| s.to_string()),
+            phrase,
+            i64::try_from(query.limit).unwrap_or(i64::MAX)
+        ],
+        |r| {
+            let id: String = r.get(0)?;
+            let event_id = id.parse().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
+            })?;
+            let sequence: i64 = r.get(1)?;
+            let seq = Seq::new(
+                u64::try_from(sequence)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, sequence))?,
+            );
+            Ok(ArchiveHit {
+                event: EventRef {
+                    session_id: session,
+                    event_id,
+                },
+                seq,
+                recorded_at: Timestamp::from_millis(r.get(2)?),
+                kind: r.get(3)?,
+                record_id: r.get(4)?,
+                snippet: r.get(5)?,
+            })
+        },
+    )?;
+    rows.collect::<Result<_, _>>().map_err(Into::into)
+}

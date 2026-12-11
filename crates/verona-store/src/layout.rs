@@ -362,6 +362,10 @@ fn parse_session(session: &str) -> Result<SessionId, JournalError> {
 }
 
 impl Journal for ProjectStore {
+    fn archive_objects(&self) -> Option<&dyn crate::objects::ObjectStore> {
+        Some(self.objects.as_ref())
+    }
+
     fn head(&self, session: &str) -> Result<Seq, JournalError> {
         match self.existing_session(&parse_session(session)?)? {
             Some(journal) => journal.head(session),

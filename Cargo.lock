@@ -4085,6 +4085,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "verona-content",
  "verona-model",
 ]
 
