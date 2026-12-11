@@ -58,6 +58,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
+use verona_config::load::Config;
 use verona_content::block::{
     ContentBlock, ImageBlock, MediaSource, ToolCallBlock, ToolResultBlock,
 };
@@ -82,6 +83,7 @@ use verona_tools::context::{EnvironmentHandle, ToolContext};
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
 
+use crate::controls::{SettingsError, read_object};
 use crate::prepare::{
     CachePlacement, Materialize, MaterializeError, ModelConfig, PrepareError, PrepareInput,
     PreparedInvocation, RequestPreamble, ResultLowering, ScopeResultRef, load_item, prepare,
@@ -112,7 +114,7 @@ pub const DEFAULT_MAX_ITERATIONS: NonZeroUsize = match NonZeroUsize::new(50) {
 };
 
 /// How the loop runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoopConfig {
     /// The request parameters for every invocation.
     pub model: ModelConfig,
@@ -205,6 +207,9 @@ pub enum LoopError {
     /// no control has changed and `session.created` was never applied.
     #[error("the session has no control revision")]
     NoControlRevision,
+    /// A session configuration could not be recorded or replayed.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
     /// Another invocation of the session is still active. A session has at
     /// most one (spec 14.1). An invocation left active by a crash needs
     /// reconciliation first.
@@ -237,7 +242,7 @@ impl LoopError {
     /// appended.
     #[must_use]
     pub const fn is_head_conflict(&self) -> bool {
-        matches!(self, Self::Session(error) if error.is_head_conflict())
+        matches!(self, Self::Session(error) | Self::Settings(SettingsError::Session(error)) if error.is_head_conflict())
     }
 }
 
@@ -383,8 +388,27 @@ impl AgentLoop {
     /// # Errors
     ///
     /// When the epoch cannot be started.
-    pub fn start(mut session: Session, setup: LoopSetup) -> Result<Self, LoopError> {
-        if session.epoch().is_none() {
+    pub fn start(session: Session, setup: LoopSetup) -> Result<Self, LoopError> {
+        Self::start_configured(session, setup, None)
+    }
+
+    /// Starts with a snapshot of the loaded configuration. An existing
+    /// session reuses its recorded settings and epoch preamble. Call
+    /// [`Session::apply_config`] to explicitly apply new ambient settings.
+    ///
+    /// # Errors
+    ///
+    /// When configuration cannot be recorded or replayed, or the epoch
+    /// cannot be started.
+    pub fn start_configured(
+        mut session: Session,
+        mut setup: LoopSetup,
+        ambient: Option<&Config>,
+    ) -> Result<Self, LoopError> {
+        session.initialize_settings(setup.adapter.info().id, &setup.config, ambient)?;
+        if let Some(epoch) = session.epoch() {
+            setup.preamble = read_object(&session, epoch.preamble_ref)?;
+        } else {
             session.start_epoch(&setup.preamble)?;
         }
         Ok(Self {
@@ -465,7 +489,7 @@ impl AgentLoop {
         invocations: &mut Vec<InvocationId>,
         operations: &mut Vec<OperationId>,
     ) -> Result<LoopStop, LoopError> {
-        for _ in 0..self.setup.config.max_iterations.get() {
+        for _ in 0..self.session.settings()?.loop_config()?.max_iterations.get() {
             self.enter(LoopState::Preparing);
             let prepared = self.prepare()?;
             let invocation_id = prepared.input.invocation_id;
@@ -564,6 +588,7 @@ impl AgentLoop {
             .revision
             .or(state.session.created_by)
             .ok_or(LoopError::NoControlRevision)?;
+        let model = session.settings()?.model(&self.setup.adapter.info().id)?;
         let input = PrepareInput {
             session_id: session.id(),
             invocation_id: session.next_id(),
@@ -573,7 +598,7 @@ impl AgentLoop {
             epoch,
             preamble: &self.setup.preamble,
             path,
-            config: &self.setup.config.model,
+            config: &model,
         };
         let placement = match &self.cache_plan {
             Some(previous) => CachePlacement::new().with_previous(previous),
@@ -1301,6 +1326,7 @@ mod tests {
         ];
         let mut expected = vec![
             "session.created",
+            "config.applied",
             "epoch.started",
             "message.received",
             "context.transition_committed",
