@@ -418,16 +418,17 @@ fn preamble(
             family: ModelFamily::new(family)?,
             scope_guidance: None,
             tools: tools
-                .definitions()
-                .into_iter()
+                .iter()
+                .filter(|entry| entry.trust() == verona_tools::source::SourceTrust::Trusted)
+                .map(verona_tools::registry::RegisteredTool::definition)
                 // Family-specific guidance lives in the selected tool declaration.
                 .filter(|d| {
                     d.variants.is_empty()
                         && !matches!(d.name.as_str(), "edit" | "multi_edit" | "apply_patch")
                 })
                 .map(|d| ToolGuidance {
-                    name: d.name,
-                    guidance: d.description,
+                    name: d.name.clone(),
+                    guidance: d.description.clone(),
                 })
                 .collect(),
             environment: EnvironmentFacts {

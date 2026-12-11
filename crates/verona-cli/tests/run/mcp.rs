@@ -60,6 +60,7 @@ async fn project_server_starts_only_in_the_approved_checkout() {
             .collect();
         if decision == Some("--yes") {
             assert_eq!(names, ["mcp__local__echo"]);
+            assert!(!sent["system"].to_string().contains("mcp__local__echo"));
         } else {
             assert_eq!(names, Vec::<&str>::new());
         }
