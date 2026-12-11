@@ -875,6 +875,7 @@ impl AgentLoop {
                 ))
             })?;
         let access = verona_credentials::secret::ExposeSecret::expose_secret(&token);
+        self.scheduler.secrets.add_credential(access);
         Ok(Credentials::BearerToken(
             verona_provider::adapter::Secret::new(access),
         ))
