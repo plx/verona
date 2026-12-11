@@ -7,6 +7,12 @@ cargo build --locked -p verona-cli
 ./target/debug/verona --help
 ```
 
+## List and invoke slash commands
+
+Run `verona commands list` to see available slash commands with their names, argument hints and sources. Add `--json` to inspect the path and origin for each active definition and any definitions it shadows. The built-in `/help` command lists the same registry. Project files take precedence over personal files, and native Verona definitions take precedence over Claude definitions in the same scope.
+
+Use `verona commands invoke /review main` to print the rendered goal for a local `review.md` command. `verona commands invoke /review main --json` also prints its template identity, requested capabilities, tool grants, role and result contract. Listing and local invocation work without provider credentials. Embedded clients can register a connected MCP server's prompts in this registry and invoke them by qualified name. [Slash command definitions and runtime](../crates/verona-commands/README.md#list-and-invoke-commands)
+
 ## Diagnose a setup
 
 Run `verona doctor` before the first model call or when a run fails during setup. To check a particular project's configuration and storage, pass its working directory. Use the same `-c KEY=VALUE` overrides you would pass to `run`. A named profile can supply the same settings across commands with `VERONA_PROFILE=careful`. Use `verona config watch --json` to follow file edits and see which effective keys changed. [Configuration profiles](configuration.md#named-profiles-and-live-changes)
@@ -114,6 +120,12 @@ Use the other scope tools when the next step changes the direction of the work.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
+### Load capability manuals in an embedding
+
+Use `RequestPreamble::index_manuals` with the session's object store before the epoch starts. Each manual has a name, a one-line description and a full body. Startup requests show the names and descriptions. Look up a name with `RequestPreamble::capability_index` and pass its reference to `Session::change_capability` to add or remove the manual at the current context position. A host can also store a newly created manual during the session and load its immutable reference. [Capability indexes and loads](spec/data-model.md#111-an-index-in-the-preamble-loads-in-the-sequence)
+
+Choose region retention for guidance used in one attempt. After that attempt folds, the next request contains its result and the manual's body leaves the path. Use session anchoring for standing guidance and rederivable retention for trigger-driven rules. During rebuild planning, `plan_hoist` can place repeated loads from sibling attempts in their nearest shared region. The replacement names its sources and keeps the trigger. [Lifetimes and hoisting](spec/data-model.md#112-lifetimes-and-hoisting)
+
 ## Delegate to a child session
 
 In headless runs the model can call `child_spawn` with a task, an optional role and an optional named agent. It receives a `task_id` that belongs to the delegating session. `child_send` queues follow-up guidance using that ID, and `child_wait` returns the child's status, final text and any structured result. The parent can continue other work between starting and collecting a child.
@@ -137,6 +149,10 @@ Call `ChildSession::join` to deliver the outcome to the parent's inbox and obtai
 Engine clients reopen a session with `resume_session`. The engine acquires its writer lock, replays the journal, and records what it can establish about interrupted work. A tool that was requested but never started is cancelled. A tool that was running has an unknown external outcome. Inspect its effect before deciding whether to repeat it. Earlier completed operations keep their recorded results.
 
 The next model request includes an answer for each call in an interrupted round, including siblings that never started. Recovery itself makes no tool calls or provider requests. A new user message continues the session.
+
+## Changes to files you have read
+
+During a local run, Verona watches files returned by `read` and `view_image`. If another program modifies, removes or recreates one, Verona records a file-change notice for the next model turn. The model must read the file again before writing over stale contents. The watcher checks current read permissions before inspecting a path and coalesces repeated notifications. Writes performed by the same session update its recorded view of the file.
 
 ## Inspect a recorded session
 

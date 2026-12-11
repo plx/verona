@@ -47,6 +47,15 @@ fn configured(
     mode: ApprovalMode,
     config: LoopConfig,
 ) -> (AgentLoop, Arc<ScriptedProvider>) {
+    configured_with_manuals(script, mode, config, &[])
+}
+
+fn configured_with_manuals(
+    script: Script,
+    mode: ApprovalMode,
+    config: LoopConfig,
+    manuals: &[verona_model::capability::Manual],
+) -> (AgentLoop, Arc<ScriptedProvider>) {
     let provider = Arc::new(ScriptedProvider::new(script));
     let mut session = Session::create(SessionEnv::new(
         Arc::new(SqliteJournal::open_in_memory().unwrap()),
@@ -67,10 +76,14 @@ fn configured(
     registry
         .register(ToolOrigin::Builtin, Arc::new(Read))
         .unwrap();
+    let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry);
+    preamble
+        .index_manuals(session.store(), manuals)
+        .expect("fixture capability index");
     let setup = LoopSetup {
         adapter: provider.clone(),
         credentials: Credentials::None,
-        preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry),
+        preamble,
         tools: Arc::new(registry),
         environment: None,
         config,
@@ -97,6 +110,75 @@ fn configured(
         .submit(&Item::text(Role::User, "Investigate the build."))
         .unwrap();
     (agent, provider)
+}
+
+#[tokio::test]
+async fn the_index_stays_frozen_while_scoped_manuals_enter_and_leave_the_sequence() {
+    use verona_model::{
+        capability::{Manual, active},
+        entry::{CapabilityAction, Retention},
+    };
+    let manual = Manual {
+        name: "build-guide".into(),
+        description: "Guide to the build fixture.".into(),
+        body: "Follow fixture procedure K-202.".into(),
+    };
+    let script = Script::new()
+        .turn(Turn::new().tool_call(
+            "open",
+            "scope_enter",
+            json!({"goal":"Investigate the compile error"}),
+        ))
+        .turn(Turn::new().text("Waiting for guidance."))
+        .turn(
+            Turn::new()
+                .expect(Matcher::contains_text("Follow fixture procedure K-202."))
+                .tool_call(
+                    "done",
+                    "scope_finish",
+                    json!({"narrative":"Verified the fix."}),
+                ),
+        )
+        .turn(Turn::new().text("Finished."));
+    let (mut agent, provider) = configured_with_manuals(
+        script,
+        ApprovalMode::AcceptAll,
+        LoopConfig::new(ModelConfig::new("scripted")),
+        &[manual],
+    );
+    agent.run().await.unwrap();
+    let preamble = &agent.setup.preamble;
+    let reference = preamble
+        .capability_index()
+        .get("build-guide")
+        .unwrap()
+        .reference;
+    let frozen = preamble.object_ref().unwrap();
+    let entry = agent
+        .session_mut()
+        .change_capability(
+            reference,
+            CapabilityAction::Add,
+            Retention::Region,
+            ActorRef::User,
+        )
+        .unwrap();
+    assert!(active(agent.session().state().context.head().unwrap()).contains(&reference));
+    agent.run().await.unwrap();
+    assert!(!active(agent.session().state().context.head().unwrap()).contains(&reference));
+    let requests = provider.canonical_requests();
+    assert_eq!(requests.len(), 4);
+    for (i, request) in requests.iter().enumerate() {
+        let prefix = serde_json::to_string(&request.preamble).unwrap();
+        assert!(prefix.contains("Guide to the build fixture."));
+        assert!(!prefix.contains("K-202"));
+        let sequence = serde_json::to_string(&request.items).unwrap();
+        assert_eq!(sequence.contains("K-202"), i == 2);
+        if i == 2 {
+            assert!(sequence.contains(&entry.to_string()));
+        }
+    }
+    assert_eq!(frozen, agent.session().epoch().unwrap().preamble_ref);
 }
 
 #[tokio::test]

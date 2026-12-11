@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use verona_content::block::ContentBlock;
 use verona_content::item::{Item, Role};
 use verona_model::cut::{CutError, ProtocolRules, protocol_group};
-use verona_model::entry::{ContextEntry, EntryBody};
+use verona_model::entry::{CapabilityAction, ContextEntry, EntryBody};
 use verona_model::id::{AttemptId, EntryId, InvocationId, ObjectRef, ProtocolGroupId};
 use verona_model::outcome::{Outcome, Rung};
 use verona_model::proposal::ProposalSurface;
@@ -270,6 +270,15 @@ impl<'a> StoreMaterializer<'a> {
 }
 
 impl Materialize for StoreMaterializer<'_> {
+    fn capability(
+        &self,
+        _entry: &ContextEntry,
+        action: CapabilityAction,
+        reference: &ObjectRef,
+    ) -> Result<Option<Item>, MaterializeError> {
+        crate::capabilities::materialize(self.store, action, *reference).map(Some)
+    }
+
     fn content(
         &self,
         _entry: &ContextEntry,
@@ -327,6 +336,15 @@ impl<'a> ScopeCutRules<'a> {
 }
 
 impl Materialize for ScopeCutRules<'_> {
+    fn capability(
+        &self,
+        entry: &ContextEntry,
+        action: CapabilityAction,
+        reference: &ObjectRef,
+    ) -> Result<Option<Item>, MaterializeError> {
+        self.materializer.capability(entry, action, reference)
+    }
+
     fn content(
         &self,
         entry: &ContextEntry,

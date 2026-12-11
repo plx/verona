@@ -4,6 +4,7 @@
 //! the authorization before execution. Only allowed calls get a started event.
 //! Results are appended in model call order even if reads finish out of order.
 
+mod file_changes;
 mod spill_reader;
 
 pub(crate) use spill_reader::install_spill_reader;
@@ -53,6 +54,8 @@ use crate::session::{EventDraft, SessionError};
 /// a headless approver that denies requests requiring a person.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
+    /// Shared read tracker for external file-change notices in local sessions.
+    pub file_tracker: Option<Arc<verona_tools_fs::state::FileStateTracker>>,
     /// Optional local language servers for post-edit diagnostics.
     pub diagnostics: Option<Arc<crate::diagnostics::DiagnosticFeedback>>,
     /// The layered rules and managed ceiling.
@@ -78,6 +81,7 @@ impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
             diagnostics: None,
+            file_tracker: None,
             rules: RuleSet::new(),
             approvals: ApprovalFlow::headless(ApprovalConfig::default()),
             approval_files: None,
@@ -93,6 +97,9 @@ impl Default for SchedulerConfig {
 /// A policy or storage error that prevents the scheduler from running.
 #[derive(Debug, thiserror::Error)]
 pub enum ScheduleError {
+    /// An external file change notice could not be rendered.
+    #[error("could not render file change notice: {0}")]
+    FileNotice(#[source] verona_prompt::template::TemplateError),
     /// The diagnostics notice template could not be rendered.
     #[error("could not render diagnostic notice: {0}")]
     DiagnosticNotice(#[source] verona_prompt::template::TemplateError),
@@ -204,6 +211,15 @@ struct RecordedResult<'a> {
 impl AgentLoop {
     /// Sets the rules, approver and limits for subsequent tool batches.
     pub fn set_scheduler(&mut self, config: SchedulerConfig) {
+        if !self
+            .scheduler
+            .file_tracker
+            .as_ref()
+            .zip(config.file_tracker.as_ref())
+            .is_some_and(|(previous, next)| Arc::ptr_eq(previous, next))
+        {
+            self.file_watch = None;
+        }
         self.scheduler = config;
     }
 
@@ -217,10 +233,7 @@ impl AgentLoop {
         let initial_top = self.top_attempt()?;
         let mut edited = false;
         let paths = self.tool_paths().map_err(ScheduleError::from)?;
-        let bases = PathBases {
-            workspace: paths.as_ref().map(|p| p.workspace().to_owned()),
-            home: self.scheduler.home.clone(),
-        };
+        let bases = self.rule_path_bases(paths.as_deref());
         let mut rules = self.tool_rules()?;
         let mut matcher =
             Arc::new(Matcher::new(&rules, bases.clone()).map_err(ScheduleError::from)?);
@@ -281,6 +294,9 @@ impl AgentLoop {
                 .execute_batch(&pending, invocation, interrupted)
                 .await?;
             for (op, (result, end, report)) in pending.into_iter().zip(results) {
+                if matches!(end, End::Known) && !result.is_error {
+                    self.observe_local_file(op.call);
+                }
                 edited |=
                     matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
                 let source = self.session.archive.as_ref().and_then(|archive| {
@@ -577,6 +593,13 @@ impl AgentLoop {
             .steering
             .cleanup(&mut self.session, invocation, running)
             .await)
+    }
+
+    fn rule_path_bases(&self, paths: Option<&PathPolicy>) -> PathBases {
+        PathBases {
+            workspace: paths.map(|p| p.workspace().to_owned()),
+            home: self.scheduler.home.clone(),
+        }
     }
 
     fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {

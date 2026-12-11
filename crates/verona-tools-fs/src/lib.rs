@@ -13,4 +13,5 @@ pub mod list;
 pub mod read;
 pub mod state;
 pub mod text;
+pub mod watch;
 pub mod write;
