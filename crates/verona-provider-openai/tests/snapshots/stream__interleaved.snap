@@ -145,7 +145,29 @@ expression: "serde_json::to_string_pretty(&golden(fixture)).expect(\"fixture dec
       "index": 2
     },
     {
-      "event": "block_stop",
+      "delta": {
+        "kind": "reasoning_native",
+        "payload": {
+          "provider": "openai",
+          "value": {
+            "encrypted_content": "encrypted-fixture",
+            "id": "rs_fixture",
+            "status": "completed",
+            "summary": [
+              {
+                "text": "Checked the inputs.",
+                "type": "summary_text"
+              },
+              {
+                "text": "Ready.",
+                "type": "summary_text"
+              }
+            ],
+            "type": "reasoning"
+          }
+        }
+      },
+      "event": "block_delta",
       "index": 2
     },
     {
@@ -163,6 +185,10 @@ expression: "serde_json::to_string_pretty(&golden(fixture)).expect(\"fixture dec
       "event": "passthrough",
       "event_type": "response.future.telemetry",
       "provider": "openai"
+    },
+    {
+      "event": "block_stop",
+      "index": 2
     },
     {
       "cache_read_tokens": 30,
@@ -216,6 +242,25 @@ expression: "serde_json::to_string_pretty(&golden(fixture)).expect(\"fixture dec
           "provider": "openai"
         },
         "encrypted": "encrypted-fixture",
+        "native": {
+          "provider": "openai",
+          "value": {
+            "encrypted_content": "encrypted-fixture",
+            "id": "rs_fixture",
+            "status": "completed",
+            "summary": [
+              {
+                "text": "Checked the inputs.",
+                "type": "summary_text"
+              },
+              {
+                "text": "Ready.",
+                "type": "summary_text"
+              }
+            ],
+            "type": "reasoning"
+          }
+        },
         "provider_id": "rs_fixture",
         "summary": [
           "Checked the inputs.",

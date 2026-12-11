@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verona_content::block::{Citation, ContentBlock};
+use verona_content::block::{Citation, ContentBlock, NativePayload};
 
 use crate::error::EventSequenceError;
 
@@ -130,6 +130,11 @@ pub enum Delta {
         /// The encrypted text.
         data: String,
     },
+    /// A finalized native reasoning item retained for stateless replay.
+    ReasoningNative {
+        /// Provider-tagged wire item.
+        payload: NativePayload,
+    },
     /// A fragment of a tool call's JSON arguments, or of a server-tool call's
     /// input. Fragments join into the complete JSON text.
     ToolArguments {
@@ -149,6 +154,7 @@ impl Delta {
             Self::ReasoningSummary { .. } => "reasoning_summary",
             Self::Signature { .. } => "signature",
             Self::Encrypted { .. } => "encrypted",
+            Self::ReasoningNative { .. } => "reasoning_native",
             Self::ToolArguments { .. } => "tool_arguments",
         }
     }
@@ -537,6 +543,9 @@ fn apply_delta(
                 .signature
                 .get_or_insert_with(String::new)
                 .push_str(signature);
+        }
+        (ContentBlock::Reasoning(reasoning), Delta::ReasoningNative { payload }) => {
+            reasoning.native = Some(payload.clone());
         }
         (ContentBlock::Reasoning(reasoning), Delta::Encrypted { data }) => {
             reasoning

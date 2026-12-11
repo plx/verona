@@ -10,7 +10,10 @@ use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, Provide
 use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
-use verona_provider::request::{CanonicalRequest, RequestItem, ToolDefinition};
+use verona_provider::request::{
+    CanonicalRequest, ReasoningControls, ReasoningEffort, ReasoningSummary, RequestItem,
+    ToolDefinition,
+};
 use verona_provider_openai::client::OpenAiClient;
 use wiremock::matchers::{body_bytes, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -85,7 +88,12 @@ async fn mount_stream(server: &MockServer, req: &LoweredRequest, body: &str) {
 async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
     let server = MockServer::start().await;
     let client = local_client(&server);
-    let mut req = question("fixture-model");
+    let mut req = question("gpt-6.2-astra");
+    req.reasoning = Some(ReasoningControls {
+        effort: Some(ReasoningEffort::High),
+        summary: Some(ReasoningSummary::Auto),
+        ..Default::default()
+    });
     req.preamble.tools.push(ToolDefinition::function(
         "schema",
         "read",
@@ -95,12 +103,33 @@ async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
         }),
     ));
     let first = client.lower(&req).unwrap();
-    mount_stream(&server, &first, FIRST).await;
+    let first_wire: Value = serde_json::from_slice(&first.body).unwrap();
+    assert_eq!(
+        first_wire["reasoning"],
+        json!({"effort":"high", "summary":"auto"})
+    );
+    assert_eq!(
+        first_wire["include"],
+        json!(["reasoning.encrypted_content"])
+    );
+    let expected_item = json!({
+        "type":"reasoning","id":"rs_fixture", "status":"completed",
+        "summary":[{"type":"summary_text","text":"Checked the inputs."},{"type":"summary_text","text":"Ready."}],
+        "encrypted_content":"encrypted-fixture", "provider_extension":{"revision":7}
+    });
+    // Add a future wire field to both final snapshots in the scripted stream.
+    let stream = FIRST.replace(
+        r#""encrypted_content":"encrypted-fixture""#,
+        r#""encrypted_content":"encrypted-fixture","provider_extension":{"revision":7}"#,
+    );
+    mount_stream(&server, &first, &stream).await;
     let response = collect(&client, first, api_key()).await.unwrap();
     assert_eq!(response.stop, Some(StopReason::ToolUse));
     assert_eq!(response.usage.cache_read_tokens, Some(30));
     assert_eq!(response.usage.reasoning_tokens, Some(7));
-    let reply = Item::assistant(response.blocks);
+    // Exercise the same serialization boundary used by persisted history.
+    let stored = serde_json::to_vec(&Item::assistant(response.blocks)).unwrap();
+    let reply: Item = serde_json::from_slice(&stored).unwrap();
     let call = reply.tool_calls().next().unwrap();
     assert_eq!(call.name, "read");
     assert_eq!(call.arguments, json!({"path":"README.md"}));
@@ -116,6 +145,13 @@ async fn streamed_tool_call_returns_its_result_in_the_next_frozen_request() {
 
     let second = client.lower(&req).unwrap();
     let wire: Value = serde_json::from_slice(&second.body).unwrap();
+    let reasoning: Vec<_> = wire["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "reasoning")
+        .collect();
+    assert_eq!(reasoning, [&expected_item]);
     let output = wire["input"]
         .as_array()
         .unwrap()

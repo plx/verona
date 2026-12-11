@@ -547,6 +547,7 @@ mod tests {
 
     fn thinking() -> ContentBlock {
         ReasoningBlock {
+            native: None,
             text: "Reading first.".to_owned(),
             summary: vec![],
             signature: Some("sig".to_owned()),

@@ -124,7 +124,10 @@ fn live_update(
                     index,
                     json: json.clone(),
                 },
-                Delta::Citation { .. } | Delta::Signature { .. } | Delta::Encrypted { .. } => {
+                Delta::Citation { .. }
+                | Delta::Signature { .. }
+                | Delta::Encrypted { .. }
+                | Delta::ReasoningNative { .. } => {
                     return None;
                 }
             }

@@ -21,3 +21,9 @@ Run `cargo test -p verona-provider-openai --test client` for the local HTTP exch
 ## Cut and replay a Responses history
 
 Responses matches each function output to an earlier call by its call ID. A cut may retain a completed round, drop the whole round, or replace its answers with entries that complete it. Parallel outputs can arrive in any order. Retaining an original entry keeps its encrypted reasoning available to the bound model. A copied entry keeps its ordinary content and omits bound reasoning. The engine uses the adapter recorded on the invocation when it validates scope changes. [Cut rules](src/cuts.rs) · [Data model](../../docs/spec/data-model.md#44-boundaries-and-provider-constraints)
+
+## Reasoning controls and replay
+
+An original reasoning block from a completed Responses stream retains the provider's finalized item for stateless tool continuations. The next compatible request preserves its encrypted value, item identity, part order, status and extension fields. Existing recordings with canonical fields only still replay their encrypted content. Copies, other epochs and incompatible bindings follow the usual omission rules.
+
+The bundled model catalog controls reasoning support. A model marked as nonreasoning receives neither encrypted history nor a reasoning request. Selecting active effort or a summary for that model produces a preparation error. A custom gateway model absent from the catalog can still use Responses reasoning controls. Supply a replacement catalog with `OpenAiClient::with_catalog` to describe that deployment. [OpenAI reasoning guide](https://developers.openai.com/api/docs/guides/reasoning)
