@@ -1,12 +1,14 @@
 # verona
-Verona will be a novel coding agent harness.
+Verona is an experimental Rust coding-agent harness.
+
+[User guide, configuration and protocol documentation](docs/README.md)
 
 ## Layout
 
 Verona is a Cargo workspace. Crates live under `crates/`:
 
-Every crate in the crate map exists, with empty, documented module stubs that
-the issues under the master epic fill in. `verona-core` is the engine and
+The crate map includes the implemented components and the remaining module
+stubs tracked by the master epic. `verona-core` is the engine and
 `verona-cli` builds the `verona` binary. See `AGENTS.md` for the crate map, the
 dependency-direction rule, and the working agreement for contributors and
 agent sessions.

@@ -629,6 +629,19 @@ pub fn session_events(
     read_events(conn, &session.to_string(), Seq::ZERO, i64::MAX)
 }
 
+/// Reads only the first journal envelope. Clients can identify the command
+/// that created a session without loading its later conversation history.
+///
+/// # Errors
+///
+/// Returns [`ProjectionError`] when the envelope cannot be read or decoded.
+pub fn session_creation(
+    conn: &Connection,
+    session: &SessionId,
+) -> Result<Option<AnyEvent>, ProjectionError> {
+    Ok(read_events(conn, &session.to_string(), Seq::ZERO, 1)?.pop())
+}
+
 /// Reads and decodes a session's events in `(after, through]`, from the
 /// journal table in the same database.
 fn read_events(

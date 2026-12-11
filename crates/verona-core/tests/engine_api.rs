@@ -1,0 +1,428 @@
+//! Complete scripted sessions driven by client commands alone (#116).
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use async_trait::async_trait;
+use futures::TryStreamExt;
+use serde_json::{Value, json};
+use verona_core::{
+    api::{EngineBuilder, SessionHandle},
+    r#loop::{LoopConfig, LoopSetup},
+    prepare::{ModelConfig, RequestPreamble},
+};
+use verona_model::{
+    id::{IdGen, Seq, SessionId, SystemIdGen},
+    session::{ProjectBasis, SessionProjectAssigned},
+};
+use verona_prompt::system::SystemPrompt;
+use verona_protocol::{
+    command::{ApprovalAnswer, ClientCommand, Command, Control, InputPart, PermissionMode},
+    event::{ClientEvent, Durable, ErrorKind, ToolCallStatus},
+};
+use verona_provider::adapter::Credentials;
+use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
+use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
+use verona_tools::{
+    context::ToolContext,
+    registry::{ToolOrigin, ToolRegistry},
+    result::{ToolError, ToolResult},
+    tool::Tool,
+};
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!(
+            "verona-engine-{}",
+            SystemIdGen.next_id::<SessionId>()
+        )))
+    }
+    fn builder(&self, script: Script) -> EngineBuilder {
+        let store = Arc::new(
+            ProjectStore::open(self.0.join("data"), Arc::new(ModelIndexer)).expect("open project"),
+        );
+        let mut tools = ToolRegistry::new();
+        tools
+            .register(ToolOrigin::Builtin, Arc::new(Change))
+            .expect("register tool");
+        let setup = LoopSetup {
+            adapter: Arc::new(ScriptedProvider::new(script)),
+            credentials: Credentials::None,
+            preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools),
+            tools: Arc::new(tools),
+            environment: None,
+            config: LoopConfig::new(ModelConfig::new("scripted")),
+        };
+        EngineBuilder::new(
+            store,
+            SessionProjectAssigned {
+                project_id: "demo".into(),
+                basis: ProjectBasis::Declared,
+                working_directory: Some(self.0.to_string_lossy().into_owned()),
+                source: None,
+            },
+            setup,
+        )
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+struct Change;
+#[async_trait]
+impl Tool for Change {
+    fn name(&self) -> &'static str {
+        "change"
+    }
+    fn description(&self) -> &'static str {
+        "A tool that requires approval."
+    }
+    fn meta(&self) -> verona_tools::meta::ToolMeta {
+        verona_tools::meta::ToolMeta::conservative()
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object"})
+    }
+    async fn call(&self, _: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
+        Ok(ToolResult::text("done"))
+    }
+}
+
+fn start() -> ClientCommand {
+    ClientCommand::new(
+        "start/1",
+        Command::StartSession {
+            cwd: None,
+            controls: vec![],
+        },
+    )
+}
+fn message(handle: &SessionHandle) -> ClientCommand {
+    ClientCommand::new(
+        "msg/1",
+        Command::SendMessage {
+            session: handle.id(),
+            content: vec![InputPart::text("Hello.")],
+        },
+    )
+}
+
+#[tokio::test]
+async fn commands_drive_a_session_and_replay_after_restart() {
+    let f = Fixture::new();
+    let engine = f
+        .builder(Script::new().turn(Turn::new().text("done")))
+        .build();
+    let handle = engine.open(start()).unwrap();
+    let id = handle.id();
+    let live = handle.reader().subscribe(Seq::ZERO).unwrap();
+    let checkpoint = handle.reader().head().unwrap();
+    let other = handle.reader().subscribe(checkpoint).unwrap();
+    let (first, duplicate) = tokio::join!(
+        handle.submit(message(&handle)),
+        handle.submit(message(&handle))
+    );
+    first.unwrap();
+    duplicate.unwrap();
+    handle.wait_idle().await.unwrap();
+    let control = ClientCommand::new(
+        "control/2",
+        Command::SetControl {
+            session: id,
+            control: Control::PermissionMode {
+                mode: PermissionMode::Plan,
+            },
+        },
+    );
+    handle.submit(control.clone()).await.unwrap();
+    let state = handle.reader().state().unwrap();
+    assert_eq!(state.invocations.records().count(), 1);
+    assert_eq!(engine.open(start()).unwrap().id(), id);
+    drop(handle);
+    drop(engine);
+    let events: Vec<_> = live.try_collect().await.unwrap();
+    assert!(events.iter().any(|e| e.kind() == "text_delta"));
+    let durable: Vec<_> = events.into_iter().filter(ClientEvent::is_durable).collect();
+    let suffix: Vec<_> = other
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(ClientEvent::is_durable)
+        .collect();
+    assert_eq!(
+        suffix,
+        durable
+            .iter()
+            .filter(|e| e.seq().unwrap() > checkpoint)
+            .cloned()
+            .collect::<Vec<_>>()
+    );
+    let engine = f.builder(Script::new()).build();
+    let handle = engine.open(start()).unwrap();
+    assert_eq!(handle.id(), id);
+    assert_eq!(handle.reader().state().unwrap(), state);
+    handle.submit(message(&handle)).await.unwrap();
+    handle.submit(control).await.unwrap();
+    assert_eq!(handle.reader().state().unwrap(), state);
+    let resume = ClientCommand::new("resume/1", Command::ResumeSession { session: id });
+    let reader = engine.open(resume.clone()).unwrap().reader();
+    let head = reader.head().unwrap();
+    engine.open(resume).unwrap();
+    assert_eq!(reader.head().unwrap(), head);
+    let stream = reader.subscribe(Seq::ZERO).unwrap();
+    drop(handle);
+    let replay: Vec<_> = stream.try_collect().await.unwrap();
+    assert_eq!(&replay[..durable.len()], &durable);
+    assert_eq!(replay.len(), durable.len() + 1);
+    assert!(
+        matches!(replay.last(),Some(ClientEvent::Durable(e)) if e.event.kind()=="session_resumed" && e.command.as_ref().unwrap().as_str()=="resume/1")
+    );
+}
+
+#[tokio::test]
+async fn an_approval_answer_reaches_the_active_writer_and_a_late_client_sees_the_question() {
+    let f = Fixture::new();
+    let script = Script::new()
+        .turn(Turn::new().tool_call("call-1", "change", json!({})))
+        .turn(Turn::new().text("settled"));
+    let engine = f.builder(script).interactive_approvals().build();
+    let handle = engine.open(start()).unwrap();
+    let mut requests = handle.approvals();
+    let live = handle.reader().subscribe(Seq::ZERO).unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    let questions =
+        tokio::time::timeout(Duration::from_secs(5), requests.wait_for(|q| !q.is_empty()))
+            .await
+            .unwrap()
+            .unwrap()
+            .clone();
+    assert_eq!(handle.approvals().borrow().len(), 1);
+    assert_eq!(questions[0].tool, "change");
+    let answer = ClientCommand::new(
+        "answer-1",
+        Command::AnswerApproval {
+            session: handle.id(),
+            approval: questions[0].id.as_str().into(),
+            answer: ApprovalAnswer::Deny {
+                message: Some("No".into()),
+            },
+        },
+    );
+    handle.submit(answer.clone()).await.unwrap();
+    handle.submit(answer).await.unwrap();
+    assert!(handle.approvals().borrow().is_empty());
+    let error = handle
+        .submit(ClientCommand::new(
+            "wrong",
+            Command::AnswerApproval {
+                session: handle.id(),
+                approval: "missing".into(),
+                answer: ApprovalAnswer::AllowOnce,
+            },
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(error.error.kind, ErrorKind::UnknownApproval);
+    handle.wait_idle().await.unwrap();
+    drop(handle);
+    let all: Vec<_> = live.try_collect().await.unwrap();
+    assert!(all.iter().any(|e| matches!(e,ClientEvent::Durable(e) if matches!(&e.event,Durable::ToolCallFinished{status:ToolCallStatus::Denied,..}))));
+}
+
+#[tokio::test]
+async fn independent_engines_respect_the_writer_lease_and_reuse_the_original_start() {
+    let f = Fixture::new();
+    let one = f
+        .builder(Script::new().turn(Turn::new().text("owner is intact")))
+        .build();
+    let two = f.builder(Script::new()).build();
+    let owner = one.open(start()).unwrap();
+    let id = owner.id();
+    let before = owner.reader().head().unwrap();
+    let resume = ClientCommand::new("resume-another", Command::ResumeSession { session: id });
+    for cmd in [start(), resume.clone()] {
+        let rejected = two.open(cmd.clone()).unwrap_err();
+        assert_eq!(rejected.command, cmd.id);
+        assert_eq!(rejected.error.kind, ErrorKind::InvalidCommand);
+        assert!(rejected.error.message.contains("active writer"));
+    }
+    assert_eq!(owner.reader().head().unwrap(), before);
+    owner.submit(message(&owner)).await.unwrap();
+    owner.wait_idle().await.unwrap();
+    drop(owner);
+    let acquired = two.open(start()).unwrap();
+    assert_eq!(acquired.id(), id);
+    two.open(resume).unwrap();
+    assert_eq!(
+        acquired
+            .reader()
+            .state()
+            .unwrap()
+            .invocations
+            .records()
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn active_controls_input_and_interrupt_commit_without_waiting_for_an_approval() {
+    let f = Fixture::new();
+    let engine = f
+        .builder(Script::new().turn(Turn::new().tool_call("call-1", "change", json!({}))))
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).unwrap();
+    let id = handle.id();
+    let mut requests = handle.approvals();
+    handle.submit(message(&handle)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), requests.wait_for(|q| !q.is_empty()))
+        .await
+        .unwrap()
+        .unwrap();
+    let reader = handle.reader();
+    let head = reader.head().unwrap();
+    let actions = [
+        ClientCommand::new(
+            "input-2",
+            Command::SendMessage {
+                session: id,
+                content: vec![InputPart::text("During approval.")],
+            },
+        ),
+        ClientCommand::new(
+            "control-2",
+            Command::SetControl {
+                session: id,
+                control: Control::PermissionMode {
+                    mode: PermissionMode::Plan,
+                },
+            },
+        ),
+        ClientCommand::new("interrupt", Command::Interrupt { session: id }),
+    ];
+    for command in actions.clone() {
+        tokio::time::timeout(Duration::from_secs(5), handle.submit(command))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    handle.wait_idle().await.unwrap();
+    assert!(requests.borrow().is_empty());
+    let interrupted = reader.head().unwrap();
+    for command in actions {
+        handle.submit(command).await.unwrap();
+    }
+    assert_eq!(reader.head().unwrap(), interrupted);
+    let live = reader.subscribe(head).unwrap();
+    drop(handle);
+    let events: Vec<_> = live.try_collect().await.unwrap();
+    assert!(events.iter().any(|e|matches!(e,ClientEvent::Durable(e) if e.command.as_ref().is_some_and(|id|id.as_str()=="input-2"))));
+    assert!(events.iter().any(|e|matches!(e,ClientEvent::Durable(e) if e.command.as_ref().is_some_and(|id|id.as_str()=="control-2"))));
+}
+
+#[tokio::test]
+async fn rejected_commands_leave_the_project_and_session_unmodified() {
+    let f = Fixture::new();
+    let engine = f.builder(Script::new()).build();
+    let bad = ClientCommand::new(
+        "bad-start",
+        Command::StartSession {
+            cwd: Some(f.0.join("elsewhere")),
+            controls: vec![],
+        },
+    );
+    let error = engine.open(bad).unwrap_err();
+    assert_eq!(error.error.kind, ErrorKind::InvalidCommand);
+    assert!(error.session.is_none());
+    let store = ProjectStore::open(f.0.join("data"), Arc::new(ModelIndexer)).unwrap();
+    assert_eq!(store.session_ids().unwrap(), Vec::<SessionId>::new());
+    let missing = SystemIdGen.next_id::<SessionId>();
+    let error = engine
+        .open(ClientCommand::new(
+            "open-missing",
+            Command::ResumeSession { session: missing },
+        ))
+        .unwrap_err();
+    assert_eq!(error.error.kind, ErrorKind::UnknownSession);
+    let handle = engine.open(start()).unwrap();
+    let head = handle.reader().head().unwrap();
+    let commands = [
+        ClientCommand::new(
+            "wrong-session",
+            Command::SendMessage {
+                session: missing,
+                content: vec![InputPart::text("no")],
+            },
+        ),
+        ClientCommand::new(
+            "idle-interrupt",
+            Command::Interrupt {
+                session: handle.id(),
+            },
+        ),
+        ClientCommand::new(
+            "unsupported",
+            Command::Shutdown {
+                session: Some(handle.id()),
+            },
+        ),
+    ];
+    for command in commands {
+        let error = handle.submit(command.clone()).await.unwrap_err();
+        assert_eq!(error.command, command.id);
+        assert_eq!(error.session, command.command.session());
+        assert_eq!(error.error.kind, ErrorKind::InvalidCommand);
+    }
+    assert_eq!(handle.reader().head().unwrap(), head);
+}
+
+#[tokio::test]
+async fn startup_controls_and_config_select_a_registered_provider() {
+    let f = Fixture::new();
+    let selected = Arc::new(ScriptedProvider::new(
+        Script::new().turn(Turn::new().text("alternate model")),
+    ));
+    let mut providers =
+        verona_core::roles::RoleProviders::new(verona_catalog::model::Catalog::default());
+    providers.register("alternate", selected.clone(), Credentials::None);
+    let config = verona_config::load::Loader::new()
+        .defaults(toml::toml! {
+            [roles.secondary]
+            params = {}
+            [providers.alternate.roles.secondary]
+            model = "alternate-model"
+            [providers.priority]
+            global = ["alternate"]
+        })
+        .load()
+        .unwrap();
+    let engine = f
+        .builder(Script::new())
+        .roles(providers)
+        .config(config)
+        .build();
+    let handle = engine
+        .open(ClientCommand::new(
+            "create-alt",
+            Command::StartSession {
+                cwd: None,
+                controls: vec![Control::Role {
+                    role: "secondary".into(),
+                }],
+            },
+        ))
+        .unwrap();
+    let events = handle.reader().subscribe(Seq::ZERO).unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    assert!(handle.wait_idle().await.unwrap().is_some());
+    selected.assert_finished();
+    drop(handle);
+    let events: Vec<_> = events.try_collect().await.unwrap();
+    assert!(events.iter().any(|e| matches!(e,ClientEvent::Durable(e) if matches!(&e.event,
+        Durable::InvocationStarted{role,provider,model,..} if role=="secondary" && provider=="alternate" && model=="alternate-model"))));
+    assert!(events.iter().any(|e| matches!(e,ClientEvent::Durable(e) if matches!(&e.event,
+        Durable::ControlChanged{..}) && e.command.as_ref().is_some_and(|id|id.as_str()=="create-alt"))));
+}

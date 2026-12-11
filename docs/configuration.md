@@ -1,0 +1,33 @@
+# Configuration reference
+
+Verona merges configuration from lowest to highest precedence.
+
+1. Built-in defaults.
+2. The user configuration file.
+3. The tracked project file, `.verona/config.toml`.
+4. Your personal configuration for this project, stored outside the checkout and shared by its worktrees.
+5. The checkout-local file, `.verona/config.local.toml`.
+6. Configuration from `VERONA_*` environment variables.
+7. Command-line overrides.
+
+Tables merge recursively by key. For other values, including arrays, the value from the higher layer wins. Missing files are skipped. The loader records which layer set each value. Unknown top-level keys produce warnings and remain available to callers. A known section must be a TOML table.
+
+## Built-in sections
+
+<!-- BEGIN generated configuration sections -->
+
+| TOML section | Owning crate | Purpose |
+| --- | --- | --- |
+| `[roles]` | `verona-roles` | Role definitions and per-role preferences. |
+| `[providers]` | `verona-roles` | Provider settings, per-provider role preferences and provider priority. |
+| `[permissions]` | `verona-permissions` | Permission rules, modes and approvals. |
+
+<!-- END generated configuration sections -->
+
+For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
+
+## Environment and storage
+
+A double underscore separates nested configuration keys. For example, `VERONA_PROVIDERS__ANTHROPIC__ROLES__MAIN__EFFORT=high` sets `providers.anthropic.roles.main.effort`.
+
+`VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging. The loader reserves both names. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)

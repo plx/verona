@@ -34,6 +34,10 @@ fmt:
 fmt-check:
     cargo fmt --all -- --check
 
+# Regenerate the built-in section table in the configuration reference.
+config-reference:
+    VERONA_UPDATE_CONFIG_REFERENCE=1 cargo test --locked -p verona-config --test reference
+
 # Build the docs, failing on any rustdoc warning.
 doc *args:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps {{ args }}
