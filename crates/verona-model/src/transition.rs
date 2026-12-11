@@ -2033,6 +2033,14 @@ mod tests {
         }
 
         fn commit(&mut self, data: Payload) -> Result<EventRef, ApplyError> {
+            self.commit_caused(data, Vec::new())
+        }
+
+        fn commit_caused(
+            &mut self,
+            data: Payload,
+            caused_by: Vec<EventRef>,
+        ) -> Result<EventRef, ApplyError> {
             let seq = self.seq();
             let event = JournalEvent::Known(SessionEvent {
                 id: id(0xE000 + u128::from(seq)),
@@ -2045,7 +2053,7 @@ mod tests {
                 kind: data.kind(),
                 schema_version: SCHEMA_VERSION,
                 actor: ActorRef::Harness,
-                caused_by: Vec::new(),
+                caused_by,
                 attribution: None,
                 command_id: None,
                 data,
@@ -2838,6 +2846,42 @@ mod tests {
             record.anchor,
             crate::operation::OperationAnchor::Attempt(outer)
         );
+        assert_eq!(s.replay(), s.state);
+    }
+
+    #[test]
+    fn adopted_work_requires_a_disposition_at_its_recipient_attempts_closure() {
+        use crate::operation::{OperationAdopted, OperationAnchor, OperationTransfer};
+
+        let mut s = Session::new();
+        s.work(1);
+        let (attempt, _) = s.enter("receive work");
+        let donor = s.ids.next_id();
+        let mut operation =
+            OperationRecord::requested(s.ids.next_id(), donor, None, None, obj("donor request"));
+        operation.state = crate::operation::OperationState::Running;
+        let transferred_by = EventRef {
+            session_id: donor,
+            event_id: s.ids.next_id(),
+        };
+        let adoption = OperationAdopted {
+            transfer: OperationTransfer {
+                operation,
+                recipient: ses(),
+                transferred_by,
+            },
+            anchor: OperationAnchor::Attempt(attempt),
+        };
+        s.commit_caused(Payload::OperationAdopted(adoption), vec![transferred_by])
+            .unwrap();
+        assert_eq!(
+            s.state.operations.outstanding_anchored_to(attempt).count(),
+            1
+        );
+        assert!(matches!(
+            finish(&s.state, s.finish_command(), &Rules, &s.ids),
+            Err(TransitionError::OperationDispositions { .. })
+        ));
         assert_eq!(s.replay(), s.state);
     }
 

@@ -72,9 +72,9 @@ use crate::id::{GrantId, InvocationId, MessageId, NoteId, OperationId, Seq, Sess
 use crate::invocation::{InvocationInput, InvocationProgressed, InvocationRecord};
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
 use crate::operation::{
-    OperationAnchor, OperationCancellationRequested, OperationDisposition,
+    OperationAdopted, OperationAnchor, OperationCancellationRequested, OperationDisposition,
     OperationDispositionKind, OperationOutcomeUnknown, OperationOwner, OperationRecord,
-    OperationSettled, OperationStarted, OperationState,
+    OperationSettled, OperationStarted, OperationState, OperationTransfer,
 };
 use crate::outcome::Note;
 use crate::policy::PolicySet;
@@ -242,6 +242,8 @@ payloads! {
     OperationOutcomeUnknown(OperationOutcomeUnknown) = OperationOutcomeUnknown,
     /// `operation.transferred`: an operation's anchor moved (spec 12.2).
     OperationTransferred(OperationDisposition) = OperationTransferred,
+    /// `operation.adopted`: the recipient now owns the transferred operation (spec 12.2).
+    OperationAdopted(OperationAdopted) = OperationAdopted,
     /// `proposal.recorded`: a lifecycle proposal (spec 7).
     ProposalRecorded(Proposal) = ProposalRecorded,
     /// `proposal.verdict_recorded`: a verdict on a proposal (spec 7).
@@ -330,6 +332,12 @@ pub enum ApplyError {
     /// The operation already completed, failed, or was cancelled.
     #[error("operation {0} has already settled")]
     OperationAlreadySettled(OperationId),
+    /// An event tried to change an operation after this session transferred it.
+    #[error("operation {0} was transferred to another session")]
+    OperationTransferred(OperationId),
+    /// The transfer or adoption does not match the requested owner, source, or anchor.
+    #[error("invalid transfer of operation {0}: {1}")]
+    InvalidOperationTransfer(OperationId, &'static str),
     /// `session.created` came after another event, or a second time. It is
     /// the journal's first event (spec 3.8).
     #[error("session.created must be the journal's first event")]
@@ -393,7 +401,13 @@ pub fn apply_event(state: &mut SessionState, event: &Event) -> Result<(), ApplyE
             payload,
         });
     }
-    apply_payload(state, &event.data, event.event_ref(), event.seq)?;
+    apply_payload(
+        state,
+        &event.data,
+        event.event_ref(),
+        event.seq,
+        &event.caused_by,
+    )?;
     advance(state, event);
     Ok(())
 }
@@ -489,6 +503,7 @@ fn apply_payload(
     payload: &Payload,
     at: EventRef,
     seq: Seq,
+    causes: &[EventRef],
 ) -> Result<(), ApplyError> {
     match payload {
         Payload::SessionCreated(SessionCreated {}) => create_session(state, at)?,
@@ -579,9 +594,9 @@ fn apply_payload(
             unsettled_operation_mut(state, unknown.operation_id)?.state = OperationState::Unknown;
         }
         Payload::OperationTransferred(disposition) => {
-            let record = operation_mut(state, disposition.operation_id)?;
-            apply_disposition(record, disposition);
+            transfer_operation(state, disposition, at)?;
         }
+        Payload::OperationAdopted(adoption) => adopt_operation(state, adoption, at, causes)?,
         Payload::ProposalRecorded(proposal) => state.context.record_proposal(proposal)?,
         Payload::VerdictRecorded(verdict) => state.context.record_verdict(verdict)?,
         Payload::ContextTransitionCommitted(t) => apply_transition(state, t, at)?,
@@ -679,6 +694,95 @@ const fn continue_session(
     Ok(())
 }
 
+fn transfer_operation(
+    state: &mut SessionState,
+    disposition: &OperationDisposition,
+    at: EventRef,
+) -> Result<(), ApplyError> {
+    let id = disposition.operation_id;
+    let foreign = match disposition.new_owner {
+        Some(OperationOwner::Session(owner)) if owner != at.session_id => Some(owner),
+        _ => None,
+    };
+    let Some(recipient) = foreign else {
+        let record = operation_mut(state, id)?;
+        if record.state == OperationState::Transferred {
+            return Err(ApplyError::OperationTransferred(id));
+        }
+        apply_disposition(record, disposition);
+        return Ok(());
+    };
+    if disposition.disposition != OperationDispositionKind::Transferred {
+        return Err(ApplyError::InvalidOperationTransfer(
+            id,
+            "a foreign owner needs a transfer",
+        ));
+    }
+    let record = unsettled_operation_mut(state, id)?;
+    if record.session_id != at.session_id {
+        return Err(ApplyError::InvalidOperationTransfer(
+            id,
+            "the donor does not own the operation",
+        ));
+    }
+    let transfer = OperationTransfer {
+        operation: record.clone(),
+        recipient,
+        transferred_by: at,
+    };
+    record.state = OperationState::Transferred;
+    state.operations.transfers.insert(id, transfer);
+    Ok(())
+}
+
+fn adopt_operation(
+    state: &mut SessionState,
+    adoption: &OperationAdopted,
+    at: EventRef,
+    causes: &[EventRef],
+) -> Result<(), ApplyError> {
+    let transfer = &adoption.transfer;
+    let source = &transfer.operation;
+    let id = source.id;
+    if transfer.recipient != at.session_id
+        || source.session_id == at.session_id
+        || transfer.transferred_by.session_id != source.session_id
+        || !causes.contains(&transfer.transferred_by)
+        || !source.state.is_outstanding()
+    {
+        return Err(ApplyError::InvalidOperationTransfer(
+            id,
+            "the transfer does not match this adoption",
+        ));
+    }
+    if let OperationAnchor::Attempt(anchor) = adoption.anchor
+        && (state.attempts.get(anchor).is_none() || state.context.is_closed(anchor))
+    {
+        return Err(ApplyError::InvalidOperationTransfer(
+            id,
+            "the recipient attempt is not open",
+        ));
+    }
+    // An operation can return after a later transfer. Its immutable identity
+    // must still agree, and the original incoming transfer cannot be replayed.
+    if state.operations.has_adopted(transfer.transferred_by)
+        || state.operations.get(id).is_some_and(|old| {
+            old.state != OperationState::Transferred
+                || old.request_ref != source.request_ref
+                || old.origin_attempt_id != source.origin_attempt_id
+                || old.origin_invocation_id != source.origin_invocation_id
+        })
+    {
+        return Err(ApplyError::DuplicateOperation(id));
+    }
+    let mut local = source.clone();
+    local.session_id = at.session_id;
+    local.anchor = adoption.anchor;
+    state.operations.adoptions.insert(transfer.transferred_by);
+    state.operations.insert(local);
+    Ok(())
+}
+
 /// Applies `operation.started`. Only a requested operation starts running:
 /// a pending cancellation request or an unknown outcome stands until a
 /// settling event replaces it (spec 12.2).
@@ -728,6 +832,9 @@ fn unsettled_operation_mut(
     id: OperationId,
 ) -> Result<&mut OperationRecord, ApplyError> {
     let record = operation_mut(state, id)?;
+    if record.state == OperationState::Transferred {
+        return Err(ApplyError::OperationTransferred(id));
+    }
     if record.state.is_settled() {
         return Err(ApplyError::OperationAlreadySettled(id));
     }

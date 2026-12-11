@@ -152,6 +152,13 @@ impl Edges {
         }
     }
 
+    fn operation(&mut self, record: &verona_model::operation::OperationRecord) {
+        self.plain([record.request_ref]);
+        if let Some(result) = record.result_ref {
+            self.add(result, Kind::ToolResult);
+        }
+    }
+
     pub(super) fn event(&mut self, event: &SessionEvent<Payload>) {
         self.actor(&event.actor);
         match &event.data {
@@ -214,12 +221,8 @@ impl Edges {
                 | InvocationProgress::Acknowledged
                 | InvocationProgress::OutcomeUnknown => {}
             },
-            Payload::OperationRequested(p) => {
-                self.plain([p.request_ref]);
-                if let Some(r) = p.result_ref {
-                    self.add(r, Kind::ToolResult);
-                }
-            }
+            Payload::OperationRequested(p) => self.operation(p),
+            Payload::OperationAdopted(p) => self.operation(&p.transfer.operation),
             Payload::OperationCompleted(p)
             | Payload::OperationFailed(p)
             | Payload::OperationCancelled(p) => {

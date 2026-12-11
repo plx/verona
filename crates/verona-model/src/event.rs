@@ -419,6 +419,8 @@ event_vocabulary! {
         OperationOutcomeUnknown = "operation.outcome_unknown",
         /// An operation was transferred to another anchor (spec 12.2).
         OperationTransferred = "operation.transferred",
+        /// The receiving session adopted an operation from a donor session (spec 12.2).
+        OperationAdopted = "operation.adopted",
         /// A lifecycle proposal was recorded (spec 7).
         ProposalRecorded = "proposal.recorded",
         /// A verdict on a proposal was recorded (spec 7).
