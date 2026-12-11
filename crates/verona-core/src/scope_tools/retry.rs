@@ -74,7 +74,7 @@ impl ScopeCall<'_> {
             } else {
                 "resume"
             });
-        let mat = StoreMaterializer::new(s.store()).with_state(state);
+        let mat = StoreMaterializer::for_invocation(s.store(), state, Some(self.invocation));
         let (placement, call) = match mode {
             "resume" | "result" => {
                 let placement = if mode == "result" {

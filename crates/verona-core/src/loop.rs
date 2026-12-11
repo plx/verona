@@ -697,11 +697,8 @@ impl AgentLoop {
             .get(&choice.provider)
             .expect("the resolver selected a registered transport")
             .clone();
-        let mut model = model_config(
-            &settings.loop_config()?.model,
-            choice,
-            &provider.adapter.info().id,
-        )?;
+        let adapter_id = provider.adapter.info().id;
+        let mut model = model_config(&settings.loop_config()?.model, choice, &adapter_id)?;
         if self.providers.supports_structured_output(choice) {
             model.output_schema = self.output_schema.as_ref().map(|s| s.schema().clone());
         }
@@ -727,7 +724,9 @@ impl AgentLoop {
         };
         let prepared = prepare_resolved(
             &input,
-            &StoreMaterializer::new(session.store()).with_state(state),
+            &StoreMaterializer::new(session.store())
+                .with_state(state)
+                .with_adapter(&adapter_id),
             &placement,
             &*provider.adapter,
             session.store(),

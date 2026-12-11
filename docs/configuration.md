@@ -16,7 +16,7 @@ Tables merge recursively by key. For other values, including arrays, the value f
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
 
-`verona config validate` checks roles, provider preferences, permission rule examples, credential source settings and the configured after-edit command. It prints warnings for unknown sections, and exits with status 1 when a configuration check fails. These commands read local settings without invoking credential helpers or sending provider requests.
+`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings and the configured after-edit command. It prints warnings for unknown sections, and exits with status 1 when a configuration check fails. These commands read local settings without invoking credential helpers or sending provider requests.
 
 All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
@@ -30,6 +30,7 @@ All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. JSON
 | `[providers]` | `verona-roles` | Provider settings, per-provider role preferences and provider priority. |
 | `[permissions]` | `verona-permissions` | Permission rules, modes and approvals. |
 | `[checks]` | `verona-core` | Check commands to run after file edits. |
+| `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
 
 <!-- END generated configuration sections -->
 
@@ -76,3 +77,18 @@ A nonzero exit opens a repair scope with the check output. Later edits rerun the
 A double underscore separates nested configuration keys. For example, `VERONA_PROVIDERS__ANTHROPIC__ROLES__MAIN__EFFORT=high` sets `providers.anthropic.roles.main.effort`.
 
 `VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging. The loader reserves both names. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
+
+## Offline decision rules
+
+The `verona-decision` rules backend answers typed questions from the retained state of a decision point. Configure the rules in priority order. The first rule whose regular expressions match the question instructions and a state section, and whose option is among the question's labels, selects that option. An optional `section` restricts the state match to an exact section title. Matches stay within one section. Regular expressions search for substrings by default. Use `^` and `$` to match the entire input.
+
+```toml
+[[decision.rules]]
+question = '^Which activity comes next\?$'
+section = 'Build result'
+state = '^tests passed$'
+option = 'review'
+confidence = 0.9
+```
+
+The configured confidence is between zero and one and is evaluated by the decision point's existing threshold policy. If no rule applies, the consultation escalates. A higher configuration layer can replace the rules array. This backend is available to consumers of the decision API.

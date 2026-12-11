@@ -172,3 +172,18 @@ fn home_anchored_permission_validation_uses_the_headless_runtime_home() {
     let present = report(&mut project.run(&["validate"]), 0);
     assert_eq!(present["valid"], true);
 }
+
+#[test]
+fn validation_compiles_offline_decision_rules_and_reports_the_source_file() {
+    let project = Project::new();
+    let rule =
+        "[[decision.rules]]\nquestion='route'\nstate='^ready$'\noption='review'\nconfidence=0.75\n";
+    project.write("work/.verona/config.toml", rule);
+    let valid = report(&mut project.run(&["validate"]), 0);
+    assert_eq!(valid["warnings"], json!([]));
+    project.write("work/.verona/config.toml", &rule.replace("^ready$", "["));
+    let invalid = report(&mut project.run(&["validate"]), 1);
+    let message = invalid["error"].as_str().unwrap();
+    assert!(message.contains("config.toml"));
+    assert!(message.contains("regex"));
+}

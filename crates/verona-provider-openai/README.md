@@ -17,3 +17,7 @@ Create an `OpenAiClient` from `verona_provider_openai::client`. Its `ProviderAda
 The returned stream includes tool calls, final content and usage. Feed the assistant blocks and a tool result with the matching call ID into the next canonical request. A cancellation token applies while connecting and reading. Rate limits and overload errors carry the server's retry delay when available. Quota and billing failures require an account change.
 
 Run `cargo test -p verona-provider-openai --test client` for the local HTTP exchange. For an explicitly requested live check, set `OPENAI_API_KEY` and `VERONA_OPENAI_TEST_MODEL` and run `cargo test -p verona-provider-openai --test client live_responses_smoke -- --ignored`.
+
+## Cut and replay a Responses history
+
+Responses matches each function output to an earlier call by its call ID. A cut may retain a completed round, drop the whole round, or replace its answers with entries that complete it. Parallel outputs can arrive in any order. Retaining an original entry keeps its encrypted reasoning available to the bound model. A copied entry keeps its ordinary content and omits bound reasoning. The engine uses the adapter recorded on the invocation when it validates scope changes. [Cut rules](src/cuts.rs) · [Data model](../../docs/spec/data-model.md#44-boundaries-and-provider-constraints)
