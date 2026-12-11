@@ -11,3 +11,18 @@ The independent stdio fixture runs with the normal test suite. With `clangd` on 
 ```sh
 cargo test -p verona-lsp --locked --test client -- --ignored
 ```
+
+## Registry and lifecycle
+
+The registry recognizes Rust files through rust-analyzer and C-family files through clangd. A host configuration can add a server or replace a built-in definition by name. Each extension belongs to one language ID and server. Commands and arguments are passed directly to the executable.
+
+```toml
+[lsp.servers.python]
+command = "pyright-langserver"
+args = ["--stdio"]
+languages = { python = ["py", "pyi"] }
+```
+
+Construct a `Registry` from the layered Verona config and pass it with the workspace directories to `Manager::new`. The first document or client lookup starts the server under the closest containing root. Files in that root using the same server share its process. After a disconnect the next lookup starts a fresh process, repeats initialization, and reopens the current in-memory text of each open document. Closed buffers stay closed. An interrupted request returns its error to the caller.
+
+Executables are located by absolute path or by name in absolute host PATH directories. Project and checkout-local config cannot specify server commands. If a binary is missing, a host can provide an `install` array of program and arguments and explicitly enable `with_installation(true)` on its manager. A successful installer must leave the configured binary discoverable. Ordinary lookups use preinstalled binaries by default.

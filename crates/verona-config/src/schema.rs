@@ -61,8 +61,16 @@ pub const DECISION: SectionSpec = SectionSpec {
     summary: "Configured rules for answering typed decision questions.",
 };
 
+/// Host-configured language servers.
+pub const LSP: SectionSpec = SectionSpec {
+    name: "lsp",
+    owner: "verona-lsp",
+    summary: "Language server commands and file detection.",
+};
+
 /// The sections every [`Schema::builtin`] knows.
-pub const BUILTIN_SECTIONS: &[SectionSpec] = &[ROLES, PROVIDERS, PERMISSIONS, CHECKS, DECISION];
+pub const BUILTIN_SECTIONS: &[SectionSpec] =
+    &[ROLES, PROVIDERS, PERMISSIONS, CHECKS, DECISION, LSP];
 
 /// The set of known top-level sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +170,8 @@ pub struct TopLevel {
     pub checks: Table,
     /// The `decision` section.
     pub decision: Table,
+    /// The `lsp` section.
+    pub lsp: Table,
 }
 
 #[cfg(test)]

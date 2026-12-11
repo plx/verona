@@ -65,8 +65,12 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let layout = StorageLayout::from_env()?;
     let project = ProjectIdentity::resolve(&cwd)?;
     let (config, host) = settings::load(&cwd, &layout, &args.config)?;
-    let providers =
-        settings::providers::HeadlessProviders::load(&host, verona_catalog::snapshot::bundled()?)?;
+    let providers = settings::providers::HeadlessProviders::load(
+        &host,
+        verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
+            .load()?
+            .catalog,
+    )?;
     let role = verona_roles::role::RoleId::from(args.role.as_deref().unwrap_or("main"));
     let selection = providers.select(&config, &role, args.model.as_deref())?;
     let selected = providers

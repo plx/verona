@@ -127,6 +127,16 @@ impl Connection {
         self.pending.lock().expect("pending request lock").take();
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        self.pending.lock().expect("pending request lock").is_none()
+    }
+
+    pub(super) async fn writable(&self) -> Result<(), Error> {
+        let permit = self.outgoing.reserve().await.map_err(|_| Error::Closed)?;
+        drop(permit);
+        Ok(())
+    }
+
     fn send(&self, value: Value) -> Result<(), Error> {
         self.outgoing.try_send(value).map_err(Error::from)
     }

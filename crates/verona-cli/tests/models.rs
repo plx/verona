@@ -255,3 +255,33 @@ fn malformed_host_credentials_keep_their_values_out_of_diagnostics() {
         assert!(!diagnostic.contains(sensitive));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refresh_changes_offline_listing_and_keeps_the_previous_version_after_failure() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+    let project = Project::new();
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "demo":{"models":{"new-offline-model":{"limit":{"context":9000,"output":500},"cost":{"input":3,"output":7}}}}
+    }))).expect(1).mount(&server).await;
+    let address = server.uri();
+    let refresh = json(&mut project.models(&["refresh", "--source", &address]), 0);
+    assert_eq!(refresh["source"], "fetched");
+    assert_eq!(refresh["models"], 1);
+    let fresh = json(
+        &mut project.models(&["refresh", "--source", &address, "--if-older-than", "3600"]),
+        0,
+    );
+    assert_eq!(fresh["source"], "cached");
+    assert_eq!(fresh["version"], refresh["version"]);
+    server.verify().await;
+    server.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+    output(&mut project.models(&["refresh", "--source", &address]), 1);
+    let list = json(&mut project.models(&["list"]), 0);
+    assert_eq!(list["models"][0]["id"], "new-offline-model");
+}

@@ -54,10 +54,13 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[permissions]` | `verona-permissions` | Permission rules, modes and approvals. |
 | `[checks]` | `verona-core` | Check commands to run after file edits. |
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
+| `[lsp]` | `verona-lsp` | Language server commands and file detection. |
 
 <!-- END generated configuration sections -->
 
 For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
+
+The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation.
 
 ## Shell permission rules
 

@@ -4,6 +4,8 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod client;
+pub mod manager;
+pub mod registry;
 mod transport;
 
 /// Protocol message types accepted by the client.

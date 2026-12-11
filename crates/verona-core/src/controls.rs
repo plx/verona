@@ -72,6 +72,8 @@ enum Values {
     Loop {
         provider: String,
         config: LoopConfig,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        catalog_ref: Option<ObjectRef>,
     },
     // Only effective, typed session settings go in the snapshot. TOML keeps
     // the configuration loader's value semantics.
@@ -82,6 +84,20 @@ enum Values {
     User {
         control: Control,
     },
+}
+
+pub(crate) fn loop_catalog_ref(
+    value: serde_json::Value,
+) -> Result<Option<ObjectRef>, serde_json::Error> {
+    if value
+        .get("verona_settings")
+        .and_then(serde_json::Value::as_str)
+        == Some("loop")
+        && let Values::Loop { catalog_ref, .. } = serde_json::from_value(value)?
+    {
+        return Ok(catalog_ref);
+    }
+    Ok(None)
 }
 
 /// A role's current model pin.
@@ -106,6 +122,9 @@ pub struct SessionSettings {
     pub permission_mode: PermissionMode,
     /// Recorded configuration values from the layered loader.
     pub ambient: toml::Table,
+    /// Immutable, content-addressed model catalog used by this session.
+    /// Sessions created before catalog versioning may lack this reference.
+    pub catalog_ref: Option<ObjectRef>,
     startup: Option<(String, LoopConfig)>,
     mode_from_user: bool,
     has_config_snapshot: bool,
@@ -118,6 +137,7 @@ impl Default for SessionSettings {
             overrides: BTreeMap::new(),
             permission_mode: PermissionMode::default(),
             ambient: toml::Table::new(),
+            catalog_ref: None,
             startup: None,
             mode_from_user: false,
             has_config_snapshot: false,
@@ -128,7 +148,14 @@ impl Default for SessionSettings {
 impl SessionSettings {
     fn apply(&mut self, values: Values) -> Result<(), SettingsError> {
         match values {
-            Values::Loop { provider, config } => self.startup = Some((provider, config)),
+            Values::Loop {
+                provider,
+                config,
+                catalog_ref,
+            } => {
+                self.startup = Some((provider, config));
+                self.catalog_ref = catalog_ref;
+            }
             Values::Layer { reset, toml } => {
                 let values: toml::Table = toml::from_str(&toml)?;
                 if reset {
@@ -274,6 +301,7 @@ impl Session {
         provider: String,
         config: &LoopConfig,
         ambient: Option<&Config>,
+        catalog_ref: Option<ObjectRef>,
     ) -> Result<(), SettingsError> {
         let existing = self.settings()?;
         if existing.startup.is_some() {
@@ -283,6 +311,7 @@ impl Session {
             &Values::Loop {
                 provider,
                 config: config.clone(),
+                catalog_ref,
             },
             ConfigLayer::Invocation,
             ActorRef::Harness,
@@ -487,6 +516,46 @@ mod tests {
             .flag(format!("permissions.default_mode={mode}"))
             .load()
             .expect("config")
+    }
+
+    #[test]
+    fn resuming_restores_the_recorded_catalog_despite_host_changes() {
+        use crate::roles::RoleProviders;
+        use verona_catalog::snapshot::from_models_dev_value;
+        let catalog = |price| {
+            from_models_dev_value(serde_json::json!({
+            "fixture":{"models":{"a":{"limit":{"context":100,"output":10},"cost":{"input":price,"output":2}}}}
+        }), None).unwrap()
+        };
+        let env = env();
+        let session = Session::create(env.clone()).unwrap();
+        let id = session.id();
+        let setup = setup(Arc::new(ScriptedProvider::new(Script::new())), "a");
+        let first = AgentLoop::start_with_providers(
+            session,
+            setup.clone(),
+            None,
+            RoleProviders::new(catalog(1)),
+        )
+        .unwrap();
+        let reference = first.session().settings().unwrap().catalog_ref.unwrap();
+        assert_eq!(reference, ObjectRef::of(&catalog(1).freeze().unwrap()));
+        drop(first);
+        let reopened = Session::open(env, id).unwrap();
+        let head = reopened.head();
+        let resumed = AgentLoop::start_with_providers(
+            reopened,
+            setup,
+            None,
+            RoleProviders::new(catalog(100)),
+        )
+        .unwrap();
+        assert_eq!(&*resumed.providers.catalog, &catalog(1));
+        assert_eq!(resumed.session().head(), head);
+        assert_eq!(
+            resumed.session().settings().unwrap().catalog_ref,
+            Some(reference)
+        );
     }
 
     #[tokio::test]
