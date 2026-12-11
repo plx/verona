@@ -384,8 +384,8 @@ fn lower_item(
                 wire
             }
             ContentBlock::Opaque(opaque) => {
-                if !original || opaque.provider != PROVIDER {
-                    sources.changed(at, Some(n), Change::OmittedBound);
+                if opaque.provider != PROVIDER {
+                    sources.omitted(at, n, "native item belongs to a different provider");
                     continue;
                 }
                 if !opaque.raw["type"].is_string() {

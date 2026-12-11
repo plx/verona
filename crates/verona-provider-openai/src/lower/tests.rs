@@ -310,3 +310,32 @@ fn forced_hosted_tool_selects_the_native_type() {
     let (_, body) = checked(&r);
     assert_eq!(body["tool_choice"], json!({"type":"file_search"}));
 }
+
+#[test]
+fn copies_preserve_unbound_native_items_and_omit_only_bound_data() {
+    let mut r = base();
+    let raw = json!({"type":"new_output","data":[42]});
+    let mut bound = OpaqueBlock::new(PROVIDER, json!({"type":"bound_output"}));
+    bound.binding = Some(ProviderBinding::model(PROVIDER, "fixture-model"));
+    let unbound = OpaqueBlock {
+        provider: PROVIDER.into(),
+        raw: raw.clone(),
+        binding: None,
+    };
+    r.items.push(RequestItem::copy(
+        "copied",
+        Item::assistant(vec![
+            ContentBlock::Opaque(unbound),
+            ContentBlock::Opaque(bound),
+        ]),
+    ));
+    let (frozen, body) = checked(&r);
+    assert_eq!(body["input"], json!([raw]));
+    assert_eq!(frozen.transformations.len(), 1);
+    assert_eq!(frozen.transformations[0].block, Some(1));
+    assert_eq!(frozen.transformations[0].change, Change::OmittedBound);
+    assert_eq!(
+        frozen.source_map.resolve("/input/0").unwrap().block,
+        Some(0)
+    );
+}
