@@ -36,6 +36,8 @@ Choose another configured role with `--role`, override its Anthropic model with 
 
 A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result.
 
+Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the bundled catalog. [Roles and model selection](roles.md)
+
 ## Work inside a scope
 
 Engine clients can call `LoopSetup::with_scope_tools` before creating a session to advertise scope operations to the model. Pass a setup with the same tools when reopening the session. Tool permission rules and the session's lifecycle approval mode both apply. Under manual approval the client must answer the lifecycle request.

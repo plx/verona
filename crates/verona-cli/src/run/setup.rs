@@ -19,7 +19,6 @@ use verona_core::{
     roles::RoleProviders,
     scheduler::SchedulerConfig,
 };
-use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
 use verona_instructions::{InstructionLoader, find_git_root};
 use verona_model::session::{ProjectBasis, SessionProjectAssigned};
@@ -28,7 +27,6 @@ use verona_prompt::system::{
 };
 use verona_protocol::command::{Control, PermissionMode};
 use verona_provider::request::SystemBlock;
-use verona_provider_anthropic::client::resolve_credentials;
 use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
 use verona_telemetry::init::{self, FileSink, LogConfig, LogFormat, SecretList};
 use verona_tools::{
@@ -51,11 +49,8 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let layout = StorageLayout::from_env()?;
     let project = ProjectIdentity::resolve(&cwd)?;
     let (config, host) = settings::load(&cwd, &layout, &args.config)?;
-    let resolver = CredentialResolver::new(
-        host.section::<CredentialsConfig>("credentials")?
-            .unwrap_or_default(),
-    );
-    let credentials = resolve_credentials(&resolver).context("resolving Anthropic credentials")?;
+    let credentials =
+        settings::anthropic_credentials(&host).context("resolving Anthropic credentials")?;
     let secrets = Arc::new(SecretList::new());
     if let verona_provider::adapter::Credentials::ApiKey(key) = &credentials {
         secrets.add(key.expose());
