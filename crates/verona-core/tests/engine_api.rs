@@ -41,6 +41,10 @@ impl Fixture {
     }
 
     fn builder_with_provider(&self, provider: ScriptedProvider) -> EngineBuilder {
+        self.configured_builder(provider, false)
+    }
+
+    fn configured_builder(&self, provider: ScriptedProvider, scope_tools: bool) -> EngineBuilder {
         let store = Arc::new(
             ProjectStore::open(self.0.join("data"), Arc::new(ModelIndexer)).expect("open project"),
         );
@@ -58,6 +62,13 @@ impl Fixture {
             )
                 as Arc<dyn verona_exec::env::Environment>)),
             config: LoopConfig::new(ModelConfig::new("scripted")),
+        };
+        let setup = if scope_tools {
+            setup
+                .with_scope_tools()
+                .expect("register fixture scope tools")
+        } else {
+            setup
         };
         EngineBuilder::new(
             store,
@@ -840,3 +851,6 @@ async fn attachments_and_idle_notices_replay_without_reading_the_original_file()
 
 #[path = "engine_api/children.rs"]
 mod children;
+
+#[path = "engine_api/archive.rs"]
+mod archive;

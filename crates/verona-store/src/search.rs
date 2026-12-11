@@ -33,6 +33,8 @@ use crate::{
 };
 
 pub(crate) mod index;
+mod retrieve;
+pub use retrieve::{ArchiveHandle, ArchivePage};
 
 /// A literal full-text phrase and optional filters. Results default to the 50
 /// newest matching records in this project. A scope includes descendant attempts.
@@ -108,6 +110,12 @@ pub enum SearchError {
     /// Repeated journal-only appends kept the archive behind during this read.
     #[error("session {0} advanced repeatedly while catching up its archive index")]
     HeadMoved(SessionId),
+    /// The byte offset is outside the archived text or splits a UTF-8 scalar.
+    #[error("invalid archive page offset")]
+    InvalidOffset,
+    /// An object used to build this record is currently unavailable.
+    #[error("archived source is incomplete; retry after its objects have been restored")]
+    Incomplete,
     /// The full-text index could not be queried.
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
