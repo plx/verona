@@ -52,6 +52,8 @@ use crate::session::{EventDraft, SessionError};
 /// a headless approver that denies requests requiring a person.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
+    /// Optional local language servers for post-edit diagnostics.
+    pub diagnostics: Option<Arc<crate::diagnostics::DiagnosticFeedback>>,
     /// The layered rules and managed ceiling.
     pub rules: RuleSet,
     /// The approver for calls that require a decision.
@@ -72,6 +74,7 @@ pub struct SchedulerConfig {
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
+            diagnostics: None,
             rules: RuleSet::new(),
             approvals: ApprovalFlow::headless(ApprovalConfig::default()),
             paths: None,
@@ -86,6 +89,9 @@ impl Default for SchedulerConfig {
 /// A policy or storage error that prevents the scheduler from running.
 #[derive(Debug, thiserror::Error)]
 pub enum ScheduleError {
+    /// The diagnostics notice template could not be rendered.
+    #[error("could not render diagnostic notice: {0}")]
+    DiagnosticNotice(#[source] verona_prompt::template::TemplateError),
     /// A permission rule could not be compiled.
     #[error(transparent)]
     Rules(#[from] MatcherError),
@@ -127,6 +133,11 @@ impl ReadPathFilter for WalkPolicy {
     }
 }
 
+struct DiagnosticTarget {
+    path: PathBuf,
+    readable: bool,
+}
+
 struct Pending<'a> {
     id: OperationId,
     call: &'a ToolCallBlock,
@@ -136,6 +147,7 @@ struct Pending<'a> {
     approval: Option<ApprovalOutcome>,
     denied: Option<String>,
     context: ToolContext,
+    diagnostic_path: Option<DiagnosticTarget>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -252,7 +264,7 @@ impl AgentLoop {
             let results = self
                 .execute_batch(&pending, invocation, interrupted)
                 .await?;
-            for (op, (result, end)) in pending.into_iter().zip(results) {
+            for (op, (result, end, report)) in pending.into_iter().zip(results) {
                 edited |=
                     matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
                 let spill = self.visible_result(&spiller, &op.call.name, result)?;
@@ -264,6 +276,7 @@ impl AgentLoop {
                     end,
                     ResultContext::Tool,
                 )?;
+                self.queue_diagnostic(report)?;
             }
         }
         let mut operations: Vec<_> = operations
@@ -280,6 +293,21 @@ impl AgentLoop {
             );
         }
         Ok(operations)
+    }
+
+    fn queue_diagnostic(
+        &mut self,
+        report: Option<verona_lsp::diagnostics::Report>,
+    ) -> Result<(), LoopError> {
+        if let Some(report) = report {
+            let notice =
+                crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
+                    report: report.text(),
+                })
+                .map_err(ScheduleError::DiagnosticNotice)?;
+            self.session.queue_input(&notice)?;
+        }
+        Ok(())
     }
 
     fn prepare_spill_reader(
@@ -324,7 +352,7 @@ impl AgentLoop {
         if !interrupted {
             self.start_operations(pending)?;
         }
-        let (result, end) = self
+        let (result, end, _) = self
             .execute_batch(pending, invocation, interrupted)
             .await?
             .pop()
@@ -475,19 +503,24 @@ impl AgentLoop {
         pending: &[Pending<'_>],
         invocation: InvocationId,
         interrupted: bool,
-    ) -> Result<Vec<(ToolResult, End)>, LoopError> {
+    ) -> Result<Vec<(ToolResult, End, Option<verona_lsp::diagnostics::Report>)>, LoopError> {
         if interrupted {
             return Ok(pending
                 .iter()
-                .map(|_| (ToolError::Cancelled.into_result(), End::Cancelled))
+                .map(|_| (ToolError::Cancelled.into_result(), End::Cancelled, None))
                 .collect());
         }
         let tools = self.setup.tools.clone();
-        let running = join_all(
-            pending
-                .iter()
-                .map(|op| execute(&tools, op, self.scheduler.timeout)),
-        );
+        let session = self.session.id();
+        let running = join_all(pending.iter().map(|op| {
+            observed_execute(
+                &tools,
+                op,
+                self.scheduler.timeout,
+                self.scheduler.diagnostics.as_ref(),
+                session,
+            )
+        }));
         tokio::pin!(running);
         if let Some(results) = self
             .steering
@@ -583,6 +616,15 @@ impl AgentLoop {
         if !self.setup.tools.contains(&call.name) {
             denied = Some(format!("unknown tool {}", call.name));
         }
+        let diagnostic_path = self.diagnostic_path(call, env, paths, matcher, mode);
+        let readable = diagnostic_path
+            .as_ref()
+            .is_some_and(|target| target.readable);
+        if call.name == crate::diagnostics::TOOL && !readable {
+            denied.get_or_insert_with(|| {
+                "diagnostic report requires read access to a local workspace file".into()
+            });
+        }
         let mut approval = None;
         if denied.is_none() && !self.steering.interrupted() {
             match decision.effect {
@@ -607,10 +649,7 @@ impl AgentLoop {
                 control_revision,
             },
         )?;
-        let mut context = ToolContext::new(id.to_string());
-        if let Some(env) = &self.setup.environment {
-            context = context.with_environment(env.clone());
-        }
+        let mut context = self.tool_context(id, &call.name, diagnostic_path.as_ref());
         if let Some(paths) = paths
             && matches!(call.name.as_str(), "list" | "glob" | "grep")
         {
@@ -634,7 +673,68 @@ impl AgentLoop {
             approval,
             denied,
             context,
+            diagnostic_path,
         })
+    }
+
+    fn tool_context(
+        &self,
+        id: OperationId,
+        name: &str,
+        target: Option<&DiagnosticTarget>,
+    ) -> ToolContext {
+        let context = ToolContext::new(id.to_string());
+        if name == crate::diagnostics::TOOL
+            && let Some(target) = target.filter(|t| t.readable)
+            && let Some(feedback) = &self.scheduler.diagnostics
+        {
+            return context
+                .with_environment(feedback.access(self.session.id(), target.path.clone()));
+        }
+        match &self.setup.environment {
+            Some(env) => context.with_environment(env.clone()),
+            None => context,
+        }
+    }
+
+    fn diagnostic_path(
+        &self,
+        call: &ToolCallBlock,
+        env: Option<&SharedEnvironment>,
+        paths: Option<&Arc<PathPolicy>>,
+        matcher: &Matcher,
+        mode: Mode,
+    ) -> Option<DiagnosticTarget> {
+        use verona_exec::env::EnvironmentKind;
+        use verona_tools::registry::ToolOrigin;
+        let feedback = self.scheduler.diagnostics.as_ref()?;
+        let env = env?;
+        if env.kind() != EnvironmentKind::Local
+            || !matches!(
+                call.name.as_str(),
+                "write" | "edit" | "multi_edit" | crate::diagnostics::TOOL
+            )
+            || !matches!(
+                self.setup.tools.get(&call.name)?.origin(),
+                ToolOrigin::Builtin
+            )
+        {
+            return None;
+        }
+        let path = feedback.path(&call.arguments)?;
+        let read = ToolInfo::new("read").read_only().path_arg("path");
+        let mut canonical = call.arguments.clone();
+        let resolved = env
+            .resolve(Path::new(call.arguments.get("path")?.as_str()?))
+            .ok()?;
+        if verona_permissions::paths::resolve(&resolved).ok()?.0 != path {
+            return None;
+        }
+        let readable = check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok()
+            && [&canonical, &call.arguments]
+                .iter()
+                .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow);
+        Some(DiagnosticTarget { path, readable })
     }
 
     async fn ask_for_call(
@@ -913,6 +1013,37 @@ fn tool_outcome(op: &Pending<'_>, value: Result<ToolResult, ToolError>) -> (Tool
     }
 }
 
+async fn observed_execute(
+    tools: &ToolRegistry,
+    op: &Pending<'_>,
+    timeout: Duration,
+    feedback: Option<&Arc<crate::diagnostics::DiagnosticFeedback>>,
+    session: verona_model::id::SessionId,
+) -> (ToolResult, End, Option<verona_lsp::diagnostics::Report>) {
+    let observation = feedback
+        .zip(op.diagnostic_path.as_ref())
+        .filter(|_| op.denied.is_none() && op.call.name != crate::diagnostics::TOOL);
+    let Some((feedback, target)) = observation else {
+        let (result, end) = execute(tools, op, timeout).await;
+        return (result, end, None);
+    };
+    let token = op.context.cancellation();
+    let path = &target.path;
+    let baseline = if target.readable {
+        tokio::select! { () = token.cancelled() => None, b = feedback.before(path.clone()) => b }
+    } else {
+        None
+    };
+    let (result, end) = execute(tools, op, timeout).await;
+    let report = if matches!(end, End::Known) && crate::checks::changed_file(op.call, &result) {
+        feedback.invalidate(session, path);
+        tokio::select! { () = token.cancelled() => None, r = feedback.finished(session,path.clone(),baseline) => r }
+    } else {
+        None
+    };
+    (result, end, report)
+}
+
 async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (ToolResult, End) {
     if let Some(reason) = &op.denied {
         return (
@@ -967,7 +1098,7 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
         info = info.read_only();
     }
     match name {
-        "read" | "glob" | "list" | "grep" => info.path_arg("path"),
+        "read" | "glob" | "list" | "grep" | crate::diagnostics::TOOL => info.path_arg("path"),
         "write" | "edit" | "multi_edit" => info.path_arg("path").edits_files(),
         "shell" => {
             let mut info = info.path_arg("cwd").command_arg("command");

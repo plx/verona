@@ -161,6 +161,24 @@ pub struct ToolDefinition {
     pub meta: ToolMeta,
 }
 
+impl ToolDefinition {
+    /// Describe a source tool using its local name, description and input schema.
+    /// The initial metadata is conservative. Trusted sources can supply explicit hints.
+    pub fn new(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        input_schema: Value,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            input_schema,
+            output_schema: None,
+            meta: ToolMeta::conservative(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -235,3 +235,43 @@ async fn reopening_drops_cached_and_late_diagnostics_from_the_old_text() {
     );
     client.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires clangd on PATH"]
+async fn real_clangd_reports_only_the_new_type_error_after_an_edit() {
+    use std::fs;
+    use verona_lsp::{diagnostics::EditDiagnostics, registry::Registry};
+    let root = std::env::temp_dir().join(format!("verona-clangd-edit-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("edit.c");
+    fs::write(&file, "int value(void) { return 1; }\n").unwrap();
+    let config = verona_config::load::Loader::new()
+        .flag("lsp.diagnostics.mode=auto")
+        .flag("lsp.diagnostics.quiet_ms=30")
+        .load()
+        .unwrap();
+    let mut feedback =
+        EditDiagnostics::new(Registry::from_config(&config).unwrap(), [root.clone()]).unwrap();
+    let before = feedback
+        .before(file.clone())
+        .await
+        .expect("clean publication before edit");
+    fs::write(&file, "int value(void) { return missing_name; }\n").unwrap();
+    let got = feedback
+        .after(before)
+        .await
+        .expect("publish diagnostics after edit");
+    assert_eq!(got.messages.len(), 1);
+    assert!(got.messages[0].contains("missing_name"), "{got:?}");
+    let old = feedback
+        .before(file.clone())
+        .await
+        .expect("baseline with existing issue");
+    fs::write(&file, "\nint value(void) { return missing_name; }\n").unwrap();
+    assert_eq!(
+        feedback.after(old).await.unwrap().messages,
+        Vec::<String>::new()
+    );
+    drop(feedback);
+    fs::remove_dir_all(root).unwrap();
+}

@@ -4,6 +4,7 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod client;
+pub mod diagnostics;
 pub mod manager;
 pub mod registry;
 mod transport;

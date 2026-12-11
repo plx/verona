@@ -41,6 +41,16 @@ while (msg := receive()) is not None:
         send(id="settings", method="workspace/configuration", params={"items": [{"section": "editor.theme"}, {"section": "missing"}]})
         send(id="folders", method="workspace/workspaceFolders")
         send(id="unknown", method="verona/unknown", params={})
+    elif "--edit-diagnostics" in sys.argv and method in ("textDocument/didOpen", "textDocument/didChange"):
+        doc = params["textDocument"]
+        text = doc.get("text") if method.endswith("didOpen") else params["contentChanges"][-1]["text"]
+        errors = [
+            {"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 1}},
+             "severity": 1, "source": "fixture", "message": "type mismatch in edited file"}
+            for line, source in enumerate(text.splitlines()) if "bad_type" in source
+        ]
+        send(method="textDocument/publishDiagnostics",
+             params={"uri": doc["uri"], "version": doc["version"], "diagnostics": errors})
     elif method == "textDocument/didOpen":
         doc = params["textDocument"]
         notifications.append([method, doc])
