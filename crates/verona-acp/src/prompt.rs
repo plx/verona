@@ -137,6 +137,8 @@ impl<H: SessionHost> Project<H> {
                 }
                 result = &mut outcome => break result,
                 item = feed.next() => match item.transpose().map_err(engine_error)? {
+                    // Native clients negotiate structured forms. ACP uses the configured fallback.
+                    Some(FeedItem::Questions(_)) => {}
                     Some(FeedItem::PreviewGap) => events.pause_previews(),
                     Some(FeedItem::Event(event)) => self.publish(peer, id, &mut events, &event, false).await?,
                     Some(FeedItem::Approvals(snapshot)) => {

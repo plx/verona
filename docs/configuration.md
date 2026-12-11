@@ -73,6 +73,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[roles]` | `verona-roles` | Role definitions and per-role preferences. |
 | `[providers]` | `verona-roles` | Provider settings, per-provider role preferences and provider priority. |
 | `[permissions]` | `verona-permissions` | Permission rules, modes and approvals. |
+| `[ask_user]` | `verona-tools-session` | Default numbered answer and interactive question timeout. |
 | `[checks]` | `verona-core` | Check commands to run after file edits. |
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Language server commands and file detection. |
@@ -302,3 +303,15 @@ agents = true
 | `agents` | User and project `.agents/skills` directories |
 
 Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The report reads MCP server names from Codex configuration and from Claude’s user and current-project settings. Other projects’ entries and configuration values stay out of the report. Discovery leaves project server startup to the MCP client and its approval flow.
+
+### Structured question defaults
+
+`ask_user` presents two to four choices and can allow a written alternative. Without a subscribed question client, Verona immediately selects the configured one-based option. With an attached client, it waits until the interactive deadline and uses the same default when the deadline expires. The answer is stored as a session message. Client answers carry the user actor. Defaults carry the harness actor and identify the headless or timeout source.
+
+```toml
+[ask_user]
+default_option = 2
+timeout_ms = 30000
+```
+
+The built-in defaults are option 1 and 30 seconds. Set `default_option` to 1 through 4 and `timeout_ms` to 1 through 86400000. If a question offers fewer choices than the configured number, the fallback returns a tool error. The general tool deadline and session interruption also apply. These settings come from host-owned layers and are frozen in the session.

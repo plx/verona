@@ -9,7 +9,7 @@ use ts_rs::{Config, TS, TypeVisitor};
 use crate::{
     command::ClientCommand,
     event::{ClientEvent, ErrorInfo, Rejection},
-    wire::{self, Approvals, Initialize, Initialized, SessionRef, Subscribe},
+    wire::{self, Approvals, Initialize, Initialized, Questions, SessionRef, Subscribe},
 };
 
 // Enumerate roots only. Both generators walk references to the nested Rust types.
@@ -23,6 +23,7 @@ struct Roots {
     session: SessionRef,
     subscribe: Subscribe,
     approvals: Approvals,
+    questions: Questions,
     error: ErrorInfo,
     rejection: Rejection,
 }
@@ -79,6 +80,7 @@ fn schema() -> Value {
     defs["Notification"] = json!({"oneOf":[
         method("session/event",reference("ClientEvent"),false),
         method("session/approvals",reference("Approvals"),false),
+        method("session/questions",reference("Questions"),false),
         method("session/subscription_closed",reference("SessionRef"),false),
         method("session/subscription_error",json!({"type":"object","required":["session","error"],"properties":{"session":reference("SessionId"),"error":reference("ErrorInfo")}}),false)
     ]});
@@ -99,7 +101,10 @@ fn schema() -> Value {
 }
 
 fn command_methods() -> impl Iterator<Item = &'static str> {
-    wire::COMMANDS.iter().copied().chain([wire::ANSWER])
+    wire::COMMANDS
+        .iter()
+        .copied()
+        .chain([wire::ANSWER, wire::ANSWER_QUESTION])
 }
 
 struct Declarations {

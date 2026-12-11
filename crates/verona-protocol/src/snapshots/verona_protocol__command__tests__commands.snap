@@ -106,5 +106,17 @@ expression: samples()
         "read"
       ]
     }
+  },
+  {
+    "id": "cmd-9",
+    "command": {
+      "type": "answer_question",
+      "session": "ses_00000000000070008000000000000000",
+      "operation": "opn_00000000000070008000000000000000",
+      "answer": {
+        "kind": "option",
+        "number": 2
+      }
+    }
   }
 ]

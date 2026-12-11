@@ -469,6 +469,7 @@ impl Engine {
                 .as_ref()
                 .and_then(|h| h.downcast_ref::<Arc<dyn Environment>>())
                 .cloned(),
+            questions: agent.questions.clone(),
             writer: Mutex::new(Some(agent)),
             reader,
             approvals,
@@ -535,6 +536,7 @@ struct Active {
     reader: SessionReader,
     writer: Mutex<Option<AgentLoop>>,
     approvals: Arc<Approvals>,
+    questions: Arc<crate::questions::Broker>,
     phase: watch::Sender<RunState>,
     submissions: Mutex<BTreeMap<CommandId, Vec<oneshot::Sender<CommandResult>>>>,
     received: Mutex<Receipts>,
@@ -570,6 +572,14 @@ impl SessionHandle {
     #[must_use]
     pub fn approvals(&self) -> watch::Receiver<Vec<ApprovalRequest>> {
         self.inner.approvals.subscribe()
+    }
+
+    /// Watches this writer's structured questions. Keeping a receiver attached
+    /// enables interactive questions for this session. Drops and reconnects
+    /// observe the current outstanding list until the configured deadline.
+    #[must_use]
+    pub fn questions(&self) -> watch::Receiver<Vec<verona_protocol::wire::PendingQuestion>> {
+        self.inner.questions.subscribe()
     }
 
     /// Waits until the current model/tool turn is idle, reporting any
@@ -675,6 +685,16 @@ impl SessionHandle {
     async fn apply(&self, command: ClientCommand) -> CommandResult {
         if lock(&self.inner.received).contains(&self.inner.reader, &command.id)? {
             return Ok(());
+        }
+        if let Command::AnswerQuestion {
+            operation, answer, ..
+        } = command.command
+        {
+            return self
+                .inner
+                .questions
+                .answer(operation, answer, command.id)
+                .await;
         }
         if let Command::AnswerApproval {
             approval, answer, ..

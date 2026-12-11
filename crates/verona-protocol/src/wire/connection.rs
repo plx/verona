@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 use verona_model::id::SessionId;
 
-use super::{FeedItem, Initialized, MAX_FRAME_LEN, Subscribe, WireEngine, rpc};
+use super::{FeedItem, Initialized, MAX_FRAME_LEN, Subscribe, WireEngine, WireSession, rpc};
 
 pub(super) struct Connection<'a, E: WireEngine> {
     pub(super) engine: &'a E,
@@ -42,12 +42,21 @@ impl<E: WireEngine> Connection<'_, E> {
                 .is_some_and(|h| h.capabilities.iter().any(|name| name == cap))
         };
         let previews = negotiated("live_previews");
-        let subscription = self
+        let mut subscription = self
             .engine
             .subscribe(sub, negotiated("pending_approvals"))
             .map_err(|e| ErrorObjectOwned::owned(-32004, &e.message, Some(&e)))?;
         let session = sub.session;
         if let Some(handle) = subscription.active {
+            if negotiated("structured_questions")
+                && let Some(questions) = handle.questions()
+            {
+                subscription.feed = stream::select(
+                    subscription.feed,
+                    questions.map(|updates| Ok(FeedItem::Questions(updates))),
+                )
+                .boxed();
+            }
             self.sessions.insert(session, handle);
         }
         // An error ends this subscription even if another source (such as
@@ -65,6 +74,7 @@ impl<E: WireEngine> Connection<'_, E> {
                         Some(note("session/event", event))
                     }
                     Ok(FeedItem::Event(_) | FeedItem::PreviewGap) => None,
+                    Ok(FeedItem::Questions(snapshot)) => Some(note("session/questions", snapshot)),
                     Ok(FeedItem::Approvals(snapshot)) => Some(note("session/approvals", snapshot)),
                     Err(error) => Some(note(
                         "session/subscription_error",

@@ -52,13 +52,13 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use verona_model::id::{Seq, SessionId};
+use verona_model::id::{OperationId, Seq, SessionId};
 
 use crate::{
     command::ClientCommand,
     event::{
         ApprovalId, ClientEvent, ErrorInfo, Rejection,
-        model_schema::{SeqSchema, SessionIdSchema},
+        model_schema::{OperationIdSchema, SeqSchema, SessionIdSchema},
     },
 };
 
@@ -79,6 +79,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "session/interrupt",
 ];
 pub(crate) const ANSWER: &str = "session/answer_approval";
+pub(crate) const ANSWER_QUESTION: &str = "session/answer_question";
 
 /// The Verona protocol version, independent of JSON-RPC's `"2.0"`.
 pub const VERSION: u32 = 1;
@@ -164,6 +165,34 @@ pub struct Approvals {
     pub pending: Vec<PendingApproval>,
 }
 
+/// One structured question awaiting a person at a live writer.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PendingQuestion {
+    /// Stable operation ID for the reply.
+    #[cfg_attr(test, ts(as = "String"))]
+    #[schemars(with = "OperationIdSchema")]
+    pub operation: OperationId,
+    /// Text presented to the person.
+    pub question: String,
+    /// Two to four ordered choices, numbered from one.
+    pub options: Vec<String>,
+    /// Whether the client may submit a written alternative.
+    pub allow_free_text: bool,
+}
+
+/// Complete replacement snapshot of a session's outstanding structured questions.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Questions {
+    /// The session to send answers to.
+    #[cfg_attr(test, ts(as = "String"))]
+    #[schemars(with = "SessionIdSchema")]
+    pub session: SessionId,
+    /// Current questions. An empty array withdraws all previous ones.
+    pub pending: Vec<PendingQuestion>,
+}
+
 /// One event or pending-approval snapshot delivered by the host.
 #[derive(Debug)]
 pub enum FeedItem {
@@ -173,6 +202,8 @@ pub enum FeedItem {
     Event(Box<ClientEvent>),
     /// Current pending approvals.
     Approvals(Approvals),
+    /// Current structured questions.
+    Questions(Questions),
 }
 
 /// A session's catch-up stream and its live command handle, if a writer exists.
@@ -199,6 +230,11 @@ pub trait WireEngine: Send + Sync {
     /// Whether this host sends pending approval questions to clients.
     fn interactive_approvals(&self) -> bool;
 
+    /// Whether clients may receive and answer structured ask-user questions.
+    fn interactive_questions(&self) -> bool {
+        false
+    }
+
     /// Starts a session, reattaches a repeated start, or resumes a session.
     ///
     /// # Errors
@@ -223,6 +259,11 @@ pub trait WireEngine: Send + Sync {
 pub trait WireSession: Clone + Send + Sync + 'static {
     /// The durable session identifier.
     fn id(&self) -> SessionId;
+
+    /// Watches pending structured questions, beginning with the current snapshot.
+    fn questions(&self) -> Option<BoxStream<'static, Questions>> {
+        None
+    }
 
     /// Submits a command and waits for its acceptance by the writer.
     ///

@@ -15,6 +15,7 @@ mod inputs;
 pub mod interrupt;
 pub mod r#loop;
 pub mod prepare;
+mod questions;
 mod recovery;
 pub mod retry;
 pub mod roles;

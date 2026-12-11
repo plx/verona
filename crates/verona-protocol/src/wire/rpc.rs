@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{
-    ANSWER, COMMANDS, Initialize, Initialized, SessionRef, Subscribe, VERSION, WireEngine,
-    WireSession, connection::Connection,
+    ANSWER, ANSWER_QUESTION, COMMANDS, Initialize, Initialized, SessionRef, Subscribe, VERSION,
+    WireEngine, WireSession, connection::Connection,
 };
 use crate::{
     command::{ClientCommand, Command},
@@ -133,6 +133,15 @@ impl<E: WireEngine> Connection<'_, E> {
         if capabilities.iter().any(|c| c == "pending_approvals") {
             commands.push(ANSWER.to_owned());
         }
+        if self.engine.interactive_questions()
+            && hello
+                .capabilities
+                .iter()
+                .any(|cap| cap == "structured_questions")
+        {
+            capabilities.push("structured_questions".into());
+            commands.push(ANSWER_QUESTION.into());
+        }
         let reply = Initialized {
             version: VERSION,
             capabilities,
@@ -206,7 +215,9 @@ impl<E: WireEngine> Connection<'_, E> {
                     ))
                 })?;
                 let slots = match command.command {
-                    Command::AnswerApproval { .. } | Command::Interrupt { .. } => &self.steering,
+                    Command::AnswerApproval { .. }
+                    | Command::AnswerQuestion { .. }
+                    | Command::Interrupt { .. } => &self.steering,
                     _ => &self.submissions,
                 };
                 let permit = slots

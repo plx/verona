@@ -47,6 +47,13 @@ pub const PERMISSIONS: SectionSpec = SectionSpec {
     summary: "Permission rules, modes and approvals.",
 };
 
+/// Structured user questions and unattended fallback.
+pub const ASK_USER: SectionSpec = SectionSpec {
+    name: "ask_user",
+    owner: "verona-tools-session",
+    summary: "Default numbered answer and interactive question timeout.",
+};
+
 /// Checks the engine runs after successful file edits.
 pub const CHECKS: SectionSpec = SectionSpec {
     name: "checks",
@@ -101,6 +108,7 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     ROLES,
     PROVIDERS,
     PERMISSIONS,
+    ASK_USER,
     CHECKS,
     DECISION,
     LSP,
@@ -213,6 +221,8 @@ pub struct TopLevel {
     pub providers: Table,
     /// The `permissions` section.
     pub permissions: Table,
+    /// The `ask_user` section.
+    pub ask_user: Table,
     /// The `budgets` section.
     pub budgets: Table,
     /// The `checks` section.

@@ -4,7 +4,7 @@
 
 Verona protocol version 1 uses JSON-RPC 2.0. Each UTF-8 line contains one frame and ends in a newline. A host can serve one client on process stdin and stdout with `wire::serve_stdio`, or accept Unix filesystem socket connections with `wire::LocalListener` and pass each stream to `wire::serve`. The socket listener accepts clients with the server’s effective user ID. Reserve stdout for protocol frames when using stdio. Launch `verona serve --stdio` as a subprocess, or use `verona serve --socket PATH` to share a Unix listener between local clients.
 
-Initialize each connection and inspect the returned `commands` and `capabilities` arrays. Version 1 offers optional `live_previews` for ephemeral events and `pending_approvals` for interactive hosts. The following exchange uses one JSON object per line. Send the first two requests, then use the returned session ID in the remaining requests.
+Initialize each connection and inspect the returned `commands` and `capabilities` arrays. Version 1 offers optional `live_previews` for ephemeral events, `pending_approvals` for permission requests and `structured_questions` for ask-user forms. The following exchange uses one JSON object per line. Send the first two requests, then use the returned session ID in the remaining requests.
 
 ```jsonl
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version":1,"capabilities":["live_previews","pending_approvals"]}}
@@ -27,7 +27,8 @@ Each command uses the Rust command fields below as named parameters, with `comma
 | Server notification | Parameters |
 | --- | --- |
 | `session/event` | One canonical client event from this session |
-| `session/approvals` | `session` and the full `pending` array of unanswered questions |
+| `session/approvals` | `session` and the full `pending` array of permission requests |
+| `session/questions` | `session` and the full `pending` array of structured questions |
 | `session/subscription_error` | `session` and the typed read `error` |
 | `session/subscription_closed` | The session whose feed ended |
 
@@ -84,3 +85,9 @@ Editors can launch `verona serve --acp` for ACP v1 over stdio. The agent impleme
 Run `just acp-conformance` to exercise the production binary from the pinned official Rust SDK client. The client builds in its own Cargo workspace so its JSON serialization features cannot change Verona’s recorded provider requests or generated bindings.
 
 ACP resolves prompt attachments without blocking requests for other sessions. Cancelling while an attachment is still downloading discards the pending message. If a live subscriber falls behind, the editor fills the rest of the turn from committed output.
+
+## Structured questions
+
+Request the `structured_questions` capability during initialization and subscribe to the session before sending a message. Each `session/questions` notification replaces the list of pending questions for that session. Show each question's text, its two to four numbered options and, when `allow_free_text` is true, a text field. A newly attached subscriber receives the outstanding questions immediately. An empty list withdraws earlier questions.
+
+Send `session/answer_question` with the session, operation and a fresh command ID. A one-based choice uses `{"kind":"option","number":2}`. A written response uses `{"kind":"text","text":"My answer"}`. The writer acknowledges the command after committing its message. Retrying that command ID after reconnecting returns the original receipt. A withdrawn operation rejects a new answer.

@@ -104,6 +104,10 @@ struct Host {
 impl WireEngine for Host {
     type Session = SessionHandle;
 
+    fn interactive_questions(&self) -> bool {
+        true
+    }
+
     fn interactive_approvals(&self) -> bool {
         true
     }

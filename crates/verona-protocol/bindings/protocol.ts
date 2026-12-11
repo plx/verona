@@ -164,7 +164,19 @@ approval: ApprovalId,
 /**
  * The answer.
  */
-answer: ApprovalAnswer, } | { "type": "set_control",
+answer: ApprovalAnswer, } | { "type": "answer_question",
+/**
+ * Session that issued the question.
+ */
+session: string,
+/**
+ * The ask-user operation being answered.
+ */
+operation: string,
+/**
+ * A numbered option or a permitted free-text alternative.
+ */
+answer: QuestionAnswer, } | { "type": "set_control",
 /**
  * The session.
  */
@@ -658,7 +670,45 @@ explanation: string,
  */
 suggested_rule?: string | null, };
 
+export type PendingQuestion = {
+/**
+ * Stable operation ID for the reply.
+ */
+operation: string,
+/**
+ * Text presented to the person.
+ */
+question: string,
+/**
+ * Two to four ordered choices, numbered from one.
+ */
+options: Array<string>,
+/**
+ * Whether the client may submit a written alternative.
+ */
+allow_free_text: boolean, };
+
 export type PermissionMode = "default" | "accept-edits" | "plan" | "bypass";
+
+export type QuestionAnswer = { "kind": "option",
+/**
+ * One-based position in the displayed list.
+ */
+number: number, } | { "kind": "text",
+/**
+ * The person's complete answer.
+ */
+text: string, };
+
+export type Questions = {
+/**
+ * The session to send answers to.
+ */
+session: string,
+/**
+ * Current questions. An empty array withdraws all previous ones.
+ */
+pending: Array<PendingQuestion>, };
 
 export type Rejection = {
 /**
@@ -797,7 +847,7 @@ cache_write_tokens?: number | null,
  */
 reasoning_tokens?: number | null, };
 
-export type CommandMethod = "session/start_session" | "session/resume_session" | "session/send_message" | "session/invoke_command" | "session/set_control" | "session/interrupt" | "session/answer_approval";
+export type CommandMethod = "session/start_session" | "session/resume_session" | "session/send_message" | "session/invoke_command" | "session/set_control" | "session/interrupt" | "session/answer_approval" | "session/answer_question";
 
 export type RpcId = string | number | null;
 
@@ -811,11 +861,13 @@ export type Request =
     | { "id"?: RpcId; "jsonrpc": "2.0"; "method": "session/invoke_command"; "params": { "arguments"?: Array<string>; "command_id": CommandId; "grants"?: Array<string>; "input"?: string | null; "name": string; "session": string; "type"?: never } }
     | { "id"?: RpcId; "jsonrpc": "2.0"; "method": "session/interrupt"; "params": { "command_id": CommandId; "session": string; "type"?: never } }
     | { "id"?: RpcId; "jsonrpc": "2.0"; "method": "session/answer_approval"; "params": { "answer": ApprovalAnswer; "approval": ApprovalId; "command_id": CommandId; "session": string; "type"?: never } }
+    | { "id"?: RpcId; "jsonrpc": "2.0"; "method": "session/answer_question"; "params": { "answer": QuestionAnswer; "command_id": CommandId; "operation": string; "session": string; "type"?: never } }
     | { "id"?: RpcId; "jsonrpc": "2.0"; "method": "session/set_control"; "params": { "command_id": CommandId; "control": Control; "session": string; "type"?: never } };
 
 export type Notification =
     | { "jsonrpc": "2.0"; "method": "session/event"; "params": ClientEvent }
     | { "jsonrpc": "2.0"; "method": "session/approvals"; "params": Approvals }
+    | { "jsonrpc": "2.0"; "method": "session/questions"; "params": Questions }
     | { "jsonrpc": "2.0"; "method": "session/subscription_closed"; "params": SessionRef }
     | { "jsonrpc": "2.0"; "method": "session/subscription_error"; "params": { "error": ErrorInfo; "session": string } };
 

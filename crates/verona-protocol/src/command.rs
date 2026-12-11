@@ -43,9 +43,9 @@ use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use verona_model::id::SessionId;
+use verona_model::id::{OperationId, SessionId};
 
-use crate::event::model_schema::SessionIdSchema;
+use crate::event::model_schema::{OperationIdSchema, SessionIdSchema};
 use crate::event::{ApprovalId, string_id};
 
 string_id!(
@@ -148,6 +148,19 @@ pub enum Command {
         /// The answer.
         answer: ApprovalAnswer,
     },
+    /// Answer a pending structured question. The writer records the reply as a message.
+    AnswerQuestion {
+        /// Session that issued the question.
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "SessionIdSchema")]
+        session: SessionId,
+        /// The ask-user operation being answered.
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "OperationIdSchema")]
+        operation: OperationId,
+        /// A numbered option or a permitted free-text alternative.
+        answer: QuestionAnswer,
+    },
     /// Change a session control.
     SetControl {
         /// The session.
@@ -179,6 +192,7 @@ impl Command {
             Self::InvokeCommand { .. } => "invoke_command",
             Self::Interrupt { .. } => "interrupt",
             Self::AnswerApproval { .. } => "answer_approval",
+            Self::AnswerQuestion { .. } => "answer_question",
             Self::SetControl { .. } => "set_control",
             Self::Shutdown { .. } => "shutdown",
         }
@@ -196,9 +210,27 @@ impl Command {
             | Self::InvokeCommand { session, .. }
             | Self::Interrupt { session }
             | Self::AnswerApproval { session, .. }
+            | Self::AnswerQuestion { session, .. }
             | Self::SetControl { session, .. } => Some(*session),
         }
     }
+}
+
+/// A client response to a pending ask-user operation.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QuestionAnswer {
+    /// Select an option from the question.
+    Option {
+        /// One-based position in the displayed list.
+        number: u8,
+    },
+    /// Supply a different answer when the question permits one.
+    Text {
+        /// The person's complete answer.
+        text: String,
+    },
 }
 
 /// One part of a message from the person.
@@ -460,6 +492,14 @@ mod tests {
                     grants: vec!["read".into()],
                 },
             ),
+            ClientCommand::new(
+                "cmd-9",
+                Command::AnswerQuestion {
+                    session,
+                    operation: SequentialIdGen::new().next_id(),
+                    answer: QuestionAnswer::Option { number: 2 },
+                },
+            ),
         ]
     }
 
@@ -485,6 +525,16 @@ mod tests {
                 },
             ),
             ClientCommand::new("cmd-21", Command::Shutdown { session: None }),
+            ClientCommand::new(
+                "cmd-26",
+                Command::AnswerQuestion {
+                    session,
+                    operation: SequentialIdGen::new().next_id(),
+                    answer: QuestionAnswer::Text {
+                        text: "Violet".into(),
+                    },
+                },
+            ),
             answer("cmd-22", ApprovalAnswer::AllowOnce),
             answer(
                 "cmd-25",

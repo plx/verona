@@ -385,6 +385,7 @@ fn tools(
         Arc::new(GrepTool::new()),
         Arc::new(ShellTool::new()),
         Arc::new(verona_tools_session::plan::PlanTool),
+        Arc::new(verona_tools_session::ask_user::AskUserTool),
     ];
     for tool in builtins {
         registry.register(ToolOrigin::Builtin, tool)?;

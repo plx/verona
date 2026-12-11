@@ -24,7 +24,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Client<R, W> {
             .expect("write request frame");
     }
 
-    async fn until(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
+    async fn until(&mut self, mut predicate: impl FnMut(&Value) -> bool) -> Value {
         timeout(DEADLINE, async {
             loop {
                 let line = self
@@ -82,6 +82,12 @@ fn stdio(
     if !credentials {
         command.env_remove("ANTHROPIC_API_KEY");
     }
+    start_client(&mut command)
+}
+
+fn start_client(
+    command: &mut tokio::process::Command,
+) -> (Child, Client<BufReader<ChildStdout>, ChildStdin>) {
     let mut child = command.spawn().expect("start verona serve");
     let client = Client {
         input: child.stdin.take().expect("piped stdin"),
@@ -285,4 +291,147 @@ async fn socket_accepts_separate_clients_and_releases_the_name_on_termination() 
     })
     .await
     .expect("server closes remaining clients");
+}
+
+#[tokio::test]
+async fn native_clients_receive_and_answer_structured_questions_or_take_the_timeout_default() {
+    for answer in [Some("Violet"), None] {
+        let provider = super::ask_user::provider().await;
+        let fixture = Fixture::new();
+        let mut command = fixture.subcommand(&provider.uri(), "serve");
+        command.args(["--stdio", "-c", "ask_user.default_option=2"]);
+        if answer.is_none() {
+            command.args(["-c", "ask_user.timeout_ms=250"]);
+        }
+        let (mut child, mut client) = start_client(&mut command);
+        client
+            .send(
+                1,
+                "initialize",
+                json!({"version":1,"capabilities":["structured_questions"]}),
+            )
+            .await;
+        let hello = client.until(|frame| frame["id"] == 1).await;
+        assert!(
+            hello["result"]["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == "session/answer_question")
+        );
+        client
+            .send(2, "session/start_session", json!({"command_id":"start"}))
+            .await;
+        let session = client.until(|frame| frame["id"] == 2).await["result"]["session"].clone();
+        client
+            .send(3, "session/subscribe", json!({"session":session}))
+            .await;
+        client.until(|frame| frame["id"] == 3).await;
+        client.send(4,"session/send_message",json!({"command_id":"ask","session":session,"content":[{"kind":"text","text":"Choose a color."}]})).await;
+        let form = client
+            .until(|frame| {
+                frame["method"] == "session/questions" && frame["params"]["pending"][0].is_object()
+            })
+            .await;
+        let form = &form["params"]["pending"][0];
+        assert_eq!(form["options"], json!(["Ocean", "Forest"]));
+        assert_eq!(form["allow_free_text"], true);
+        if let Some(text) = answer {
+            client
+                .send(
+                    5,
+                    "session/answer_question",
+                    json!({"session":session,"command_id":"choice","operation":form["operation"],
+                "answer":{"kind":"text","text":text}}),
+                )
+                .await;
+        }
+        // Command receipts and journal notifications are independent streams.
+        let mut acknowledged = answer.is_none();
+        let mut tool = None;
+        let mut finished = false;
+        client
+            .until(|frame| {
+                acknowledged |= frame["id"] == 5;
+                let event = &frame["params"]["event"];
+                if event["type"] == "tool_call_finished" {
+                    tool = Some(event["result"]["structured"].clone());
+                }
+                finished |= event["type"] == "invocation_finished"
+                    && event["output"].to_string().contains("Hello.");
+                acknowledged && finished && tool.is_some()
+            })
+            .await;
+        let result = tool.expect("question result");
+        assert_eq!(
+            result["source"],
+            if answer.is_some() {
+                "client"
+            } else {
+                "timeout_default"
+            }
+        );
+        assert_eq!(result["text"], answer.unwrap_or("Forest"));
+        drop(client);
+        assert!(child.wait().await.unwrap().success());
+        if let Some(text) = answer {
+            retry_recorded_answer(
+                &fixture,
+                &provider.uri(),
+                &session,
+                &form["operation"],
+                text,
+            )
+            .await;
+        }
+        let actor = if answer.is_some() {
+            verona_model::refs::ActorRef::User
+        } else {
+            verona_model::refs::ActorRef::Harness
+        };
+        super::ask_user::assert_recorded(&fixture, &actor, answer.unwrap_or("Forest"));
+    }
+}
+
+async fn retry_recorded_answer(
+    fixture: &Fixture,
+    url: &str,
+    session: &Value,
+    operation: &Value,
+    text: &str,
+) {
+    let (mut resumed, mut client) = stdio(fixture, url, true);
+    client
+        .send(
+            1,
+            "initialize",
+            json!({"version":1,"capabilities":["structured_questions"]}),
+        )
+        .await;
+    client.until(|frame| frame["id"] == 1).await;
+    client
+        .send(
+            2,
+            "session/resume_session",
+            json!({"command_id":"resume","session":session}),
+        )
+        .await;
+    client.until(|frame| frame["id"] == 2).await;
+    client
+        .send(
+            3,
+            "session/answer_question",
+            json!({"command_id":"choice","session":session,
+                "operation":operation,"answer":{"kind":"text","text":text}}),
+        )
+        .await;
+    client.until(|frame| frame["id"] == 3).await;
+    drop(client);
+    assert!(
+        resumed
+            .wait()
+            .await
+            .expect("resumed server exits")
+            .success()
+    );
 }
