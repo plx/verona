@@ -1,0 +1,247 @@
+//! Install and route the built-in skill tool using the session's frozen catalog (#236).
+use super::{
+    ActorRef, AgentLoop, Append, Arc, ConcurrencyClass, End, EventDraft, EventRef, ExecutionResult,
+    LoopError, Path, Payload, Pending, ProtocolGroupId, ScheduleError, SourceRef, Spiller,
+    ToolCallBlock, Value, append,
+};
+use crate::{controls::read_object, r#loop::LoopSetup, session::Session};
+use std::collections::BTreeMap;
+use verona_model::capability;
+use verona_provider::request::ToolDefinition;
+use verona_skills::{
+    load::{LoadSkill, NAME, resolve_resource},
+    snapshot::Snapshot,
+};
+use verona_tools::registry::ToolOrigin;
+use verona_tools::tool::Tool;
+
+const SOURCE: &str = "preamble:verona:load_skill";
+
+pub(crate) fn install_skill_tool(
+    session: &Session,
+    setup: &mut LoopSetup,
+) -> Result<Option<Arc<Snapshot>>, LoopError> {
+    let Some(reference) = setup.preamble.skill_catalog_ref() else {
+        return Ok(None);
+    };
+    let recorded = setup
+        .preamble
+        .base
+        .tools
+        .iter()
+        .any(|t| t.source.as_str() == SOURCE && t.spec.name() == NAME);
+    if !recorded
+        && (session.epoch().is_some()
+            || setup.tools.contains(NAME)
+            || setup
+                .preamble
+                .base
+                .tools
+                .iter()
+                .any(|t| t.spec.name() == NAME))
+    {
+        return Ok(None);
+    }
+    let catalog: Arc<Snapshot> = Arc::new(read_object(session, reference)?);
+    if catalog.available.is_empty() {
+        return Ok(None);
+    }
+    let tool = Arc::new(LoadSkill::new(catalog.clone()));
+    if !recorded {
+        setup.preamble.base.tools.push(ToolDefinition::function(
+            SOURCE,
+            NAME,
+            tool.description(),
+            tool.input_schema(),
+        ));
+    }
+    let registry = Arc::make_mut(&mut setup.tools);
+    registry.unregister(NAME);
+    registry
+        .register(ToolOrigin::Builtin, tool)
+        .map_err(ScheduleError::from)?;
+    Ok(Some(catalog))
+}
+
+impl AgentLoop {
+    pub(super) fn first_context_change(&self, calls: &[ToolCallBlock]) -> Option<usize> {
+        calls.iter().position(|call| {
+            self.native_skill(call)
+                || crate::scope_tools::command(&self.setup, &call.name)
+                    .is_some_and(|c| c.changes_context(&call.arguments))
+        })
+    }
+
+    pub(super) fn native_skill(&self, call: &ToolCallBlock) -> bool {
+        call.name == NAME && self.skill_catalog.is_some() && self.setup.tools.contains(NAME)
+    }
+
+    /// A scope move can cut away its siblings. A batch of compatible activations can
+    /// share one final transition, after all ordinary tool results.
+    pub(super) fn settlement_order<'a>(
+        &self,
+        calls: &'a [ToolCallBlock],
+        first: Option<usize>,
+        skill_first: bool,
+    ) -> Vec<(usize, &'a ToolCallBlock)> {
+        let mut ordered: Vec<_> = calls.iter().enumerate().collect();
+        ordered.sort_by_key(|(index, call)| {
+            if skill_first {
+                self.native_skill(call)
+            } else {
+                Some(*index) == first
+            }
+        });
+        ordered
+    }
+
+    pub(super) fn ready_batch(&self, remaining: &[(usize, &ToolCallBlock)]) -> usize {
+        let skill_batch = self.native_skill(remaining[0].1);
+        remaining
+            .iter()
+            .take_while(|(_, call)| {
+                self.native_skill(call) == skill_batch
+                    && self
+                        .setup
+                        .tools
+                        .get(&call.name)
+                        .is_some_and(|tool| tool.meta().concurrency == ConcurrencyClass::Read)
+            })
+            .count()
+    }
+
+    pub(super) fn resolve_skill_reads(
+        &self,
+        calls: &mut std::borrow::Cow<'_, [ToolCallBlock]>,
+    ) -> BTreeMap<usize, String> {
+        let mut errors = BTreeMap::new();
+        if !self
+            .setup
+            .tools
+            .get("read")
+            .is_some_and(|entry| matches!(entry.origin(), ToolOrigin::Builtin))
+        {
+            return errors;
+        }
+        for index in 0..calls.len() {
+            let call = &calls[index];
+            if call.name != "read" {
+                continue;
+            }
+            let Some(uri) = call
+                .arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(|p| p.strip_prefix("skill://"))
+            else {
+                continue;
+            };
+            let resolved = (|| {
+                let (name, relative) = uri
+                    .split_once('/')
+                    .ok_or("expected skill://NAME/relative/path")?;
+                let skill = self
+                    .skill_catalog
+                    .as_ref()
+                    .and_then(|c| c.package(name))
+                    .ok_or("unknown skill in the frozen catalog")?;
+                if !self
+                    .session
+                    .state()
+                    .context
+                    .head()
+                    .is_some_and(|path| capability::active(path).contains(&skill.manual_ref))
+                {
+                    return Err("load the skill before reading its bundled files".to_owned());
+                }
+                resolve_resource(skill, Path::new(relative))?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| "skill resource path is not UTF-8".to_owned())
+            })();
+            match resolved {
+                Ok(path) => calls.to_mut()[index].arguments["path"] = Value::String(path),
+                Err(message) => {
+                    errors.insert(index, message);
+                }
+            }
+        }
+        errors
+    }
+
+    /// Complete the operation receipts, native tool-result blocks and fresh capability
+    /// entries in one append. A lost writer cannot leave a successful activation without
+    /// its manual, or an unresolved call with a manual already loaded.
+    pub(super) fn settle_skills(
+        &mut self,
+        pending: &[Pending<'_>],
+        results: Vec<ExecutionResult>,
+        group: Option<ProtocolGroupId>,
+        spiller: &Spiller,
+    ) -> Result<EventRef, LoopError> {
+        use verona_model::entry::{CapabilityAction, Retention};
+        let mut active = self
+            .session
+            .state()
+            .context
+            .head()
+            .map(capability::active)
+            .unwrap_or_default();
+        let mut loads = Vec::new();
+        let mut entries = Vec::new();
+        let mut drafts = Vec::new();
+        let mut causes = Vec::new();
+        for (op, (result, end, _)) in pending.iter().zip(results) {
+            if matches!(end, End::Known)
+                && !result.is_error
+                && op.denied.is_none()
+                && let Some(manual) = op.call.arguments["name"]
+                    .as_str()
+                    .and_then(|name| self.skill_catalog.as_ref()?.package(name))
+                    .map(|s| s.manual_ref)
+                && active.insert(manual)
+            {
+                loads.push(capability::entry(
+                    self.session.next_id(),
+                    manual,
+                    CapabilityAction::Add,
+                    Retention::Region,
+                ));
+            }
+            let spill = self.visible_result(spiller, NAME, result)?;
+            let event = self.settled_event(op, &spill.result, spill.record, end)?;
+            causes.push(self.session.event_ref(event.id));
+            drafts.push(event);
+            entries.push(self.result_entry(
+                op,
+                group,
+                &spill.result,
+                vec![SourceRef::Operation {
+                    operation_id: op.id,
+                }],
+            )?);
+        }
+        entries.extend(loads);
+        let at = self.session.event_ref(self.session.next_id());
+        let change = append(
+            self.session.state(),
+            Append {
+                expected_head: self.session.state().head_revision_id,
+                revision_id: self.session.next_id(),
+                added: entries,
+                defined_by: at,
+            },
+        )?;
+        let mut event = EventDraft::new(
+            at.event_id,
+            ActorRef::Harness,
+            Payload::ContextTransitionCommitted(Box::new(change)),
+        );
+        event.caused_by = causes;
+        let mut attribution = pending[0].attribution.clone();
+        attribution.operation_id = None;
+        drafts.push(event.attributed(attribution));
+        self.session.commit(drafts)?;
+        Ok(at)
+    }
+}

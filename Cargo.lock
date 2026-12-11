@@ -5018,14 +5018,17 @@ dependencies = [
 name = "verona-skills"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "proptest",
  "serde",
  "serde-saphyr",
+ "serde_json",
  "tempfile",
  "thiserror",
  "unicode-normalization",
  "verona-config",
  "verona-model",
+ "verona-tools",
 ]
 
 [[package]]
