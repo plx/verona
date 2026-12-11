@@ -68,6 +68,13 @@ pub const LSP: SectionSpec = SectionSpec {
     summary: "Language server commands and file detection.",
 };
 
+/// Project instruction precedence and host-authorized import paths.
+pub const INSTRUCTIONS: SectionSpec = SectionSpec {
+    name: "instructions",
+    owner: "verona-instructions",
+    summary: "Instruction file precedence and external imports.",
+};
+
 /// Cumulative engine limits for sessions and scopes.
 pub const BUDGETS: SectionSpec = SectionSpec {
     name: "budgets",
@@ -83,6 +90,7 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     CHECKS,
     DECISION,
     LSP,
+    INSTRUCTIONS,
     BUDGETS,
 ];
 
@@ -188,6 +196,8 @@ pub struct TopLevel {
     pub decision: Table,
     /// The `lsp` section.
     pub lsp: Table,
+    /// The `instructions` section.
+    pub instructions: Table,
 }
 
 #[cfg(test)]

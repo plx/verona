@@ -192,6 +192,7 @@ fn usage_survives_the_gap_between_observing_a_response_and_settling_it() {
             max_attempts: 1,
             elapsed: std::time::Duration::ZERO,
             input_reconciliation: None,
+            provider_health: None,
             outcome: TransportOutcome::Succeeded { output_ref },
         })
         .unwrap();

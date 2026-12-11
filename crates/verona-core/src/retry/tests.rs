@@ -29,6 +29,14 @@ struct Harness {
 }
 
 fn harness(first: Vec<Turn>, next: Vec<Turn>) -> Harness {
+    harness_with_clock(first, next, Arc::new(crate::session::SystemClock))
+}
+
+fn harness_with_clock(
+    first: Vec<Turn>,
+    next: Vec<Turn>,
+    clock: Arc<dyn crate::session::Clock>,
+) -> Harness {
     let provider = |name, turns| {
         Arc::new(ScriptedProvider::new(
             Script::new()
@@ -53,10 +61,13 @@ fn harness(first: Vec<Turn>, next: Vec<Turn>) -> Harness {
         })
         .load()
         .unwrap();
-    let session = Session::create(SessionEnv::new(
-        Arc::new(SqliteJournal::open_in_memory().unwrap()),
-        Arc::new(MemoryObjectStore::new()),
-    ))
+    let session = Session::create(
+        SessionEnv::new(
+            Arc::new(SqliteJournal::open_in_memory().unwrap()),
+            Arc::new(MemoryObjectStore::new()),
+        )
+        .with_clock(clock),
+    )
     .unwrap();
     let mut agent = AgentLoop::start_with_providers(
         session,
@@ -421,5 +432,304 @@ async fn partial_responses_record_known_input_and_preserve_missing_counts() {
             history[0].input_reconciliation.as_ref().map(|r| r.reported),
             input
         );
+    }
+}
+
+#[derive(Debug, Default)]
+struct ManualClock(std::sync::atomic::AtomicI64);
+
+impl crate::session::Clock for ManualClock {
+    fn now(&self) -> verona_model::refs::Timestamp {
+        verona_model::refs::Timestamp::from_millis(self.0.load(std::sync::atomic::Ordering::SeqCst))
+    }
+}
+
+impl ManualClock {
+    fn set(&self, millis: i64) {
+        self.0.store(millis, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn outage_skips_unhealthy_preference_across_resume_and_returns_at_deadline() {
+    use verona_roles::resolve::Trace;
+    let clock = Arc::new(ManualClock::default());
+    clock.set(1000);
+    let mut h = harness_with_clock(
+        vec![
+            Turn::error(overload(Duration::from_secs(95))),
+            Turn::new().text("preferred again"),
+            Turn::new().text("ordinary"),
+        ],
+        vec![
+            Turn::new().text("first fallback"),
+            Turn::new().text("still cooling down"),
+        ],
+        clock.clone(),
+    );
+    let outcome = h.agent.run().await.unwrap();
+    let [failed, fallback] = outcome.invocations[..] else {
+        panic!("failed primary, then fallback")
+    };
+    let observed = attempts(h.agent.session(), failed)
+        .pop()
+        .unwrap()
+        .provider_health
+        .unwrap();
+    let HealthChange::CoolingDown(outage) = observed else {
+        panic!("cooldown expected")
+    };
+    assert_eq!(outage.retry_at.as_millis(), 96000);
+    assert_eq!(outage.invocation, failed);
+    let config: FrozenModelConfig = read_object(
+        h.agent.session(),
+        h.agent
+            .session()
+            .state()
+            .invocations
+            .get(fallback)
+            .unwrap()
+            .input
+            .model_config_ref,
+    )
+    .unwrap();
+    let resolution: RecordedResolution =
+        read_object(h.agent.session(), config.role_resolution_ref.unwrap()).unwrap();
+    let trace: Trace = read_object(h.agent.session(), resolution.trace_ref).unwrap();
+    assert_eq!(resolution.provider.as_str(), "two");
+    let reason = trace
+        .skipped()
+        .find(|(_, provider, _)| provider.as_str() == "one")
+        .unwrap()
+        .2
+        .to_string();
+    assert!(
+        reason.contains("overloaded")
+            && reason.contains(&failed.to_string())
+            && reason.contains("96000"),
+        "{reason}"
+    );
+
+    // Start with fresh registrations, as a new CLI process would.
+    let setup = h.agent.setup.clone();
+    let old = h.agent.into_session();
+    let session = Session::open(old.env().clone(), old.id()).unwrap();
+    let mut providers = RoleProviders::new(Catalog::default());
+    providers.register("one", h.first.clone(), Credentials::None);
+    providers.register("two", h.next.clone(), Credentials::None);
+    let mut agent = AgentLoop::start_with_providers(session, setup, None, providers).unwrap();
+    clock.set(95999);
+    agent.submit(&Item::text(Role::User, "during")).unwrap();
+    assert_eq!(agent.run().await.unwrap().invocations.len(), 1);
+    assert_eq!(h.first.requests().len(), 1);
+    assert_eq!(h.next.requests().len(), 2);
+
+    clock.set(96000);
+    agent
+        .submit(&Item::text(Role::User, "at deadline"))
+        .unwrap();
+    let recovered = agent.run().await.unwrap().invocations[0];
+    let replay = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+    assert_eq!(
+        attempts(&replay, recovered)[0].provider_health,
+        Some(HealthChange::Recovered(outage))
+    );
+    assert_eq!(h.first.requests().len(), 2);
+    agent
+        .submit(&Item::text(Role::User, "after successful probe"))
+        .unwrap();
+    let ordinary = agent.run().await.unwrap().invocations[0];
+    assert!(
+        attempts(agent.session(), ordinary)[0]
+            .provider_health
+            .is_none()
+    );
+    assert_eq!(h.first.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn exhausted_quota_falls_back_but_an_oversized_local_request_does_not_disable_the_provider() {
+    use verona_provider::ratelimit::RateLimitError;
+    let mut limited = harness(
+        vec![Turn::error(
+            RateLimitError::WaitExpired(Duration::from_secs(30)).into(),
+        )],
+        vec![Turn::new().text("backup")],
+    );
+    let outcome = limited.agent.run().await.unwrap();
+    assert_eq!(outcome.invocations.len(), 2);
+    let change = attempts(limited.agent.session(), outcome.invocations[0])[0]
+        .provider_health
+        .clone()
+        .unwrap();
+    assert_eq!(
+        change.evidence().cause,
+        crate::roles::HealthFailure::RateLimited
+    );
+
+    let specific = RateLimitError::ExceedsCapacity {
+        dimension: "tokens",
+        capacity: 2,
+        requested: 10,
+    };
+    let mut h = harness(
+        vec![Turn::error(specific.into()), Turn::new().text("smaller")],
+        vec![],
+    );
+    h.agent.run().await.unwrap_err();
+    let id = h
+        .agent
+        .session()
+        .state()
+        .invocations
+        .records()
+        .next()
+        .unwrap()
+        .invocation_id();
+    assert!(attempts(h.agent.session(), id)[0].provider_health.is_none());
+    h.agent.submit(&Item::text(Role::User, "again")).unwrap();
+    h.agent.run().await.unwrap();
+    assert_eq!(h.first.requests().len(), 2);
+    assert_eq!(h.next.requests(), []);
+}
+
+#[tokio::test]
+async fn a_user_pin_to_a_cooling_provider_is_explained_without_a_fallback_dispatch() {
+    let mut h = harness(
+        vec![Turn::error(overload(Duration::from_secs(85)))],
+        vec![Turn::new().text("backup")],
+    );
+    let initial = h.agent.run().await.unwrap().invocations;
+    h.agent
+        .session_mut()
+        .set_control(Control::ModelOverride {
+            role: "main".into(),
+            provider: "one".into(),
+            model: "pinned".into(),
+            effort: None,
+        })
+        .unwrap();
+    h.agent
+        .submit(&Item::text(Role::User, "use my pin"))
+        .unwrap();
+    let error = h.agent.run().await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            LoopError::Role(RoleError::Resolve(ResolveError::OverrideRejected { .. }))
+        ),
+        "{error}"
+    );
+    assert!(error.to_string().contains(&initial[0].to_string()));
+    assert_eq!(h.first.requests().len(), 1);
+    assert_eq!(h.next.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_sessions_share_health_only_for_the_same_transport_registration() {
+    let clock = Arc::new(ManualClock::default());
+    let mut h = harness_with_clock(
+        vec![Turn::error(overload(Duration::from_secs(80)))],
+        vec![Turn::new().text("backup")],
+        clock,
+    );
+    let shared = h.agent.providers.clone();
+    let mut replacement = shared.clone();
+    replacement.register("one", h.first.clone(), Credentials::None);
+    h.agent.run().await.unwrap();
+    let settings = h.agent.session().settings().unwrap();
+    let now = h.agent.session().env().clock.now();
+    assert_eq!(
+        shared
+            .candidates_at(&settings, &"main".into(), now)
+            .unwrap()
+            .primary
+            .provider
+            .as_str(),
+        "two"
+    );
+    assert_eq!(
+        replacement
+            .candidates_at(&settings, &"main".into(), now)
+            .unwrap()
+            .primary
+            .provider
+            .as_str(),
+        "one"
+    );
+}
+
+#[tokio::test]
+async fn explicit_account_quota_failures_switch_provider_without_retrying_the_same_account() {
+    let detail = |status, code: &str| ErrorDetail {
+        status: Some(status),
+        code: Some(code.into()),
+        ..ErrorDetail::new("limit reached")
+    };
+    for error in [
+        ProviderError::InvalidRequest(detail(429, "insufficient_quota")),
+        ProviderError::Auth(detail(402, "enforced_spend_limit_reached")),
+        ProviderError::RateLimited {
+            detail: detail(429, "credit_balance_exhausted"),
+            retry_after: None,
+        },
+    ] {
+        let mut h = harness(vec![Turn::error(error)], vec![Turn::new().text("backup")]);
+        let outcome = h.agent.run().await.unwrap();
+        assert_eq!(outcome.invocations.len(), 2);
+        assert_eq!(h.first.requests().len(), 1);
+        let attempts = attempts(h.agent.session(), outcome.invocations[0]);
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            attempts[0]
+                .provider_health
+                .as_ref()
+                .unwrap()
+                .evidence()
+                .cause,
+            crate::roles::HealthFailure::AccountQuota
+        );
+    }
+}
+
+#[tokio::test]
+async fn resuming_checks_both_the_account_and_deployment_before_restoring_an_outage() {
+    use verona_provider::adapter::{ProviderAdapter, Secret};
+    let clock = Arc::new(ManualClock::default());
+    let mut h = harness_with_clock(
+        vec![Turn::error(overload(Duration::from_secs(90)))],
+        vec![Turn::new().text("backup")],
+        clock,
+    );
+    let key = |value| Credentials::ApiKey(Secret::new(value));
+    h.agent
+        .providers
+        .register("one", h.first.clone(), key("old-fixture-only"));
+    let first = h.agent.run().await.unwrap().invocations[0];
+    let recorded = attempts(h.agent.session(), first).pop().unwrap();
+    let serialized = serde_json::to_string(&recorded).unwrap();
+    assert!(!serialized.contains("old-fixture-only"));
+    let setup = h.agent.setup.clone();
+    let old = h.agent.into_session();
+    let replacement = Arc::new(ScriptedProvider::new(
+        Script::new().adapter_info(h.first.info()),
+    ));
+    for (provider, credentials, expected) in [
+        (h.first.clone(), key("old-fixture-only"), "two"),
+        (h.first.clone(), key("replacement-fixture-only"), "one"),
+        (replacement, key("old-fixture-only"), "one"),
+    ] {
+        let mut registry = RoleProviders::new(Catalog::default());
+        registry.register("one", provider, credentials);
+        registry.register("two", h.next.clone(), Credentials::None);
+        let session = Session::open(old.env().clone(), old.id()).unwrap();
+        let agent =
+            AgentLoop::start_with_providers(session, setup.clone(), None, registry).unwrap();
+        let now = agent.session().env().clock.now();
+        let choices = agent
+            .providers
+            .candidates_at(&agent.session().settings().unwrap(), &"main".into(), now)
+            .unwrap();
+        assert_eq!(choices.primary.provider.as_str(), expected);
     }
 }

@@ -140,6 +140,14 @@ pub trait ProviderAdapter: Send + Sync + fmt::Debug {
     /// Which adapter this is, recorded with every invocation it prepares.
     fn info(&self) -> AdapterInfo;
 
+    /// Identifies the deployment and any account selectors independently of
+    /// credentials. These bytes enter only a session-scoped registration
+    /// fingerprint. An adapter without stable deployment identity keeps
+    /// cooldowns local to its live registration.
+    fn deployment_scope(&self) -> Option<Vec<&[u8]>> {
+        None
+    }
+
     /// What `model` supports through this adapter.
     fn capabilities(&self, model: &ModelId) -> Capabilities;
 
@@ -443,6 +451,35 @@ pub enum Credentials {
     ApiKey(Secret),
     /// An OAuth access token, sent as a bearer token.
     BearerToken(Secret),
+}
+
+/// An opaque, session-scoped fingerprint of a registered account and deployment
+/// for matching journaled health observations after a restart. Credentials and
+/// endpoint fields are never serialized. A transport without a stable scope
+/// cannot import an earlier registration's cooldown.
+#[must_use]
+pub fn registration_fingerprint(
+    session: &[u8],
+    adapter: &dyn ProviderAdapter,
+    credential: &Credentials,
+) -> Option<String> {
+    let scope = adapter.deployment_scope()?;
+    let (kind, secret) = match credential {
+        Credentials::None => (b"none".as_slice(), ""),
+        Credentials::ApiKey(secret) => (b"api_key".as_slice(), secret.expose()),
+        Credentials::BearerToken(secret) => (b"bearer".as_slice(), secret.expose()),
+    };
+    let key = blake3::derive_key("Verona provider health registration v1", secret.as_bytes());
+    let mut hash = blake3::Hasher::new_keyed(&key);
+    let info = adapter.info();
+    for field in [session, kind, info.id.as_bytes(), info.version.as_bytes()]
+        .into_iter()
+        .chain(scope)
+    {
+        hash.update(&(field.len() as u64).to_le_bytes());
+        hash.update(field);
+    }
+    Some(hash.finalize().to_hex().to_string())
 }
 
 /// Tells a stream to stop. Clones share one signal; cancelling is permanent.

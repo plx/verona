@@ -275,6 +275,10 @@ impl AnthropicClient {
 }
 
 impl ProviderAdapter for AnthropicClient {
+    fn deployment_scope(&self) -> Option<Vec<&[u8]>> {
+        Some(vec![self.messages_url.as_str().as_bytes()])
+    }
+
     fn info(&self) -> AdapterInfo {
         lower::adapter_info()
     }

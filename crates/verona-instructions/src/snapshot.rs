@@ -36,9 +36,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::discover::{
-    Candidate, DiscoverError, Discovery, InstructionScope, SearchPlan, SkippedFile,
-};
+use crate::discover::{Candidate, DiscoverError, InstructionScope, SearchPlan, SkippedFile};
 
 /// The default cap on instruction content: 32 KiB.
 pub const DEFAULT_CAP_BYTES: u64 = 32 * 1024;
@@ -250,6 +248,7 @@ pub struct InstructionLoader {
     root: Option<PathBuf>,
     user_dir: Option<PathBuf>,
     cap_bytes: u64,
+    import_settings: crate::imports::InstructionSettings,
 }
 
 impl InstructionLoader {
@@ -262,6 +261,7 @@ impl InstructionLoader {
             root: None,
             user_dir: None,
             cap_bytes: DEFAULT_CAP_BYTES,
+            import_settings: crate::imports::InstructionSettings::default(),
         }
     }
 
@@ -278,6 +278,13 @@ impl InstructionLoader {
     #[must_use]
     pub fn with_user_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.user_dir = Some(dir.into());
+        self
+    }
+
+    /// Choose same-directory precedence and host-authorized external imports.
+    #[must_use]
+    pub fn with_settings(mut self, settings: crate::imports::InstructionSettings) -> Self {
+        self.import_settings = settings;
         self
     }
 
@@ -310,8 +317,15 @@ impl InstructionLoader {
     ///
     /// Returns an error if the working directory cannot be resolved.
     pub fn load(&self) -> Result<InstructionSnapshot, LoadError> {
-        let discovery = self.plan()?.discover();
-        Ok(read_discovery(discovery, self.cap_bytes))
+        let plan = self.plan()?;
+        let discovery = plan.discover_ordered(self.import_settings.precedence);
+        Ok(crate::imports::read(
+            &plan,
+            discovery,
+            &self.import_settings,
+            HashSet::new(),
+            self.cap_bytes,
+        ))
     }
 
     /// Loads the closest instruction files for `path`, a file or directory
@@ -335,31 +349,53 @@ impl InstructionLoader {
         path: &Path,
         loaded: &InstructionSnapshot,
     ) -> Result<Option<InstructionSnapshot>, LoadError> {
-        let mut exclude = loaded.resolved_paths();
-        exclude.extend(loaded.skipped.iter().map(|skipped| skipped.path.clone()));
-        let discovery = self.plan()?.discover_closest(path, &exclude)?;
-        if discovery.files.is_empty() && discovery.skipped.is_empty() {
-            return Ok(None);
+        let loaded_paths = loaded.resolved_paths();
+        let plan = self.plan()?;
+        // Discovery operates on directories and spellings. A new CLAUDE.md
+        // alias may expand previously presented AGENTS.md bytes for the first
+        // time. Canonical identities deduplicate content only in the reader.
+        let mut searched_dirs = HashSet::new();
+        loop {
+            let mut discovery = plan.closest_ordered(
+                path,
+                &HashSet::new(),
+                self.import_settings.precedence,
+                &searched_dirs,
+            )?;
+            discovery.skipped.retain(|s| !loaded.skipped.contains(s));
+            let next_dir = discovery
+                .files
+                .first()
+                .and_then(|f| f.path.parent())
+                .map(Path::to_owned);
+            if loaded.skipped.is_empty() {
+                discovery.roots.retain(|candidate| {
+                    !loaded
+                        .files
+                        .iter()
+                        .any(|f| f.scope == candidate.scope && f.path == candidate.path)
+                });
+            }
+            let mut snapshot = crate::imports::read(
+                &plan,
+                discovery,
+                &self.import_settings,
+                loaded_paths.clone(),
+                self.cap_bytes,
+            );
+            let previous = snapshot.skipped.len();
+            snapshot.skipped.retain(|s| !loaded.skipped.contains(s));
+            if snapshot.skipped.len() != previous {
+                snapshot.digest = snapshot.compute_digest();
+            }
+            if !snapshot.files.is_empty() || !snapshot.skipped.is_empty() {
+                return Ok(Some(snapshot));
+            }
+            if !next_dir.is_some_and(|dir| searched_dirs.insert(dir)) {
+                return Ok(None);
+            }
         }
-        Ok(Some(read_discovery(discovery, self.cap_bytes)))
     }
-}
-
-/// Reads every discovered file and assembles the snapshot.
-fn read_discovery(discovery: Discovery, cap_bytes: u64) -> InstructionSnapshot {
-    let Discovery { files, mut skipped } = discovery;
-    let mut contents = Vec::with_capacity(files.len());
-    for candidate in files {
-        match std::fs::read(&candidate.path) {
-            Ok(bytes) => contents.push((candidate, bytes)),
-            Err(err) => skipped.push(SkippedFile {
-                path: candidate.path,
-                scope: candidate.scope,
-                reason: err.to_string(),
-            }),
-        }
-    }
-    InstructionSnapshot::assemble(contents, skipped, cap_bytes)
 }
 
 /// The BLAKE3 digest of `bytes`, as `blake3:<hex>`.

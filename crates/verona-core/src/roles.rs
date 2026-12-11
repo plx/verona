@@ -5,6 +5,9 @@
 //! against the registered transports and model catalog. The frozen model
 //! configuration references the chosen resolution and its immutable trace.
 
+mod health;
+pub use health::{HealthChange, HealthFailure, ProviderCooldown};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -16,6 +19,7 @@ use verona_config::schema::Schema;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
 use verona_credentials::secret::ExposeSecret;
 use verona_model::id::ObjectRef;
+use verona_model::refs::Timestamp;
 use verona_protocol::command::Effort as ClientEffort;
 use verona_provider::adapter::{Credentials, ProviderAdapter, Secret};
 use verona_provider::request::ReasoningEffort;
@@ -112,6 +116,16 @@ pub struct RoleProvider {
     pub credentials: Credentials,
 }
 
+impl RoleProvider {
+    fn fingerprint(&self, session: verona_model::id::SessionId) -> Option<String> {
+        verona_provider::adapter::registration_fingerprint(
+            session.as_uuid().as_bytes(),
+            self.adapter.as_ref(),
+            &self.credentials,
+        )
+    }
+}
+
 /// Provider selections, in the resolver's priority order. A hard pin has no
 /// other candidate. Each fallback has its own trace and request settings.
 #[derive(Debug)]
@@ -127,7 +141,7 @@ pub struct RoleCandidates {
 /// needs no credentials may be registered with [`Credentials::None`].
 #[derive(Debug, Clone)]
 pub struct RoleProviders {
-    providers: BTreeMap<ProviderId, RoleProvider>,
+    providers: BTreeMap<ProviderId, (RoleProvider, health::Health)>,
     pub(crate) catalog: Arc<Catalog>,
 }
 
@@ -155,13 +169,18 @@ impl RoleProviders {
         adapter: Arc<dyn ProviderAdapter>,
         credentials: Credentials,
     ) -> Option<RoleProvider> {
-        self.providers.insert(
-            id.into(),
-            RoleProvider {
-                adapter,
-                credentials,
-            },
-        )
+        self.providers
+            .insert(
+                id.into(),
+                (
+                    RoleProvider {
+                        adapter,
+                        credentials,
+                    },
+                    health::Health::default(),
+                ),
+            )
+            .map(|(transport, _)| transport)
     }
 
     /// Registers a keyed adapter if its provider has a usable credential
@@ -201,7 +220,60 @@ impl RoleProviders {
     /// Looks up the callable transport for a resolution.
     #[must_use]
     pub fn get(&self, provider: &ProviderId) -> Option<&RoleProvider> {
-        self.providers.get(provider)
+        self.providers.get(provider).map(|(transport, _)| transport)
+    }
+
+    pub(crate) fn restore_health(&self, session: &Session) -> Result<(), SettingsError> {
+        #[derive(Deserialize)]
+        struct Diagnostic {
+            provider_health: Option<HealthChange>,
+        }
+        // Older captures and external diagnostics may have no health metadata.
+        // Replaying the same observation is idempotent across shared registries.
+        let mut observed: Vec<_> = session
+            .state()
+            .invocations
+            .records()
+            .filter_map(|record| {
+                Some((
+                    record.input.observed_through_seq,
+                    *record.transport_attempts.last()?,
+                ))
+            })
+            .collect();
+        observed.sort_unstable_by_key(|(seq, _)| *seq);
+        for (_, reference) in observed {
+            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
+            let object = session.store().get(&digest)?;
+            if let Ok(Diagnostic {
+                provider_health: Some(change),
+            }) = serde_json::from_slice(&object.bytes)
+            {
+                let outage = change.evidence();
+                if let Some(expected) = &outage.registration
+                    && let Some(transport) = self.get(&outage.provider)
+                    && transport.fingerprint(outage.session).as_ref() == Some(expected)
+                {
+                    self.observe_health(&change);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observe_health(&self, change: &HealthChange) {
+        if let Some((_, health)) = self.providers.get(&change.evidence().provider) {
+            health.observe(change);
+        }
+    }
+
+    pub(crate) fn recovery(&self, provider: &ProviderId, now: Timestamp) -> Option<HealthChange> {
+        self.providers
+            .get(provider)?
+            .1
+            .last_outage()
+            .filter(|outage| now >= outage.retry_at)
+            .map(HealthChange::Recovered)
     }
 
     /// Resolves a named role against the session's journaled settings.
@@ -215,10 +287,29 @@ impl RoleProviders {
         settings: &SessionSettings,
         role: &RoleId,
     ) -> Result<RoleCandidates, RoleError> {
+        use crate::session::Clock as _;
+        self.candidates_at(settings, role, crate::session::SystemClock.now())
+    }
+
+    pub(crate) fn candidates_at(
+        &self,
+        settings: &SessionSettings,
+        role: &RoleId,
+        now: Timestamp,
+    ) -> Result<RoleCandidates, RoleError> {
         let input = resolver_input(settings)?;
+        let unhealthy = self
+            .providers
+            .iter()
+            .filter_map(|(id, (_, health))| {
+                let outage = health.last_outage()?;
+                (now < outage.retry_at).then(|| (id.clone(), outage.reason()))
+            })
+            .collect();
         let mut available = RemainingProviders {
             registry: self,
             selected: BTreeSet::new(),
+            unhealthy,
         };
         let primary = Resolver::new(&input, &available, self).resolve(role)?;
         available.selected.insert(primary.provider.clone());
@@ -237,6 +328,7 @@ impl RoleProviders {
 struct RemainingProviders<'a> {
     registry: &'a RoleProviders,
     selected: BTreeSet<ProviderId>,
+    unhealthy: BTreeMap<ProviderId, String>,
 }
 
 impl ProviderAvailability for RemainingProviders<'_> {
@@ -244,6 +336,10 @@ impl ProviderAvailability for RemainingProviders<'_> {
         if self.selected.contains(provider) {
             Availability::Unavailable {
                 reason: "selected earlier in the fallback order".into(),
+            }
+        } else if let Some(reason) = self.unhealthy.get(provider) {
+            Availability::Unavailable {
+                reason: reason.clone(),
             }
         } else if self.registry.get(provider).is_some() {
             Availability::Available

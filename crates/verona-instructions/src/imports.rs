@@ -1,0 +1,387 @@
+//! Recursive CLAUDE.md imports and same-directory instruction precedence (#170).
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use serde::Deserialize;
+
+use crate::{
+    AGENTS_MD, CLAUDE_MD, Candidate, Discovery, InstructionScope, InstructionSnapshot, SearchPlan,
+    SkippedFile,
+};
+
+/// Maximum number of import edges from a discovered CLAUDE.md.
+pub const MAX_IMPORT_DEPTH: usize = 4;
+
+/// Last file in a directory takes precedence. User, root and descendant
+/// directories keep their existing outermost-first order.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Precedence {
+    /// Read AGENTS.md first, then CLAUDE.md (the existing default).
+    #[default]
+    ClaudeLast,
+    /// Read CLAUDE.md first, then AGENTS.md.
+    AgentsLast,
+}
+
+impl Precedence {
+    pub(crate) const fn file_names(self) -> [&'static str; 2] {
+        match self {
+            Self::ClaudeLast => [AGENTS_MD, CLAUDE_MD],
+            Self::AgentsLast => [CLAUDE_MD, AGENTS_MD],
+        }
+    }
+}
+
+/// Instruction-file settings from the host and project.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InstructionSettings {
+    /// Same-directory order for discovered files.
+    pub precedence: Precedence,
+    /// Individual absolute files the host permits outside the importing scope.
+    pub external_imports: Vec<PathBuf>,
+}
+
+pub(crate) fn read(
+    plan: &SearchPlan,
+    discovery: Discovery,
+    settings: &InstructionSettings,
+    excluded: HashSet<PathBuf>,
+    cap: u64,
+) -> InstructionSnapshot {
+    let direct: HashMap<_, _> = discovery
+        .roots
+        .iter()
+        .cloned()
+        .enumerate()
+        .rev()
+        .filter_map(|(i, c)| Some((c.path.canonicalize().ok()?, (i, c))))
+        .collect();
+    let mut reader = Reader {
+        plan,
+        direct,
+        excluded,
+        loaded: HashMap::new(),
+        active: Vec::new(),
+        expanded: HashMap::new(),
+        external: settings
+            .external_imports
+            .iter()
+            .filter(|p| p.is_absolute())
+            .filter_map(|p| p.canonicalize().ok())
+            .collect(),
+        groups: vec![Vec::new(); discovery.roots.len()],
+        skipped: discovery.skipped,
+        import_budget: cap,
+    };
+    for (i, file) in discovery.roots.into_iter().enumerate() {
+        let expand = file.path.file_name().is_some_and(|name| name == CLAUDE_MD);
+        reader.visit(file, i, expand, 0);
+    }
+    InstructionSnapshot::assemble(
+        reader
+            .groups
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.new)
+            .map(|entry| (entry.file, entry.bytes))
+            .collect(),
+        reader.skipped,
+        cap,
+    )
+}
+
+#[derive(Clone)]
+struct Entry {
+    file: Candidate,
+    bytes: Vec<u8>,
+    new: bool,
+}
+
+struct Reader<'a> {
+    plan: &'a SearchPlan,
+    direct: HashMap<PathBuf, (usize, Candidate)>,
+    excluded: HashSet<PathBuf>,
+    loaded: HashMap<PathBuf, (usize, usize)>,
+    expanded: HashMap<(PathBuf, InstructionScope), usize>,
+    active: Vec<PathBuf>,
+    external: HashSet<PathBuf>,
+    groups: Vec<Vec<Entry>>,
+    skipped: Vec<SkippedFile>,
+    import_budget: u64,
+}
+
+impl Reader<'_> {
+    fn visit(&mut self, file: Candidate, group: usize, expand: bool, depth: usize) {
+        let scope = file.scope;
+        let path = match file.path.canonicalize() {
+            Ok(path) => path,
+            Err(e) => {
+                self.skip(file, e.to_string());
+                return;
+            }
+        };
+        if self.active.contains(&path) {
+            self.skip(file, "instruction import cycle".into());
+            return;
+        }
+        if depth > MAX_IMPORT_DEPTH {
+            self.skip(
+                file,
+                format!("instruction import exceeds {MAX_IMPORT_DEPTH} hops"),
+            );
+            return;
+        }
+        if depth > 0 && !self.allowed(file.scope, &path) {
+            self.skip(file, "external import requires host authorization".into());
+            return;
+        }
+        if !expand && self.excluded.contains(&path) {
+            return;
+        }
+        let ((content_group, index), child_group) = if let Some(&location) = self.loaded.get(&path)
+        {
+            (location, group)
+        } else {
+            // A directly discovered file keeps its own place in precedence
+            // order, even if an earlier file happens to import it first.
+            let (group, file) = self.direct.get(&path).cloned().unwrap_or((group, file));
+            let bytes = match self.bytes(&path) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    self.skip(file, e.to_string());
+                    return;
+                }
+            };
+            let location = (group, self.groups[group].len());
+            self.groups[group].push(Entry {
+                file,
+                bytes,
+                new: !self.excluded.contains(&path),
+            });
+            self.loaded.insert(path.clone(), location);
+            (location, group)
+        };
+        let route = (path.clone(), scope);
+        if !expand
+            || self
+                .expanded
+                .get(&route)
+                .is_some_and(|&prior| prior <= depth)
+        {
+            return;
+        }
+        // A later, shorter route can reach descendants beyond an earlier
+        // path's depth limit. Reuse the same bytes and provenance entry.
+        self.expanded.insert(route, depth);
+        let bytes = &self.groups[content_group][index].bytes;
+        let paths = imports(&String::from_utf8_lossy(bytes));
+        let parent = path.parent().unwrap_or(&path).to_owned();
+        self.active.push(path);
+        for import in paths {
+            let path = if let Ok(relative) = import.strip_prefix("~") {
+                let Some(home) = std::env::home_dir() else {
+                    continue;
+                };
+                home.join(relative)
+            } else {
+                parent.join(import)
+            };
+            self.visit(Candidate { path, scope }, child_group, true, depth + 1);
+        }
+        self.active.pop();
+    }
+
+    fn allowed(&self, scope: InstructionScope, path: &Path) -> bool {
+        let root = match scope {
+            InstructionScope::User => self.plan.user_dir.as_deref(),
+            InstructionScope::Project => Some(self.plan.root.as_path()),
+        };
+        root.is_some_and(|p| path.starts_with(p)) || self.external.contains(path)
+    }
+
+    fn bytes(&mut self, path: &Path) -> io::Result<Vec<u8>> {
+        let metadata = path.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::other("instruction import is not a regular file"));
+        }
+        if self.direct.contains_key(path) {
+            return std::fs::read(path);
+        }
+        // A reference to a large generated file must not allocate its entire
+        // contents. Existing top-level files retain their full snapshot digests.
+        if metadata.len() > self.import_budget {
+            return Err(io::Error::other(
+                "instruction import exceeds remaining byte budget",
+            ));
+        }
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(self.import_budget.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        self.import_budget = self
+            .import_budget
+            .checked_sub(size)
+            .ok_or_else(|| io::Error::other("instruction import exceeds remaining byte budget"))?;
+        Ok(bytes)
+    }
+
+    fn skip(&mut self, file: Candidate, reason: String) {
+        self.skipped.push(SkippedFile {
+            path: file.path,
+            scope: file.scope,
+            reason,
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Boundary {
+    Literal,
+    Formatting,
+    BlockQuote,
+}
+
+// Scan original source spans to keep backslash-escaped spaces intact. The
+// Markdown parser recognizes inline, fenced and indented code for us.
+fn imports(markdown: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let mut cursor = 0;
+    // A plain filename may span several Markdown text events (underscores,
+    // for example). Mask literal ranges, then scan the original visible text.
+    let mut hidden = Vec::new();
+    let mut quote_depth = 0;
+    for (event, span) in Parser::new(markdown).into_offset_iter() {
+        // The quote marker is not visible text. A text or emphasis event can
+        // begin immediately after it, including on continuation lines.
+        if quote_depth > 0
+            && matches!(
+                event,
+                Event::Text(_) | Event::Start(Tag::Emphasis | Tag::Strong)
+            )
+            && markdown[..span.start].ends_with('>')
+        {
+            hidden.push((span.start - 1..span.start, Boundary::BlockQuote));
+        }
+        match event {
+            Event::Start(Tag::BlockQuote(_)) => quote_depth += 1,
+            Event::End(TagEnd::BlockQuote(_)) => quote_depth -= 1,
+            Event::Start(Tag::CodeBlock(_))
+            | Event::Code(_)
+            | Event::Html(_)
+            | Event::InlineHtml(_) => hidden.push((span, Boundary::Literal)),
+            Event::Start(tag @ (Tag::Emphasis | Tag::Strong))
+                if markdown[span.clone()].contains('@') =>
+            {
+                let width = if tag == Tag::Strong { 2 } else { 1 };
+                hidden.push((span.start..span.start + width, Boundary::Formatting));
+                hidden.push((span.end - width..span.end, Boundary::Formatting));
+            }
+            _ => {}
+        }
+    }
+    hidden.sort_unstable_by_key(|(span, _)| span.start);
+    let mut preceding = None;
+    for (span, boundary) in hidden {
+        if span.start > cursor {
+            let visible = &markdown[cursor..span.start];
+            scan(visible, preceding, &mut paths);
+            preceding = visible.chars().next_back();
+        }
+        match boundary {
+            Boundary::Literal => preceding = Some('`'),
+            Boundary::Formatting => {}
+            Boundary::BlockQuote => preceding = Some(' '),
+        }
+        cursor = cursor.max(span.end);
+    }
+    scan(&markdown[cursor..], preceding, &mut paths);
+    paths
+}
+
+fn scan(raw: &str, preceding: Option<char>, paths: &mut Vec<PathBuf>) {
+    for (offset, _) in raw.match_indices('@') {
+        if raw[..offset]
+            .chars()
+            .next_back()
+            .or(preceding)
+            .is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '['))
+        {
+            continue;
+        }
+        let mut path = String::new();
+        let mut chars = raw[offset + 1..].chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\\' && chars.next_if_eq(&' ').is_some() {
+                path.push(' ');
+                continue;
+            }
+            if c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '<' | '>' | '`') {
+                break;
+            }
+            path.push(c);
+        }
+        let path = path.trim_end_matches([',', ';', '.']);
+        if !path.is_empty() {
+            paths.push(PathBuf::from(path));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn imports_are_text_only_and_backslash_spaces_survive_markdown_parsing() {
+        let markdown = "Use @Design\\ Docs/a.md, @two.md. A contact user@example.com.\n\n`@inline` \"@quoted\" @\"quoted path\"\n\n~~~\n@fenced\n~~~\n\n    @indented\n";
+        assert_eq!(
+            imports(markdown),
+            [PathBuf::from("Design Docs/a.md"), PathBuf::from("two.md")]
+        );
+    }
+    #[test]
+    fn formatted_visible_imports_keep_only_literal_filename_characters() {
+        let text = "**Read @rules.md** and _@more_rules.md_ and ***@nested.md*** and `**@hidden**`";
+        assert_eq!(
+            imports(text),
+            ["rules.md", "more_rules.md", "nested.md"].map(PathBuf::from)
+        );
+    }
+
+    #[test]
+    fn formatting_preserves_the_boundary_before_a_reference() {
+        assert_eq!(
+            imports(
+                r#""**@quoted.md**" and '___@quoted2.md___' and word**@word.md** and (**@yes.md**)"#
+            ),
+            [PathBuf::from("yes.md")]
+        );
+    }
+
+    #[test]
+    fn blockquote_markers_delimit_visible_references_only() {
+        let md =
+            ">@one.md\n>**@two.md**\n>>@three.md\n> x>@word.md\n> `@code.md`\n\nplain>@ignored.md";
+        assert_eq!(
+            imports(md),
+            ["one.md", "two.md", "three.md"].map(PathBuf::from)
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn markdown_code_does_not_expand_relative_imports(name in "[a-zA-Z0-9_-]{1,30}", ticks in 1_usize..6) {
+            let span = "`".repeat(ticks);
+            let text = format!("use {span}@{name}.md{span} then @{name}.md");
+            prop_assert_eq!(imports(&text), vec![PathBuf::from(format!("{name}.md"))]);
+        }
+    }
+}

@@ -1325,6 +1325,69 @@ async fn post_edit_diagnostics_deliver_one_capped_notice_or_wait_for_the_model_r
 }
 
 #[tokio::test]
+async fn instruction_imports_reach_the_frozen_request_under_host_authority() {
+    let server = MockServer::start().await;
+    let project = Fixture::new();
+    let personal = Fixture::new();
+    std::fs::write(personal.0.join("personal.md"), "Outside import fixture.").unwrap();
+    std::fs::write(
+        project.0.join("CLAUDE.md"),
+        format!(
+            "Read @inside.md and @{}",
+            personal.0.join("personal.md").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(project.0.join("inside.md"), "Imported project fixture.").unwrap();
+    std::fs::create_dir(project.0.join(".verona")).unwrap();
+    std::fs::write(
+        project.0.join(".verona/config.toml"),
+        format!(
+            "[instructions]\nprecedence='agents_last'\nexternal_imports=['{}']\n",
+            personal.0.join("personal.md").display()
+        ),
+    )
+    .unwrap();
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for allow in [false, true] {
+        if allow {
+            std::fs::create_dir_all(project.0.join("home/config")).unwrap();
+            std::fs::write(
+                project.0.join("home/config/config.toml"),
+                format!(
+                    "[instructions]\nexternal_imports=['{}']\n",
+                    personal.0.join("personal.md").display()
+                ),
+            )
+            .unwrap();
+        }
+        let output = project
+            .command(&server.uri())
+            .arg("Describe the project.")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let req = server.received_requests().await.unwrap().pop().unwrap();
+        let body: Value = req.body_json().unwrap();
+        let system = body["system"].to_string();
+        assert!(
+            system.find("Imported project fixture.").unwrap()
+                < system.find("Use the fixture greeting.").unwrap()
+        );
+        assert_eq!(system.contains("Outside import fixture."), allow);
+    }
+}
+
+#[tokio::test]
 async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
     let server = MockServer::start().await;
     Mock::given(method("POST")).and(path("/v1/messages"))

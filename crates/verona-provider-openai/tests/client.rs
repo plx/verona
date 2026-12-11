@@ -406,3 +406,41 @@ async fn a_rate_limited_responses_post_delays_the_next_session_locally() {
         }
     }
 }
+
+#[test]
+fn registration_fingerprint_covers_session_account_and_deployment() {
+    use verona_provider::adapter::registration_fingerprint;
+
+    let base = OpenAiClient::new().unwrap();
+    let key = Credentials::ApiKey(Secret::new(KEY));
+    let fingerprint = |client: &OpenAiClient| {
+        registration_fingerprint(b"one", client, &key).expect("stable native transport")
+    };
+    let expected = fingerprint(&base);
+    assert_eq!(expected, fingerprint(&OpenAiClient::new().unwrap()));
+    for client in [
+        OpenAiClient::new()
+            .unwrap()
+            .with_organization("example")
+            .unwrap(),
+        OpenAiClient::new()
+            .unwrap()
+            .with_project("example")
+            .unwrap(),
+        OpenAiClient::new()
+            .unwrap()
+            .with_base_url("http://example.test/v1")
+            .unwrap(),
+    ] {
+        assert_ne!(expected, fingerprint(&client));
+    }
+    assert_ne!(
+        Some(&expected),
+        registration_fingerprint(b"two", &base, &key).as_ref()
+    );
+    assert_ne!(
+        Some(&expected),
+        registration_fingerprint(b"one", &base, &Credentials::BearerToken(Secret::new(KEY)))
+            .as_ref()
+    );
+}

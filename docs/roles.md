@@ -42,6 +42,12 @@ its smallest current model for the utility roles. The exact models are in the
 data file, and every one of them is checked against the bundled model
 catalog by the crate's tests.
 
+## Runtime provider health
+
+If a provider exhausts its transport retries for an overload, quota, network or server error, Verona skips that registration when it next resolves a role. An account credit or spend-limit error switches providers immediately. A local rate-limit queue timeout also permits fallback. The cooldown lasts at least 30 seconds and honors a longer server retry delay. Each role keeps its usual requirements, order and hard model pins.
+
+The failed transport attempt records the cause, originating session and invocation, and the earliest retry time. The next resolution trace explains why it skipped that provider. A successful call after the cooldown records recovery. Shared registrations carry these observations between active sessions, and reopening a session restores observations for the same account and deployment. A replacement account or endpoint starts eligible. Adapters without a stable deployment identity share health only through their live registration. Request-specific errors and partial output keep their existing handling.
+
 ## How a role resolves
 
 1. Providers are tried in priority order. A provider is skipped when it has

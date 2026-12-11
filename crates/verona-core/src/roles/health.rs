@@ -1,0 +1,252 @@
+//! Provider cooldowns learned from observed transports (#267).
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use verona_model::id::{InvocationId, Seq, SessionId};
+use verona_model::refs::Timestamp;
+use verona_provider::error::ProviderError;
+use verona_provider::ratelimit::RateLimitError;
+use verona_provider::retry::GiveUpReason;
+use verona_roles::prefs::ProviderId;
+
+use crate::r#loop::InvocationFailure;
+
+/// Evidence behind a temporary change to a provider's runtime eligibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCooldown {
+    /// Registration whose calls failed.
+    pub provider: ProviderId,
+    /// Opaque scope for this account and deployment, specific to the originating
+    /// session. Without a stable identity the observation is live-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<String>,
+    /// Session that observed the failure.
+    pub session: SessionId,
+    /// Invocation whose transport exhausted its policy.
+    pub invocation: InvocationId,
+    /// Provider-level reason, independent of the request's contents.
+    pub cause: HealthFailure,
+    /// Last journal sequence before recording the failed observation.
+    pub observed_through: Seq,
+    /// When the cooldown began, in Unix milliseconds.
+    pub observed_at: Timestamp,
+    /// Earliest time the provider can serve a role again.
+    pub retry_at: Timestamp,
+}
+
+/// Errors that can justify trying an alternative provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthFailure {
+    /// The provider or local admission queue exhausted its available quota.
+    RateLimited,
+    /// The account's credits or spending limit have been exhausted.
+    AccountQuota,
+    /// The provider reported that it was temporarily overloaded.
+    Overloaded,
+    /// The connection failed or timed out.
+    Network,
+    /// The provider returned a server error.
+    Server,
+}
+
+impl HealthFailure {
+    pub(crate) fn account_quota(error: &ProviderError) -> bool {
+        error.detail().is_some_and(|detail| {
+            detail.status == Some(402)
+                || matches!(
+                    detail.code.as_deref(),
+                    Some(
+                        "insufficient_quota"
+                            | "billing_hard_limit_reached"
+                            | "billing_not_active"
+                            | "billing_error"
+                            | "enforced_spend_limit_reached"
+                            | "credit_balance_exhausted"
+                            | "organization_spend_limit_exceeded"
+                            | "project_spend_limit_exceeded"
+                            | "api_key_spend_limit_exceeded"
+                    )
+                )
+        })
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            Self::RateLimited => "rate limited",
+            Self::AccountQuota => "account quota exhausted",
+            Self::Overloaded => "overloaded",
+            Self::Network => "network failure",
+            Self::Server => "server failure",
+        }
+    }
+}
+
+/// A circuit opened after failed transport or recovered after a successful
+/// post-cooldown call. Both carry the originating failure for replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "cooldown", rename_all = "snake_case")]
+pub enum HealthChange {
+    /// Suppress new dispatches until the recorded time.
+    CoolingDown(ProviderCooldown),
+    /// A call after the recorded deadline succeeded.
+    Recovered(ProviderCooldown),
+}
+
+impl HealthChange {
+    pub(crate) fn failed(
+        session: &crate::session::Session,
+        provider: &ProviderId,
+        transport: &super::RoleProvider,
+        invocation: InvocationId,
+        reason: &InvocationFailure,
+        stop: Option<GiveUpReason>,
+        record: &crate::r#loop::FailureRecord,
+    ) -> Option<Self> {
+        let stop = stop?;
+        if record.interrupted || record.partial.is_some() {
+            return None;
+        }
+        let InvocationFailure::Provider(error) = reason else {
+            return None;
+        };
+        let cause = match error {
+            _ if HealthFailure::account_quota(error) => HealthFailure::AccountQuota,
+            ProviderError::Admission(RateLimitError::WaitExpired(_)) => HealthFailure::RateLimited,
+            _ if !matches!(
+                stop,
+                GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. }
+            ) =>
+            {
+                return None;
+            }
+            ProviderError::RateLimited { .. } => HealthFailure::RateLimited,
+            ProviderError::Overloaded { .. } => HealthFailure::Overloaded,
+            ProviderError::Network(_) => HealthFailure::Network,
+            ProviderError::Server(_) => HealthFailure::Server,
+            _ => return None,
+        };
+        let cooldown = error
+            .retry_after()
+            .unwrap_or_default()
+            .max(Duration::from_secs(30));
+        let millis = i64::try_from(cooldown.as_millis()).unwrap_or(i64::MAX);
+        let now = session.env().clock.now();
+        Some(Self::CoolingDown(ProviderCooldown {
+            provider: provider.clone(),
+            registration: transport.fingerprint(session.id()),
+            session: session.id(),
+            invocation,
+            cause,
+            observed_at: now,
+            observed_through: session.head(),
+            retry_at: Timestamp::from_millis(now.as_millis().saturating_add(millis)),
+        }))
+    }
+
+    pub(crate) fn evidence(&self) -> &ProviderCooldown {
+        match self {
+            Self::CoolingDown(e) | Self::Recovered(e) => e,
+        }
+    }
+}
+
+/// One small shared state per registration, including across engine sessions.
+/// Re-registering a transport or changing its credential creates fresh state.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Health(Arc<Mutex<Option<HealthChange>>>);
+
+impl Health {
+    pub(super) fn observe(&self, change: &HealthChange) {
+        let mut current = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(known) = &*current {
+            if known.evidence() == change.evidence() {
+                // Replaying the original failure cannot undo a later recovery.
+                if matches!(known, HealthChange::Recovered(_)) {
+                    return;
+                }
+            } else {
+                let old = known.evidence();
+                let new = change.evidence();
+                let older = if new.session == old.session {
+                    new.observed_through < old.observed_through
+                } else {
+                    new.observed_at < old.observed_at
+                };
+                if matches!(
+                    (known, change),
+                    (HealthChange::CoolingDown(_), HealthChange::Recovered(_))
+                ) || (older && new.retry_at <= old.retry_at)
+                    || (new.observed_at < old.retry_at && new.retry_at < old.retry_at)
+                {
+                    return;
+                }
+            }
+        }
+        *current = Some(change.clone());
+    }
+
+    pub(super) fn last_outage(&self) -> Option<ProviderCooldown> {
+        let state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*state {
+            Some(HealthChange::CoolingDown(evidence)) => Some(evidence.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl ProviderCooldown {
+    pub(super) fn reason(&self) -> String {
+        format!(
+            "{} on invocation {} in session {}, cooling down until {} (Unix ms)",
+            self.cause.description(),
+            self.invocation,
+            self.session,
+            self.retry_at.as_millis()
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use verona_model::id::{IdGen, SequentialIdGen};
+
+    proptest! {
+        #[test]
+        fn an_overlapping_shorter_window_and_stale_recovery_cannot_shorten_a_live_cooldown(
+            duration in 1i64..1_000_000, offset in 1i64..99, extra in 1i64..99,
+        ) {
+            let shorter_deadline = offset + duration;
+            let initial = shorter_deadline + extra;
+            let ids = SequentialIdGen::new();
+            let original = ProviderCooldown { provider:"one".into(), registration:None, session:ids.next_id(),
+                invocation:ids.next_id(), cause:HealthFailure::Overloaded, observed_at:Timestamp::from_millis(0),
+                retry_at:Timestamp::from_millis(initial), observed_through:Seq::new(5) };
+            let overlap = ProviderCooldown { invocation:ids.next_id(), observed_through:Seq::new(7),
+                observed_at:Timestamp::from_millis(offset), retry_at:Timestamp::from_millis(shorter_deadline), ..original.clone() };
+            let longer = HealthChange::CoolingDown(original.clone());
+            let shorter = HealthChange::CoolingDown(overlap.clone());
+            for (first, second) in [(&longer, &shorter), (&shorter, &longer)] {
+                let health = Health::default();
+                health.observe(first);
+                health.observe(second);
+                health.observe(&HealthChange::Recovered(overlap.clone()));
+                prop_assert_eq!(health.last_outage(), Some(original.clone()));
+                health.observe(&HealthChange::Recovered(original.clone()));
+                health.observe(&longer);
+                health.observe(&shorter);
+                prop_assert_eq!(health.last_outage(), None);
+            }
+        }
+    }
+}

@@ -200,6 +200,16 @@ fn invalid(reason: &'static str) -> ProviderError {
 }
 
 impl ProviderAdapter for OpenAiClient {
+    fn deployment_scope(&self) -> Option<Vec<&[u8]>> {
+        Some(vec![
+            self.endpoint.as_str().as_bytes(),
+            self.organization
+                .as_ref()
+                .map_or(&[], HeaderValue::as_bytes),
+            self.project.as_ref().map_or(&[], HeaderValue::as_bytes),
+        ])
+    }
+
     fn info(&self) -> AdapterInfo {
         lower::adapter_info()
     }
