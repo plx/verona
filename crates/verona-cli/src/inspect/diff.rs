@@ -1,6 +1,10 @@
 //! Directional comparisons of archived context paths and frozen inputs. Owned by #288.
 
-use std::{collections::BTreeSet, io::Write, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::Path,
+};
 
 use anyhow::{Context, Result};
 use clap::Subcommand;
@@ -9,10 +13,11 @@ use serde_json::{Value, json};
 use verona_model::{
     entry::{ContextEntry, EntryBody},
     id::{AttemptId, EntryId, InvocationId, RevisionId, SessionId},
+    rebuild::Method,
     state::SessionState,
 };
 
-use super::{encoded_body, lookup_invocation, object, state_at, write_json};
+use super::{encoded_body, lookup_invocation, object, replay_through, write_json};
 
 #[derive(Debug, Copy, Clone, Subcommand)]
 pub(super) enum Target {
@@ -41,9 +46,18 @@ pub(super) fn show(
             // The caller has checked that there is a selected session. Replaying at
             // each endpoint also supports a comparison that crosses an epoch boundary.
             let session = sessions[0];
-            let old = state_at(project, session, Some(before))?;
-            let new = state_at(project, session, Some(after))?;
-            let diff = RevisionDiff::between(session, &old, &new)?;
+            let mut methods = BTreeMap::new();
+            let mut capture = |event: &verona_model::apply::AnyEvent| {
+                if let verona_model::apply::AnyEvent::Known(e) = event
+                    && let verona_model::apply::Payload::ContextTransitionCommitted(t) = &e.data
+                    && let Some(r) = &t.rebuild
+                {
+                    methods.extend(r.derivation.iter().map(|d| (d.entry, d.how)));
+                }
+            };
+            let old = replay_through(project, session, Some(before), &mut capture)?;
+            let new = replay_through(project, session, Some(after), capture)?;
+            let diff = RevisionDiff::between(session, &old, &new, &methods)?;
             if json_output {
                 return write_json(
                     out,
@@ -146,6 +160,7 @@ impl<'a> RevisionDiff<'a> {
         session: SessionId,
         before: &'a SessionState,
         after: &'a SessionState,
+        methods: &BTreeMap<EntryId, verona_model::rebuild::Method>,
     ) -> Result<Self> {
         let old = before
             .context
@@ -183,7 +198,14 @@ impl<'a> RevisionDiff<'a> {
                         .filter(|r| r.session_id == session)
                         .map(|r| r.entry_id)
                         .collect::<Vec<_>>();
-                    ("copy", sources)
+                    let kind = match methods.get(&entry.id()) {
+                        Some(Method::Authored) => "authored",
+                        Some(Method::Merged) => "merged",
+                        Some(Method::CoarserRung) => "coarser_rung",
+                        Some(Method::Hoisted) => "hoisted",
+                        Some(Method::Copy) | None => "copy",
+                    };
+                    (kind, sources)
                 } else if same_epoch
                     && let EntryBody::ScopeResult {
                         represented_attempt_id,

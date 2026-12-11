@@ -6,4 +6,5 @@
 pub mod accounting;
 pub mod archive;
 pub mod cache;
+pub mod compaction;
 pub mod spill;

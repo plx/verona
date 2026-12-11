@@ -12,15 +12,16 @@ use verona_model::apply::Payload;
 use verona_model::id::{InvocationId, ObjectRef, OperationId};
 use verona_model::invocation::{InvocationInput, InvocationProgress, InvocationProgressed};
 use verona_model::refs::{ActorRef, EventRef};
-use verona_provider::adapter::LoweredRequest;
+use verona_provider::adapter::{AdapterInfo, LoweredRequest};
 use verona_provider::error::ProviderError;
 use verona_provider::event::DecodedResponse;
+use verona_provider::request::CanonicalRequest;
 use verona_provider::retry::{DelaySource, GiveUpReason, RetryPolicy, RetrySchedule};
 use verona_roles::role::RoleId;
 use verona_tokens::endpoint::{InputEstimate, Reconciliation};
 use verona_tokens::estimator::EstimatorRegistry;
 
-use crate::prepare::{PreparedInvocation, RequestCosts};
+use crate::prepare::RequestCosts;
 
 use crate::r#loop::{
     AgentLoop, FailureRecord, InvocationFailure, LoopError, LoopState, StreamFailure,
@@ -168,6 +169,15 @@ impl StreamFailure {
     }
 }
 
+type TurnOutput = (InvocationInput, ReceivedOutput, EventRef);
+
+enum AttemptResult {
+    Output(Box<TurnOutput>),
+    Pressure(Box<crate::compaction::Pending>),
+    Changed,
+    Interrupted,
+}
+
 impl AgentLoop {
     /// Runs one turn's model request, recording every observed send. An
     /// interrupt returns no response and balances any completed tool calls.
@@ -177,17 +187,62 @@ impl AgentLoop {
         operations: &mut Vec<OperationId>,
         limit: usize,
     ) -> Result<Option<(InvocationInput, ReceivedOutput, EventRef)>, LoopError> {
+        let mut pending: Option<Box<crate::compaction::Pending>> = None;
+        let mut rebuilt = false;
+        while invocations.len() < limit {
+            match self
+                .invoke_target(invocations, operations, limit, pending.as_deref())
+                .await?
+            {
+                AttemptResult::Output(out) => {
+                    let (input, output, at) = *out;
+                    if let Some(plan) = pending.take() {
+                        self.finish_compaction(&plan, &input, &output, at)?;
+                        self.family.permit = None;
+                        rebuilt = true;
+                    } else {
+                        return Ok(Some((input, output, at)));
+                    }
+                }
+                AttemptResult::Pressure(plan) if !rebuilt => {
+                    self.family.permit = None;
+                    pending = Some(plan);
+                }
+                AttemptResult::Pressure(_) => {
+                    return Err(LoopError::Compaction(
+                        "the compacted context still exceeds the resolved model's limit".into(),
+                    ));
+                }
+                AttemptResult::Changed => {
+                    pending = None;
+                }
+                AttemptResult::Interrupted => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    async fn invoke_target(
+        &mut self,
+        invocations: &mut Vec<InvocationId>,
+        operations: &mut Vec<OperationId>,
+        limit: usize,
+        compaction: Option<&crate::compaction::Pending>,
+    ) -> Result<AttemptResult, LoopError> {
         let mut unavailable = BTreeSet::new();
         let mut previous: Option<(EventRef, LoopError)> = None;
         loop {
             self.enter(LoopState::Preparing);
             if !self.budget_admission().await? {
-                return Ok(None);
+                return Ok(AttemptResult::Interrupted);
             }
             self.session.include_queued_messages()?;
             let settings = self.session.settings()?;
-            let role = crate::commands::scope_role(&self.session)?
-                .unwrap_or_else(|| RoleId::from(settings.role.as_str()));
+            if compaction.is_some_and(|p| !p.is_current(&self.session)) {
+                self.family.permit = None;
+                return Ok(AttemptResult::Changed);
+            }
+            let role = self.invocation_role(&settings, compaction.is_some())?;
             let candidates =
                 match self
                     .providers
@@ -207,8 +262,16 @@ impl AgentLoop {
                 let (_, error) = previous.expect("the primary is eligible on the first dispatch");
                 return Err(error);
             };
-            let (prepared, provider) = self.prepare(&choice, &settings)?;
-            let estimate = self.input_estimate(&prepared, choice.provider.as_str())?;
+            let (prepared, provider) = self.prepare(&choice, &settings, compaction)?;
+            let (estimate, pending) = self.check_input(
+                &prepared,
+                choice.provider.as_str(),
+                &provider.adapter.info(),
+                compaction.is_some(),
+            )?;
+            if let Some(plan) = pending {
+                return Ok(AttemptResult::Pressure(Box::new(plan)));
+            }
             let invocation = prepared.input.invocation_id;
             let intent =
                 self.record_prepared(&prepared, &choice, previous.take().map(|(event, _)| event))?;
@@ -224,7 +287,10 @@ impl AgentLoop {
                 )
                 .await?;
             let failure = match result {
-                Ok(response) => return Ok(Some((prepared.input, response, observed))),
+                Ok(response) => {
+                    let received = (prepared.input, response, observed);
+                    return Ok(AttemptResult::Output(Box::new(received)));
+                }
                 Err(failure) => failure,
             };
             let FailedTransport {
@@ -248,7 +314,7 @@ impl AgentLoop {
                         failed,
                     )?);
                 }
-                return Ok(None);
+                return Ok(AttemptResult::Interrupted);
             }
             let error = LoopError::Invocation { invocation, reason };
             if invocations.len() == limit || !can_fallback {
@@ -262,19 +328,39 @@ impl AgentLoop {
         }
     }
 
-    fn input_estimate(
+    fn invocation_role(
         &self,
-        prepared: &PreparedInvocation,
+        settings: &crate::controls::SessionSettings,
+        compaction: bool,
+    ) -> Result<RoleId, LoopError> {
+        Ok(if compaction {
+            RoleId::from(verona_context::compaction::ROLE)
+        } else {
+            crate::commands::scope_role(&self.session)?
+                .unwrap_or_else(|| RoleId::from(settings.role.as_str()))
+        })
+    }
+
+    pub(crate) fn input_estimate(
+        &self,
+        request: &CanonicalRequest,
         provider: &str,
+        adapter: &AdapterInfo,
+        epoch_preamble: ObjectRef,
+        auxiliary: bool,
     ) -> Result<InputEstimate, LoopError> {
-        let input = &prepared.input;
-        let model = prepared.request.model.as_str();
-        let estimator = EstimatorRegistry::default().estimator_for(&input.adapter_id, model);
-        let baseline = RequestCosts::count(&prepared.request, estimator.as_ref()).total_tokens();
+        let model = request.model.as_str();
+        let estimator = EstimatorRegistry::default().estimator_for(&adapter.id, model);
+        let baseline = RequestCosts::count(request, estimator.as_ref()).total_tokens();
         let mut estimate = InputEstimate {
             provider: provider.to_owned(),
             model: model.to_owned(),
             family: estimator.family().clone(),
+            preamble_override: if auxiliary {
+                Some(self.session.put_json(&request.preamble)?.to_string())
+            } else {
+                None
+            },
             baseline,
             estimated: baseline,
         };
@@ -288,9 +374,9 @@ impl AgentLoop {
             .invocations
             .records()
             .filter(|record| {
-                record.input.preamble_ref == input.preamble_ref
-                    && record.input.adapter_id == input.adapter_id
-                    && record.input.adapter_version == input.adapter_version
+                record.input.preamble_ref == epoch_preamble
+                    && record.input.adapter_id == adapter.id
+                    && record.input.adapter_version == adapter.version
             })
             .filter_map(|record| {
                 Some((

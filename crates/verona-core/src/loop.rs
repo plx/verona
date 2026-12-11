@@ -213,6 +213,9 @@ pub struct RunOutcome {
 /// Why a run stopped with an error. The loop is idle again.
 #[derive(Debug, thiserror::Error)]
 pub enum LoopError {
+    /// The context cannot be compacted into a valid, fitting continuation.
+    #[error("could not compact working context: {0}")]
+    Compaction(String),
     /// The shared provider-dispatch lock could not be used.
     #[error("could not lock the session family budget: {0}")]
     BudgetLock(std::io::Error),
@@ -665,7 +668,11 @@ impl AgentLoop {
                 .invoke_with_retry(invocations, operations, limit)
                 .await?
             else {
-                return Ok(LoopStop::Interrupted);
+                return Ok(if self.steering.interrupted() {
+                    LoopStop::Interrupted
+                } else {
+                    LoopStop::IterationLimit
+                });
             };
             let invocation_id = input.invocation_id;
             let response = output.response;
@@ -765,6 +772,7 @@ impl AgentLoop {
         &mut self,
         choice: &Resolution,
         settings: &SessionSettings,
+        compaction: Option<&crate::compaction::Pending>,
     ) -> Result<(PreparedInvocation, RoleProvider), LoopError> {
         if let Some(active) = self
             .session
@@ -775,7 +783,9 @@ impl AgentLoop {
         {
             return Err(LoopError::InvocationActive(active.invocation_id()));
         }
-        if crate::scope_tools::command(&self.setup, "scope_finish").is_some() {
+        if compaction.is_none()
+            && crate::scope_tools::command(&self.setup, "scope_finish").is_some()
+        {
             crate::scope_tools::show_inputs(&mut self.session)?;
         }
         let session = &self.session;
@@ -797,7 +807,9 @@ impl AgentLoop {
             .clone();
         let adapter_id = provider.adapter.info().id;
         let mut model = model_config(&settings.loop_config()?.model, choice, &adapter_id)?;
-        if self.providers.supports_structured_output(choice) {
+        if let Some(pending) = compaction {
+            pending.configure(&mut model, &self.providers.catalog, choice);
+        } else if self.providers.supports_structured_output(choice) {
             model.output_schema = self.output_schema.as_ref().map(|s| s.schema().clone());
         }
         let resolution_ref = RecordedResolution::record(session, choice)?;
@@ -825,6 +837,28 @@ impl AgentLoop {
         } else {
             placement
         };
+        if let Some(pending) = compaction {
+            let catalog_model = self
+                .providers
+                .catalog
+                .get(choice.provider.as_str(), choice.model.as_str())
+                .ok_or_else(|| {
+                    LoopError::Compaction(
+                        "the selected compaction model has no catalog limits".into(),
+                    )
+                })?;
+            let selection =
+                pending.selection(self, &input, &provider.adapter.info(), catalog_model)?;
+            let prepared = crate::prepare::freeze_selection(
+                &input,
+                selection,
+                &crate::prepare::NoHooks,
+                &*provider.adapter,
+                session.store(),
+                Some(resolution_ref),
+            )?;
+            return Ok((prepared, provider));
+        }
         let prepared = prepare_resolved(
             &input,
             &StoreMaterializer::new(session.store())
@@ -1125,7 +1159,7 @@ impl AgentLoop {
         })
     }
 
-    fn commit_completion(
+    pub(crate) fn commit_completion(
         &mut self,
         drafts: Vec<EventDraft>,
         invocation: InvocationId,

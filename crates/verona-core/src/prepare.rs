@@ -312,7 +312,7 @@ impl ModelConfig {
         }
     }
 
-    fn apply_to(&self, request: &mut CanonicalRequest) {
+    pub(crate) fn apply_to(&self, request: &mut CanonicalRequest) {
         request.model = self.model.clone();
         request.reasoning = self.reasoning;
         request.output = self.output.clone();
@@ -1135,6 +1135,20 @@ pub(crate) fn prepare_resolved(
     store: &dyn ObjectStore,
     role_resolution_ref: Option<ObjectRef>,
 ) -> Result<PreparedInvocation, PrepareError> {
+    let built = build_request(input, materializer)?;
+    freeze_selection(input, built, hooks, adapter, store, role_resolution_ref)
+}
+
+/// Freeze a host-selected input for an invocation, applying the same provider
+/// validation, source map and durable object recording as the normal live path.
+pub(crate) fn freeze_selection(
+    input: &PrepareInput<'_>,
+    built: BuiltRequest,
+    hooks: &dyn PrepareHooks,
+    adapter: &dyn ProviderAdapter,
+    store: &dyn ObjectStore,
+    role_resolution_ref: Option<ObjectRef>,
+) -> Result<PreparedInvocation, PrepareError> {
     let preamble_ref = input.preamble.object_ref().map_err(PrepareError::Encode)?;
     if preamble_ref != input.epoch.preamble_ref {
         return Err(PrepareError::PreambleMismatch {
@@ -1149,7 +1163,7 @@ pub(crate) fn prepare_resolved(
         item_entries,
         included_source_refs,
         resume_points,
-    } = build_request(input, materializer)?;
+    } = built;
 
     let capabilities = adapter.capabilities(&request.model);
     let conversions = pdf::fit_tool_media(&mut request, &capabilities);
