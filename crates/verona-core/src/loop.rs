@@ -149,7 +149,7 @@ pub struct LoopSetup {
     /// this preamble.
     pub preamble: RequestPreamble,
     /// The execution environment every tool call gets, through its
-    /// [`ToolContext`]. Tools that touch files or run commands read it.
+    /// [`ToolContext`](verona_tools::context::ToolContext). Tools that touch files or run commands read it.
     pub environment: Option<EnvironmentHandle>,
     /// How the loop runs.
     pub config: LoopConfig,

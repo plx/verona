@@ -258,9 +258,11 @@ async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
 
 #[tokio::test]
 async fn a_directory_search_and_a_direct_read_observe_the_same_protections() {
+    use verona_model::id::{IdGen, SessionId, SystemIdGen};
     use verona_tools_fs::{grep::GrepTool, read::ReadTool, state::FileStateTracker};
-    let dir = std::env::temp_dir().join(format!("verona-schedule-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let unique: SessionId = SystemIdGen.next_id();
+    let dir = std::env::temp_dir().join(format!("verona-schedule-{unique}"));
+    std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("visible.txt"), "marker PUBLIC").unwrap();
     std::fs::write(dir.join("private.key"), "marker PRIVATE").unwrap();
     let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&dir).unwrap());
