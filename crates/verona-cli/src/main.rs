@@ -19,6 +19,7 @@
 //! [`EXIT_CODES_HELP`]. Keep the two in step with [`Exit`].
 
 mod args;
+mod commands;
 mod config;
 mod doctor;
 mod inspect;
@@ -100,6 +101,7 @@ where
     let result = match &cli.command {
         args::Command::Run(args) => run::run(args, &cli.logging),
         args::Command::Sessions(args) => sessions::run(args, &cli.logging),
+        args::Command::Commands(args) => commands::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Inspect(args) => inspect::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Usage(args) => usage::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Config(args) => config::run(args, &mut out),
