@@ -349,6 +349,11 @@ impl ScopeCall<'_> {
             .scopes
             .get(attempt.scope_id)
             .expect("attempt scope is recorded");
+        if crate::checks::contract(s, scope)?.is_some() {
+            return Err(DraftError::Refuse(
+                "This repair scope closes when its recorded check passes after an edit.".into(),
+            ));
+        }
         let structured = args.get("structured");
         let narrative = args.get("narrative").and_then(Value::as_str);
         let mut contract_check = None;
@@ -403,7 +408,7 @@ impl ScopeCall<'_> {
     }
 }
 
-fn separate_decision(
+pub(crate) fn separate_decision(
     session: &Session,
     mut proposal: Proposal,
     mut verdict: Verdict,

@@ -134,7 +134,7 @@ impl ScopeCall<'_> {
 
 /// Read the original records once at closure. The journal envelope preserves
 /// ownership across cuts without copying a descendant's notes into its parent.
-fn artifacts(
+pub(crate) fn artifacts(
     s: &Session,
     attempt: AttemptId,
 ) -> Result<(Vec<NoteRef>, Vec<ExportRef>), SessionError> {

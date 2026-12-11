@@ -55,6 +55,9 @@ pub enum SettingsError {
         /// The decoding error.
         source: serde_json::Error,
     },
+    /// A configured after-edit check is not a nonempty shell command.
+    #[error("checks.after_edit must be a nonempty command string")]
+    InvalidCheck,
     /// This engine cannot apply a newer client's control.
     #[error("unsupported session control")]
     UnsupportedControl,
@@ -295,7 +298,7 @@ impl Session {
     }
 
     /// Applies an explicit refresh of the session's `roles`, `providers`
-    /// and `permissions` sections from the layered loader.
+    /// and the `permissions` and `checks` sections from the layered loader.
     /// Removed keys disappear with the previous snapshot. The source of each
     /// contribution is recorded with the values it supplied.
     ///
@@ -317,13 +320,16 @@ impl Session {
         if let Some(value) = config.get(&mode_path) {
             parse_mode(value)?;
         }
+        crate::checks::command(config.values())?;
         let layers = config.layers();
         let mut contributions = vec![toml::Table::new(); layers.len()];
         for (key, provenance) in config.provenance_under(&KeyPath::root()) {
-            if !matches!(
-                key.segments().first().map(String::as_str),
-                Some("roles" | "providers" | "permissions")
-            ) {
+            if key.segments() != ["checks", "after_edit"]
+                && !matches!(
+                    key.segments().first().map(String::as_str),
+                    Some("roles" | "providers" | "permissions")
+                )
+            {
                 continue;
             }
             // Repeated applications can have the same layer and origin.

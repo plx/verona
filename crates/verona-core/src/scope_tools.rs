@@ -24,7 +24,8 @@ use verona_tools::tool::Tool;
 use crate::r#loop::LoopSetup;
 
 pub(crate) use inputs::{show_inputs, shown_inputs};
-pub(crate) use lifecycle::ScopeCall;
+pub(crate) use lifecycle::{ScopeCall, separate_decision};
+pub(crate) use records::artifacts;
 
 /// Instructions supplied in the epoch that advertises the scope tools.
 pub const SCOPE_GUIDANCE: &str = "Use scope_enter to open a subtask with a clear goal and success criteria. Its reply gives the attempt handle and goal brief. Work normally inside the scope. Use scope_finish to close the current attempt and tell the parent what it needs to continue. A rejected finish leaves the attempt open so you can revise it. Use scope_retry for another try. Ask scope_rewind or scope_fold for the offered cuts before choosing one.";

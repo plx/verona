@@ -186,6 +186,8 @@ impl AgentLoop {
         group: Option<ProtocolGroupId>,
         mut cause: EventRef,
     ) -> Result<Vec<OperationId>, LoopError> {
+        let initial_top = self.top_attempt()?;
+        let mut edited = false;
         let paths = self.tool_paths().map_err(ScheduleError::from)?;
         let bases = PathBases {
             workspace: paths.as_ref().map(|p| p.workspace().to_owned()),
@@ -228,7 +230,7 @@ impl AgentLoop {
             let mut pending = Vec::with_capacity(batch.len());
             for &(index, call) in batch {
                 let mut op = self
-                    .authorize(call, invocation, cause, &matcher, paths.as_ref())
+                    .authorize(call, invocation, cause, &matcher, paths.as_ref(), false)
                     .await?;
                 if let Some(rule) = op.approval.as_ref().and_then(|a| a.remembered.as_ref()) {
                     rule.apply(&mut rules);
@@ -270,6 +272,12 @@ impl AgentLoop {
                 .execute_batch(&pending, invocation, interrupted)
                 .await?;
             for (op, (result, end)) in pending.into_iter().zip(results) {
+                if matches!(end, End::Known) && !result.is_error {
+                    edited |= matches!(
+                        op.call.name.as_str(),
+                        "edit" | "multi_edit" | "write" | "apply_patch"
+                    );
+                }
                 let spill = if spill_reader::advertised(&self.setup)
                     && op.call.name != spill_reader::NAME
                 {
@@ -280,13 +288,46 @@ impl AgentLoop {
                         record: None,
                     }
                 };
-                cause = self.settle(&op, group, &spill.result, spill.record, end, None)?;
+                cause = self.settle(
+                    &op,
+                    group,
+                    &spill.result,
+                    spill.record,
+                    end,
+                    ResultContext::Tool,
+                )?;
             }
         }
-        Ok(operations
+        let mut operations: Vec<_> = operations
             .into_iter()
             .map(|op| op.expect("scheduled operation"))
-            .collect())
+            .collect();
+        if !self.steering.interrupted()
+            && let Some(check) =
+                crate::checks::Check::after_round(&self.session, edited, initial_top)?
+        {
+            let call = ToolCallBlock::new(
+                "after_edit_check",
+                "shell",
+                serde_json::json!({"command": check.command}),
+            );
+            let mut op = self
+                .authorize(&call, invocation, cause, &matcher, paths.as_ref(), true)
+                .await?;
+            let pending = std::slice::from_mut(&mut op);
+            let interrupted = self.check_before_dispatch(pending, invocation)?;
+            if !interrupted {
+                self.start_operations(pending)?;
+            }
+            let (result, end) = self
+                .execute_batch(pending, invocation, interrupted)
+                .await?
+                .pop()
+                .expect("one check");
+            self.settle(&op, None, &result, None, end, ResultContext::Check(check))?;
+            operations.push(op.id);
+        }
+        Ok(operations)
     }
 
     fn check_before_dispatch(
@@ -359,7 +400,7 @@ impl AgentLoop {
                     &ToolError::Cancelled.into_result(),
                     None,
                     End::Cancelled,
-                    None,
+                    ResultContext::Tool,
                 );
             }
             if self.permission_mode()? != op.decision.requested_mode {
@@ -374,7 +415,7 @@ impl AgentLoop {
             &action.result,
             None,
             End::Known,
-            Some((action.events, action.replaces_result)),
+            ResultContext::Scope(action.events, action.replaces_result),
         )
     }
 
@@ -480,9 +521,14 @@ impl AgentLoop {
         cause: EventRef,
         matcher: &Arc<Matcher>,
         paths: Option<&Arc<PathPolicy>>,
+        check: bool,
     ) -> Result<Pending<'a>, LoopError> {
         let id = self.session.next_id();
-        let attribution = self.attribution(invocation, Some(id))?;
+        let mut attribution = self.attribution(invocation, Some(id))?;
+        if check {
+            attribution.invocation_id = None;
+            attribution.policy_id = Some(crate::checks::policy_id());
+        }
         let info = tool_info(&self.setup.tools, &call.name);
         let mode = self.permission_mode()?;
         let control_revision = self.session.state().controls.revision.or(self
@@ -679,7 +725,7 @@ impl AgentLoop {
         result: &ToolResult,
         truncation: Option<TruncationRecord>,
         end: End,
-        scope: Option<(Vec<EventDraft>, bool)>,
+        context: ResultContext,
     ) -> Result<EventRef, LoopError> {
         let result_ref = self.session.put_json(&RecordedResult {
             result,
@@ -708,7 +754,22 @@ impl AgentLoop {
                 .caused_by(op.at)
                 .attributed(op.attribution.clone()),
         ];
-        let (events, replaces_result) = scope.unwrap_or_default();
+        let (events, replaces_result) = match context {
+            ResultContext::Tool => (Vec::new(), false),
+            ResultContext::Scope(events, replaces) => (events, replaces),
+            ResultContext::Check(check) => {
+                let state = self.session.preview(&drafts)?;
+                let events = check.after_result(
+                    &self.session,
+                    &state,
+                    op.id,
+                    cause,
+                    result,
+                    matches!(end, End::Known) && !self.steering.interrupted(),
+                )?;
+                (events, true)
+            }
+        };
         for event in events {
             let id = event.id;
             drafts.push(event.caused_by(cause).attributed(op.attribution.clone()));
@@ -773,6 +834,12 @@ fn spill_output(
         return Ok(SpilledResult { result, record });
     }
     spiller.spill_result(name, result)
+}
+
+enum ResultContext {
+    Tool,
+    Scope(Vec<EventDraft>, bool),
+    Check(crate::checks::Check),
 }
 
 #[derive(Clone, Copy)]
