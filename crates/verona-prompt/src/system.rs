@@ -35,9 +35,7 @@
 //! `claude` and `gpt` families; an override directory loaded into the
 //! registry can add or replace any of them.
 
-use std::fmt;
 use std::path::PathBuf;
-use std::str::FromStr;
 
 use minijinja::context;
 use serde::{Deserialize, Serialize};
@@ -89,77 +87,7 @@ pub fn system_registry() -> Result<TemplateRegistry, TemplateError> {
     TemplateRegistry::from_embedded(SYSTEM_TEMPLATES.iter().copied())
 }
 
-/// A model family, which selects the per-family template variants.
-///
-/// A family name is non-empty and uses only lowercase ASCII letters, digits,
-/// `-`, and `_`, so it is always a single segment of a template id. Examples
-/// are `claude` and `gpt`. A family with no variants of its own renders the
-/// default templates.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(into = "String", try_from = "String")]
-pub struct ModelFamily(String);
-
-impl ModelFamily {
-    /// Creates a family from its name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`InvalidModelFamily`] if the name is empty or has a character
-    /// other than a lowercase ASCII letter, a digit, `-`, or `_`.
-    pub fn new(name: impl Into<String>) -> Result<Self, InvalidModelFamily> {
-        let name = name.into();
-        let valid = !name.is_empty()
-            && name
-                .bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'));
-        if valid {
-            Ok(Self(name))
-        } else {
-            Err(InvalidModelFamily(name))
-        }
-    }
-
-    /// The family's name.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for ModelFamily {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl FromStr for ModelFamily {
-    type Err = InvalidModelFamily;
-
-    fn from_str(name: &str) -> Result<Self, Self::Err> {
-        Self::new(name)
-    }
-}
-
-impl From<ModelFamily> for String {
-    fn from(family: ModelFamily) -> Self {
-        family.0
-    }
-}
-
-impl TryFrom<String> for ModelFamily {
-    type Error = InvalidModelFamily;
-
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        Self::new(name)
-    }
-}
-
-/// A string that is not a valid [`ModelFamily`] name.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "invalid model family {0:?}: expected lowercase ASCII letters, digits, `-`, or `_`, and at least one character"
-)]
-pub struct InvalidModelFamily(String);
+pub use verona_catalog::family::{InvalidModelFamily, ModelFamily};
 
 /// Facts about the environment the agent runs in, gathered by the caller.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -13,7 +13,7 @@ use verona_tools::{
     registry::{ToolOrigin, ToolRegistry},
     result::{ToolError, ToolResult},
     source::{SourceError, SourceTrust, SourceUpdate, ToolSource},
-    tool::ToolDefinition,
+    tool::{ToolDefinition, ToolVariant},
 };
 
 struct Remote {
@@ -45,6 +45,13 @@ impl ToolSource for Remote {
             .map(|name| {
                 let mut d = ToolDefinition::new(name, self.label, json!({"type":"object"}));
                 d.meta = ToolMeta::read_only();
+                d.variants.insert(
+                    "gpt".parse().expect("family"),
+                    ToolVariant {
+                        description: format!("{} search", self.label),
+                        input_schema: json!({"type":"object"}),
+                    },
+                );
                 d
             })
             .collect())
@@ -87,6 +94,10 @@ async fn qualified_names_dispatch_to_the_correct_session_source_and_preserve_hos
         ("mcp__client__search", "client", SourceTrust::Untrusted),
     ] {
         let entry = registry.get(name).expect("registered");
+        assert_eq!(
+            entry.definition().variants[&"gpt".parse().expect("family")].description,
+            format!("{expected} search")
+        );
         assert_eq!(entry.trust(), trust);
         assert_eq!(entry.meta().read_only, trust == SourceTrust::Trusted);
         assert_eq!(

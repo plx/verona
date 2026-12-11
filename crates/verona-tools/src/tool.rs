@@ -2,9 +2,13 @@
 //!
 //! Owned by #61: Tool trait, registry, metadata, and result model.
 
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use verona_catalog::family::ModelFamily;
 
 use crate::context::ToolContext;
 use crate::meta::ToolMeta;
@@ -118,6 +122,12 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// Optional model-facing descriptions and argument schemas for particular families.
+    /// Each schema describes arguments accepted by this same implementation.
+    fn variants(&self) -> BTreeMap<ModelFamily, ToolVariant> {
+        BTreeMap::new()
+    }
+
     /// Behavior hints for permissions and scheduling.
     fn meta(&self) -> ToolMeta;
 
@@ -137,7 +147,39 @@ pub trait Tool: Send + Sync {
             input_schema: self.input_schema(),
             output_schema: self.output_schema(),
             meta: self.meta(),
+            variants: self.variants(),
         }
+    }
+}
+
+/// The model-facing parts a family can specialize. The qualified name, behavior
+/// hints, result schema and implementation belong to the registered tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolVariant {
+    /// Instructions shown to models in this family.
+    pub description: String,
+    /// Argument schema shown to models in this family.
+    pub input_schema: Value,
+}
+
+impl ToolVariant {
+    /// Select the longest registered family matching this model name at a
+    /// hyphen boundary, then try the catalog family for model aliases such
+    /// as `o3`. Provider qualification does not change the selection.
+    #[must_use]
+    pub fn select<'a>(
+        variants: &'a BTreeMap<ModelFamily, Self>,
+        model: &str,
+    ) -> Option<(&'a ModelFamily, &'a Self)> {
+        let name = model.rsplit('/').next()?;
+        variants
+            .iter()
+            .filter(|(family, _)| {
+                name.strip_prefix(family.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+            .max_by_key(|(family, _)| family.as_str().len())
+            .or_else(|| variants.get_key_value(&ModelFamily::for_model_id(model)?))
     }
 }
 
@@ -159,6 +201,9 @@ pub struct ToolDefinition {
     pub output_schema: Option<Value>,
     /// Behavior hints.
     pub meta: ToolMeta,
+    /// Family-specific alternatives to the default presentation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variants: BTreeMap<ModelFamily, ToolVariant>,
 }
 
 impl ToolDefinition {
@@ -175,6 +220,7 @@ impl ToolDefinition {
             input_schema,
             output_schema: None,
             meta: ToolMeta::conservative(),
+            variants: BTreeMap::new(),
         }
     }
 }
@@ -182,6 +228,24 @@ impl ToolDefinition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    proptest::proptest! {
+        #[test]
+        fn more_specific_registered_family_wins_at_a_component_boundary(
+            base in "[a-z]{1,9}", sub in "[a-z]{1,9}", version in 1u16..999,
+        ) {
+            let specific = format!("{base}-{sub}");
+            let variants = [base.clone(), specific.clone()].into_iter().map(|name| {
+                (ModelFamily::new(&name).unwrap(), ToolVariant {
+                    description: name, input_schema: serde_json::json!({"type":"object"})
+                })
+            }).collect();
+            let direct = format!("provider/{specific}-{version}");
+            let near = format!("{specific}x-{version}");
+            proptest::prop_assert_eq!(ToolVariant::select(&variants,&direct).unwrap().0.as_str(),specific);
+            proptest::prop_assert_eq!(ToolVariant::select(&variants,&near).unwrap().0.as_str(),base);
+        }
+    }
 
     #[test]
     fn tool_is_object_safe() {

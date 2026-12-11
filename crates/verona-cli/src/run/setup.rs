@@ -215,6 +215,8 @@ fn preamble(
             tools: tools
                 .definitions()
                 .into_iter()
+                // Family-specific guidance lives in the selected tool declaration.
+                .filter(|definition| definition.variants.is_empty())
                 .map(|d| ToolGuidance {
                     name: d.name,
                     guidance: d.description,
@@ -232,7 +234,7 @@ fn preamble(
     let instructions =
         settings::instruction_loader(cwd, layout, instructions, HarnessHomes::from_env()).load()?;
     if !instructions.text.is_empty() {
-        preamble.0.system.push(SystemBlock::new(
+        preamble.base.system.push(SystemBlock::new(
             "preamble:project-instructions",
             instructions.text,
         ));
