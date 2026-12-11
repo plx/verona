@@ -52,6 +52,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --all-targets --locked
       - run: cargo test --workspace --locked
+      - name: Install clangd when unavailable on Linux
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v clangd >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y clangd
+          fi
+      - name: Exercise the LSP client against clangd
+        run: cargo test --locked -p verona-lsp --test client -- --ignored
 
   msrv:
     name: MSRV

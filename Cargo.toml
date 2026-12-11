@@ -40,6 +40,8 @@ tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 tree-sitter-python = "0.25.0"
 tree-sitter-rust = "0.24.2"
+async-lsp = { version = "0.2.4", default-features = false }
+lsp-types = "0.97.0"
 
 # Workspace crates.
 verona-acp = { path = "crates/verona-acp" }
