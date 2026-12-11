@@ -11,7 +11,7 @@ use std::collections::{HashMap, hash_map::Entry};
 
 use verona_content::block::ContentBlock;
 use verona_content::item::{Item, Role};
-use verona_model::cut::{ProtocolRules, protocol_group};
+use verona_model::cut::{CutError, ProtocolRules, protocol_group};
 use verona_model::entry::{ContextEntry, EntryBody};
 use verona_model::id::{AttemptId, EntryId, ObjectRef, ProtocolGroupId};
 use verona_model::outcome::Outcome;
@@ -325,20 +325,26 @@ impl<'a> ScopeCutRules<'a> {
 }
 
 impl ProtocolRules for ScopeCutRules<'_> {
-    fn group_complete(&self, group: ProtocolGroupId, sequence: &[&ContextEntry]) -> bool {
+    fn check_sequence(&self, sequence: &[&ContextEntry]) -> Result<(), CutError> {
         let mut items = self.items.borrow_mut();
         for &entry in sequence {
-            if let Entry::Vacant(slot) = items.entry(entry.id()) {
-                match self.item(entry) {
-                    Ok(Some(item)) => {
-                        slot.insert(item);
-                    }
-                    Ok(None) => {}
-                    Err(_) => return false,
-                }
+            if let Entry::Vacant(slot) = items.entry(entry.id())
+                && let Some(item) = self.item(entry).map_err(|error| CutError::ProtocolInput {
+                    entry: entry.id(),
+                    reason: error.to_string(),
+                })?
+            {
+                slot.insert(item);
             }
         }
-        MessagesRules::new(&*items).group_complete(group, sequence)
+        Ok(())
+    }
+
+    fn group_complete(&self, group: ProtocolGroupId, sequence: &[&ContextEntry]) -> bool {
+        // LegalCut has resolved both complete sequences. The direct query
+        // also works for callers testing a standalone, readable group.
+        self.check_sequence(sequence).is_ok()
+            && MessagesRules::new(&*self.items.borrow()).group_complete(group, sequence)
     }
 }
 

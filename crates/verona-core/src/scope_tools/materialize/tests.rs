@@ -313,3 +313,45 @@ fn an_entering_answer_cannot_stand_in_for_a_missing_sibling_result() {
     );
     assert_eq!(s.head(), head);
 }
+
+#[test]
+fn unreadable_history_cannot_authorize_a_cut_that_orphans_a_call() {
+    let mut s = session();
+    let group = s.next_id();
+    let call = content(
+        &s,
+        &Item::assistant(vec![
+            ToolCallBlock::new("enter-1", "scope_enter", json!({})).into(),
+        ]),
+        Some(group),
+    );
+    let call_id = call.id;
+    append_items(&mut s, vec![call]);
+    let attempt = open_scope(&mut s, Some(group));
+    close_scope(&mut s, attempt, false).unwrap();
+    // Simulate an unreadable referenced object beyond the out-of-group
+    // ScopeResult. It must not make the original complete group look open.
+    let missing = NewEntry::new(
+        s.next_id(),
+        EntryBody::Content {
+            content_ref: ObjectRef::of(b"unavailable history"),
+            source_refs: Vec::new(),
+            origin_attempt_id: None,
+            protocol_group_id: None,
+        },
+    );
+    let missing_id = missing.id;
+    append_items(&mut s, vec![missing]);
+    let context = &s.state().context;
+    let rules = StoreMaterializer::new(s.store())
+        .with_state(s.state())
+        .cut_rules();
+    let cut = verona_model::cut::LegalCut::validate(
+        context.tree().unwrap(),
+        context.head().unwrap(),
+        Some(call_id),
+        Vec::new(),
+        &rules,
+    );
+    assert!(matches!(cut, Err(CutError::ProtocolInput {entry, ..}) if entry == missing_id));
+}
