@@ -431,10 +431,52 @@ pub enum DecodeError {
 /// [`SNIFF_LEN`](crate::detect::SNIFF_LEN) bytes) or is in an unsupported
 /// encoding.
 pub fn decode(bytes: &[u8]) -> Result<Decoded, DecodeError> {
+    let (encoding, bom_len) = input_encoding(bytes)?;
+    Ok(decode_as(encoding, bytes, bom_len))
+}
+
+/// Decode a prefix of a longer text file. Incomplete trailing bytes stay in
+/// the decoder, including a partial UTF-16 code unit or high surrogate. A
+/// byte order mark split by the read limit yields an empty preview.
+///
+/// # Errors
+///
+/// Returns the same errors as [`decode`] for unsupported or binary content.
+pub fn decode_prefix(bytes: &[u8]) -> Result<String, DecodeError> {
+    if [b"\xEF\xBB\xBF".as_slice(), b"\xFF\xFE", b"\xFE\xFF"]
+        .iter()
+        .any(|bom| bytes.len() < bom.len() && bom.starts_with(bytes))
+    {
+        return Ok(String::new());
+    }
+    if let Err(error) = std::str::from_utf8(bytes)
+        && error.error_len().is_none()
+        && !bytes[..error.valid_up_to()].contains(&0)
+    {
+        // This prefix is valid UTF-8 through the final partial character.
+        // Do not let a charset guesser treat the fragment as a legacy byte.
+        return decode(&bytes[..error.valid_up_to()]).map(|text| text.text);
+    }
+    let (encoding, bom_len) = input_encoding(bytes)?;
+    let mut remaining = &bytes[bom_len..];
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let mut text = String::new();
+    loop {
+        text.reserve(remaining.len().clamp(32, 8192));
+        let (status, read, _) = decoder.decode_to_string(remaining, &mut text, false);
+        if status == encoding_rs::CoderResult::InputEmpty {
+            break;
+        }
+        remaining = &remaining[read..];
+    }
+    Ok(text)
+}
+
+fn input_encoding(bytes: &[u8]) -> Result<(&'static Encoding, usize), DecodeError> {
     if let Some(name) = utf32_bom(bytes) {
         return Err(DecodeError::UnsupportedEncoding(name));
     }
-    let (encoding, bom_len) = if let Some(found) = Encoding::for_bom(bytes) {
+    let detected = if let Some(found) = Encoding::for_bom(bytes) {
         found
     } else {
         if let Classification::Binary(info) = detect::classify(bytes) {
@@ -442,7 +484,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, DecodeError> {
         }
         (guess_encoding(bytes), 0)
     };
-    Ok(decode_as(encoding, bytes, bom_len))
+    Ok(detected)
 }
 
 /// Decodes `bytes` in `encoding`, skipping a byte order mark of `bom_len`

@@ -258,7 +258,14 @@ impl<'a> AttachmentResolver<'a> {
                 let meta = self.environment.metadata(&resolved).await?;
                 let body = match meta.kind {
                     FileKind::Dir if matches!(mention, Mention::Path { .. }) => content::directory(
-                        self.environment.read_dir(&resolved).await?,
+                        self.environment
+                            .read_dir_prefix(
+                                &resolved,
+                                self.limits
+                                    .directory_entries
+                                    .min(self.limits.text_bytes / 4),
+                            )
+                            .await?,
                         self.limits,
                     )?,
                     FileKind::File => {

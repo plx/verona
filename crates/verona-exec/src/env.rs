@@ -320,6 +320,15 @@ pub struct DirEntry {
     pub kind: FileKind,
 }
 
+/// A bounded sample of one directory, sorted by name within the sample.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryPage {
+    /// At most the requested number of entries.
+    pub entries: Vec<DirEntry>,
+    /// At least one more entry existed.
+    pub truncated: bool,
+}
+
 /// The ways an [`Environment`] operation can fail.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -472,6 +481,15 @@ pub trait Environment: Send + Sync + fmt::Debug {
 
     /// Lists a directory's direct children, sorted by name.
     async fn read_dir(&self, path: &Path) -> EnvResult<Vec<DirEntry>>;
+
+    /// Enumerate at most `limit` children plus one lookahead. The selected
+    /// subset follows backend enumeration order and is returned sorted by name.
+    async fn read_dir_prefix(&self, _path: &Path, _limit: usize) -> EnvResult<DirectoryPage> {
+        Err(EnvError::Unsupported {
+            backend: self.kind(),
+            operation: "bounded directory listings",
+        })
+    }
 
     /// Whether anything exists at a path, following symbolic links.
     async fn exists(&self, path: &Path) -> EnvResult<bool>;

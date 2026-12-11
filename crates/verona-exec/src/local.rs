@@ -15,8 +15,8 @@ use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::env::{
-    CancelSignal, DirEntry, EnvError, EnvResult, Environment, EnvironmentId, EnvironmentKind,
-    FileKind, Metadata, Roots, normalize_lexically,
+    CancelSignal, DirEntry, DirectoryPage, EnvError, EnvResult, Environment, EnvironmentId,
+    EnvironmentKind, FileKind, Metadata, Roots, normalize_lexically,
 };
 use crate::process::{self, CommandSpec, ProcessOutput, Shell};
 
@@ -372,11 +372,20 @@ impl Environment for LocalEnvironment {
     }
 
     async fn read_dir(&self, path: &Path) -> EnvResult<Vec<DirEntry>> {
+        Ok(self.read_dir_prefix(path, usize::MAX).await?.entries)
+    }
+
+    async fn read_dir_prefix(&self, path: &Path, limit: usize) -> EnvResult<DirectoryPage> {
         let (resolved, real) = self.locate(path).await?;
         let io_err = |err| EnvError::from_io("list", &resolved, err);
         let mut reader = tokio::fs::read_dir(&real).await.map_err(io_err)?;
         let mut entries = Vec::new();
+        let mut truncated = false;
         while let Some(entry) = reader.next_entry().await.map_err(io_err)? {
+            if entries.len() == limit {
+                truncated = true;
+                break;
+            }
             let name = entry.file_name();
             let kind = file_kind(entry.file_type().await.map_err(io_err)?);
             entries.push(DirEntry {
@@ -386,7 +395,7 @@ impl Environment for LocalEnvironment {
             });
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(entries)
+        Ok(DirectoryPage { entries, truncated })
     }
 
     async fn exists(&self, path: &Path) -> EnvResult<bool> {

@@ -2,7 +2,7 @@
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use verona_content::block::{ContentBlock, DocumentBlock, ImageBlock, MediaSource};
-use verona_exec::env::{DirEntry, FileKind};
+use verona_exec::env::{DirectoryPage, FileKind};
 use verona_tools_fs::{
     detect::{self, BinaryCategory, Classification},
     text,
@@ -25,13 +25,13 @@ fn truncate(text: &mut String, limit: usize) -> bool {
 }
 
 pub(super) fn directory(
-    entries: Vec<DirEntry>,
+    page: DirectoryPage,
     limits: AttachmentLimits,
 ) -> Result<Body, AttachmentError> {
     let mut lines = String::new();
-    let count = entries.len();
+    let count = page.entries.len();
     let mut shown = 0;
-    for entry in entries.into_iter().take(limits.directory_entries) {
+    for entry in page.entries {
         let name = entry
             .name
             .to_str()
@@ -51,8 +51,8 @@ pub(super) fn directory(
     Ok(Body {
         digest: None,
         content: Some(ContentBlock::text(lines)),
-        truncation: (shown < count)
-            .then(|| format!("Showing {shown} of {count} directory entries.")),
+        truncation: (page.truncated || shown < count)
+            .then(|| format!("Showing {shown} of the directory's entries.")),
     })
 }
 
@@ -106,17 +106,13 @@ pub(super) fn body(
             truncation: None,
         });
     }
-    // A bounded UTF-8 prefix can end in the middle of a code point. Keep the
-    // complete characters so the encoding detector doesn't reinterpret them.
-    if clipped
-        && let Err(error) = std::str::from_utf8(&bytes)
-        && error.error_len().is_none()
-    {
-        bytes.truncate(error.valid_up_to());
+    let decoded = if clipped {
+        text::decode_prefix(&bytes)
+    } else {
+        text::decode(&bytes).map(|data| data.text)
     }
-    let decoded =
-        text::decode(&bytes).map_err(|error| AttachmentError::Binary(error.to_string()))?;
-    let normalized = decoded.normalized();
+    .map_err(|error| AttachmentError::Binary(error.to_string()))?;
+    let normalized = text::normalize_line_endings(&decoded);
     let mut omitted = clipped;
     let mut preview = if let Mention::Selection { start, end, .. } = mention {
         if *start == 0 || end < start {
@@ -163,6 +159,28 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
+        #[test]
+        fn utf16_previews_never_fabricate_a_truncated_unit_or_surrogate(
+            characters in prop::collection::vec(prop_oneof![Just('a'), Just('鳥'), Just('🐦')], 1..48),
+            take in 0usize..128, little in any::<bool>(),
+        ) {
+            let original:String=characters.into_iter().collect();
+            let mut encoded=if little {vec![0xff,0xfe]} else {vec![0xfe,0xff]};
+            for unit in original.encode_utf16() {
+                encoded.extend(if little {unit.to_le_bytes()} else {unit.to_be_bytes()});
+            }
+            let limit=take % encoded.len();
+            let limits=AttachmentLimits{source_bytes:limit,..Default::default()};
+            let preview=body(encoded[..=limit].to_vec(), &Mention::Path{path:"note".into()}, limits).unwrap();
+            let Some(ContentBlock::Text(text))=preview.content else {panic!("text preview")};
+            let mut used=2;
+            let complete:String=original.chars().take_while(|ch|{
+                used+=ch.len_utf16()*2;
+                used<=limit
+            }).collect();
+            prop_assert_eq!(text.text,complete);
+        }
+
         #[test]
         fn text_previews_are_original_utf8_prefixes_and_never_exceed_either_limit(
             characters in prop::collection::vec(prop_oneof![Just('a'),Just('é'),Just('鳥'),Just('🐦')], 1..80),

@@ -158,10 +158,16 @@ async fn bounded_text_and_directory_previews_report_what_the_user_actually_attac
     let limited_file = limited.resolve(&"a".parse().unwrap()).await.unwrap();
     assert!(limited_file.truncated);
     assert_eq!(text(&limited_file, 1), "a");
+    let zero = env.read_dir_prefix(Path::new("."), 0).await.unwrap();
+    assert_eq!(zero.entries, []);
+    assert!(zero.truncated);
+    let exact = env.read_dir_prefix(Path::new("."), 2).await.unwrap();
+    assert_eq!(exact.entries.len(), 2);
+    assert!(!exact.truncated);
     let list = limited.resolve(&".".parse().unwrap()).await.unwrap();
     assert!(list.truncated);
-    assert!(text(&list, 0).contains("Showing 1 of 2"));
-    assert_eq!(text(&list, 1), "\"a\"\n");
+    assert!(text(&list, 0).contains("Showing 1 of the directory's entries"));
+    assert!(matches!(text(&list, 1), "\"a\"\n" | "\"b\"\n"));
 }
 
 #[tokio::test]
