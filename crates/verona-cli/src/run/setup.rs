@@ -136,12 +136,24 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     Ok((
         EngineBuilder::new(store, assignment, setup)
             .with_archive_tools()
+            .with_child_tools(child_profiles(&layout, project.root()))
             .roles(providers.registry)
             .config(config)
             .permissions(scheduler)
             .build(),
         controls,
     ))
+}
+
+fn child_profiles(
+    layout: &StorageLayout,
+    project: &Path,
+) -> impl Iterator<Item = verona_commands::agent::Agent> {
+    let profiles = verona_commands::discover::discover_agents(layout, project);
+    for problem in profiles.problems {
+        tracing::warn!(%problem, "skipping invalid child agent profile");
+    }
+    profiles.agents.into_iter().map(|p| p.agent)
 }
 
 fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {

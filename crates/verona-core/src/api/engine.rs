@@ -1,6 +1,8 @@
 //! Project engine, session command dispatch and the active writer (#116).
 
+mod child_tools;
 mod children;
+pub(crate) use children::apply_child_profile;
 pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
 
 use super::{SessionReader, approvals::Approvals};
@@ -68,6 +70,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Debug, Clone)]
 pub struct EngineBuilder {
     child_limits: ChildLimits,
+    child_profiles: Option<BTreeMap<String, verona_commands::agent::Agent>>,
     store: Arc<ProjectStore>,
     project: SessionProjectAssigned,
     setup: LoopSetup,
@@ -97,6 +100,7 @@ impl EngineBuilder {
             interactive: false,
             archive: false,
             child_limits: ChildLimits::default(),
+            child_profiles: None,
         }
     }
 
@@ -106,6 +110,21 @@ impl EngineBuilder {
     #[must_use]
     pub const fn with_archive_tools(mut self) -> Self {
         self.archive = true;
+        self
+    }
+
+    /// Enables model-facing child spawn, send and wait tools. The first supplied profile
+    /// with a given name wins, matching project-first agent discovery order.
+    #[must_use]
+    pub fn with_child_tools(
+        mut self,
+        agents: impl IntoIterator<Item = verona_commands::agent::Agent>,
+    ) -> Self {
+        let mut profiles = BTreeMap::new();
+        for agent in agents {
+            profiles.entry(agent.name.clone()).or_insert(agent);
+        }
+        self.child_profiles = Some(profiles);
         self
     }
 
@@ -149,18 +168,18 @@ impl EngineBuilder {
     #[must_use]
     pub fn build(self) -> Engine {
         Engine {
-            builder: self,
-            sessions: Mutex::default(),
+            builder: Arc::new(self),
+            sessions: Arc::default(),
         }
     }
 }
 
 /// The entry point for a project's sessions. Commands return the submitting
 /// client's rejection directly. Accepted commands have receipts in the journal.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Engine {
-    builder: EngineBuilder,
-    sessions: Mutex<BTreeMap<SessionId, Weak<Active>>>,
+    builder: Arc<EngineBuilder>,
+    sessions: Arc<Mutex<BTreeMap<SessionId, Weak<Active>>>>,
 }
 
 impl Engine {
@@ -345,6 +364,9 @@ impl Engine {
         } else {
             session.with_command(&command.id, initialize)?;
         }
+        if let Some(child) = child {
+            children::receive(&mut session, &child.task)?;
+        }
         let mut agent = self.start(session)?;
         if let Some(child) = child {
             let session = agent.session_mut();
@@ -360,7 +382,6 @@ impl Engine {
                     .inherit_child_role(role, &child.initial.overrides, child.parent.cause)
                     .map_err(storage)?;
             }
-            children::receive(session, &child.task)?;
         }
         let rows = staging.read_events(&id, Seq::ZERO).map_err(storage)?;
         env.journal
@@ -378,7 +399,10 @@ impl Engine {
                 session.id(),
             ));
         }
-        let setup = self.builder.setup.clone();
+        let mut setup = self.builder.setup.clone();
+        if self.builder.child_profiles.is_some() {
+            child_tools::install(self, &session, &mut setup)?;
+        }
         let config = self.builder.config.as_ref();
         if let Some(providers) = &self.builder.roles {
             AgentLoop::start_with_providers(session, setup, config, providers.clone())
