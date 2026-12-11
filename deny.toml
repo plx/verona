@@ -6,6 +6,7 @@ all-features = true
 [advisories]
 
 [licenses]
+include-dev = true
 allow = [
     "Apache-2.0",
     "BSD-3-Clause",

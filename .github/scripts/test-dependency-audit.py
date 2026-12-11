@@ -11,11 +11,20 @@ def main():
         fixture = Path(directory)
         manifest = fixture / "Cargo.toml"
         manifest.write_text(
-            '[workspace]\n[package]\nname = "audit-policy-probe"\n'
-            'version = "0.1.0"\nlicense = "GPL-3.0-only"\nedition = "2024"\n'
-            '[lib]\npath = "lib.rs"\n[dependencies]\ntime = "=0.1.45"\n',
+            '[workspace]\nexclude = ["dev-probe"]\n[package]\nname = "audit-policy-probe"\n'
+            'version = "0.1.0"\nlicense = "MIT"\nedition = "2024"\n'
+            '[lib]\npath = "lib.rs"\n[dependencies]\ntime = "=0.1.45"\n'
+            '[dev-dependencies]\naudit-dev-probe = { path = "dev-probe" }\n',
             encoding="utf-8",
         )
+        dev_probe = fixture / "dev-probe"
+        dev_probe.mkdir()
+        (dev_probe / "Cargo.toml").write_text(
+            '[package]\nname = "audit-dev-probe"\nversion = "0.1.0"\n'
+            'license = "GPL-3.0-only"\nedition = "2024"\n[lib]\npath = "lib.rs"\n',
+            encoding="utf-8",
+        )
+        (dev_probe / "lib.rs").touch()
         (fixture / "lib.rs").touch()
         # Resolve metadata only. The fixture never compiles or runs the old dependency.
         subprocess.run(
@@ -40,7 +49,7 @@ def main():
             errors.append(record["fields"])
     rejected_license = any(
         error["code"] == "rejected"
-        and any(graph.get("Krate", {}).get("name") == "audit-policy-probe" for graph in error["graphs"])
+        and any(graph.get("Krate", {}).get("name") == "audit-dev-probe" for graph in error["graphs"])
         for error in errors
     )
     rejected_advisory = any(
