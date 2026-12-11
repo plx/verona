@@ -229,3 +229,31 @@ fn duplicate_final_snapshots_cannot_change_the_identity_or_content_already_emitt
         assert!(decoder.decode(&frame(&terminal)).is_err());
     }
 }
+
+#[test]
+fn program_caller_is_retained_on_streamed_functions() {
+    let mut decoder = StreamDecoder::new();
+    decoder
+        .decode(&frame(
+            &json!({"type":"response.created","response":{"id":"r"}}),
+        ))
+        .unwrap();
+    let call = json!({"type":"function_call","id":"f","call_id":"c","name":"read","namespace":"files","arguments":"","caller":{"type":"program","caller_id":"program-1"}});
+    let events = decoder
+        .decode(&frame(
+            &json!({"type":"response.output_item.added","output_index":0,"item":call}),
+        ))
+        .unwrap();
+    let [
+        ProviderEvent::BlockStart {
+            block: ContentBlock::ToolCall(block),
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("expected tool call")
+    };
+    let caller = block.caller.as_ref().expect("program caller");
+    assert_eq!(caller.tool_type, "program");
+    assert_eq!(caller.call_id, "program-1");
+}

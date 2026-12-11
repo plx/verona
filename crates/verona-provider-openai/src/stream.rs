@@ -27,14 +27,16 @@
 //! assert_eq!(events.last(), Some(&Ok(ProviderEvent::Stop { reason: StopReason::EndTurn })));
 //! ```
 
-use async_openai::types::responses::{FunctionToolCall, InputTokenDetails, OutputTokenDetails};
+use async_openai::types::responses::{
+    FunctionToolCall, InputTokenDetails, OutputTokenDetails, ToolCallCaller,
+};
 use futures::Stream;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use verona_content::block::{
     Citation, CitationTarget, ContentBlock, NativePayload, OpaqueBlock, ProviderBinding,
-    ReasoningBlock, ToolCallBlock,
+    ReasoningBlock, ToolCallBlock, ToolCaller,
 };
 use verona_provider::{
     adapter::{CancelToken, ProviderStream},
@@ -75,7 +77,7 @@ type Key = (u32, Option<u32>);
 struct Item {
     id: Option<String>,
     kind: String,
-    function: Option<(String, String, Option<String>)>,
+    function: Option<ToolCallBlock>,
     done: bool,
 }
 
@@ -475,11 +477,7 @@ impl StreamDecoder {
         let kind = string(value, "type")?;
         let id = value["id"].as_str();
         let function = if kind == "function_call" {
-            Some((
-                string(value, "call_id")?.to_owned(),
-                string(value, "name")?.to_owned(),
-                value["namespace"].as_str().map(str::to_owned),
-            ))
+            Some(function_block(value)?)
         } else {
             None
         };
@@ -496,7 +494,7 @@ impl StreamDecoder {
                 Item {
                     id: id.map(str::to_owned),
                     kind: kind.into(),
-                    function,
+                    function: function.clone(),
                     done: false,
                 },
             );
@@ -517,13 +515,18 @@ impl StreamDecoder {
                 }
             }
             "function_call" => {
-                let wire = FunctionToolCall::deserialize(value)
-                    .map_err(|e| format!("invalid function call: {e}"))?;
-                let mut block = ToolCallBlock::new(wire.call_id, wire.name, serde_json::json!({}));
-                block.toolset = wire.namespace;
-                self.start(key, BlockKind::Arguments, block.into(), out)?;
-                self.block(key)?
-                    .update(Field::Arguments, &wire.arguments, true, out)?;
+                self.start(
+                    key,
+                    BlockKind::Arguments,
+                    function.expect("constructed function call block").into(),
+                    out,
+                )?;
+                self.block(key)?.update(
+                    Field::Arguments,
+                    string(value, "arguments")?,
+                    true,
+                    out,
+                )?;
                 self.tool_call = true;
             }
             "reasoning" => {
@@ -865,6 +868,20 @@ impl Block {
         });
         Ok(())
     }
+}
+
+fn function_block(value: &Value) -> WireResult<ToolCallBlock> {
+    let wire =
+        FunctionToolCall::deserialize(value).map_err(|e| format!("invalid function call: {e}"))?;
+    let mut block = ToolCallBlock::new(wire.call_id, wire.name, serde_json::json!({}));
+    block.toolset = wire.namespace;
+    if let Some(ToolCallCaller::Program(program)) = wire.caller {
+        block.caller = Some(ToolCaller {
+            tool_type: "program".into(),
+            call_id: program.caller_id,
+        });
+    }
+    Ok(block)
 }
 
 fn opaque(value: &Value) -> ContentBlock {
