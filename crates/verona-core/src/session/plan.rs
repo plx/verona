@@ -3,7 +3,7 @@
 use super::{Session, SessionError};
 use serde::Deserialize;
 use serde_json::Value;
-use verona_model::{id::Seq, operation::OperationSettled};
+use verona_model::operation::OperationSettled;
 use verona_store::objects::{Digest, MediaType};
 use verona_tools_session::plan::Plan;
 

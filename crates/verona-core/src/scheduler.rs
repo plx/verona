@@ -715,15 +715,8 @@ impl AgentLoop {
             },
         )?;
         let mut context = self.tool_context(id, &call.name, diagnostic_path.as_ref());
-        if denied.is_none()
-            && self.has_plan(&call.name)
-            && call
-                .arguments
-                .as_object()
-                .is_some_and(serde_json::Map::is_empty)
-        {
-            let plan = self.session.plan()?;
-            context = context.with_environment(verona_tools::context::EnvironmentHandle::new(plan));
+        if let Some(plan) = self.plan_context(call, denied.is_none())? {
+            context = context.with_environment(plan);
         }
         if let Some(paths) = paths
             && matches!(call.name.as_str(), "list" | "glob" | "grep")
@@ -753,6 +746,25 @@ impl AgentLoop {
             context,
             diagnostic_path,
         })
+    }
+
+    fn plan_context(
+        &mut self,
+        call: &ToolCallBlock,
+        allowed: bool,
+    ) -> Result<Option<verona_tools::context::EnvironmentHandle>, SessionError> {
+        if allowed
+            && self.has_plan(&call.name)
+            && call
+                .arguments
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+        {
+            return Ok(Some(verona_tools::context::EnvironmentHandle::new(
+                self.session.plan()?,
+            )));
+        }
+        Ok(None)
     }
 
     fn has_plan(&self, name: &str) -> bool {
