@@ -6,8 +6,10 @@
 
 mod file_changes;
 mod redact;
+mod skills;
 mod spill_reader;
 
+pub(crate) use skills::install_skill_tool;
 pub(crate) use spill_reader::install_spill_reader;
 
 use std::path::{Path, PathBuf};
@@ -41,6 +43,7 @@ use verona_permissions::paths::{Access, PathPolicy, PathPolicyError, RootAccess}
 use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
 use verona_store::objects::Digest;
+use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::context::{ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
@@ -156,6 +159,8 @@ struct DiagnosticTarget {
     readable: bool,
 }
 
+type ExecutionResult = (ToolResult, End, Option<verona_lsp::diagnostics::Report>);
+
 struct Pending<'a> {
     id: OperationId,
     call: &'a ToolCallBlock,
@@ -210,6 +215,8 @@ struct RecordedResult<'a> {
     denial: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     truncation: Option<TruncationRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_update: Option<verona_tools_session::plan::Plan>,
 }
 
 impl AgentLoop {
@@ -247,29 +254,35 @@ impl AgentLoop {
             Arc::new(HeuristicEstimator::default()),
             self.scheduler.spill.clone(),
         );
-        let lifecycle = calls.iter().position(|call| {
-            scope_tools::command(&self.setup, &call.name)
-                .is_some_and(|c| c.changes_context(&call.arguments))
-        });
-        let ordered = settlement_order(calls, lifecycle);
+        let mut resolved = std::borrow::Cow::Borrowed(calls);
+        let refusals = self.resolve_skill_reads(&mut resolved);
+        let calls = resolved.as_ref();
+        let lifecycle = self.first_context_change(calls);
+        let skill_first = lifecycle.is_some_and(|i| self.native_skill(&calls[i]));
+        let ordered = self.settlement_order(calls, lifecycle, skill_first);
         let mut remaining = ordered.as_slice();
         let mut operations = vec![None; calls.len()];
         while !remaining.is_empty() {
-            let reads = remaining
-                .iter()
-                .take_while(|(_, call)| {
-                    self.setup
-                        .tools
-                        .get(&call.name)
-                        .is_some_and(|tool| tool.meta().concurrency == ConcurrencyClass::Read)
-                })
-                .count();
+            let reads = self.ready_batch(remaining);
             let (batch, rest) = remaining.split_at(reads.max(1));
             remaining = rest;
             let mut pending = Vec::with_capacity(batch.len());
             for &(index, call) in batch {
                 let mut op = self
-                    .authorize(call, invocation, cause, &matcher, paths.as_ref(), false)
+                    .authorize(
+                        call,
+                        invocation,
+                        cause,
+                        &matcher,
+                        paths.as_ref(),
+                        RequestSource::Tool(refusals.get(&index).map(String::as_str).or_else(
+                            || {
+                                (!skill_first && self.native_skill(call)).then_some(
+                                    "Load the skill after the scope transition completes.",
+                                )
+                            },
+                        )),
+                    )
                     .await?;
                 if let Some(rule) = op.granted_rule() {
                     rule.apply(&mut rules);
@@ -298,25 +311,14 @@ impl AgentLoop {
             let results = self
                 .execute_batch(&pending, invocation, interrupted)
                 .await?;
-            for (op, (result, end, report)) in pending.into_iter().zip(results) {
-                if matches!(end, End::Known) && !result.is_error {
-                    self.observe_local_file(op.call);
-                }
-                edited |=
-                    matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
-                let source = self.session.archive.as_ref().and_then(|archive| {
-                    archive.loaded_source(&self.setup.preamble.base, &op.call.name, &result)
-                });
-                let spill = self.visible_result(&spiller, &op.call.name, result)?;
-                cause = self.settle(
-                    &op,
-                    group,
-                    &spill.result,
-                    spill.record,
-                    end,
-                    ResultContext::Tool(source),
-                )?;
-                self.queue_diagnostic(report)?;
+            if self.native_skill(batch[0].1) {
+                cause = self.settle_skills(&pending, results, group, &spiller)?;
+                continue;
+            }
+            for (op, result) in pending.into_iter().zip(results) {
+                let (at, change) = self.settle_dispatched(&op, result, group, &spiller)?;
+                cause = at;
+                edited |= change;
             }
         }
         let mut operations: Vec<_> = operations
@@ -333,6 +335,34 @@ impl AgentLoop {
             );
         }
         Ok(operations)
+    }
+
+    fn settle_dispatched(
+        &mut self,
+        op: &Pending<'_>,
+        outcome: ExecutionResult,
+        group: Option<ProtocolGroupId>,
+        spiller: &Spiller,
+    ) -> Result<(EventRef, bool), LoopError> {
+        let (result, end, report) = outcome;
+        if matches!(end, End::Known) && !result.is_error {
+            self.observe_local_file(op.call);
+        }
+        let edited = matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
+        let source = self.session.archive.as_ref().and_then(|archive| {
+            archive.loaded_source(&self.setup.preamble.base, &op.call.name, &result)
+        });
+        let spill = self.visible_result(spiller, &op.call.name, result)?;
+        let cause = self.settle(
+            op,
+            group,
+            &spill.result,
+            spill.record,
+            end,
+            ResultContext::Tool(source),
+        )?;
+        self.queue_diagnostic(report)?;
+        Ok((cause, edited))
     }
 
     fn queue_diagnostic(
@@ -389,7 +419,14 @@ impl AgentLoop {
             serde_json::json!({"command": check.command}),
         );
         let mut op = self
-            .authorize(&call, invocation, cause, matcher, paths, true)
+            .authorize(
+                &call,
+                invocation,
+                cause,
+                matcher,
+                paths,
+                RequestSource::Check,
+            )
             .await?;
         let pending = std::slice::from_mut(&mut op);
         let interrupted = self.check_before_dispatch(pending, invocation)?;
@@ -576,7 +613,7 @@ impl AgentLoop {
         pending: &[Pending<'_>],
         invocation: InvocationId,
         interrupted: bool,
-    ) -> Result<Vec<(ToolResult, End, Option<verona_lsp::diagnostics::Report>)>, LoopError> {
+    ) -> Result<Vec<ExecutionResult>, LoopError> {
         if interrupted {
             return Ok(pending
                 .iter()
@@ -635,16 +672,15 @@ impl AgentLoop {
         }
     }
 
+    fn shared_environment(&self) -> Option<&SharedEnvironment> {
+        self.setup.environment.as_ref()?.downcast_ref()
+    }
+
     fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {
         if let Some(paths) = &self.scheduler.paths {
             return Ok(Some(paths.clone()));
         }
-        let Some(env) = self
-            .setup
-            .environment
-            .as_ref()
-            .and_then(|e| e.downcast_ref::<SharedEnvironment>())
-        else {
+        let Some(env) = self.shared_environment() else {
             return Ok(None);
         };
         let mut builder = PathPolicy::builder(env.roots().primary());
@@ -661,19 +697,15 @@ impl AgentLoop {
         cause: EventRef,
         matcher: &Arc<Matcher>,
         paths: Option<&Arc<PathPolicy>>,
-        check: bool,
+        source: RequestSource<'_>,
     ) -> Result<Pending<'a>, LoopError> {
         let id = self.session.next_id();
         let mut attribution = self.attribution(invocation, Some(id))?;
-        if check {
+        if matches!(source, RequestSource::Check) {
             attribution.invocation_id = None;
             attribution.policy_id = Some(crate::checks::policy_id());
         }
-        let env = self
-            .setup
-            .environment
-            .as_ref()
-            .and_then(|e| e.downcast_ref::<SharedEnvironment>());
+        let env = self.shared_environment();
         let info = tool_info(&self.setup.tools, &call.name, env);
         let mode = self.permission_mode()?;
         let control_revision = self.session.state().controls.revision.or(self
@@ -682,13 +714,21 @@ impl AgentLoop {
             .session
             .created_by);
         let mut args = call.arguments.clone();
-        let mut denied = None;
-        if let Some(paths) = paths {
+        let mut denied = match source {
+            RequestSource::Check => None,
+            RequestSource::Tool(reason) => reason.map(str::to_owned),
+        };
+        if denied.is_none()
+            && let Some(paths) = paths
+        {
             denied = check_argument_path(&info, &mut args, paths, env).err();
         }
         let decision = call_decision(matcher, &info, call, &args, mode);
         if !self.setup.tools.contains(&call.name) {
             denied = Some(format!("unknown tool {}", call.name));
+        }
+        if call.name == verona_tools_session::plan::NAME && !self.has_plan(&call.name) {
+            denied = Some("the session plan tool is unavailable in this epoch".into());
         }
         let diagnostic_path = self.diagnostic_path(call, env, paths, matcher, mode);
         let readable = diagnostic_path
@@ -724,6 +764,9 @@ impl AgentLoop {
             },
         )?;
         let mut context = self.tool_context(id, &call.name, diagnostic_path.as_ref());
+        if let Some(plan) = self.plan_context(call, denied.is_none())? {
+            context = context.with_environment(plan);
+        }
         if let Some(paths) = paths
             && matches!(call.name.as_str(), "list" | "glob" | "grep")
         {
@@ -752,6 +795,61 @@ impl AgentLoop {
             context,
             diagnostic_path,
         })
+    }
+
+    fn plan_context(
+        &mut self,
+        call: &ToolCallBlock,
+        allowed: bool,
+    ) -> Result<Option<verona_tools::context::EnvironmentHandle>, SessionError> {
+        if allowed
+            && self.has_plan(&call.name)
+            && call
+                .arguments
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+        {
+            return Ok(Some(verona_tools::context::EnvironmentHandle::new(
+                self.session.plan()?,
+            )));
+        }
+        Ok(None)
+    }
+
+    fn settled_plan(
+        &self,
+        call: &ToolCallBlock,
+        successful: bool,
+    ) -> Result<Option<verona_tools_session::plan::Plan>, SessionError> {
+        if !successful || !self.has_plan(&call.name) || call.arguments.get("items").is_none() {
+            return Ok(None);
+        }
+        let mut plan = verona_tools_session::plan::Plan::from_update(call.arguments.clone())
+            .map_err(SessionError::Plan)?;
+        // Keep the typed state readable even if a credential coincides
+        // with a field name or status in the model-visible JSON.
+        for item in &mut plan.items {
+            if let std::borrow::Cow::Owned(clean) = self.scheduler.secrets.redact(&item.text) {
+                item.text = clean;
+            }
+        }
+        Ok(Some(plan))
+    }
+
+    fn has_plan(&self, name: &str) -> bool {
+        name == verona_tools_session::plan::NAME
+            && self
+                .setup
+                .tools
+                .get(name)
+                .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
+            && self
+                .setup
+                .preamble
+                .base
+                .tools
+                .iter()
+                .any(|t| t.spec.name() == name)
     }
 
     fn tool_context(
@@ -940,21 +1038,21 @@ impl AgentLoop {
         Ok(())
     }
 
-    fn settle(
-        &mut self,
+    fn settled_event(
+        &self,
         op: &Pending<'_>,
-        group: Option<ProtocolGroupId>,
         result: &ToolResult,
         truncation: Option<TruncationRecord>,
         end: End,
-        context: ResultContext,
-    ) -> Result<EventRef, LoopError> {
+    ) -> Result<EventDraft, SessionError> {
         let result_ref = self.session.put_json(&RecordedResult {
             result,
             decision: &op.decision,
             approval: op.approval.as_ref(),
             denial: op.denied.as_deref(),
             truncation,
+            plan_update: self
+                .settled_plan(op.call, matches!(end, End::Known) && !result.is_error)?,
         })?;
         let settled = OperationSettled {
             operation_id: op.id,
@@ -970,12 +1068,44 @@ impl AgentLoop {
             }),
         };
         let settled_id = self.session.next_id();
-        let mut cause = self.session.event_ref(settled_id);
-        let mut drafts = vec![
-            EventDraft::new(settled_id, ActorRef::Harness, payload)
-                .caused_by(op.at)
-                .attributed(op.attribution.clone()),
-        ];
+        Ok(EventDraft::new(settled_id, ActorRef::Harness, payload)
+            .caused_by(op.at)
+            .attributed(op.attribution.clone()))
+    }
+
+    fn result_entry(
+        &self,
+        op: &Pending<'_>,
+        group: Option<ProtocolGroupId>,
+        result: &ToolResult,
+        source_refs: Vec<SourceRef>,
+    ) -> Result<NewEntry, SessionError> {
+        let mut block = ToolResultBlock::new(op.call.id.clone(), result_blocks(result));
+        block.is_error = result.is_error;
+        let content_ref = self.session.put_json(&Item::user(vec![block.into()]))?;
+        Ok(NewEntry::new(
+            self.session.next_id(),
+            EntryBody::Content {
+                content_ref,
+                source_refs,
+                origin_attempt_id: op.attribution.attempt_id,
+                protocol_group_id: group,
+            },
+        ))
+    }
+
+    fn settle(
+        &mut self,
+        op: &Pending<'_>,
+        group: Option<ProtocolGroupId>,
+        result: &ToolResult,
+        truncation: Option<TruncationRecord>,
+        end: End,
+        context: ResultContext,
+    ) -> Result<EventRef, LoopError> {
+        let event = self.settled_event(op, result, truncation, end)?;
+        let mut cause = self.session.event_ref(event.id);
+        let mut drafts = vec![event];
         let mut source_refs = vec![SourceRef::Operation {
             operation_id: op.id,
         }];
@@ -1004,24 +1134,14 @@ impl AgentLoop {
             self.session.commit(drafts)?;
             return Ok(cause);
         }
-        let mut block = ToolResultBlock::new(op.call.id.clone(), result_blocks(result));
-        block.is_error = result.is_error;
-        let content_ref = self.session.put_json(&Item::user(vec![block.into()]))?;
+        let entry = self.result_entry(op, group, result, source_refs)?;
         let committed = self.session.next_id();
         let transition = append(
             self.session.state(),
             Append {
                 expected_head: self.session.state().head_revision_id,
                 revision_id: self.session.next_id(),
-                added: vec![NewEntry::new(
-                    self.session.next_id(),
-                    EntryBody::Content {
-                        content_ref,
-                        source_refs,
-                        origin_attempt_id: op.attribution.attempt_id,
-                        protocol_group_id: group,
-                    },
-                )],
+                added: vec![entry],
                 defined_by: self.session.event_ref(committed),
             },
         )?;
@@ -1039,18 +1159,9 @@ impl AgentLoop {
     }
 }
 
-/// A transition may remove this whole tool round. Settle its siblings first,
-/// so their results have the same fate as their original calls.
-fn settlement_order(
-    calls: &[ToolCallBlock],
-    lifecycle: Option<usize>,
-) -> Vec<(usize, &ToolCallBlock)> {
-    calls
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| Some(*index) != lifecycle)
-        .chain(lifecycle.map(|index| (index, &calls[index])))
-        .collect()
+enum RequestSource<'a> {
+    Check,
+    Tool(Option<&'a str>),
 }
 
 /// Structured-only results are rendered as JSON text when entering model

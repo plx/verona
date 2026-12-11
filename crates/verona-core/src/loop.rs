@@ -319,6 +319,25 @@ pub struct FailureRecord {
     pub partial: Option<DecodedResponse>,
 }
 
+fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError {
+    use verona_credentials::oauth::OAuthError;
+    use verona_provider::error::ErrorDetail;
+    match error {
+        OAuthError::Transport => {
+            ProviderError::Network(ErrorDetail::new("OAuth connection failed"))
+        }
+        OAuthError::Unavailable => {
+            ProviderError::Server(ErrorDetail::new("OAuth issuer temporarily unavailable"))
+        }
+        OAuthError::Expired | OAuthError::Refresh | OAuthError::Denied => ProviderError::Auth(
+            ErrorDetail::new("OAuth authorization expired or was rejected; sign in again"),
+        ),
+        _ => ProviderError::InvalidRequest(ErrorDetail::new(
+            "could not use the configured OAuth account",
+        )),
+    }
+}
+
 const fn provider_failure_kind() -> ErrorKind {
     ErrorKind::Provider
 }
@@ -389,6 +408,7 @@ struct Accepted {
 /// The agent loop for one session (#105).
 #[derive(Debug)]
 pub struct AgentLoop {
+    pub(crate) skill_catalog: Option<Arc<verona_skills::snapshot::Snapshot>>,
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
@@ -515,6 +535,7 @@ impl AgentLoop {
         }
         crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
             .map_err(ScheduleError::from)?;
+        let skill_catalog = crate::scheduler::install_skill_tool(&session, &mut setup)?;
         crate::api::apply_child_profile(&session, &mut setup)?;
         if session.epoch().is_none() {
             session.start_epoch(&setup.preamble)?;
@@ -522,6 +543,7 @@ impl AgentLoop {
         let scheduler = SchedulerConfig::default();
         providers.register_secrets(&scheduler.secrets);
         Ok(Self {
+            skill_catalog,
             session,
             setup,
             providers,
@@ -850,19 +872,57 @@ impl AgentLoop {
         Ok(self.session.event_ref(intent_id))
     }
 
+    /// Resolves a registered OAuth account again immediately before dispatch.
+    async fn stream_credentials(
+        &mut self,
+        invocation: InvocationId,
+        provider_id: &verona_roles::prefs::ProviderId,
+        provider: &RoleProvider,
+    ) -> Result<Credentials, ProviderError> {
+        let Some(account) = self.providers.oauth_account(provider_id) else {
+            return Ok(provider.credentials.clone());
+        };
+        let refresh = tokio::task::spawn_blocking(move || account.access_token());
+        let token = self
+            .steering
+            .wait(&mut self.session, Some(invocation), refresh)
+            .await
+            .ok_or(ProviderError::Cancelled)?
+            .map_err(|_| {
+                ProviderError::Server(verona_provider::error::ErrorDetail::new(
+                    "OAuth credential worker stopped",
+                ))
+            })?
+            .map_err(|error| oauth_failure(&error))?
+            .ok_or_else(|| {
+                ProviderError::Auth(verona_provider::error::ErrorDetail::new(
+                    "OAuth authorization is unavailable; sign in again",
+                ))
+            })?;
+        let access = verona_credentials::secret::ExposeSecret::expose_secret(&token);
+        self.scheduler.secrets.add_credential(access);
+        Ok(Credentials::BearerToken(
+            verona_provider::adapter::Secret::new(access),
+        ))
+    }
+
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
     pub(crate) async fn stream(
         &mut self,
         invocation: InvocationId,
         lowered: LoweredRequest,
+        provider_id: &verona_roles::prefs::ProviderId,
         provider: &RoleProvider,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
+        let credentials = self
+            .stream_credentials(invocation, provider_id, provider)
+            .await
+            .map_err(|error| StreamFailure::new(InvocationFailure::Provider(error), None))?;
         let cancel = CancelToken::new();
-        let mut events =
-            provider
-                .adapter
-                .stream(lowered, provider.credentials.clone(), cancel.clone());
+        let mut events = provider
+            .adapter
+            .stream(lowered, credentials, cancel.clone());
         let mut accumulator = ResponseAccumulator::new();
         loop {
             let decoded = |accumulator: &ResponseAccumulator| {
@@ -1696,6 +1756,19 @@ mod tests {
                 operation_id: outcome.operations[1]
             }
         );
+    }
+
+    #[test]
+    fn transient_oauth_refresh_errors_enter_the_transport_retry_policy() {
+        use verona_credentials::oauth::OAuthError;
+        for error in [OAuthError::Transport, OAuthError::Unavailable] {
+            assert!(oauth_failure(&error).is_retryable());
+        }
+        for error in [OAuthError::Denied, OAuthError::Expired, OAuthError::Refresh] {
+            let error = oauth_failure(&error);
+            assert!(matches!(error, ProviderError::Auth(_)));
+            assert!(!error.is_retryable());
+        }
     }
 
     #[tokio::test]

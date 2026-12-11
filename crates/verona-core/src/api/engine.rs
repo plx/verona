@@ -20,7 +20,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::sync::{oneshot, watch};
 use verona_config::load::Config;
@@ -180,6 +183,7 @@ impl EngineBuilder {
         Engine {
             builder: Arc::new(self),
             sessions: Arc::default(),
+            stopping: Arc::default(),
         }
     }
 }
@@ -190,6 +194,7 @@ impl EngineBuilder {
 pub struct Engine {
     builder: Arc<EngineBuilder>,
     sessions: Arc<Mutex<BTreeMap<SessionId, Weak<Active>>>>,
+    stopping: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -207,8 +212,38 @@ impl Engine {
             .map_err(|error| Rejection::new(command.id, command.command.session(), error))
     }
 
+    /// Stops accepting work and interrupts all active turns, including children.
+    /// Waits for their writers to finish recording the outcome. The durable
+    /// sessions remain resumable by a new engine.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a writer cannot commit the interrupt or finish its turn.
+    pub async fn suspend(&self) -> Result<(), ErrorInfo> {
+        let handles: Vec<_> = {
+            let sessions = lock(&self.sessions);
+            self.stopping.store(true, Ordering::Release);
+            sessions
+                .values()
+                .filter_map(Weak::upgrade)
+                .map(|inner| SessionHandle { inner })
+                .collect()
+        };
+        let results = futures::future::join_all(handles.iter().map(SessionHandle::suspend)).await;
+        results.into_iter().collect()
+    }
+
+    fn ensure_running(&self) -> Result<(), ErrorInfo> {
+        if self.stopping.load(Ordering::Acquire) {
+            Err(invalid("the host is stopping"))
+        } else {
+            Ok(())
+        }
+    }
+
     fn open_inner(&self, command: &ClientCommand) -> Result<SessionHandle, ErrorInfo> {
         let mut sessions = lock(&self.sessions);
+        self.ensure_running()?;
         sessions.retain(|_, weak| weak.strong_count() != 0);
         let store = &self.builder.store;
         let env = SessionEnv::new(store.clone(), store.objects().clone());
@@ -426,6 +461,7 @@ impl Engine {
         agent.set_scheduler(scheduler);
         let reader = agent.session().reader();
         let inner = Arc::new(Active {
+            stopping: self.stopping.clone(),
             commands: self.builder.commands.clone(),
             environment: agent
                 .setup
@@ -493,6 +529,7 @@ enum RunState {
 
 #[derive(Debug)]
 struct Active {
+    stopping: Arc<AtomicBool>,
     commands: Arc<verona_commands::registry::Registry>,
     environment: Option<Arc<dyn Environment>>,
     reader: SessionReader,
@@ -553,6 +590,29 @@ impl SessionHandle {
                 .await
                 .map_err(|_| invalid("writer closed"))?;
         }
+    }
+
+    async fn suspend(&self) -> Result<(), ErrorInfo> {
+        let current = {
+            // Pair with dispatch_idle and run_pending_child before deciding that
+            // an idle writer has no work left to settle.
+            let _writer = lock(&self.inner.writer);
+            self.inner.phase.borrow().clone()
+        };
+        if let RunState::Running(steering) = current {
+            let receipt = steering.interrupt(None).await;
+            // The writer publishes Idle after journaling the terminal outcome.
+            if let Err(error) = self.wait_idle().await
+                && matches!(error.kind, ErrorKind::Storage | ErrorKind::Internal)
+            {
+                return Err(error);
+            }
+            match receipt {
+                Ok(_) | Err(SteeringError::RunEnded) => {}
+                Err(error) => return Err(storage(error)),
+            }
+        }
+        Ok(())
     }
 
     fn resume(&self, id: &CommandId) -> CommandResult {
@@ -756,6 +816,9 @@ impl SessionHandle {
         action: &Action,
     ) -> Result<Option<Steering>, ErrorInfo> {
         let mut writer = lock(&self.inner.writer);
+        if self.inner.stopping.load(Ordering::Acquire) {
+            return Err(invalid("the host is stopping"));
+        }
         let Some(agent) = writer.as_mut() else {
             return match &*self.inner.phase.borrow() {
                 RunState::Running(steering) => Ok(Some(steering.clone())),
