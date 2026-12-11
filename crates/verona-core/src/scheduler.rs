@@ -736,26 +736,16 @@ impl AgentLoop {
             env,
             mode,
         );
-        denied = refusal
-            .map(str::to_owned)
-            .or(denied)
-            .or_else(|| self.edit_denial(invocation, &call.name));
-        if !self.setup.tools.contains(&call.name) {
-            denied = Some(format!("unknown tool {}", call.name));
-        }
-        if call.name == verona_tools_session::plan::NAME && !self.has_plan(&call.name) {
-            denied = Some("the session plan tool is unavailable in this epoch".into());
-        }
         let diagnostic_paths =
             self.diagnostic_targets(call, access.as_ref(), env, paths, matcher, mode);
-        let readable = diagnostic_paths
-            .first()
-            .is_some_and(|target| target.readable);
-        if call.name == crate::diagnostics::TOOL && !readable {
-            denied.get_or_insert_with(|| {
-                "diagnostic report requires read access to a local workspace file".into()
-            });
-        }
+        denied = self.tool_denial(
+            invocation,
+            &call.name,
+            refusal.map(str::to_owned).or(denied),
+            diagnostic_paths
+                .first()
+                .is_some_and(|target| target.readable),
+        );
         let mut approval = None;
         if denied.is_none() && !self.steering.interrupted() {
             match decision.effect {
@@ -815,6 +805,28 @@ impl AgentLoop {
             context,
             diagnostic_paths,
         })
+    }
+
+    fn tool_denial(
+        &self,
+        invocation: InvocationId,
+        name: &str,
+        initial: Option<String>,
+        readable: bool,
+    ) -> Option<String> {
+        if name == verona_tools_session::plan::NAME && !self.has_plan(name) {
+            return Some("the session plan tool is unavailable in this epoch".into());
+        }
+        if !self.setup.tools.contains(name) {
+            return Some(format!("unknown tool {name}"));
+        }
+        initial
+            .or_else(|| self.edit_denial(invocation, name))
+            .or_else(|| {
+                (name == crate::diagnostics::TOOL && !readable).then(|| {
+                    "diagnostic report requires read access to a local workspace file".into()
+                })
+            })
     }
 
     fn plan_context(
