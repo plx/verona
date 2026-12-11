@@ -116,6 +116,12 @@ Cut handles belong to the requesting operation. The engine checks the selected p
 
 ## Delegate to a child session
 
+In headless runs the model can call `child_spawn` with a task, an optional role and an optional named agent. It receives a `task_id` that belongs to the delegating session. `child_send` queues follow-up guidance using that ID, and `child_wait` returns the child's status, final text and any structured result. The parent can continue other work between starting and collecting a child.
+
+Named agents are Markdown profiles under `.verona/agents/` or the Verona user config's `agents/` directory. When names coincide, the headless engine uses the project profile. Its prompt, model pin and tool ceiling are frozen for that child. An explicit spawn role overrides the profile's role. Nested delegates inherit the tool ceiling, and host permission checks apply when tools run. [Agent profile format](../crates/verona-commands/README.md#named-child-agent-profiles)
+
+To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children.
+
 An engine client can start a child with `Engine::spawn_child(&parent, task_id, task_text)`. Use a fresh `MessageId` for each task and reuse it when retrying the same request. The child starts in the same project with its own journal. It receives the supplied task, the project's preamble and the more restrictive of the parent's permission mode and its own starting mode. Its model cannot read the parent's transcript through the delegation.
 
 A new child requests the `child` role. To select another role, pass a `ChildRole` to `Engine::spawn_child_with_role`. By default the child inherits a snapshot of the parent's model overrides for every role. An agent can pin its own provider and model for its selected role or disable inheritance with `inherit_overrides = false`. The child records each invocation's role, resolved model and selection trace in its own journal. Retry the original task ID with the same text and role selection to reopen it.

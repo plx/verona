@@ -1,0 +1,256 @@
+//! A scripted model delegates, steers and collects a detached task (#291).
+use super::*;
+use std::sync::Mutex;
+use verona_commands::agent::Agent;
+use verona_content::block::ContentBlock;
+use verona_core::roles::RoleProviders;
+use verona_model::id::MessageId;
+use verona_provider::adapter::AdapterInfo;
+use verona_testkit::scripted::Matcher;
+
+fn child_profile() -> Agent {
+    Agent::parse(
+        std::path::Path::new("auditor.md"),
+        "---\ndescription: Audits the task.\nrole: reviewer\nmodel: {provider: worker, model: auditor-model}\ntools: []\n---\nLimit the audit to observable facts.\n"
+    ).expect("valid named profile")
+}
+
+fn ask_for_task(tx: tokio::sync::oneshot::Sender<MessageId>) -> Matcher {
+    let tx = Mutex::new(Some(tx));
+    Matcher::new("read the spawned task ID", move |r| {
+        let Some(answer) = r
+            .items
+            .iter()
+            .flat_map(|i| i.item.tool_results())
+            .find(|r| r.call_id == "spawn")
+        else {
+            return false;
+        };
+        let Some(ContentBlock::Text(text)) = answer.content.first() else {
+            return false;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&text.text) else {
+            return false;
+        };
+        let Some(id) = value["task_id"].as_str().and_then(|s| s.parse().ok()) else {
+            return false;
+        };
+        if let Some(tx) = tx.lock().expect("test sender lock").take() {
+            let _ = tx.send(id);
+        }
+        true
+    })
+}
+
+fn delegated_engine(
+    f: &Fixture,
+    parent: ScriptedProvider,
+    child: ScriptedProvider,
+    agent: Agent,
+) -> verona_core::api::Engine {
+    let mut roles =
+        RoleProviders::new(verona_catalog::snapshot::bundled().expect("bundled catalog"));
+    roles.register("worker", Arc::new(child), Credentials::None);
+    let config = verona_config::load::Loader::new()
+        .flag("permissions.default_mode=bypass")
+        .load()
+        .expect("host config");
+    f.builder_with_provider(parent)
+        .config(config)
+        .roles(roles)
+        .with_child_tools([agent])
+        .build()
+}
+
+#[tokio::test(start_paused = true)]
+async fn parent_spawns_named_agent_sends_guidance_and_uses_the_returned_result() {
+    let f = Fixture::new();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let p = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().tool_call(
+                "spawn",
+                "child_spawn",
+                json!({"task":"Audit the files.","agent":"auditor"}),
+            ))
+            .turn(
+                Turn::new()
+                    .expect(ask_for_task(tx))
+                    .delay(Duration::from_secs(1))
+                    .tool_call("other", "change", json!({})),
+            ),
+    );
+    let worker = ScriptedProvider::new(
+        Script::new()
+            .adapter_info(AdapterInfo::new("worker", "1"))
+            .turn(Turn::new().delay(Duration::from_secs(4)).tool_call(
+                "blocked",
+                "change",
+                json!({"record":"should be blocked"}),
+            ))
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text("Check both files."))
+                    .text("Both files agree."),
+            ),
+    );
+    let engine = delegated_engine(&f, p.clone(), worker.clone(), child_profile());
+    let parent = engine.open(start()).unwrap();
+    parent.submit(message(&parent)).await.unwrap();
+    let task = tokio::time::timeout(Duration::from_secs(15), rx)
+        .await
+        .unwrap()
+        .unwrap();
+    p.push(Turn::new().tool_call(
+        "send",
+        "child_send",
+        json!({"task_id":task,"message":"Check both files."}),
+    ));
+    p.push(Turn::new().expect(Matcher::tool_result("send")).tool_call(
+        "await",
+        "child_wait",
+        json!({"task_id":task}),
+    ));
+    p.push(
+        Turn::new()
+            .expect(Matcher::tool_result("await"))
+            .expect(Matcher::contains_text("Both files agree."))
+            .text("The two files agree, according to the audit."),
+    );
+    parent.wait_idle().await.unwrap();
+    p.assert_finished();
+    worker.assert_finished();
+    assert_eq!(p.canonical_requests().len(), 5);
+    assert_eq!(worker.canonical_requests().len(), 2);
+    for request in worker.canonical_requests() {
+        assert_eq!(request.model.as_str(), "auditor-model");
+        assert_eq!(request.preamble.tools, []);
+        assert!(
+            request
+                .preamble
+                .system
+                .iter()
+                .any(|block| block.text.contains("observable facts"))
+        );
+    }
+    assert!(!f.0.join("effects").exists());
+    let state = parent.reader().state().unwrap();
+    let child = state.outbox.get(task).unwrap().sent.target_session_id;
+    let returns = state
+        .inbox
+        .messages()
+        .filter(|m| m.received.in_reply_to == Some(task))
+        .count();
+    assert_eq!(returns, 1);
+    drop((engine, parent));
+    check_after_restart(&f, child).await;
+}
+
+async fn check_after_restart(f: &Fixture, child: SessionId) {
+    let altered = Agent::parse(
+        std::path::Path::new("auditor.md"),
+        "---\ndescription: Changed\ntools: [change]\n---\nDifferent instructions.",
+    )
+    .expect("parse alternative profile");
+    let fresh = ScriptedProvider::new(
+        Script::new()
+            .adapter_info(AdapterInfo::new("worker", "1"))
+            .turn(Turn::new().text("resumed")),
+    );
+    let next = ScriptedProvider::new(Script::new().turn(Turn::new().text("grandchild")));
+    let engine = delegated_engine(f, next.clone(), fresh.clone(), altered);
+    let resumed = engine
+        .open(ClientCommand::new(
+            "resume",
+            Command::ResumeSession { session: child },
+        ))
+        .expect("resume detached child");
+    resumed
+        .submit(message(&resumed))
+        .await
+        .expect("submit resumed task");
+    resumed.wait_idle().await.expect("finish resumed task");
+    let request = &fresh.canonical_requests()[0];
+    assert_eq!(request.preamble.tools, []);
+    assert!(
+        request
+            .preamble
+            .system
+            .iter()
+            .any(|block| block.text.contains("observable facts"))
+    );
+    let grandchild = engine
+        .spawn_child(&resumed, SystemIdGen.next_id(), "keep the inherited limits")
+        .await
+        .expect("delegate grandchild");
+    assert_eq!(
+        grandchild
+            .join()
+            .await
+            .expect("collect grandchild result")
+            .text,
+        "grandchild"
+    );
+    assert_eq!(next.canonical_requests()[0].preamble.tools, []);
+}
+
+#[tokio::test]
+async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
+    let f = Fixture::new();
+    let task: MessageId = SystemIdGen.next_id();
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().text("private result"))
+            .turn(Turn::new().tool_call("other", "child_wait", json!({"task_id":task})))
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text("unknown child task"))
+                    .tool_call(
+                        "unknown",
+                        "child_spawn",
+                        json!({"agent":"typo","task":"work"}),
+                    ),
+            )
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text("unknown child agent typo"))
+                    .text("No child was started."),
+            ),
+    );
+    let config = verona_config::load::Loader::new()
+        .flag("permissions.default_mode=bypass")
+        .load()
+        .unwrap();
+    let engine = f
+        .builder_with_provider(provider.clone())
+        .config(config)
+        .with_child_tools([child_profile()])
+        .build();
+    let first = engine.open(start()).unwrap();
+    let child = engine
+        .spawn_child(&first, task, "private task")
+        .await
+        .unwrap();
+    child.join().await.unwrap();
+    let other = engine
+        .open(ClientCommand::new(
+            "second-parent",
+            Command::StartSession {
+                cwd: None,
+                controls: vec![],
+            },
+        ))
+        .unwrap();
+    other.submit(message(&other)).await.unwrap();
+    other.wait_idle().await.unwrap();
+    provider.assert_finished();
+    let state = other.reader().state().unwrap();
+    assert!(state.session.children.is_empty());
+    for req in provider.canonical_requests().iter().skip(1) {
+        assert!(
+            !serde_json::to_string(&req.items)
+                .unwrap()
+                .contains("private result")
+        );
+    }
+}

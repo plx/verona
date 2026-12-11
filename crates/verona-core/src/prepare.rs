@@ -192,6 +192,12 @@ impl RequestPreamble {
         (preamble, selected)
     }
 
+    /// Retains the base definitions and family-specific presentations of the allowed tools.
+    pub(crate) fn retain_tools(&mut self, allows: impl Fn(&str) -> bool) {
+        self.base.tools.retain(|tool| allows(tool.spec.name()));
+        self.variants.retain(|name, _| allows(name));
+    }
+
     /// The bytes the preamble is stored as.
     ///
     /// # Errors
