@@ -2,7 +2,7 @@
 //!
 //! Verona chooses a backend on the first add in each storage layout. macOS
 //! uses Keychain Services and Linux uses Secret Service. A headless Linux
-//! host without a session bus uses an owner-only file store. Subsequent
+//! host without an available Secret Service uses an owner-only file store. Subsequent
 //! processes reopen the same backend, including when a keychain is locked.
 //! Empty layouts never initialize the operating system's credential store.
 
@@ -51,8 +51,14 @@ pub enum StoreError {
 pub struct CredentialStore {
     directory: PathBuf,
     native: Arc<dyn Native>,
-    prefer_files: bool,
-    allow_files: bool,
+    platform: Platform,
+}
+
+#[derive(Clone, Copy)]
+enum Platform {
+    Native,
+    LinuxDesktop,
+    LinuxHeadless { session_bus: bool },
 }
 
 impl std::fmt::Debug for CredentialStore {
@@ -64,18 +70,24 @@ impl std::fmt::Debug for CredentialStore {
 }
 
 impl CredentialStore {
-    /// Selects the host-owned credential directory. No storage is touched.
+    /// Selects the host-owned credential directory without opening the credential store.
     #[must_use]
     pub fn new(layout: &StorageLayout) -> Self {
-        let linux = cfg!(target_os = "linux");
-        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty())
-            || std::env::var_os("XDG_RUNTIME_DIR")
-                .is_some_and(|v| PathBuf::from(v).join("bus").exists());
+        let set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        let platform = if !cfg!(target_os = "linux") {
+            Platform::Native
+        } else if set("DISPLAY") || set("WAYLAND_DISPLAY") {
+            Platform::LinuxDesktop
+        } else {
+            let session_bus = set("DBUS_SESSION_BUS_ADDRESS")
+                || std::env::var_os("XDG_RUNTIME_DIR")
+                    .is_some_and(|dir| PathBuf::from(dir).join("bus").exists());
+            Platform::LinuxHeadless { session_bus }
+        };
         Self {
             directory: layout.data_dir().join("credentials"),
             native: Arc::new(native::System),
-            prefer_files: linux && !bus,
-            allow_files: linux,
+            platform,
         }
     }
 
@@ -94,7 +106,9 @@ impl CredentialStore {
         let dir = Directory::create(&self.directory)?;
         let backend = match self.backend(&dir)? {
             Some(backend) => backend,
-            None if self.prefer_files => {
+            None if matches!(self.platform, Platform::LinuxHeadless { session_bus }
+                if !session_bus || !self.native.service_available()) =>
+            {
                 dir.write("backend", b"linux-files-v1")?;
                 Backend::PrivateFile
             }
@@ -172,7 +186,9 @@ impl CredentialStore {
         match dir.read("backend")?.as_deref() {
             None => Ok(None),
             Some("keychain-v1") => Ok(Some(Backend::Keychain)),
-            Some("linux-files-v1") if self.allow_files => Ok(Some(Backend::PrivateFile)),
+            Some("linux-files-v1") if !matches!(self.platform, Platform::Native) => {
+                Ok(Some(Backend::PrivateFile))
+            }
             Some(_) => Err(io::Error::other("unsupported credential backend").into()),
         }
     }

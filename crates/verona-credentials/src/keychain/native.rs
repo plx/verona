@@ -7,6 +7,7 @@ use crate::secret::ApiKey;
 use keyring::v1::{Entry, Error};
 
 pub(super) trait Native: Send + Sync {
+    fn service_available(&self) -> bool;
     fn set(&self, service: &str, name: &str, value: &str) -> Result<(), StoreError>;
     fn get(&self, service: &str, name: &str) -> Result<Option<ApiKey>, StoreError>;
     fn names(&self, service: &str) -> Result<Vec<String>, StoreError>;
@@ -20,6 +21,12 @@ fn entry(service: &str, name: &str) -> Result<Entry, StoreError> {
 }
 
 impl Native for System {
+    fn service_available(&self) -> bool {
+        // Initialization opens a service session. A locked collection is handled by
+        // the actual credential operation and never triggers a storage downgrade.
+        Entry::store_status().is_ok()
+    }
+
     fn set(&self, service: &str, name: &str, value: &str) -> Result<(), StoreError> {
         entry(service, name)?
             .set_password(value)

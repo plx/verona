@@ -20,9 +20,14 @@ struct Memory {
     entries: Mutex<BTreeMap<(String, String), ApiKey>>,
     reads: AtomicUsize,
     locked: AtomicBool,
+    service_absent: AtomicBool,
 }
 
 impl Native for Memory {
+    fn service_available(&self) -> bool {
+        !self.service_absent.load(Ordering::SeqCst)
+    }
+
     fn set(&self, service: &str, name: &str, value: &str) -> Result<(), StoreError> {
         if self.locked.load(Ordering::SeqCst) {
             return Err(StoreError::Keychain);
@@ -69,8 +74,11 @@ fn store(temp: &TempDir, native: &Arc<Memory>, files: bool) -> CredentialStore {
     CredentialStore {
         directory: temp.path().join("credentials"),
         native: native.clone(),
-        prefer_files: files,
-        allow_files: true,
+        platform: if files {
+            Platform::LinuxHeadless { session_bus: false }
+        } else {
+            Platform::LinuxDesktop
+        },
     }
 }
 
@@ -109,6 +117,31 @@ fn native_list_reads_only_scoped_names_and_failed_keychain_never_downgrades() {
         1,
         "only backend marker"
     );
+}
+
+#[test]
+fn a_headless_session_bus_may_have_a_service_no_service_or_a_locked_collection() {
+    for (absent, locked, expected) in [
+        (true, false, Ok(Backend::PrivateFile)),
+        (false, false, Ok(Backend::Keychain)),
+        (false, true, Err(())),
+    ] {
+        let home = TempDir::new().unwrap();
+        let native = Arc::new(Memory::default());
+        native.service_absent.store(absent, Ordering::SeqCst);
+        native.locked.store(locked, Ordering::SeqCst);
+        let mut store = store(&home, &native, false);
+        store.platform = Platform::LinuxHeadless { session_bus: true };
+        assert_eq!(
+            store
+                .add("custom", &ApiKey::new("synthetic"))
+                .map_err(|_| ()),
+            expected
+        );
+        if expected.is_err() {
+            assert!(!store.directory.join(filename("custom")).exists());
+        }
+    }
 }
 
 #[test]

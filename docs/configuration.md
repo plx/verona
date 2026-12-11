@@ -16,7 +16,7 @@ Tables merge recursively by key. For other values, including arrays, the value f
 
 Run `verona credentials add openai` to enter a key at a hidden terminal prompt. The command also accepts a key from piped standard input. Use `verona credentials list` to see provider names and `verona credentials remove openai` to delete an entry. An explicit override, an environment variable, a configured file and a configured helper take precedence over the stored credential, in that order.
 
-Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service when a session bus is present. On a headless Linux host without a session bus, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. The home keeps using its selected backend when reopened.
+Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service. On a headless Linux host without a session bus or an available Secret Service, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. The home keeps using its selected backend when reopened.
 
 ## Inspecting configuration
 
