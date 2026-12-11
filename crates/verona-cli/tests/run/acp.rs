@@ -1,0 +1,297 @@
+//! Editor protocol exercised through the installed CLI invocation (#287).
+use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response, response_with};
+use serde_json::{Value, json};
+use std::{path::Path, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout},
+    time::timeout,
+};
+
+struct Editor {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    updates: Vec<Value>,
+}
+
+impl Editor {
+    fn start(fixture: &Fixture, url: &str) -> Self {
+        let mut child = fixture
+            .subcommand(url, "serve")
+            .arg("--acp")
+            .spawn()
+            .expect("launch ACP agent");
+        Self {
+            stdin: child.stdin.take().expect("piped input"),
+            lines: BufReader::new(child.stdout.take().expect("piped output")).lines(),
+            child,
+            updates: vec![],
+        }
+    }
+
+    async fn send(&mut self, frame: Value) {
+        self.stdin
+            .write_all(format!("{frame}\n").as_bytes())
+            .await
+            .expect("send ACP frame");
+    }
+
+    async fn until(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let line = self
+                    .lines
+                    .next_line()
+                    .await
+                    .expect("read agent stdout")
+                    .expect("agent closed");
+                let frame: Value = serde_json::from_str(&line).expect("ACP stdout is JSON-RPC");
+                assert!(frame.get("error").is_none(), "{frame}");
+                if frame["method"] == "session/update" {
+                    self.updates.push(frame["params"]["update"].clone());
+                }
+                if test(&frame) {
+                    return frame;
+                }
+            }
+        })
+        .await
+        .expect("ACP response deadline")
+    }
+
+    async fn request(&mut self, id: u32, method: &str, params: Value) -> Value {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await;
+        self.until(|f| f["id"] == id && f.get("method").is_none())
+            .await["result"]
+            .clone()
+    }
+
+    async fn init(&mut self) {
+        let ready = self
+            .request(
+                1,
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{}}),
+            )
+            .await;
+        assert_eq!(ready["protocolVersion"], 1);
+        assert_eq!(ready["agentCapabilities"]["loadSession"], true);
+    }
+
+    async fn close(mut self) {
+        drop(self.stdin);
+        assert!(
+            timeout(Duration::from_secs(20), self.child.wait())
+                .await
+                .expect("agent shutdown")
+                .expect("wait")
+                .success()
+        );
+    }
+
+    fn text(&self) -> String {
+        self.updates
+            .iter()
+            .filter(|u| u["sessionUpdate"] == "agent_message_chunk")
+            .filter_map(|u| u["content"]["text"].as_str())
+            .collect()
+    }
+}
+
+fn policy(cwd: &Path) {
+    let config = cwd.join("home/config");
+    std::fs::create_dir_all(&config).expect("host config");
+    std::fs::write(
+        config.join("config.toml"),
+        "[[permissions.rules]]\neffect='ask'\ntool={name='write'}\n",
+    )
+    .expect("ask before writes");
+}
+
+async fn write_provider(requests: u64) -> MockServer {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST")).respond_with(|request:&wiremock::Request|{
+        let payload:Value=request.body_json().expect("provider request");
+        let messages=payload["messages"].as_array().expect("messages");
+        let sse=if messages.len()==1 {
+            response_with(&json!({"type":"tool_use","id":"edit-1","name":"write","input":{}}),
+              &json!({"type":"input_json_delta","partial_json":json!({"path":"hello.txt","content":"hello\n"}).to_string()}),"tool_use")
+        } else {response()};
+        ResponseTemplate::new(200).set_body_raw(sse,"text/event-stream")
+    }).expect(requests).mount(&provider).await;
+    provider
+}
+
+#[tokio::test]
+async fn invalid_frames_and_unadvertised_methods_leave_the_connection_usable() {
+    let fixture = Fixture::new();
+    let mut editor = Editor::start(&fixture, "http://127.0.0.1:1");
+    for (line, code) in [
+        ("not json", -32700),
+        ("[]", -32600),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{}}"#,
+            -32602,
+        ),
+        (r#"{"jsonrpc":"2.0","id":2,"method":"unknown"}"#, -32601),
+    ] {
+        editor
+            .stdin
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        let line = timeout(Duration::from_secs(10), editor.lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(frame["error"]["code"], code, "{frame}");
+    }
+    editor.init().await;
+    editor.close().await;
+}
+
+#[tokio::test]
+async fn editor_can_approve_an_actual_tool_see_its_diff_and_reload_the_saved_session() {
+    let provider = write_provider(2).await;
+    let fixture = Fixture::new();
+    policy(&fixture.0);
+    let cwd = fixture.0.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, &provider.uri());
+    editor.init().await;
+    let opened = editor
+        .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await;
+    let session = &opened["sessionId"];
+    assert!(session.is_string());
+    editor.send(json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":"Write the fixture file."}]}})).await;
+    let permission = editor
+        .until(|f| f["method"] == "session/request_permission")
+        .await;
+    let tool = &permission["params"]["toolCall"]["toolCallId"];
+    assert!(
+        editor
+            .updates
+            .iter()
+            .any(|u| u["sessionUpdate"] == "tool_call" && u["toolCallId"] == *tool)
+    );
+    assert!(!cwd.join("hello.txt").exists());
+    let option = &permission["params"]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "allow_once")
+        .unwrap()["optionId"];
+    editor.send(json!({"jsonrpc":"2.0","id":permission["id"],"result":{"outcome":{"outcome":"selected","optionId":option}}})).await;
+    let result = editor
+        .until(|f| f["id"] == 3 && f.get("method").is_none())
+        .await;
+    assert_eq!(result["result"]["stopReason"], "end_turn");
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("hello.txt")).unwrap(),
+        "hello\n"
+    );
+    let finish = editor
+        .updates
+        .iter()
+        .find(|u| {
+            u["sessionUpdate"] == "tool_call_update"
+                && u["toolCallId"] == *tool
+                && u["status"] == "completed"
+        })
+        .expect("completed write");
+    assert!(
+        finish["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["type"] == "diff" && c["newText"] == "hello\n")
+    );
+    assert_eq!(editor.text().matches("Hello.").count(), 1);
+    editor.close().await;
+
+    std::fs::write(cwd.join("hello.txt"), "later bytes").unwrap();
+    let mut restored = Editor::start(&fixture, &provider.uri());
+    restored.init().await;
+    restored
+        .request(
+            4,
+            "session/load",
+            json!({"sessionId":session,"cwd":cwd,"mcpServers":[]}),
+        )
+        .await;
+    assert_eq!(restored.text().matches("Hello.").count(), 1);
+    assert!(restored.text().contains("Current context revision:"));
+    assert!(
+        restored
+            .updates
+            .iter()
+            .any(|u| u["sessionUpdate"] == "user_message_chunk")
+    );
+    assert!(
+        restored
+            .updates
+            .iter()
+            .any(|u| u["content"].as_array().is_some_and(|parts| parts
+                .iter()
+                .any(|c| c["type"] == "diff" && c["newText"] == "hello\n")))
+    );
+    restored.close().await;
+}
+
+#[tokio::test]
+async fn editor_cancel_settles_the_prompt_while_the_permission_dialog_is_open() {
+    let provider = write_provider(1).await;
+    let fixture = Fixture::new();
+    policy(&fixture.0);
+    let cwd = fixture.0.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, &provider.uri());
+    editor.init().await;
+    let session = editor
+        .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await["sessionId"]
+        .clone();
+    editor.send(json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":"Write and wait for permission."}]}})).await;
+    let question = editor
+        .until(|f| f["method"] == "session/request_permission")
+        .await;
+    editor
+        .send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}))
+        .await;
+    editor.send(json!({"jsonrpc":"2.0","id":question["id"],"result":{"outcome":{"outcome":"cancelled"}}})).await;
+    let response = editor
+        .until(|f| f["id"] == 3 && f.get("method").is_none())
+        .await;
+    assert_eq!(response["result"]["stopReason"], "cancelled");
+    assert!(!cwd.join("hello.txt").exists());
+    editor.close().await;
+}
+
+#[tokio::test]
+#[ignore = "just acp-conformance builds the pinned SDK in its own Cargo workspace"]
+async fn pinned_official_editor() {
+    let provider = write_provider(2).await;
+    let fixture = Fixture::new();
+    policy(&fixture.0);
+    let client = std::env::var_os("VERONA_ACP_TEST_CLIENT").expect("path to pinned ACP SDK client");
+    let mut command = fixture.process(&provider.uri(), &client);
+    let output = timeout(
+        Duration::from_secs(30),
+        command.arg(env!("CARGO_BIN_EXE_verona")).output(),
+    )
+    .await
+    .expect("official editor deadline")
+    .expect("run official editor");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.0.join("hello.txt")).unwrap(),
+        "hello\n"
+    );
+}

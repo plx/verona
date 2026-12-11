@@ -10,6 +10,9 @@ Options:
       --stdio
           Read JSON-RPC on standard input and write replies and events to standard output (default)
 
+      --acp
+          Speak Agent Client Protocol v1 on stdio for an editor client
+
       --socket <PATH>
           Listen on a same-user Unix socket at this path
 

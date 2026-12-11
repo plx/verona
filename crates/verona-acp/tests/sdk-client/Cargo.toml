@@ -1,0 +1,21 @@
+[package]
+name = "verona-acp-sdk-client"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# The SDK enables serde_json/preserve_order. Keep the oracle's features and
+# lockfile separate from the production harness's frozen provider request bytes.
+[workspace]
+resolver = "3"
+
+[workspace.dependencies]
+agent-client-protocol = { version = "=5.7.0", default-features = false }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "process"] }
+tokio-util = { version = "0.7.20", features = ["compat"] }
+
+[dependencies]
+agent-client-protocol.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true

@@ -75,3 +75,10 @@ A `peer_message_received` event reports a message from another session. Its `sen
 Validate a JSON-RPC line with the checked-in JSON Schema, or import `Frame`, `Request`, `Reply`, `Notification` and the domain types from the TypeScript module. `Request` includes notifications sent by clients when the RPC ID is omitted. Generated numeric fields use JavaScript numbers. Keep sequence numbers and numeric request IDs within JavaScript's safe integer range in a JavaScript client. String RPC IDs can cover a larger range. [JSON Schema](../crates/verona-protocol/bindings/protocol.schema.json) · [TypeScript](../crates/verona-protocol/bindings/protocol.ts) · [Client example](../crates/verona-protocol/tests/typescript/client.ts)
 
 After changing a Rust protocol type or wire method, run `just protocol-bindings` and commit both artifacts. The workspace tests regenerate them in memory and compare their contents. CI also type-checks a client that constructs requests and narrows events by their delivery type.
+
+
+## Agent Client Protocol
+
+Editors can launch `verona serve --acp` for ACP v1 over stdio. The agent implements `initialize`, `session/new`, `session/load`, `session/prompt` and `session/cancel`. A prompt response follows the whole turn, including tool execution and subsequent model requests. Verona emits `session/update` notifications and calls the editor’s `session/request_permission` method when an operation needs approval. See the configuration example in the [user guide](user-guide.md#use-verona-from-an-acp-editor).
+
+Run `just acp-conformance` to exercise the production binary from the pinned official Rust SDK client. The client builds in its own Cargo workspace so its JSON serialization features cannot change Verona’s recorded provider requests or generated bindings.

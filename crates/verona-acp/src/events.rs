@@ -1,0 +1,384 @@
+//! Converts client-visible Verona events to ACP v1 session updates (#287).
+
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    path::Path,
+};
+use verona_model::id::{InvocationId, Seq};
+use verona_protocol::{
+    command::InputPart,
+    event::{
+        ClientEvent, Durable, Ephemeral, OutputPart, Rendering, ToolCallStatus, ToolContent,
+        ToolOutput,
+    },
+};
+
+/// Maintains the last durable cursor and the text already displayed for a live invocation.
+#[derive(Default)]
+pub(crate) struct Events {
+    pub(crate) after: Seq,
+    preview: BTreeMap<(InvocationId, u32), String>,
+    tools: BTreeSet<String>,
+    finished: BTreeSet<InvocationId>,
+}
+
+impl Events {
+    pub(super) fn pending(
+        &mut self,
+        question: &verona_protocol::wire::PendingApproval,
+    ) -> Option<Value> {
+        let id = question.approval.as_str().to_owned();
+        self.tools.insert(id.clone()).then(|| {
+            json!({
+                "sessionUpdate":"tool_call", "toolCallId":id, "title":question.summary,
+                "name":question.tool, "kind":tool_kind(&question.tool), "status":"pending"
+            })
+        })
+    }
+
+    pub(crate) fn map(&mut self, event: &ClientEvent, cwd: &Path, history: bool) -> Vec<Value> {
+        match event {
+            ClientEvent::Durable(frame) if frame.seq > self.after => {
+                self.after = frame.seq;
+                self.durable(&frame.event, cwd, history)
+            }
+            ClientEvent::Ephemeral(frame) => match &frame.event {
+                Ephemeral::TextDelta {
+                    invocation,
+                    index,
+                    text,
+                }
+                | Ephemeral::BlockStarted {
+                    invocation,
+                    index,
+                    part: OutputPart::Text { text },
+                } if !text.is_empty() && !self.finished.contains(invocation) => {
+                    self.preview
+                        .entry((*invocation, *index))
+                        .or_default()
+                        .push_str(text);
+                    vec![assistant(text)]
+                }
+                _ => vec![],
+            },
+            _ => vec![],
+        }
+    }
+
+    fn finish_output(&mut self, invocation: InvocationId, output: &[OutputPart]) -> Vec<Value> {
+        let mut chunks = vec![];
+        for (idx, part) in (0_u32..).zip(output) {
+            if let OutputPart::Text { text } = part {
+                let sent = self.preview.remove(&(invocation, idx)).unwrap_or_default();
+                let suffix = text.strip_prefix(&sent).unwrap_or(text);
+                if !suffix.is_empty() {
+                    chunks.push(assistant(suffix));
+                }
+            }
+        }
+        self.preview.retain(|(id, _), _| *id != invocation);
+        chunks
+    }
+
+    fn durable(&mut self, event: &Durable, cwd: &Path, history: bool) -> Vec<Value> {
+        match event {
+            Durable::InvocationFinished {
+                invocation, output, ..
+            } => {
+                // Finite catch-up can run ahead of buffered live previews.
+                if !history {
+                    self.finished.insert(*invocation);
+                }
+                self.finish_output(*invocation, output)
+            }
+            Durable::MessageReceived { content, .. }
+            | Durable::PeerMessageReceived { content, .. }
+                if history =>
+            {
+                content
+                    .iter()
+                    .filter_map(|part| {
+                        let block = match part {
+                            InputPart::Text { text } => text_block(text),
+                            InputPart::Image { media_type, data } => image(data, media_type),
+                            InputPart::Attachment { reference } => text_block(reference),
+                            _ => return None,
+                        };
+                        Some(json!({"sessionUpdate":"user_message_chunk","content":block}))
+                    })
+                    .collect()
+            }
+            Durable::ToolCallStarted {
+                operation,
+                tool,
+                arguments,
+                ..
+            } => {
+                let id = operation.to_string();
+                let update = if self.tools.insert(id.clone()) {
+                    "tool_call"
+                } else {
+                    "tool_call_update"
+                };
+                vec![
+                    json!({"sessionUpdate":update, "toolCallId":id, "title":tool,
+                    "kind":tool_kind(tool),"status":"in_progress","rawInput":arguments}),
+                ]
+            }
+            Durable::ToolCallFinished {
+                operation,
+                status,
+                result,
+            } => {
+                self.tools.remove(&operation.to_string());
+                let (content, locations) = tool_content(cwd, result);
+                let state = if matches!(status, ToolCallStatus::Succeeded) {
+                    "completed"
+                } else {
+                    "failed"
+                };
+                vec![
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":operation,"status":state,
+                    "content":content,"locations":locations,"rawOutput":result.structured}),
+                ]
+            }
+            Durable::ScopeEntered {
+                scope,
+                attempt,
+                parent_attempt,
+                retry_of,
+                goal,
+            } => {
+                let mut text = format!("Entered scope {scope} for {goal} (attempt {attempt}");
+                if let Some(parent) = parent_attempt {
+                    write!(text, ", inside attempt {parent}").expect("write to String");
+                }
+                if let Some(previous) = retry_of {
+                    write!(text, ", retrying attempt {previous}").expect("write to String");
+                }
+                text.push_str(")\n");
+                vec![assistant(&text)]
+            }
+            Durable::ScopeClosed {
+                scope,
+                attempt,
+                disposition,
+                headline,
+                ..
+            } => {
+                let details = headline
+                    .as_ref()
+                    .map_or_else(String::new, |s| format!(": {s}"));
+                vec![assistant(&format!(
+                    "Closed scope {scope} (attempt {attempt}, {disposition:?}){details}\n"
+                ))]
+            }
+            Durable::Notice(notice) => vec![assistant(&format!("{}\n", notice.text))],
+            _ => vec![],
+        }
+    }
+}
+
+pub(super) fn text_block(text: &str) -> Value {
+    json!({"type":"text","text":text})
+}
+fn image(data: &str, mime: &str) -> Value {
+    json!({"type":"image","data":data,"mimeType":mime})
+}
+pub(super) fn assistant(text: &str) -> Value {
+    json!({"sessionUpdate":"agent_message_chunk","content":text_block(text)})
+}
+
+pub(super) fn tool_kind(name: &str) -> &'static str {
+    match name {
+        "read" | "view_image" | "list" => "read",
+        "write" | "edit" | "multi_edit" | "apply_patch" => "edit",
+        "glob" | "grep" => "search",
+        "shell" => "execute",
+        "web_fetch" => "fetch",
+        _ => "other",
+    }
+}
+
+fn tool_content(cwd: &Path, result: &ToolOutput) -> (Vec<Value>, Vec<Value>) {
+    let mut content = vec![];
+    let mut locations = vec![];
+    for part in &result.content {
+        let block = match part {
+            ToolContent::Text { text } => text_block(text),
+            ToolContent::Image { media_type, data } => image(data, media_type),
+            ToolContent::Document {
+                title, media_type, ..
+            } => text_block(&format!("{title} ({media_type})")),
+            _ => continue,
+        };
+        content.push(json!({"type":"content","content":block}));
+    }
+    match &result.rendering {
+        Some(Rendering::Text { text } | Rendering::Markdown { text }) => {
+            content.push(json!({"type":"content","content":text_block(text)}));
+        }
+        Some(Rendering::Diff { files }) => {
+            for file in files {
+                let path = cwd.join(&file.path);
+                locations.push(json!({"path":path}));
+                if let Some(new_text) = created_file(&file.path, &file.unified) {
+                    content.push(json!({"type":"diff","path":path,"newText":new_text}));
+                } else {
+                    // ACP's native Diff requires the complete after-image.
+                    // Preserve a partial patch verbatim when replaying it.
+                    content.push(json!({"type":"content","content":text_block(&file.unified)}));
+                }
+            }
+        }
+        _ => {}
+    }
+    (content, locations)
+}
+
+// A unified patch from /dev/null contains the entire file. Check the hunk
+// range, count and end-of-file marker before using it as an ACP after-image.
+fn created_file(filename: &str, patch: &str) -> Option<String> {
+    let mut lines = patch.split_inclusive('\n');
+    if lines.next()? != "--- /dev/null\n" || lines.next()? != format!("+++ {filename}\n") {
+        return None;
+    }
+    let range = lines
+        .next()?
+        .strip_prefix("@@ -0,0 +")?
+        .strip_suffix(" @@\n")?;
+    let count = if range == "1" {
+        1
+    } else {
+        range.strip_prefix("1,")?.parse().ok()?
+    };
+    let mut after = String::new();
+    for _ in 0..count {
+        after.push_str(lines.next()?.strip_prefix('+')?);
+    }
+    if let Some(marker) = lines.next() {
+        if marker.trim_end_matches('\n') != "\\ No newline at end of file" || lines.next().is_some()
+        {
+            return None;
+        }
+        after = after.strip_suffix('\n')?.to_owned();
+    }
+    Some(after)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_protocol::event::{
+        DurableEvent, EphemeralEvent, FileDiff, InvocationOutcome, StopReason, Usage,
+    };
+
+    fn text(updates: Vec<Value>) -> String {
+        updates
+            .into_iter()
+            .map(|update| {
+                assert_eq!(update["sessionUpdate"], "agent_message_chunk");
+                update["content"]["text"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    proptest! {
+        #[test]
+        fn interleaved_live_prefix_and_replay_show_each_character_once(parts in prop::collection::vec(".{0,16}", 1..12), before in 0_usize..19) {
+            let ids = SequentialIdGen::new();
+            let session = ids.next_id();
+            let invocation=ids.next_id();
+            let mut events=Events::default();
+            let mut shown=String::new();
+            for part in parts.iter().take(before) {
+                let preview=ClientEvent::Ephemeral(EphemeralEvent::new(session,Ephemeral::TextDelta{ invocation,index:0,text:part.clone() }));
+                shown+=&text(events.map(&preview,Path::new("/project"),false));
+            }
+            let full=parts.concat();
+            let finished=ClientEvent::Durable(DurableEvent::new(session,Seq::new(9),ids.next_id(),0,Durable::InvocationFinished{
+                invocation,outcome:InvocationOutcome::Completed{stop:StopReason::EndTurn},output:vec![OutputPart::Text{text:full.clone()}],usage:Usage::default(),
+            }));
+            shown+=&text(events.map(&finished,Path::new("/project"),false));
+            shown+=&text(events.map(&finished,Path::new("/project"),false));
+            for part in parts.iter().skip(before) {
+                let delayed=ClientEvent::Ephemeral(EphemeralEvent::new(session,Ephemeral::TextDelta{ invocation,index:0,text:part.clone() }));
+                shown+=&text(events.map(&delayed,Path::new("/project"),false));
+            }
+            prop_assert_eq!(shown.as_str(), full.as_str());
+            prop_assert_eq!(text(Events::default().map(&finished,Path::new("/project"),true)),full);
+        }
+    }
+
+    #[test]
+    fn scope_updates_identify_nested_and_retried_attempts() {
+        let ids = SequentialIdGen::new();
+        let scope = ids.next_id();
+        let attempt = ids.next_id();
+        let parent = ids.next_id();
+        let previous = ids.next_id();
+        let mut events = Events::default();
+        let cwd = Path::new("/project");
+        let entered = text(events.durable(
+            &Durable::ScopeEntered {
+                scope,
+                attempt,
+                parent_attempt: Some(parent),
+                retry_of: Some(previous),
+                goal: "format files".into(),
+            },
+            cwd,
+            true,
+        ));
+        for part in [
+            scope.to_string(),
+            attempt.to_string(),
+            parent.to_string(),
+            previous.to_string(),
+            "format files".into(),
+        ] {
+            assert!(entered.contains(&part));
+        }
+        let closed = text(events.durable(
+            &Durable::ScopeClosed {
+                scope,
+                attempt,
+                disposition: verona_protocol::event::Disposition::Completed,
+                outcome: None,
+                headline: Some("done".into()),
+            },
+            cwd,
+            true,
+        ));
+        assert!(closed.contains(&attempt.to_string()) && closed.contains("done"));
+    }
+
+    #[test]
+    fn native_create_diffs_preserve_the_final_newline_and_reject_incomplete_hunks() {
+        let patch = "--- /dev/null\n+++ notes\n@@ -0,0 +1,2 @@\n+one\n+two\n";
+        assert_eq!(created_file("notes", patch).as_deref(), Some("one\ntwo\n"));
+        assert_eq!(
+            created_file("notes", &format!("{patch}\\ No newline at end of file\n")).as_deref(),
+            Some("one\ntwo")
+        );
+        assert!(created_file("notes", &patch.replace("+1,2", "+1,3")).is_none());
+        assert!(created_file("other", patch).is_none());
+    }
+
+    #[test]
+    fn file_hunks_keep_the_recorded_patch_and_absolute_location_without_reading_the_file() {
+        let result = ToolOutput::text("updated").with_rendering(Rendering::Diff {
+            files: vec![FileDiff {
+                path: "src/example.rs".into(),
+                unified: "@@ -9 +9 @@\n-old\n+new\n".into(),
+            }],
+        });
+        let (content, locations) = tool_content(Path::new("/abs/workspace"), &result);
+        assert_eq!(locations[0]["path"], "/abs/workspace/src/example.rs");
+        assert_eq!(content[1]["content"]["text"], "@@ -9 +9 @@\n-old\n+new\n");
+    }
+}

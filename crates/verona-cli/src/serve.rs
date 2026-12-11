@@ -1,5 +1,7 @@
 //! The process host for the session wire protocol (#295).
 
+mod acp;
+
 use crate::{
     Exit,
     args::{ConfigOverride, LoggingArgs, RunArgs},
@@ -25,6 +27,10 @@ pub(crate) struct ServeArgs {
     #[arg(long, conflicts_with = "socket")]
     stdio: bool,
 
+    /// Speak Agent Client Protocol v1 on stdio for an editor client.
+    #[arg(long, conflicts_with = "socket")]
+    acp: bool,
+
     /// Listen on a same-user Unix socket at this path.
     #[arg(long, value_name = "PATH")]
     socket: Option<PathBuf>,
@@ -44,7 +50,7 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
     let host = Arc::new(Host {
         project: project.dir().to_owned(),
         args: RunArgs {
-            cwd: Some(cwd),
+            cwd: Some(cwd.clone()),
             config: args.config.clone(),
             ..RunArgs::default()
         },
@@ -58,6 +64,12 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
         let stop = stop_signal()?;
         let result = if let Some(path) = &args.socket {
             listen(&host, path, stop).await
+        } else if args.acp {
+            tokio::select! {
+                result = verona_acp::serve_stdio(host.clone(), &cwd) =>
+                    result.map(|()| Exit::Success),
+                result = stop => result,
+            }
         } else {
             tokio::select! {
                 result = wire::serve_stdio(&*host) => match result {

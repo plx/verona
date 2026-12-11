@@ -235,6 +235,28 @@ Use `verona serve --socket "$XDG_RUNTIME_DIR/verona.sock"` on Unix for multiple 
 
 Closing stdio, sending SIGTERM on Unix, or pressing Ctrl-C stops the server. It interrupts active turns, waits for their writers, and releases the socket. A later server can replay or resume the sessions. Normal EOF and SIGTERM exit with code 0, Ctrl-C with code 130, and a transport or startup failure with code 1.
 
+### Use Verona from an ACP editor
+
+Launch `verona serve --acp` over stdio. The editor sends its project directory on session creation or load. Verona uses the directory it started in, or the explicit `-C DIR`. Supply that flag when the editor starts processes outside the project.
+
+A Zed custom agent entry for one checkout can look like this. Replace both example paths with the installed Verona binary and your checkout. [Zed external agent settings](https://zed.dev/docs/ai/external-agents#custom-agents)
+
+```json
+{
+  "agent_servers": {
+    "Verona": {
+      "type": "custom",
+      "command": "/path/to/verona",
+      "args": ["serve", "--acp", "-C", "/path/to/project"]
+    }
+  }
+}
+```
+
+The adapter accepts ACP v1 text, images and resource links. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes and context revision IDs appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
+
+Verona uses its configured workspace, system instructions and provider credentials. Supply an empty `mcpServers` array when opening sessions with this adapter. Client-provided MCP servers are tracked in [#296](https://github.com/plx/verona/issues/296).
+
 ### Manage and transfer sessions from Rust
 
 An open `verona_store::layout::ProjectStore` can rename an idle session with `rename_session(id, expected_head, title)` or archive it with `archive_session(id, expected_head)`. Use the current journal head for `expected_head`. If another writer owns the session or the head has advanced, reload before retrying. Archiving seals the journal. Its history remains available to inspect and export.
