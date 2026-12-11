@@ -99,6 +99,9 @@ pub enum ScheduleError {
     /// A permission rule could not be compiled.
     #[error(transparent)]
     Rules(#[from] MatcherError),
+    /// A host grant written by this engine could not be verified on disk.
+    #[error(transparent)]
+    Remember(#[from] RememberError),
     /// An execution root could not be protected.
     #[error(transparent)]
     Paths(#[from] PathPolicyError),
@@ -480,6 +483,11 @@ impl AgentLoop {
 
     fn tool_rules(&self) -> Result<RuleSet, LoopError> {
         let mut rules = self.scheduler.rules.clone();
+        if let Some(files) = &self.scheduler.approval_files {
+            files
+                .include_recent(&mut rules)
+                .map_err(ScheduleError::from)?;
+        }
         for grant in self.session.state().grants.active() {
             let object = self
                 .session

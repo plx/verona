@@ -60,6 +60,35 @@ fn scopes_write_the_selected_layer_and_preserve_existing_metadata() {
 }
 
 #[test]
+fn a_running_host_rechecks_only_its_own_current_personal_or_user_grants() {
+    let (_dir, layout, _, files) = fixture();
+    let personal = allow("notes", RememberScope::User);
+    files.persist(&personal).unwrap();
+    files
+        .persist(&allow("shared", RememberScope::SharedProject))
+        .unwrap();
+    let mut current = RuleSet::new();
+    files.clone().include_recent(&mut current).unwrap();
+    assert_eq!(current.layer(Layer::User), &[personal.rule]);
+    assert!(current.layer(Layer::Project).is_empty());
+    let path = layout.config_dir().join("config.toml");
+    fs::write(
+        &path,
+        "# revoked
+[permissions]
+allow = ['Read']
+",
+    )
+    .unwrap();
+    let mut after = RuleSet::new();
+    files.include_recent(&mut after).unwrap();
+    assert!(after.layer(Layer::User).is_empty());
+    fs::remove_file(path).unwrap();
+    files.include_recent(&mut after).unwrap();
+    assert!(after.layer(Layer::User).is_empty());
+}
+
+#[test]
 fn existing_inline_and_array_table_syntax_and_comments_survive() {
     let input = [
         "# preamble\n[permissions]\nrules = [] # keep array\n[other]\nx=1 # leave alone\n",

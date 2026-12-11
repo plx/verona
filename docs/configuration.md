@@ -70,7 +70,7 @@ The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifec
 
 An interactive approver can allow one tool call and remember the suggested rule. Session scope keeps the grant in that session's journal, including after reopening it. Project scope writes to your private project configuration shared across linked worktrees. User scope writes to your user configuration. Shared-project scope writes to the current checkout's `.verona/config.toml`. A new session still applies the normal trust policy for project-supplied rules.
 
-Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
+New sessions in a running engine can use grants saved in user or personal settings. The engine checks that each new grant still appears in its file. Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
 
 ## Shell permission rules
 

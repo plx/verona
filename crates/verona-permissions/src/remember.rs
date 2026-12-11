@@ -4,6 +4,7 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use serde::Deserialize;
@@ -13,7 +14,7 @@ use verona_config::{load::project_file, paths::StorageLayout, personal::ProjectI
 
 use crate::{
     approval::{RememberScope, RememberedRule},
-    rule::Rule,
+    rule::{Layer, Rule, RuleSet},
 };
 
 /// The settings files used by the host which collected an approval. Project
@@ -24,6 +25,7 @@ pub struct ApprovalFiles {
     user: PathBuf,
     personal: PathBuf,
     checkout: ProjectIdentity,
+    recent: Arc<Mutex<RuleSet>>,
 }
 
 impl ApprovalFiles {
@@ -34,6 +36,7 @@ impl ApprovalFiles {
             user: layout.config_dir().join("config.toml"),
             personal: layout.personal_file(&checkout),
             checkout,
+            recent: Arc::default(),
         }
     }
 
@@ -66,7 +69,57 @@ impl ApprovalFiles {
             })?;
         }
         let header = (approval.scope == RememberScope::Project).then(|| self.checkout.header());
-        write_rule(&path, &approval.rule, header.as_deref().unwrap_or(""))
+        write_rule(&path, &approval.rule, header.as_deref().unwrap_or(""))?;
+        if matches!(approval.scope, RememberScope::User | RememberScope::Project) {
+            let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+            if !recent.layer(approval.layer()).contains(&approval.rule) {
+                approval.apply(&mut recent);
+            }
+        }
+        Ok(())
+    }
+
+    /// Add host grants issued since this running engine loaded its settings.
+    /// Every candidate must still exist in its selected file. Shared-project
+    /// allowances must pass through the host's normal checkout trust policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration or filesystem error if a previously updated
+    /// host file exists but cannot be read as permission rules.
+    pub fn include_recent(&self, rules: &mut RuleSet) -> Result<(), RememberError> {
+        let recent = self
+            .recent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for (layer, path) in [(Layer::User, &self.user), (Layer::Personal, &self.personal)] {
+            let issued = recent.layer(layer);
+            if issued.is_empty() {
+                continue;
+            }
+            let text = match fs::read_to_string(path) {
+                Ok(text) => text,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    return Err(RememberError::Io {
+                        path: path.clone(),
+                        source,
+                    });
+                }
+            };
+            let current: PermissionConfig =
+                toml_edit::de::from_str(&text).map_err(|error| RememberError::Config {
+                    path: path.clone(),
+                    detail: error.to_string(),
+                })?;
+            for rule in issued {
+                if current.permissions.rules.contains(rule) && !rules.layer(layer).contains(rule) {
+                    rules.push(layer, rule.clone());
+                }
+            }
+        }
+        Ok(())
     }
 }
 

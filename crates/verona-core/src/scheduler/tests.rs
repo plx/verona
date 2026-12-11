@@ -380,9 +380,20 @@ async fn personal_and_user_approvals_authorize_a_new_independent_session() {
         let mut first = agent(call(), probes(&trace), None);
         first.scheduler.approvals =
             ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(Remember(scope)));
-        first.scheduler.approval_files = Some(ApprovalFiles::new(&home, project.clone()));
+        let files = ApprovalFiles::new(&home, project.clone());
+        first.scheduler.approval_files = Some(files.clone());
         first.run().await.unwrap();
         assert_eq!(first.session.state().grants.active().count(), 1);
+        // Another session from this host's original settings snapshot observes
+        // newly approved grants before the process restarts.
+        let mut sibling = agent(call(), probes(&trace), None);
+        sibling.scheduler.approval_files = Some(files);
+        let outcome = sibling.run().await.unwrap();
+        assert!(
+            recorded(&sibling, outcome.operations[0])
+                .get("approval")
+                .is_none()
+        );
         let config = Loader::new()
             .user_file(home.config_dir().join("config.toml"))
             .personal_file(home.personal_file(&project))
@@ -404,7 +415,7 @@ async fn personal_and_user_approvals_authorize_a_new_independent_session() {
         let result = recorded(&next, outcome.operations[0]);
         assert_eq!(result["decision"]["effect"], "allow");
         assert!(result.get("approval").is_none());
-        assert_eq!(trace.seen.lock().unwrap().len(), 4);
+        assert_eq!(trace.seen.lock().unwrap().len(), 6);
     }
 }
 
