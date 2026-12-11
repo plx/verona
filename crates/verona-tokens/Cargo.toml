@@ -12,10 +12,12 @@ publish.workspace = true
 verona-content = { workspace = true }
 async-trait = { workspace = true }
 blake3 = { workspace = true }
+ctok-rs = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 futures = { workspace = true }
 
 [lints]

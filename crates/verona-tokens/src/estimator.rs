@@ -240,7 +240,9 @@ pub struct EstimatorRegistry {
 
 impl Default for EstimatorRegistry {
     fn default() -> Self {
-        Self::new(Arc::new(HeuristicEstimator::new()))
+        let mut registry = Self::new(Arc::new(HeuristicEstimator::new()));
+        crate::ctok::ClaudeEstimator::register_all(&mut registry);
+        registry
     }
 }
 
@@ -317,7 +319,14 @@ impl EstimatorRegistry {
             .filter(|(p, prefix, _)| p == provider && model.starts_with(prefix.as_str()))
             .max_by_key(|(_, prefix, _)| prefix.len())
             .map(|(_, _, family)| family);
-        by_prefix.or_else(|| self.providers.get(provider))
+        by_prefix
+            .or_else(|| self.providers.get(provider))
+            .or_else(|| {
+                let family = crate::ctok::ClaudeEstimator::for_model(provider, model)?.family();
+                self.estimators
+                    .get_key_value(family)
+                    .map(|(registered, _)| registered)
+            })
     }
 
     /// The estimator registered for `family`, if any.
@@ -422,9 +431,9 @@ mod tests {
     #[test]
     fn registry_falls_back_to_heuristic() {
         let registry = EstimatorRegistry::default();
-        let est = registry.estimator_for("anthropic", "claude-opus-5-5");
+        let est = registry.estimator_for("anthropic", "claude-unknown");
         assert_eq!(est.family(), &TokenizerFamily::HEURISTIC);
-        assert_eq!(registry.family_for("anthropic", "claude-opus-5-5"), None);
+        assert_eq!(registry.family_for("anthropic", "claude-unknown"), None);
     }
 
     #[test]
