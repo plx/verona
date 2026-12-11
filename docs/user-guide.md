@@ -114,6 +114,12 @@ Use the other scope tools when the next step changes the direction of the work.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
+### Load capability manuals in an embedding
+
+Use `RequestPreamble::index_manuals` with the session's object store before the epoch starts. Each manual has a name, a one-line description and a full body. Startup requests show the names and descriptions. Look up a name with `RequestPreamble::capability_index` and pass its reference to `Session::change_capability` to add or remove the manual at the current context position. A host can also store a newly created manual during the session and load its immutable reference. [Capability indexes and loads](spec/data-model.md#111-an-index-in-the-preamble-loads-in-the-sequence)
+
+Choose region retention for guidance used in one attempt. After that attempt folds, the next request contains its result and the manual's body leaves the path. Use session anchoring for standing guidance and rederivable retention for trigger-driven rules. During rebuild planning, `plan_hoist` can place repeated loads from sibling attempts in their nearest shared region. The replacement names its sources and keeps the trigger. [Lifetimes and hoisting](spec/data-model.md#112-lifetimes-and-hoisting)
+
 ## Delegate to a child session
 
 In headless runs the model can call `child_spawn` with a task, an optional role and an optional named agent. It receives a `task_id` that belongs to the delegating session. `child_send` queues follow-up guidance using that ID, and `child_wait` returns the child's status, final text and any structured result. The parent can continue other work between starting and collecting a child.
