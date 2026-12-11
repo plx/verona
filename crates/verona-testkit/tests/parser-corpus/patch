@@ -1,0 +1,6 @@
+*** Begin Patch
+*** Update File: fixture.txt
+@@
+-before
++after
+*** End Patch
