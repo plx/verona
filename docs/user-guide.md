@@ -71,6 +71,10 @@ Use `verona models resolve main --explain` to see why the headless runtime selec
 
 Use `read` or `view_image` to inspect a local screenshot. Both accept a file path and return a native image in the next model request. Verona recognizes PNG, JPEG, GIF, WebP, BMP, TIFF and ICO, including extensionless images with a recognized signature. It displays the first frame, applies the recorded orientation, and resizes oversized images proportionally. The preview has a longest side of at most 1,568 pixels and at most 3.5 MB of encoded image bytes before base64. Source files are limited to 64 MiB and decoded pixels to 192 MiB. `view_image` checks both its named permissions and the file's read permissions.
 
+For PDFs, `read` interprets `offset` as the first page (counting from one) and `limit` as the page count. For example, `{"path":"guide.pdf","offset":4,"limit":2}` returns pages four and five as a PDF. A call can return up to 100 pages from a source up to 32 MiB and 4,096 pages. A partial PDF contains the selected page artwork and the fonts, forms and images it uses. Interactive annotations, attachments and document metadata are omitted from partial reads. When the provider limits the total media in a request, Verona reserves space for user attachments, then keeps the newest tool results native. Older PDF results that exceed the remaining budget become extracted text for that invocation. Older images beyond the limit become text notices. The saved tool results keep their original media. A provider without native PDF input gets extracted text from the selected pages. A scan without a text layer reports that no extractable text is available.
+
+For Jupyter notebooks, `offset` and `limit` select cells. The tool returns source and recorded outputs in file order, including stream text, errors, display results and PNG or JPEG images. Each read includes up to 20 image previews within a shared 3.5 MB budget. When images are omitted, the result gives the count and includes their plain-text captions when available. Notebook reads support nbformat 3 and 4. They display saved results without executing cells.
+
 ### Model-specific tool definitions
 
 An SDK tool can implement `Tool::variants` to supply a description and input schema for each model family. Every presentation uses the same qualified tool name, implementation and permissions. Verona chooses the longest registered family matching the model ID on a hyphen boundary after any provider prefix. For example, `gpt-oss` takes precedence over `gpt` for `openai/gpt-oss-120b`. ChatGPT and OpenAI’s numbered reasoning models can fall back to the `gpt` family. Models without a matching variant receive the tool’s default definition.
@@ -153,6 +157,20 @@ Call `ChildSession::join` to deliver the outcome to the parent's inbox and obtai
 Engine clients reopen a session with `resume_session`. The engine acquires its writer lock, replays the journal, and records what it can establish about interrupted work. A tool that was requested but never started is cancelled. A tool that was running has an unknown external outcome. Inspect its effect before deciding whether to repeat it. Earlier completed operations keep their recorded results.
 
 The next model request includes an answer for each call in an interrupted round, including siblings that never started. Recovery itself makes no tool calls or provider requests. A new user message continues the session.
+
+## Find and resume a session
+
+`verona sessions` lists sessions in the current project, most recently used first. Use `-C DIR` to choose a project. Listing and showing a session work offline with read-only storage access.
+
+```sh
+verona sessions list --status active --limit 10
+verona sessions list --title release --json
+verona sessions show "$SESSION_ID"
+verona sessions resume "$SESSION_ID" --prompt "Continue reviewing the release notes."
+printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest --json
+```
+
+A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
 
 ## Changes to files you have read
 

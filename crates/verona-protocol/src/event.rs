@@ -969,6 +969,15 @@ pub enum ToolContent {
         /// The image bytes, base64-encoded.
         data: String,
     },
+    /// An inline document, base64-encoded.
+    Document {
+        /// The document's media type.
+        media_type: String,
+        /// The bytes of the returned document.
+        data: String,
+        /// The display filename.
+        title: String,
+    },
 }
 
 /// A client-facing rendering of a tool result.
