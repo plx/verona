@@ -36,10 +36,13 @@ impl Fixture {
         Self(dir)
     }
     fn command(&self, url: &str) -> Command {
+        self.subcommand(url, "run")
+    }
+    fn subcommand(&self, url: &str, subcommand: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
         command
             .current_dir(&self.0)
-            .arg("run")
+            .arg(subcommand)
             .env("VERONA_HOME", self.0.join("home"))
             .env("HOME", self.0.join("user"))
             .env_remove("CODEX_HOME")
@@ -1667,3 +1670,6 @@ async fn image_tools_reach_the_next_responses_request_and_respect_read_denials()
     image_tool_round("view_image", false).await;
     image_tool_round("view_image", true).await;
 }
+
+#[path = "run/sessions.rs"]
+mod sessions;
