@@ -1,0 +1,282 @@
+//! Mock issuers, resource identities and native vault tests for MCP (#200).
+
+use std::{collections::BTreeMap, thread};
+
+use serde_json::json;
+use tempfile::TempDir;
+use verona_config::paths::StorageLayout;
+use wiremock::{
+    Mock, MockServer, Request, ResponseTemplate,
+    matchers::{method, path},
+};
+
+use super::*;
+use crate::secret::ExposeSecret;
+
+const DOCUMENT: &str = "https://client.example/metadata.json";
+const AUDIENCE: &str = "https://service.example/projects";
+const ACCESS: &str = "private-synthetic-access";
+
+fn fixture() -> (TempDir, CredentialStore, TokenStore, ClientMetadata) {
+    let home = TempDir::new().unwrap();
+    let native = CredentialStore::simulated(&StorageLayout::under_home(home.path()));
+    let store = TokenStore::new(&native);
+    (
+        home,
+        native,
+        store,
+        ClientMetadata::new(DOCUMENT, "Verona").unwrap(),
+    )
+}
+
+fn metadata(base: &str, documents: bool) -> ServerMetadata {
+    serde_json::from_value(json!({
+        "issuer": base,
+        "authorization_endpoint": format!("{base}/authorize"),
+        "token_endpoint": format!("{base}/token"),
+        "registration_endpoint": format!("{base}/register"),
+        "authorization_response_iss_parameter_supported": true,
+        "client_id_metadata_document_supported": documents
+    }))
+    .unwrap()
+}
+
+fn form(bytes: &[u8]) -> BTreeMap<String, String> {
+    url::form_urlencoded::parse(bytes).into_owned().collect()
+}
+
+fn callback(url: &Url, expected_client: &str, issuer: Option<&str>) -> thread::JoinHandle<u16> {
+    let args = form(url.query().unwrap().as_bytes());
+    assert_eq!(args["client_id"], expected_client);
+    assert_eq!(args["code_challenge_method"], "S256");
+    assert_eq!(args["resource"], AUDIENCE);
+    let mut callback = Url::parse(&args["redirect_uri"]).unwrap();
+    {
+        let mut query = callback.query_pairs_mut();
+        query
+            .append_pair("state", &args["state"])
+            .append_pair("code", "synthetic");
+        if let Some(value) = issuer {
+            query.append_pair("iss", value);
+        }
+    }
+    thread::spawn(move || reqwest::blocking::get(callback).unwrap().status().as_u16())
+}
+
+#[tokio::test]
+async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
+    let web = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/register"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&web)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(|r: &Request| {
+            let body = form(&r.body);
+            assert_eq!(body["client_id"], DOCUMENT);
+            assert_eq!(body["resource"], AUDIENCE);
+            let token = match body["grant_type"].as_str() {
+                "authorization_code" => ACCESS,
+                "refresh_token" => {
+                    assert_eq!(body["refresh_token"], "synthetic-refresh");
+                    "rotated-access"
+                }
+                _ => panic!("unexpected grant type"),
+            };
+            ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": token,
+                "refresh_token": "synthetic-refresh",
+                "token_type": "Bearer",
+                "expires_in": 3600
+            }))
+        })
+        .expect(2)
+        .mount(&web)
+        .await;
+
+    let (_home, native, store, client) = fixture();
+    let server = metadata(&web.uri(), true);
+    tokio::task::spawn_blocking(move || {
+        let original = Target::new(&server.issuer, AUDIENCE).unwrap();
+        let alias = Target::new(&server.issuer, "HTTPS://SERVICE.EXAMPLE:443/projects").unwrap();
+        let other_resource = Target::new(&server.issuer, "https://service.example/other").unwrap();
+        let other_issuer = Target::new(&format!("{}/", server.issuer), AUDIENCE).unwrap();
+        let mut browser = None;
+        store
+            .sign_in(&original, &server, &client, &[], |url| {
+                browser = Some(callback(url, DOCUMENT, Some(&server.issuer)));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(browser.unwrap().join().unwrap(), 200);
+        let reopened = TokenStore::new(&native);
+        assert_eq!(
+            reopened
+                .access_token(&alias)
+                .unwrap()
+                .unwrap()
+                .expose_secret(),
+            ACCESS
+        );
+        let account = reopened.account(&alias);
+        let mut record = account.read().unwrap().unwrap();
+        record.refresh_at = Some(0);
+        account.save(&record).unwrap();
+        assert_eq!(
+            reopened
+                .access_token(&original)
+                .unwrap()
+                .unwrap()
+                .expose_secret(),
+            "rotated-access"
+        );
+        assert!(reopened.access_token(&other_issuer).unwrap().is_none());
+        assert!(reopened.access_token(&other_resource).unwrap().is_none());
+        assert_eq!(OAuthAccount::names(&native).unwrap(), Vec::<String>::new());
+        assert!(matches!(
+            store.sign_in(&other_issuer, &server, &client, &[], |_| panic!(
+                "wrong issuer"
+            )),
+            Err(McpError::Issuer)
+        ));
+        assert!(reopened.remove(&alias).unwrap());
+        assert!(store.access_token(&original).unwrap().is_none());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn client_registration_is_native_single_flight_and_pinned_to_the_advertised_issuer() {
+    let first = MockServer::start().await;
+    let second = MockServer::start().await;
+    for (issuer, name) in [(&first, "client-first"), (&second, "client-second")] {
+        Mock::given(method("POST"))
+            .and(path("/register"))
+            .respond_with(move |r: &Request| {
+                let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                assert_eq!(body["application_type"], "native");
+                assert_eq!(body["token_endpoint_auth_method"], "none");
+                assert_eq!(
+                    body["redirect_uris"],
+                    json!(["http://127.0.0.1/oauth/callback"])
+                );
+                assert!(body.get("client_id").is_none());
+                ResponseTemplate::new(201).set_body_json(json!({"client_id": name}))
+            })
+            .expect(1)
+            .mount(issuer)
+            .await;
+    }
+
+    let (_home, _, store, client) = fixture();
+    let first = metadata(&first.uri(), false);
+    let second = metadata(&second.uri(), false);
+    tokio::task::spawn_blocking(move || {
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    assert_eq!(
+                        client.client_id(&store.registrations, &first).unwrap(),
+                        "client-first"
+                    );
+                });
+            }
+        });
+        assert_eq!(
+            client.client_id(&store.registrations, &second).unwrap(),
+            "client-second"
+        );
+        let mut no_endpoint = first.clone();
+        no_endpoint.registration_endpoint = None;
+        assert_eq!(
+            client
+                .client_id(&store.registrations, &no_endpoint)
+                .unwrap(),
+            "client-first"
+        );
+        let doc = client.document();
+        assert_eq!(doc["client_id"], DOCUMENT);
+        assert_eq!(doc["client_name"], "Verona");
+        let known = client
+            .with_registration(&first.issuer, "previously-registered")
+            .unwrap();
+        assert_eq!(
+            known.client_id(&store.registrations, &first).unwrap(),
+            "previously-registered"
+        );
+        assert_eq!(
+            known.client_id(&store.registrations, &second).unwrap(),
+            "client-second"
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn issuer_mismatch_or_missing_required_issuer_prevents_code_exchange() {
+    let web = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&web)
+        .await;
+    let (_home, _, store, client) = fixture();
+    let metadata = metadata(&web.uri(), true);
+    tokio::task::spawn_blocking(move || {
+        let target = Target::new(&metadata.issuer, AUDIENCE).unwrap();
+        for (value, required) in [(Some("https://other.example"), false), (None, true)] {
+            let mut server = metadata.clone();
+            server.authorization_response_iss_parameter_supported = required;
+            let mut browser = None;
+            let result = store.sign_in(&target, &server, &client, &[], |url| {
+                browser = Some(callback(url, DOCUMENT, value));
+                Ok(())
+            });
+            assert!(matches!(result, Err(McpError::OAuth(OAuthError::Exchange))));
+            browser.unwrap().join().unwrap();
+            assert!(store.access_token(&target).unwrap().is_none());
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn registration_without_advertised_support_stays_explicit_and_metadata_urls_are_https() {
+    for url in [
+        "https://example.com/",
+        "http://127.0.0.1/metadata",
+        "https://user@example.com/doc",
+        "https://example.com/doc#fragment",
+    ] {
+        assert!(ClientMetadata::new(url, "Verona").is_err());
+    }
+    assert!(Target::new("https://issuer.example?tenant=A", AUDIENCE).is_err());
+    let (_, _, store, client) = fixture();
+    let mut issuer = metadata("https://issuer.example", false);
+    issuer.registration_endpoint = None;
+    assert!(matches!(
+        client.client_id(&store.registrations, &issuer),
+        Err(McpError::Unregistered)
+    ));
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_change_to_either_tuple_component_partitions_the_vault(
+        left in "[a-z]{1,12}", right in "[a-z]{1,12}", extension in "[a-z]{1,12}",
+    ) {
+        let issuer = format!("https://issuer.example/{left}");
+        let resource = format!("https://service.example/{right}");
+        let base = key("verona.mcp.grant.v1", &issuer, &resource);
+        proptest::prop_assert_ne!(&base, &key("verona.mcp.grant.v1", &format!("{issuer}{extension}"), &resource));
+        proptest::prop_assert_ne!(&base, &key("verona.mcp.grant.v1", &issuer, &format!("{resource}{extension}")));
+        proptest::prop_assert_ne!(&base, &key("verona.mcp.client.v1", &issuer, &resource));
+    }
+}

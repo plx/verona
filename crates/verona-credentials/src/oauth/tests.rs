@@ -220,6 +220,7 @@ async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation(
     account
         .save(&Record {
             client_id: "app".into(),
+            resource: None,
             token_url: format!("{}/token", server.uri()),
             access_token: "original-access".into(),
             refresh_token: Some("original-refresh".into()),
@@ -338,6 +339,7 @@ async fn rejected_refresh_preserves_grant_and_omits_server_text_from_errors() {
     account
         .save(&Record {
             client_id: "app".into(),
+            resource: None,
             token_url: format!("{}/token", server.uri()),
             access_token: "previous-access".into(),
             refresh_token: Some("old-refresh".into()),
