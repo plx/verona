@@ -85,11 +85,15 @@ pub(super) fn engine(
     };
     let instructions = settings::instruction_settings(&config, &host)?;
     let claude = instructions.sources.claude;
+    let store = match &recorded {
+        Some(recorded) => recorded.store.clone(),
+        None => Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?),
+    };
     let preamble = if recorded.as_ref().is_some_and(|r| r.frozen_epoch) {
         // The engine loads the complete frozen preamble for this epoch.
         RequestPreamble::default()
     } else {
-        let mut preamble = preamble(&cwd, &layout, &tools, family, instructions)?;
+        let mut preamble = preamble(&cwd, &layout, &tools, family, instructions, &store)?;
         preamble.editing = Some(config.section("editing")?.unwrap_or_default());
         preamble
     };
@@ -107,24 +111,15 @@ pub(super) fn engine(
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
     let assignment = assignment(&paths, &cwd)?;
-    let (store, opening, structured) = if let Some(recorded) = recorded {
+    let (opening, structured) = if let Some(recorded) = recorded {
         let structured = recorded
             .settings
             .loop_config()
             .is_ok_and(|c| c.output_contract.is_some());
-        (
-            recorded.store,
-            super::Opening::Resume(recorded.id),
-            structured,
-        )
+        (super::Opening::Resume(recorded.id), structured)
     } else {
         let controls = controls(args, selection.provider.as_str());
-        let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
-        (
-            store,
-            super::Opening::New(controls),
-            args.output_schema.is_some(),
-        )
+        (super::Opening::New(controls), args.output_schema.is_some())
     };
     let scheduler = SchedulerConfig {
         file_tracker: Some(files),
@@ -326,6 +321,7 @@ fn preamble(
     tools: &ToolRegistry,
     family: &str,
     instructions: verona_instructions::imports::InstructionSettings,
+    store: &ProjectStore,
 ) -> Result<RequestPreamble> {
     let prompt = system::assemble(
         &system::system_registry()?,
@@ -354,8 +350,19 @@ fn preamble(
         },
     )?;
     let mut preamble = RequestPreamble::assemble(&prompt, tools);
-    let instructions =
-        settings::instruction_loader(cwd, layout, instructions, HarnessHomes::from_env()).load()?;
+    let homes = HarnessHomes::from_env();
+    let loader = settings::instruction_loader(cwd, layout, instructions, homes.clone());
+    let skills =
+        crate::skills::discover(layout, &loader.plan()?, &homes, &loader.harness_layouts()?);
+    for problem in &skills.problems {
+        eprintln!("verona skills: {problem}");
+    }
+    preamble.index_skills(
+        store.objects().as_ref(),
+        &skills,
+        verona_skills::snapshot::DEFAULT_LISTING_BYTES,
+    )?;
+    let instructions = loader.load()?;
     if !instructions.text.is_empty() {
         preamble.base.system.push(SystemBlock::new(
             "preamble:project-instructions",

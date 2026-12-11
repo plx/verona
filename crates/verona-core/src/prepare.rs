@@ -134,6 +134,10 @@ pub struct RequestPreamble {
     /// Edit tool selection available in this epoch. Earlier epochs keep their original tool list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editing: Option<EditPolicy>,
+    /// Recorded inventory and selection of installed skills. The provider receives
+    /// only the corresponding metadata block in the base preamble.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skill_catalog_ref: Option<ObjectRef>,
 }
 
 impl From<Preamble> for RequestPreamble {
@@ -143,6 +147,7 @@ impl From<Preamble> for RequestPreamble {
             variants: BTreeMap::new(),
             capability_index: verona_model::capability::Index::default(),
             editing: None,
+            skill_catalog_ref: None,
         }
     }
 }
@@ -191,6 +196,7 @@ impl RequestPreamble {
             variants,
             capability_index: verona_model::capability::Index::default(),
             editing,
+            skill_catalog_ref: None,
         }
     }
 

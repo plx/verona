@@ -2,6 +2,7 @@
 
 mod child_tools;
 mod children;
+mod wire;
 pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
 pub(crate) use children::{apply_child_profile, child_permission_ceiling};
 

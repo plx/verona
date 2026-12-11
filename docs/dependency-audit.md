@@ -16,6 +16,7 @@ A dependency must offer a license expression satisfied by the allowlist or a nam
 | Dependency or group | What to review |
 | --- | --- |
 | `ar_archive_writer` | Uses Apache-2.0 with LLVM-exception. The exception in the audit applies only to this crate. [LLVM exception](https://spdx.org/licenses/LLVM-exception.html) |
+| `doctest-file` 1.1.1 and `recvmsg` 1.0.0 | These dependencies of `interprocess` use the BSD Zero Clause License. The exceptions cover the locked versions. [BSD Zero Clause License](https://spdx.org/licenses/0BSD.html) |
 | `notify` 9.0.0 | The native filesystem watcher uses CC0-1.0. The exception covers this exact package version. [CC0](https://spdx.org/licenses/CC0-1.0.html) |
 | `webpki-root-certs` | Contains trust-anchor data under CDLA-Permissive-2.0. Its audit exception applies only to this package. [Data license](https://spdx.org/licenses/CDLA-Permissive-2.0.html) |
 | `xxhash-rust` 0.8.21 | The watcher depends on this implementation under the Boost Software License. The exception covers this exact package version. [Boost Software License](https://www.boost.org/LICENSE_1_0.txt) |
