@@ -62,6 +62,8 @@ pub struct SchedulerConfig {
     pub timeout: Duration,
     /// Output limits, including per-tool overrides.
     pub spill: SpillPolicy,
+    /// Named checkpoints the scope cut policy may offer when they belong to the live epoch.
+    pub scope_checkpoints: Vec<verona_model::revision::ContextCheckpoint>,
 }
 
 impl Default for SchedulerConfig {
@@ -73,6 +75,7 @@ impl Default for SchedulerConfig {
             home: None,
             timeout: verona_exec::shell_tool::DEFAULT_MAX_TIMEOUT,
             spill: SpillPolicy::default(),
+            scope_checkpoints: Vec::new(),
         }
     }
 }
@@ -302,6 +305,7 @@ impl AgentLoop {
             invocation,
             operation: op.id,
             group,
+            checkpoints: &self.scheduler.scope_checkpoints,
         }
         .propose(&self.session, &self.scheduler.approvals, refusal, facts)
         .await?;

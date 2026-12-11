@@ -2,8 +2,11 @@
 
 pub mod materialize;
 
+mod cuts;
 mod inputs;
 mod lifecycle;
+mod raise;
+mod retry;
 
 use std::sync::{Arc, LazyLock};
 
@@ -22,15 +25,26 @@ pub(crate) use inputs::{show_inputs, shown_inputs};
 pub(crate) use lifecycle::ScopeCall;
 
 /// Instructions supplied in the epoch that advertises the scope tools.
-pub const SCOPE_GUIDANCE: &str = "Use scope_enter to open a subtask with a clear goal and success criteria. Its reply gives the attempt handle and goal brief. Work normally inside the scope. Use scope_finish to close the current attempt and tell the parent what it needs to continue. A rejected finish leaves the attempt open so you can revise it.";
+pub const SCOPE_GUIDANCE: &str = "Use scope_enter to open a subtask with a clear goal and success criteria. Its reply gives the attempt handle and goal brief. Work normally inside the scope. Use scope_finish to close the current attempt and tell the parent what it needs to continue. A rejected finish leaves the attempt open so you can revise it. Use scope_retry for another try. Ask scope_rewind or scope_fold for the offered cuts before choosing one.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Enter,
     Finish,
+    Retry,
+    Rewind,
+    Fold,
+    Raise,
 }
 
-const COMMANDS: [Command; 2] = [Command::Enter, Command::Finish];
+const COMMANDS: [Command; 6] = [
+    Command::Enter,
+    Command::Finish,
+    Command::Retry,
+    Command::Rewind,
+    Command::Fold,
+    Command::Raise,
+];
 
 static TOOLS: LazyLock<Vec<(Command, Arc<dyn Tool>)>> = LazyLock::new(|| {
     COMMANDS
@@ -87,11 +101,29 @@ impl Tool for Command {
         match self {
             Self::Enter => "scope_enter",
             Self::Finish => "scope_finish",
+            Self::Retry => "scope_retry",
+            Self::Rewind => "scope_rewind",
+            Self::Fold => "scope_fold",
+            Self::Raise => "scope_raise",
         }
     }
 
     fn description(&self) -> &'static str {
         match self {
+            Self::Raise => {
+                "Report a finding beyond the current goal. Give the signal kind and finding. The harness selects a receiving ancestor, or escalates to the user. You may request an ancestor by its opening handle."
+            }
+
+            Self::Rewind => {
+                "Ask with no cut for offered positions, then pass an offered cut and optional lessons to abandon a line of work and resume there."
+            }
+            Self::Fold => {
+                "Ask with no cut for offered positions, then pass an offered cut, a goal, and optional narrative or structured outcome to replace that range with a retroactive scope result."
+            }
+
+            Self::Retry => {
+                "Start a fresh attempt of the same goal. By default retry the current attempt from its opening. For an earlier closed attempt, give its handle and choose result to replace its visible result, or head to begin a fresh try here. Provide any lessons that should survive."
+            }
             Self::Enter => {
                 "Open a nested attempt. Give its full goal, including success criteria. Optionally supply a shorter brief and a JSON Schema for the structured outcome."
             }
@@ -103,9 +135,23 @@ impl Tool for Command {
 
     fn input_schema(&self) -> Value {
         match self {
+            Self::Raise => {
+                json!({"type":"object","properties":{"kind":{"type":"string","minLength":1},"finding":{"type":"string","minLength":1},"requested_receiver":{"type":"string"}},"required":["kind","finding"],"additionalProperties":false})
+            }
+
+            Self::Rewind => {
+                json!({"type":"object","properties":{"cut":{"type":"string"},"lessons":{"type":"string"}},"additionalProperties":false})
+            }
+            Self::Fold => {
+                json!({"type":"object","properties":{"cut":{"type":"string"},"goal":{"type":"string","minLength":1},"narrative":{"type":"string"},"structured":{}},"dependentRequired":{"cut":["goal"]},"additionalProperties":false})
+            }
+
+            Self::Retry => {
+                json!({"type":"object","properties":{"attempt":{"type":"string"},"placement":{"enum":["resume","result","head"]},"lessons":{"type":"string"}},"additionalProperties":false})
+            }
             Self::Enter => json!({"type":"object","properties":{
                 "goal":{"type":"string","minLength":1}, "brief":{"type":"string","minLength":1},
-                "outcome_contract":{"anyOf":[{"type":"object"},{"type":"boolean"}]}
+                "signal_hints":{"type":"array","items":{"type":"string","minLength":1}},"outcome_contract":{"anyOf":[{"type":"object"},{"type":"boolean"}]}
             },"required":["goal"],"additionalProperties":false}),
             Self::Finish => json!({"type":"object","properties":{
                 "narrative":{"type":"string"},"structured":{}

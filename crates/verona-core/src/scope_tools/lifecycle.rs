@@ -33,6 +33,7 @@ pub(crate) struct ScopeCall<'a> {
     pub(crate) invocation: InvocationId,
     pub(crate) operation: OperationId,
     pub(crate) group: Option<ProtocolGroupId>,
+    pub(crate) checkpoints: &'a [verona_model::revision::ContextCheckpoint],
 }
 
 /// A successful lifecycle transition supplies its own context result. Rejections
@@ -43,7 +44,7 @@ pub(crate) struct ScopeAction {
     pub(crate) replaces_result: bool,
 }
 
-enum DraftError {
+pub(super) enum DraftError {
     Refuse(String),
     Engine(LoopError),
 }
@@ -74,6 +75,22 @@ impl ScopeCall<'_> {
         refusal: Option<&str>,
         informed_by: Option<InformedBy>,
     ) -> Result<ScopeAction, LoopError> {
+        if matches!(self.command, Command::Rewind | Command::Fold)
+            && self.call.arguments.get("cut").is_none()
+            && refusal.is_none()
+        {
+            let schema = CompiledSchema::compile(&self.command.input_schema())
+                .expect("built-in scope schema");
+            let result = match schema.validate(&self.call.arguments) {
+                Ok(()) => self.offer_cuts(session)?,
+                Err(error) => ToolResult::error(error.to_string()),
+            };
+            return Ok(ScopeAction {
+                result,
+                events: Vec::new(),
+                replaces_result: false,
+            });
+        }
         let at = session.event_ref(session.next_id());
         let author = ActorRef::Model {
             invocation_id: Some(self.invocation),
@@ -82,6 +99,10 @@ impl ScopeCall<'_> {
         let kind = match self.command {
             Command::Enter => ProposalKind::Enter,
             Command::Finish => ProposalKind::Finish,
+            Command::Retry => ProposalKind::Retry,
+            Command::Rewind => ProposalKind::Rewind,
+            Command::Fold => ProposalKind::Fold,
+            Command::Raise => ProposalKind::Raise,
         };
         let proposal = Proposal {
             id: session.next_id(),
@@ -93,7 +114,11 @@ impl ScopeCall<'_> {
             informed_by,
             defined_by: at,
         };
-        let mode = session.state().controls.approval.lifecycle_proposal;
+        let mode = if self.command == Command::Raise {
+            session.state().controls.approval.signal_resolution
+        } else {
+            session.state().controls.approval.lifecycle_proposal
+        };
         let policy_id = session.state().policies.as_ref().map_or_else(
             || PolicyId::new("scope.approval", 1).expect("valid static policy name"),
             |policies| policies.approval.clone(),
@@ -108,6 +133,13 @@ impl ScopeCall<'_> {
             defined_by: at,
         };
         let mut refusal = self.review(approvals, &mut verdict, refusal).await;
+        if self.command == Command::Raise && refusal.is_none() {
+            match self.raise(session, &author, &verdict.decided_by, top) {
+                Ok(action) => return Ok(action),
+                Err(DraftError::Refuse(message)) => refusal = Some(message),
+                Err(DraftError::Engine(e)) => return Err(e),
+            }
+        }
         if refusal.is_none() {
             let decision = LifecycleDecision::Embedded {
                 proposal: Box::new(proposal.clone()),
@@ -205,6 +237,9 @@ impl ScopeCall<'_> {
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
         match self.command {
             Command::Enter => self.enter(s, at, author, decision),
+            Command::Raise => unreachable!("raises use a signal resolution"),
+            Command::Retry => self.retry(s, at, top, decision),
+            Command::Rewind | Command::Fold => self.cut(s, at, author, decision),
             Command::Finish => self.finish(
                 s,
                 at,
@@ -247,7 +282,16 @@ impl ScopeCall<'_> {
                 .get("outcome_contract")
                 .map(|v| s.put_json(v))
                 .transpose()?,
-            signal_hints: Vec::new(),
+            signal_hints: args["signal_hints"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .map(|k| verona_model::proposal::SignalHint {
+                    kinds: vec![k.into()],
+                    note_ref: None,
+                })
+                .collect(),
             goal_authority: author.clone(),
             declared: Declaration::Upfront,
             revises: None,

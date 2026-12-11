@@ -1,0 +1,161 @@
+//! Handle resolution and transactional retry placement (#113).
+
+use super::lifecycle::{DraftError, ScopeCall};
+use super::materialize::StoreMaterializer;
+use crate::controls::read_object;
+use crate::session::Session;
+use std::collections::BTreeMap;
+use verona_content::block::{ContentBlock, ToolResultBlock};
+use verona_content::item::{Item, Role};
+use verona_model::entry::EntryBody;
+use verona_model::id::{AttemptId, ProtocolGroupId};
+use verona_model::refs::{EventRef, SourceRef};
+use verona_model::retry::{EarlierClosure, Retry, RetryPlacement, retry};
+use verona_model::scope::ClosureDisposition;
+use verona_model::transition::{ContextTransition, LifecycleDecision, NewEntry};
+use verona_tools::result::ToolResult;
+
+/// Reconstruct the short opening handles from committed history, including
+/// attempts which have already closed. Branches never reuse a revision.
+pub(super) fn handles(s: &Session) -> BTreeMap<String, AttemptId> {
+    let state = s.state();
+    let mut next = state.head_revision_id;
+    let mut ordinal = state.context.revisions().count();
+    let by_revision: BTreeMap<_, _> = state
+        .attempts
+        .attempts()
+        .map(|a| (a.started_revision_id, a.id))
+        .collect();
+    let mut handles = BTreeMap::new();
+    while let Some(revision) = next.and_then(|id| state.context.revision(id)) {
+        if let Some(id) = by_revision.get(&revision.id) {
+            handles.insert(format!("a{ordinal}"), *id);
+        }
+        ordinal = ordinal.saturating_sub(1);
+        next = revision.previous_head;
+    }
+    handles
+}
+
+impl ScopeCall<'_> {
+    pub(super) fn retry(
+        &self,
+        s: &Session,
+        at: EventRef,
+        top: Option<AttemptId>,
+        decision: LifecycleDecision,
+    ) -> Result<(ContextTransition, ToolResult), DraftError> {
+        let args = &self.call.arguments;
+        let target = match args.get("attempt").and_then(|v| v.as_str()) {
+            Some(handle) => handles(s)
+                .get(handle)
+                .copied()
+                .ok_or_else(|| DraftError::Refuse(format!("Unknown attempt handle {handle}.")))?,
+            None => top.ok_or_else(|| {
+                DraftError::Refuse(
+                    "Supply the earlier attempt handle when no attempt is open.".into(),
+                )
+            })?,
+        };
+        let state = s.state();
+        let attempt = state.attempts.get(target).expect("known attempt");
+        let mode = args["placement"]
+            .as_str()
+            .unwrap_or(if state.context.is_closed(target) {
+                "result"
+            } else {
+                "resume"
+            });
+        let mat = StoreMaterializer::new(s.store()).with_state(state);
+        let (placement, call) = match mode {
+            "resume" | "result" => {
+                let placement = if mode == "result" {
+                    RetryPlacement::InPlaceOfResult
+                } else {
+                    RetryPlacement::ResumePoint(Box::new(EarlierClosure {
+                        disposition: ClosureDisposition::Abandoned,
+                        reason_ref: None,
+                        outcome: None,
+                        operations: Vec::new(),
+                    }))
+                };
+                (
+                    placement,
+                    mat.opening_answer(target)
+                        .map_err(|e| DraftError::Refuse(e.to_string()))?,
+                )
+            }
+            "head" => (
+                RetryPlacement::AtHead,
+                self.group.map(|g| (self.call.id.clone(), g)),
+            ),
+            _ => unreachable!("schema checks retry placement"),
+        };
+        let id = s.next_id();
+        let scope = state.scopes.get(attempt.scope_id).expect("known scope");
+        let brief: String = read_object(s, scope.shown_goal_ref())?;
+        let result = ToolResult::text(format!(
+            "Opened a{}. {brief}",
+            state.context.revisions().count() + 1
+        ));
+        let (group, shown) = match call {
+            Some((call, group)) => (
+                Some(group),
+                Item::user(vec![
+                    ToolResultBlock::new(call, vec![ContentBlock::text(result.joined_text())])
+                        .into(),
+                ]),
+            ),
+            None => (None, Item::text(Role::User, result.joined_text())),
+        };
+        let opening = self.content(s, id, &shown, group)?;
+        let lessons = args
+            .get("lessons")
+            .and_then(|v| v.as_str())
+            .map(|text| self.content(s, id, &Item::text(Role::User, text), None))
+            .transpose()?
+            .into_iter()
+            .collect();
+        let tx = retry(
+            state,
+            Retry {
+                expected_head: state.head_revision_id,
+                revision_id: s.next_id(),
+                retry_of: target,
+                placement,
+                attempt_id: id,
+                marker_id: s.next_id(),
+                acknowledgment: Some(opening),
+                lessons,
+                initial: Vec::new(),
+                decision,
+                trigger: None,
+                cost: None,
+                defined_by: at,
+            },
+            &mat.cut_rules(),
+            &s.env().ids.as_ref(),
+        )?;
+        Ok((tx, result))
+    }
+
+    fn content(
+        &self,
+        s: &Session,
+        attempt: AttemptId,
+        item: &Item,
+        group: Option<ProtocolGroupId>,
+    ) -> Result<NewEntry, DraftError> {
+        Ok(NewEntry::new(
+            s.next_id(),
+            EntryBody::Content {
+                content_ref: s.put_json(item)?,
+                source_refs: vec![SourceRef::Operation {
+                    operation_id: self.operation,
+                }],
+                origin_attempt_id: Some(attempt),
+                protocol_group_id: group,
+            },
+        ))
+    }
+}

@@ -116,7 +116,8 @@ impl<'a> StoreMaterializer<'a> {
         let answer = if prospective_fold {
             None
         } else {
-            self.opening_call(result.represented_attempt_id)?
+            self.opening_answer(result.represented_attempt_id)?
+                .map(|(id, _)| id)
         };
         Ok(match answer {
             Some(call_id) => ResultLowering::AnswersCall {
@@ -132,7 +133,10 @@ impl<'a> StoreMaterializer<'a> {
     /// point. A retroactive scope has no opening call. A retry takes its own
     /// acknowledgment: its relationship to the old attempt does not select
     /// the earlier attempt's call.
-    fn opening_call(self, mut id: AttemptId) -> Result<Option<String>, MaterializeError> {
+    pub(super) fn opening_answer(
+        self,
+        mut id: AttemptId,
+    ) -> Result<Option<(String, ProtocolGroupId)>, MaterializeError> {
         let state = self.state()?;
         let tree = state
             .context
@@ -200,7 +204,7 @@ impl<'a> StoreMaterializer<'a> {
                             if item.role == Role::Assistant
                                 && item.tool_calls().any(|call| call.id == answer.call_id)
                             {
-                                return Ok(Some(answer.call_id.clone()));
+                                return Ok(Some((answer.call_id.clone(), group)));
                             }
                         }
                     }
