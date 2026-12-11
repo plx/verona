@@ -613,7 +613,7 @@ mod tests {
     #[test]
     fn help_snapshot_for_each_command() {
         for name in [
-            "run", "sessions", "inspect", "models", "config", "usage", "doctor",
+            "run", "sessions", "inspect", "models", "trust", "config", "usage", "doctor",
         ] {
             insta::assert_snapshot!(format!("help_{name}"), long_help(&[name]));
         }
