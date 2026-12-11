@@ -239,8 +239,11 @@ impl<'a> Export<'a> {
                 b"Resources" | b"Metadata" | b"PieceInfo" | b"LastModified" | b"AF" | b"OPI"
                 | b"Alternates" | b"StructParent" | b"StructParents" | b"OC" | b"Ref" => (),
                 b"Length" if stream.is_some() => (),
-                b"ColorSpace" | b"CS" | b"Alternate" => {
-                    result.set(key.clone(), self.color_space(value, caller, depth + 1)?)
+                b"ColorSpace" | b"CS" => {
+                    result.set(key.clone(), self.color_space(value, caller, depth + 1)?);
+                }
+                b"Alternate" if stream.is_some() && dict.has(b"N") => {
+                    result.set(key.clone(), self.color_space(value, caller, depth + 1)?);
                 }
                 _ => result.set(key.clone(), self.copy(value, caller, depth + 1)?),
             }
