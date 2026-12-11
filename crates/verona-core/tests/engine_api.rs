@@ -156,6 +156,41 @@ fn message(handle: &SessionHandle) -> ClientCommand {
 }
 
 #[tokio::test]
+async fn suspending_prevents_new_work_and_leaves_idle_sessions_resumable() {
+    let fixture = Fixture::new();
+    let engine = fixture.builder(Script::new()).build();
+    let handle = engine.open(start()).unwrap();
+    let head = handle.reader().head().unwrap();
+    let id = handle.id();
+    engine.suspend().await.unwrap();
+    engine.suspend().await.unwrap();
+    assert_eq!(
+        engine.open(start()).unwrap_err().error.kind,
+        ErrorKind::InvalidCommand
+    );
+    assert_eq!(
+        handle
+            .submit(message(&handle))
+            .await
+            .unwrap_err()
+            .error
+            .kind,
+        ErrorKind::InvalidCommand
+    );
+    assert_eq!(handle.reader().head().unwrap(), head);
+    drop(handle);
+    let next_engine = fixture.builder(Script::new()).build();
+    let resumed = next_engine
+        .open(ClientCommand::new(
+            "reopen",
+            Command::ResumeSession { session: id },
+        ))
+        .unwrap();
+    assert_eq!(resumed.id(), id);
+    assert!(resumed.reader().head().unwrap() > head);
+}
+
+#[tokio::test]
 async fn commands_drive_a_session_and_replay_after_restart() {
     let f = Fixture::new();
     let engine = f

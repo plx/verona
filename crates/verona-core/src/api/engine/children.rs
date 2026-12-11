@@ -153,6 +153,13 @@ impl SessionHandle {
 
     fn run_pending_child(&self, task: MessageId) {
         let mut writer = lock(&self.inner.writer);
+        if self
+            .inner
+            .stopping
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
         if writer.as_ref().is_some_and(|a| {
             let state = a.session().state();
             state
@@ -588,6 +595,7 @@ impl Engine {
             self.builder.store.objects().clone(),
         );
         let mut sessions = lock(&self.sessions);
+        self.ensure_running()?;
         if env.journal.head(&id.to_string()).map_err(storage)? != Seq::ZERO {
             let state = SessionReader::open(&env, id)
                 .and_then(|r| r.state())

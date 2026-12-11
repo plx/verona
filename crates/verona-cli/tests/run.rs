@@ -1678,3 +1678,6 @@ mod cache;
 
 #[path = "run/sessions.rs"]
 mod sessions;
+
+#[path = "run/serve.rs"]
+mod serve;

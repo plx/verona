@@ -23,6 +23,7 @@ use crate::{
 };
 mod profiles;
 mod setup;
+pub(crate) use setup::server_engine;
 
 enum RunInput {
     Message(Vec<InputPart>),
@@ -97,22 +98,13 @@ pub(crate) fn resume(
 ) -> Result<Exit> {
     let args = RunArgs {
         prompt,
-        command: None,
-        command_arguments: vec![],
-        command_grants: vec![],
-        role: None,
-        model: None,
         output_format: if json {
             OutputFormat::Json
         } else {
             OutputFormat::Text
         },
-        output_schema: None,
-        attachments: vec![],
-        schema_retries: None,
         cwd: Some(cwd),
-        permission_mode: None,
-        config: Vec::new(),
+        ..RunArgs::default()
     };
     execute(&args, logging, Some(session))
 }
