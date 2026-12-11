@@ -869,6 +869,65 @@ async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
 }
 
 #[tokio::test]
+async fn context_inspection_counts_fragments_with_the_frozen_openai_model() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    Mock::given(method("POST")).and(path("/v1/responses")).respond_with(responses_reply(
+        &json!({"type":"message","id":"reply","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done","annotations":[]}]})
+    )).expect(1).mount(&server).await;
+    let run = fixture
+        .command("http://127.0.0.1:1")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env("OPENAI_API_KEY", "fixture-only")
+        .env("OPENAI_BASE_URL", format!("{}/v1", server.uri()))
+        .args([
+            "--model",
+            "gpt-4o",
+            "--output-format",
+            "json",
+            "お誕生日おめでとう",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let result: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let inspected = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+        .current_dir(&fixture.0)
+        .env("VERONA_HOME", fixture.0.join("home"))
+        .args([
+            "inspect",
+            "context",
+            "--session",
+            result["session"].as_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        inspected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspected.stderr)
+    );
+    let context: Value = serde_json::from_slice(&inspected.stdout).unwrap();
+    assert_eq!(context["estimator"], "tiktoken-0.12.1-o200k_base");
+    let entry = context["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["content"]["role"] == "user")
+        .unwrap();
+    assert_eq!(
+        entry["estimated_tokens"],
+        8 + verona_tokens::heuristic::MESSAGE_OVERHEAD_TOKENS
+    );
+}
+
+#[tokio::test]
 async fn explicit_model_replaces_a_stale_preference_before_transport_selection() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

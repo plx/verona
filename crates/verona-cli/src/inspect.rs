@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_content::item::Item;
-use verona_core::prepare::RequestCosts;
+use verona_core::prepare::{FrozenModelConfig, RequestCosts};
 use verona_model::{
     entry::{ContextEntry, EntryBody},
     id::{AttemptId, InvocationId, ObjectRef, RevisionId, SessionId},
@@ -27,7 +27,7 @@ use verona_store::{
     projections::{ProjectionError, Projections, open_read_only, session_events},
     schema::StoreOptions,
 };
-use verona_tokens::{estimator::TokenEstimator, heuristic::HeuristicEstimator};
+use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator};
 
 /// Arguments shared by the inspector's three views.
 #[derive(Debug, Args)]
@@ -247,7 +247,7 @@ fn context_row<'a>(
     entry: &'a ContextEntry,
     state: &SessionState,
     objects: &Path,
-    estimator: &HeuristicEstimator,
+    estimator: &dyn TokenEstimator,
 ) -> Result<ContextRow<'a>> {
     let (cost, content) = match &entry.body {
         EntryBody::Content { content_ref, .. } => {
@@ -298,13 +298,24 @@ fn show_context(
     state: &SessionState,
     objects: &Path,
 ) -> Result<()> {
-    let estimator = HeuristicEstimator::new();
+    let registry = EstimatorRegistry::default();
+    let estimator = state
+        .invocations
+        .records()
+        .filter(|r| r.model_received() && Some(r.input.epoch_id) == state.epoch_id)
+        .max_by_key(|r| r.input.observed_through_seq)
+        .and_then(|record| {
+            let frozen = object(objects, record.input.model_config_ref).ok()?;
+            let config: FrozenModelConfig = serde_json::from_slice(&frozen.bytes).ok()?;
+            Some(registry.estimator_for(&record.input.adapter_id, config.config.model.as_str()))
+        })
+        .unwrap_or_else(|| registry.fallback().clone());
     let entries = state
         .context
         .head()
         .into_iter()
         .flat_map(|p| p.entries())
-        .map(|e| context_row(e, state, objects, &estimator))
+        .map(|e| context_row(e, state, objects, estimator.as_ref()))
         .collect::<Result<Vec<_>>>()?;
     let total = entries
         .iter()
