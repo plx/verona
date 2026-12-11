@@ -114,7 +114,8 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         tools: Arc::new(tools),
         environment: Some(EnvironmentHandle::new(environment)),
         config: LoopConfig::new(ModelConfig::new(model)),
-    };
+    }
+    .with_scope_tools()?;
     let paths = layout.project_data(&project);
     let basis = match paths.source() {
         ProjectSource::Origin(_) => ProjectBasis::OriginUrl,

@@ -9,7 +9,7 @@ cargo build --locked -p verona-cli
 
 ## Run a prompt
 
-Set `ANTHROPIC_API_KEY` in the environment or configure an Anthropic credential source in your user settings. Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers the filesystem and shell tools. Its headless approver denies calls that require a person's approval.
+Set `ANTHROPIC_API_KEY` in the environment or configure an Anthropic credential source in your user settings. Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers tools for the filesystem, shell, and nested task scopes. Its headless approver denies calls that require a person's approval.
 
 ```sh
 verona run "Summarize the test suite."

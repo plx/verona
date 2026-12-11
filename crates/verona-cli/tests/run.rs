@@ -152,7 +152,17 @@ async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_ascii_lowercase())
             .collect();
-        for expected in ["read", "edit", "write", "glob", "list", "grep", "shell"] {
+        for expected in [
+            "read",
+            "edit",
+            "write",
+            "glob",
+            "list",
+            "grep",
+            "shell",
+            "scope_enter",
+            "scope_finish",
+        ] {
             assert!(tools.iter().any(|t| t == expected), "{tools:?}");
         }
     }
