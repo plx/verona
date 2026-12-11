@@ -754,3 +754,42 @@ async fn invalid_count_responses_do_not_become_zero_or_offline_counts() {
         assert!(error.to_string().contains(expected), "{error}");
     }
 }
+
+#[tokio::test]
+async fn text_request_counts_share_the_endpoint_and_keep_a_reported_zero() {
+    use verona_tokens::estimator::{
+        CountMessage, CountRequest, Precision, TokenEstimate, TokenEstimator,
+    };
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages/count_tokens"))
+        .and(header("anthropic-version", API_VERSION))
+        .and(wiremock::matchers::body_json(json!({
+            "model":"claude-opus-4-7","system":"Be brief",
+            "messages":[{"role":"user","content":"hello"}],"tools":[{"name":"label"}]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"input_tokens":0})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for(&server);
+    let estimator = client.token_estimator(&"claude-opus-4-7".into(), &Credentials::None);
+    let mut request = CountRequest {
+        model: "claude-opus-4-7".into(),
+        system: Some("Be brief".into()),
+        messages: vec![CountMessage {
+            role: "user".into(),
+            text: "hello".into(),
+        }],
+        tools: vec![r#"{"name":"label"}"#.into()],
+    };
+    assert_eq!(
+        estimator.count_request(&request).await.unwrap(),
+        Some(TokenEstimate::new(0, Precision::Exact))
+    );
+    let received = server.received_requests().await.unwrap();
+    assert!(!received[0].headers.contains_key("anthropic-beta"));
+    request.tools[0] = "invalid JSON".into();
+    assert!(estimator.count_request(&request).await.is_err());
+}
