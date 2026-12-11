@@ -296,7 +296,7 @@ impl ProviderAdapter for AnthropicClient {
         cancel: CancelToken,
     ) -> ProviderStream {
         let prepared = self.build_request(&request, &credentials);
-        drop(credentials);
+        let budget = verona_provider::ratelimit::TokenBudget::for_request(&request);
         let http = self.http.clone();
         let model = request.model;
         let opening = async move {
@@ -306,7 +306,7 @@ impl ProviderAdapter for AnthropicClient {
             }
             tracing::debug!(%model, url = %prepared.url(), "sending Anthropic Messages request");
             let response = {
-                let send = pin!(http.execute(prepared));
+                let send = pin!(http.execute_model(prepared, "anthropic", credentials, budget));
                 let cancelled = pin!(cancel.cancelled());
                 match future::select(send, cancelled).await {
                     Either::Left((response, _)) => response,

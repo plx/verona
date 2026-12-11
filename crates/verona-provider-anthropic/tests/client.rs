@@ -228,6 +228,7 @@ fn variant(error: &ProviderError) -> &'static str {
         ProviderError::Network(_) => "network",
         ProviderError::Server(_) => "server",
         ProviderError::StreamInterrupted { .. } => "stream_interrupted",
+        ProviderError::Admission(_) => "admission",
         ProviderError::Cancelled => "cancelled",
     }
 }

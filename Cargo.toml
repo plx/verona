@@ -107,6 +107,8 @@ rusqlite_migration = "2.9.0"
 async-openai = { version = "0.43.0", default-features = false, features = ["response-types"] }
 
 # Provider plumbing (#8).
+governor = { version = "0.10.4", default-features = false, features = ["std"] }
+humantime = "2.4.0"
 httpdate = "1.0.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset", "system-proxy", "json", "stream"] }
 jiter = "0.19.0"

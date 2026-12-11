@@ -1,1 +1,441 @@
-//! Stub owned by #153: Client-side rate limiting.
+//! Client-side admission for model requests sharing a provider credential (#153).
+//!
+//! The queue admits requests in FIFO order within a provider deployment and
+//! credential. Request and token allowances are reserved together. The wait
+//! includes time behind other callers. Dropping a queued future cancels it.
+//! A reservation is charged once admission succeeds, even on transport failure.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
+
+use governor::Quota;
+use http::{HeaderMap, StatusCode};
+use tokio::sync::{Mutex as Queue, watch};
+use tokio::time::Instant;
+
+use crate::adapter::{Credentials, LoweredRequest};
+use crate::http::parse_retry_after;
+
+mod headers;
+use headers::{DIMENSIONS, Dimension, Hint};
+
+/// Local per-minute ceilings. An absent ceiling lets response headers
+/// establish the limit. Server reports can tighten configured ceilings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Limits {
+    /// Requests per minute, spaced evenly.
+    pub requests: Option<NonZeroU32>,
+    /// Combined estimated input and output tokens per minute.
+    pub tokens: Option<NonZeroU32>,
+}
+
+/// Token reservation for a model call before usage is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenBudget {
+    /// Estimate of input tokens.
+    pub input: u64,
+    /// Expected maximum generated tokens.
+    pub output: u64,
+}
+
+impl TokenBudget {
+    /// Uses Verona's byte-count heuristic on the frozen body and reads the
+    /// provider's output cap. When the cap is omitted, reserves 1,024 output
+    /// tokens. The provider's response headers reconcile remaining capacity.
+    #[must_use]
+    pub fn for_request(request: &LoweredRequest) -> Self {
+        #[derive(serde::Deserialize, Default)]
+        struct Caps {
+            max_tokens: Option<u64>,
+            max_output_tokens: Option<u64>,
+        }
+        let caps: Caps = serde_json::from_slice(&request.body).unwrap_or_default();
+        let bytes = u64::try_from(request.body.len()).unwrap_or(u64::MAX);
+        Self {
+            input: bytes.div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
+            output: caps.max_output_tokens.or(caps.max_tokens).unwrap_or(1024),
+        }
+    }
+
+    fn charges(self) -> [u64; DIMENSIONS] {
+        let total = self.input.saturating_add(self.output);
+        [1, total, self.input, self.output, total]
+    }
+}
+
+/// A provider deployment and credential, held without retaining the secret.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct RateLimitKey {
+    provider: String,
+    origin: String,
+    credential: Option<blake3::Hash>,
+}
+
+impl RateLimitKey {
+    /// Identifies a provider at its URL origin. All model endpoints of one
+    /// origin share the credential's quota, including keyless local sessions.
+    #[must_use]
+    pub fn new(provider: &str, url: &reqwest::Url, credentials: &Credentials) -> Self {
+        let credential = match credentials {
+            Credentials::None => None,
+            Credentials::ApiKey(secret) | Credentials::BearerToken(secret) => {
+                Some(blake3::hash(secret.expose().as_bytes()))
+            }
+        };
+        Self {
+            provider: provider.into(),
+            origin: url.origin().ascii_serialization(),
+            credential,
+        }
+    }
+}
+
+impl fmt::Debug for RateLimitKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RateLimitKey")
+            .field("provider", &self.provider)
+            .field("origin", &self.origin)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A local refusal before anything was sent to the provider.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RateLimitError {
+    /// The total admission wait expired.
+    #[error("local rate-limit queue exceeded {0:?}")]
+    WaitExpired(Duration),
+    /// A single request exceeds the maximum size of one token bucket.
+    #[error("local {dimension} limit is {capacity}, request needs {requested}")]
+    ExceedsCapacity {
+        /// The limiting budget.
+        dimension: &'static str,
+        /// Available burst size when fully replenished.
+        capacity: u32,
+        /// Amount requested.
+        requested: u64,
+    },
+}
+
+/// Shared rate limits. Clones share queues, learned limits and reservations.
+#[derive(Clone)]
+pub struct RateLimits {
+    limits: Limits,
+    max_wait: Duration,
+    entries: Arc<Mutex<HashMap<RateLimitKey, Arc<Entry>>>>,
+}
+
+impl fmt::Debug for RateLimits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RateLimits")
+            .field("limits", &self.limits)
+            .field("max_wait", &self.max_wait)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RateLimits {
+    /// Creates an independent admission registry with a bounded wait.
+    #[must_use]
+    pub fn new(limits: Limits, max_wait: Duration) -> Self {
+        Self {
+            limits,
+            max_wait,
+            entries: Arc::default(),
+        }
+    }
+
+    /// The process-wide registry used by default by model HTTP clients.
+    /// Learns limits from responses and waits at most 30 seconds per call.
+    #[must_use]
+    pub fn shared() -> Self {
+        static REGISTRY: OnceLock<RateLimits> = OnceLock::new();
+        REGISTRY
+            .get_or_init(|| Self::new(Limits::default(), Duration::from_secs(30)))
+            .clone()
+    }
+
+    /// Reserves a request and its token budget. The returned reservation
+    /// can observe headers from a successful response or a status error.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed error on timeout or when this request cannot fit
+    /// even in a full token bucket.
+    pub async fn acquire(
+        &self,
+        key: RateLimitKey,
+        budget: TokenBudget,
+    ) -> Result<Reservation, RateLimitError> {
+        let started = Instant::now();
+        let deadline = started.checked_add(self.max_wait);
+        let entry = self
+            .entries
+            .lock()
+            .expect("rate-limit registry mutex")
+            .entry(key)
+            .or_insert_with(|| Arc::new(Entry::new(self.limits, started)))
+            .clone();
+        let expired = || RateLimitError::WaitExpired(self.max_wait);
+        let mut queued = false;
+        let _head = if let Ok(guard) = entry.queue.try_lock() {
+            guard
+        } else {
+            queued = true;
+            match deadline {
+                Some(at) => tokio::time::timeout_at(at, entry.queue.lock())
+                    .await
+                    .map_err(|_| expired())?,
+                None => entry.queue.lock().await,
+            }
+        };
+        let charges = budget.charges();
+        let mut changes = entry.changed.subscribe();
+        loop {
+            let now = Instant::now();
+            if queued && deadline.is_some_and(|at| now > at) {
+                return Err(expired());
+            }
+            let (wait, sequence, confirmed) = {
+                let mut state = entry.state.lock().expect("rate-limit state mutex");
+                let mut wait = state
+                    .blocked_until
+                    .map_or(Duration::ZERO, |t| t.saturating_duration_since(now));
+                for (bucket, cost) in state.buckets.iter_mut().zip(charges) {
+                    wait = wait.max(bucket.wait(cost, now)?);
+                }
+                let confirmed = if wait.is_zero() {
+                    state.sequence += 1;
+                    std::array::from_fn(|index| state.buckets[index].reserve(charges[index]))
+                } else {
+                    [0; DIMENSIONS]
+                };
+                (wait, state.sequence, confirmed)
+            };
+            if wait.is_zero() {
+                return Ok(Reservation {
+                    entry: entry.clone(),
+                    charges,
+                    confirmed,
+                    sequence,
+                });
+            }
+            if deadline.is_some_and(|at| now >= at) {
+                return Err(expired());
+            }
+            queued = true;
+            let wake = now.checked_add(wait).into_iter().chain(deadline).min();
+            if let Some(wake) = wake {
+                tokio::select! {
+                    () = tokio::time::sleep_until(wake) => {},
+                    _ = changes.changed() => {},
+                }
+            } else {
+                let _ = changes.changed().await;
+            }
+        }
+    }
+}
+
+struct Entry {
+    queue: Queue<()>,
+    changed: watch::Sender<()>,
+    state: Mutex<State>,
+}
+
+impl Entry {
+    fn new(limits: Limits, now: Instant) -> Self {
+        Self {
+            queue: Queue::default(),
+            changed: watch::channel(()).0,
+            state: Mutex::new(State {
+                sequence: 0,
+                blocked_until: None,
+                buckets: Dimension::ALL.map(|d| {
+                    Bucket::new(
+                        d,
+                        match d {
+                            Dimension::Requests => limits.requests,
+                            Dimension::Tokens => limits.tokens,
+                            _ => None,
+                        },
+                        now,
+                    )
+                }),
+            }),
+        }
+    }
+}
+
+struct State {
+    sequence: u64,
+    blocked_until: Option<Instant>,
+    buckets: [Bucket; DIMENSIONS],
+}
+
+/// A granted request, with the ordering information needed to reconcile concurrent responses.
+pub struct Reservation {
+    entry: Arc<Entry>,
+    charges: [u64; DIMENSIONS],
+    confirmed: [u128; DIMENSIONS],
+    sequence: u64,
+}
+
+impl Reservation {
+    /// Applies provider headers before releasing this request from the
+    /// outstanding set. A stale reply cannot replace a newer budget.
+    pub fn observe(self, status: StatusCode, headers: &HeaderMap) {
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let mut state = self.entry.state.lock().expect("rate-limit state mutex");
+        if matches!(status.as_u16(), 429 | 503)
+            && let Some(delay) = parse_retry_after(headers, wall)
+            && let Some(at) = now.checked_add(delay)
+        {
+            state.blocked_until = Some(state.blocked_until.map_or(at, |old| old.max(at)));
+        }
+        for (index, bucket) in state.buckets.iter_mut().enumerate() {
+            if let Some(hint) = headers::hint(bucket.dimension, headers, wall) {
+                let others = bucket.issued - self.confirmed[index];
+                bucket.observe(hint, others, self.charges[index], self.sequence, now);
+            }
+        }
+        drop(state);
+        self.entry.changed.send_replace(());
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut state = self.entry.state.lock().expect("rate-limit state mutex");
+        for (bucket, cost) in state.buckets.iter_mut().zip(self.charges) {
+            bucket.inflight -= u128::from(cost);
+        }
+    }
+}
+
+struct Bucket {
+    dimension: Dimension,
+    ceiling: Option<NonZeroU32>,
+    quota: Option<Quota>,
+    // Credit is time: one cell costs the governor quota's refill interval.
+    credit: Duration,
+    updated: Instant,
+    window: Option<(u64, Instant)>,
+    inflight: u128,
+    issued: u128,
+    observed: u64,
+}
+
+impl Bucket {
+    fn new(dimension: Dimension, ceiling: Option<NonZeroU32>, now: Instant) -> Self {
+        let quota = ceiling.map(|n| dimension.quota(n));
+        Self {
+            dimension,
+            ceiling,
+            quota,
+            credit: quota
+                .as_ref()
+                .map_or(Duration::ZERO, Quota::burst_size_replenished_in),
+            updated: now,
+            window: None,
+            inflight: 0,
+            issued: 0,
+            observed: 0,
+        }
+    }
+
+    fn refill(&mut self, now: Instant) {
+        if let Some(q) = self.quota {
+            self.credit = self
+                .credit
+                .saturating_add(now.saturating_duration_since(self.updated))
+                .min(q.burst_size_replenished_in());
+        }
+        self.updated = now;
+        if self.window.is_some_and(|(_, at)| at <= now) {
+            self.window = None;
+        }
+    }
+
+    fn wait(&mut self, cost: u64, now: Instant) -> Result<Duration, RateLimitError> {
+        self.refill(now);
+        let mut wait = Duration::ZERO;
+        if let Some(q) = self.quota {
+            let capacity = q.burst_size().get();
+            let cost = u32::try_from(cost).ok().filter(|c| *c <= capacity).ok_or(
+                RateLimitError::ExceedsCapacity {
+                    dimension: self.dimension.name(),
+                    capacity,
+                    requested: cost,
+                },
+            )?;
+            wait = (q.replenish_interval() * cost).saturating_sub(self.credit);
+        }
+        if let Some((remaining, at)) = self.window
+            && cost > remaining
+        {
+            wait = wait.max(at.saturating_duration_since(now));
+        }
+        Ok(wait)
+    }
+
+    fn reserve(&mut self, cost: u64) -> u128 {
+        if let Some(q) = self.quota {
+            self.credit -=
+                q.replenish_interval() * u32::try_from(cost).expect("admissible token count");
+        }
+        if let Some((remaining, _)) = &mut self.window {
+            *remaining -= cost;
+        }
+        // A header may already account for this request and all requests
+        // completed before it was sent. Other overlapping or later sends
+        // may still be absent from its snapshot, even if they finish first.
+        let confirmed = self.issued - self.inflight + u128::from(cost);
+        self.inflight += u128::from(cost);
+        self.issued += u128::from(cost);
+        confirmed
+    }
+
+    fn observe(&mut self, hint: Hint, others: u128, own: u64, sequence: u64, now: Instant) {
+        if sequence < self.observed {
+            return;
+        }
+        self.observed = sequence;
+        self.refill(now);
+        if let Some(rate) = hint.limit.and_then(NonZeroU32::new) {
+            let quota = self
+                .dimension
+                .quota(self.ceiling.map_or(rate, |local| local.min(rate)));
+            if self.quota != Some(quota) {
+                // Preserve the number of usable cells through a change of rate.
+                let cells = self.quota.map_or(
+                    u128::from(quota.burst_size().get()).saturating_sub(others + u128::from(own)),
+                    |old| self.credit.as_nanos() / old.replenish_interval().as_nanos(),
+                );
+                let cells = cells.min(u128::from(quota.burst_size().get()));
+                self.credit =
+                    quota.replenish_interval() * u32::try_from(cells).expect("bounded cells");
+                self.quota = Some(quota);
+            }
+        }
+        let remaining = if hint.limit == Some(0) {
+            Some(0)
+        } else {
+            hint.remaining
+        };
+        if let Some(remaining) = remaining {
+            let others = u64::try_from(others).unwrap_or(u64::MAX);
+            let reset = hint.reset.unwrap_or(Duration::from_secs(60));
+            if let Some(at) = now.checked_add(reset) {
+                self.window = Some((remaining.saturating_sub(others), at));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
