@@ -9,14 +9,17 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+verona-catalog = { workspace = true }
+verona-tools = { workspace = true }
 thiserror = { workspace = true }
 verona-exec = { workspace = true }
 verona-tools-fs = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 

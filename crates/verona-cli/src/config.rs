@@ -110,6 +110,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
         }
         View::Validate => {
             settings::instruction_settings(&config, &host)?;
+            config.section::<verona_tools_patch::selection::EditPolicy>("editing")?;
             let roles = load_roles(&config)?;
             verona_decision::rules::RulesBackend::from_config(&config)?;
             verona_decision::local::LocalBackend::from_config(&host)?;

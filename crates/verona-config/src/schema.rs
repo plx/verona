@@ -82,6 +82,13 @@ pub const BUDGETS: SectionSpec = SectionSpec {
     summary: "Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions.",
 };
 
+/// Model-family preferences for the built-in edit tools.
+pub const EDITING: SectionSpec = SectionSpec {
+    name: "editing",
+    owner: "verona-tools-patch",
+    summary: "Per-model selection of patch or exact-replace editing.",
+};
+
 /// The sections every [`Schema::builtin`] knows.
 pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     ROLES,
@@ -91,6 +98,7 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     DECISION,
     LSP,
     INSTRUCTIONS,
+    EDITING,
     BUDGETS,
 ];
 
@@ -182,6 +190,8 @@ pub trait Section: DeserializeOwned {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TopLevel {
+    /// The `editing` section.
+    pub editing: Table,
     /// The `roles` section.
     pub roles: Table,
     /// The `providers` section.

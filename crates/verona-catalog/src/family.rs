@@ -52,6 +52,23 @@ impl ModelFamily {
         .ok()
     }
 
+    /// Select the longest registered family matching a model component, then try
+    /// the catalog family for aliases such as the OpenAI reasoning models.
+    pub fn select<'a, T>(
+        families: &'a std::collections::BTreeMap<Self, T>,
+        model: &str,
+    ) -> Option<(&'a Self, &'a T)> {
+        let name = model.rsplit('/').next()?;
+        families
+            .iter()
+            .filter(|(family, _)| {
+                name.strip_prefix(family.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+            .max_by_key(|(family, _)| family.as_str().len())
+            .or_else(|| families.get_key_value(&Self::for_model_id(model)?))
+    }
+
     /// The family's name.
     #[must_use]
     pub fn as_str(&self) -> &str {

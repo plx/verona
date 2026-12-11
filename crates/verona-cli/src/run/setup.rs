@@ -99,7 +99,8 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     };
     let instructions = settings::instruction_settings(&config, &host)?;
     let claude = instructions.sources.claude;
-    let preamble = preamble(&cwd, &layout, &tools, family, instructions)?;
+    let mut preamble = preamble(&cwd, &layout, &tools, family, instructions)?;
+    preamble.editing = Some(config.section("editing")?.unwrap_or_default());
     let environment: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&cwd)?);
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
@@ -194,6 +195,7 @@ fn tools(
         Arc::new(EditTool::new(files.clone())),
         Arc::new(MultiEditTool::new(files.clone())),
         Arc::new(WriteTool::new(files.clone())),
+        Arc::new(verona_tools_patch::tool::PatchTool::new(files.clone())),
         Arc::new(GlobTool::new()),
         Arc::new(ListTool::new()),
         Arc::new(GrepTool::new()),
@@ -227,7 +229,10 @@ fn preamble(
                 .definitions()
                 .into_iter()
                 // Family-specific guidance lives in the selected tool declaration.
-                .filter(|definition| definition.variants.is_empty())
+                .filter(|d| {
+                    d.variants.is_empty()
+                        && !matches!(d.name.as_str(), "edit" | "multi_edit" | "apply_patch")
+                })
                 .map(|d| ToolGuidance {
                     name: d.name,
                     guidance: d.description,

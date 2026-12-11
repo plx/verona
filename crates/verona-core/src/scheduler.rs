@@ -7,6 +7,8 @@
 mod file_changes;
 mod spill_reader;
 
+mod patch;
+
 pub(crate) use spill_reader::install_spill_reader;
 
 use std::path::{Path, PathBuf};
@@ -667,12 +669,31 @@ impl AgentLoop {
             .state()
             .session
             .created_by);
-        let mut args = call.arguments.clone();
-        let mut denied = None;
-        if let Some(paths) = paths {
-            denied = check_argument_path(&info, &mut args, paths, env).err();
-        }
-        let decision = call_decision(matcher, &info, call, &args, mode);
+        let patch::Arguments {
+            args,
+            decision,
+            mut denied,
+            access,
+        } = if call.name == "apply_patch"
+            && self
+                .setup
+                .tools
+                .get(&call.name)
+                .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
+        {
+            patch::evaluate(&info, call, matcher, paths, env, mode)
+        } else {
+            let mut args = call.arguments.clone();
+            let denied = paths.and_then(|p| check_argument_path(&info, &mut args, p, env).err());
+            let decision = call_decision(matcher, &info, call, &args, mode);
+            patch::Arguments {
+                args,
+                decision,
+                denied,
+                access: None,
+            }
+        };
+        denied = denied.or_else(|| self.edit_denial(invocation, &call.name));
         if !self.setup.tools.contains(&call.name) {
             denied = Some(format!("unknown tool {}", call.name));
         }
@@ -710,6 +731,10 @@ impl AgentLoop {
             },
         )?;
         let mut context = self.tool_context(id, &call.name, diagnostic_path.as_ref());
+        if let Some(access) = access {
+            context =
+                context.with_environment(verona_tools::context::EnvironmentHandle::new(access));
+        }
         if let Some(paths) = paths
             && matches!(call.name.as_str(), "list" | "glob" | "grep")
         {
@@ -1190,6 +1215,7 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
             info.path_arg("path")
         }
         "write" | "edit" | "multi_edit" => info.path_arg("path").edits_files(),
+        "apply_patch" => info.path_arg("paths").edits_files(),
         "shell" => {
             let mut info = info.path_arg("cwd").command_arg("command");
             info.opaque_shell = !env.is_some_and(|env| {
@@ -1206,6 +1232,16 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
     }
 }
 
+fn stricter(current: Decision, other: Decision) -> Decision {
+    if other.effect == Effect::Deny
+        || (other.effect == Effect::Ask && current.effect == Effect::Allow)
+    {
+        other
+    } else {
+        current
+    }
+}
+
 // Aliases that reveal the same file bytes honor both the named tool rule
 // and the underlying read rule at the lexical and resolved paths.
 fn call_decision(
@@ -1215,15 +1251,6 @@ fn call_decision(
     canonical: &Value,
     mode: Mode,
 ) -> Decision {
-    fn stricter(current: Decision, other: Decision) -> Decision {
-        if other.effect == Effect::Deny
-            || (other.effect == Effect::Ask && current.effect == Effect::Allow)
-        {
-            other
-        } else {
-            current
-        }
-    }
     let named = stricter(
         matcher.decide(info, canonical, mode),
         matcher.decide(info, &call.arguments, mode),

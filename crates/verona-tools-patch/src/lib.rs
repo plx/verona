@@ -12,6 +12,9 @@ use std::{
 use verona_exec::env::{EnvError, Environment, FileKind};
 use verona_tools_fs::state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck};
 
+pub mod selection;
+pub mod tool;
+
 mod file_update;
 mod parser;
 mod seek_sequence;

@@ -4132,6 +4132,7 @@ dependencies = [
  "verona-tokens",
  "verona-tools",
  "verona-tools-fs",
+ "verona-tools-patch",
  "wiremock",
 ]
 
@@ -4230,6 +4231,7 @@ dependencies = [
  "verona-tokens",
  "verona-tools",
  "verona-tools-fs",
+ "verona-tools-patch",
 ]
 
 [[package]]
@@ -4625,13 +4627,16 @@ dependencies = [
 name = "verona-tools-patch"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "verona-catalog",
  "verona-exec",
+ "verona-tools",
  "verona-tools-fs",
 ]
 
