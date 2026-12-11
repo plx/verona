@@ -52,7 +52,7 @@ pub(crate) enum Command {
     /// Inspect a session's journal, context, and scope tree.
     Inspect(crate::inspect::InspectArgs),
     /// List models and show how roles resolve to them.
-    Models(ModelsArgs),
+    Models(crate::models::ModelsArgs),
     /// Check the installation, configuration, and credentials.
     Doctor(DoctorArgs),
 }
@@ -308,10 +308,6 @@ impl std::error::Error for ConfigOverrideError {}
 #[derive(Debug, Clone, Args)]
 pub(crate) struct SessionsArgs {}
 
-/// Arguments for `verona models`. Filled in by #198.
-#[derive(Debug, Clone, Args)]
-pub(crate) struct ModelsArgs {}
-
 /// Arguments for `verona doctor`.
 #[derive(Debug, Clone, Args)]
 pub(crate) struct DoctorArgs {
@@ -384,7 +380,8 @@ mod tests {
             parse(&["inspect", "context"]).unwrap().command.name(),
             "inspect"
         );
-        for name in ["run", "sessions", "models", "doctor"] {
+        assert_eq!(parse(&["models", "list"]).unwrap().command.name(), "models");
+        for name in ["run", "sessions", "doctor"] {
             let cli = parse(&[name]).unwrap_or_else(|err| panic!("{name}: {err}"));
             assert_eq!(cli.command.name(), name);
         }

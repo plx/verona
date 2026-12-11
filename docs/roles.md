@@ -12,6 +12,18 @@ There is no fixed list of roles. The built-in ones ship as data in
 which Verona reads as its lowest configuration layer. You can change any of
 it, and add your own roles, in your user, project or local config file.
 
+## Inspect models and roles
+
+```sh
+verona models list
+verona models roles -C ./example
+verona models resolve main --explain --json
+```
+
+`list` reads the bundled catalog offline and requires no credentials. `roles` lists the merged role definitions and the model each role could use in a new headless run. `resolve` reports one choice and exits with code 1 if the role cannot be served. Add `--explain` to see the providers tried, reasons for skipping them, fallback roles, and the effective configuration layer for each preference. All three views support `--json`.
+
+The role views use the same host credential sources, Anthropic transport and model catalog as `verona run`. They make no model requests. A catalog entry can describe a provider whose transport is unavailable in the current build. Pass the same working directory and `-c KEY=VALUE` overrides as the run you want to inspect.
+
 ## Built-in roles
 
 | Role | What it does | Requires | Falls back to |
