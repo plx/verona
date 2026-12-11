@@ -298,3 +298,59 @@ async fn active_controls_input_and_interrupt_commit_without_waiting_for_an_appro
     assert!(events.iter().any(|e|matches!(e,ClientEvent::Durable(e) if e.command.as_ref().is_some_and(|id|id.as_str()=="input-2"))));
     assert!(events.iter().any(|e|matches!(e,ClientEvent::Durable(e) if e.command.as_ref().is_some_and(|id|id.as_str()=="control-2"))));
 }
+
+#[tokio::test]
+async fn rejected_commands_leave_the_project_and_session_unmodified() {
+    let f = Fixture::new();
+    let engine = f.builder(Script::new()).build();
+    let bad = ClientCommand::new(
+        "bad-start",
+        Command::StartSession {
+            cwd: Some(f.0.join("elsewhere")),
+            controls: vec![],
+        },
+    );
+    let error = engine.open(bad).unwrap_err();
+    assert_eq!(error.error.kind, ErrorKind::InvalidCommand);
+    assert!(error.session.is_none());
+    let store = ProjectStore::open(f.0.join("data"), Arc::new(ModelIndexer)).unwrap();
+    assert_eq!(store.session_ids().unwrap(), Vec::<SessionId>::new());
+    let missing = SystemIdGen.next_id::<SessionId>();
+    let error = engine
+        .open(ClientCommand::new(
+            "open-missing",
+            Command::ResumeSession { session: missing },
+        ))
+        .unwrap_err();
+    assert_eq!(error.error.kind, ErrorKind::UnknownSession);
+    let handle = engine.open(start()).unwrap();
+    let head = handle.reader().head().unwrap();
+    let commands = [
+        ClientCommand::new(
+            "wrong-session",
+            Command::SendMessage {
+                session: missing,
+                content: vec![InputPart::text("no")],
+            },
+        ),
+        ClientCommand::new(
+            "idle-interrupt",
+            Command::Interrupt {
+                session: handle.id(),
+            },
+        ),
+        ClientCommand::new(
+            "unsupported",
+            Command::Shutdown {
+                session: Some(handle.id()),
+            },
+        ),
+    ];
+    for command in commands {
+        let error = handle.submit(command.clone()).await.unwrap_err();
+        assert_eq!(error.command, command.id);
+        assert_eq!(error.session, command.command.session());
+        assert_eq!(error.error.kind, ErrorKind::InvalidCommand);
+    }
+    assert_eq!(handle.reader().head().unwrap(), head);
+}

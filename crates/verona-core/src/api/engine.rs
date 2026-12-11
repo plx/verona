@@ -3,7 +3,7 @@
 use super::{SessionReader, approvals::Approvals};
 use crate::{
     interrupt::{Steering, SteeringError},
-    r#loop::{AgentLoop, LoopError, LoopSetup},
+    r#loop::{AgentLoop, LoopError, LoopSetup, RunOutcome},
     scheduler::SchedulerConfig,
     session::{EventDraft, Session, SessionEnv},
 };
@@ -289,7 +289,7 @@ impl Engine {
             writer: Mutex::new(Some(agent)),
             reader,
             approvals,
-            phase: watch::channel(RunState::Idle(Ok(()))).0,
+            phase: watch::channel(RunState::Idle(Ok(None))).0,
             submissions: Mutex::default(),
             received: Mutex::default(),
         });
@@ -340,7 +340,7 @@ impl Receipts {
 #[derive(Debug, Clone)]
 enum RunState {
     Running(Steering),
-    Idle(CommandResult),
+    Idle(Result<Option<RunOutcome>, ErrorInfo>),
 }
 
 #[derive(Debug)]
@@ -382,12 +382,13 @@ impl SessionHandle {
     }
 
     /// Waits until the current model/tool turn is idle, reporting any
-    /// provider or execution failure to the caller.
+    /// provider or execution failure to the caller. Returns the last turn's
+    /// outcome or `None` before the first turn on this writer.
     ///
     /// # Errors
     ///
     /// When the turn fails or the writer is gone.
-    pub async fn wait_idle(&self) -> Result<(), ErrorInfo> {
+    pub async fn wait_idle(&self) -> Result<Option<RunOutcome>, ErrorInfo> {
         let mut phase = self.inner.phase.subscribe();
         loop {
             if let RunState::Idle(result) = phase.borrow_and_update().clone() {
@@ -539,7 +540,7 @@ impl SessionHandle {
                     let outcome = match result {
                         Ok(result) => {
                             *writer = Some(agent);
-                            result.map(|_| ()).map_err(run_error)
+                            result.map(Some).map_err(run_error)
                         }
                         Err(_) => Err(ErrorInfo::new(
                             ErrorKind::Internal,
