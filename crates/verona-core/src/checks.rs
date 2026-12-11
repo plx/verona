@@ -89,10 +89,13 @@ fn policies(state: &SessionState) -> PolicySet {
 // whose contracts can be other object formats.
 const CHECK_TEMPLATE: &[u8] = br#"{"template":"verona.after_edit_check","version":1}"#;
 
-pub(crate) fn contract(
-    s: &Session,
-    scope: &Scope,
-) -> Result<Option<(ObjectRef, String)>, SettingsError> {
+pub(crate) struct FrozenCheck {
+    reference: ObjectRef,
+    command: String,
+    checkout: bool,
+}
+
+pub(crate) fn contract(s: &Session, scope: &Scope) -> Result<Option<FrozenCheck>, SettingsError> {
     let Some(reference) = scope.outcome_contract_ref().filter(|_| {
         scope.goal_authority() == &ActorRef::Harness
             && scope.template_ref() == Some(ObjectRef::of(CHECK_TEMPLATE))
@@ -103,11 +106,20 @@ pub(crate) fn contract(
     Ok(value
         .get("verona_after_edit_check")
         .and_then(Value::as_str)
-        .map(|cmd| (reference, cmd.to_owned())))
+        .map(|cmd| FrozenCheck {
+            reference,
+            command: cmd.to_owned(),
+            // Contracts created before checkout trust came from host settings.
+            checkout: value
+                .get("checkout")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }))
 }
 
 pub(crate) struct Check {
     pub(crate) command: String,
+    checkout: bool,
     active: Option<(AttemptId, ObjectRef)>,
 }
 
@@ -123,23 +135,35 @@ impl Check {
         if !edited && previous == top {
             return Ok(None);
         }
+        let settings = s.settings()?;
         for frame in stack.frames().iter().rev() {
             let attempt = state.attempts.get(frame.attempt_id).expect("stack attempt");
             let scope = state.scopes.get(attempt.scope_id).expect("stack scope");
-            if let Some((reference, command)) = contract(s, scope)? {
+            if let Some(frozen) = contract(s, scope)? {
+                // A checkout cannot retain authority through a repair scope
+                // after revocation. The host can independently permit exactly
+                // this command in its current after-edit settings.
+                if frozen.checkout
+                    && !settings.workspace_trusted
+                    && command(&settings.ambient)? != Some(frozen.command.as_str())
+                {
+                    return Ok(None);
+                }
                 // The check belongs to this attempt. When a child returns, the
                 // completed child edits are checked at the parent's boundary.
                 return Ok((Some(frame.attempt_id) == top).then_some(Self {
-                    command,
-                    active: Some((frame.attempt_id, reference)),
+                    command: frozen.command,
+                    checkout: frozen.checkout,
+                    active: Some((frame.attempt_id, frozen.reference)),
                 }));
             }
         }
         if !edited {
             return Ok(None);
         }
-        Ok(command(&s.settings()?.ambient)?.map(|cmd| Self {
+        Ok(command(&settings.ambient)?.map(|cmd| Self {
             command: cmd.into(),
+            checkout: settings.checkout_check,
             active: None,
         }))
     }
@@ -182,7 +206,7 @@ impl Check {
         let mut tx = match (self.active, exit) {
             (None, Some(0)) => return Ok(events),
             (_, None) => check.notice(&format!("Check did not produce an exit code. {text}"))?,
-            (None, Some(_)) => check.open(&self.command, &text)?,
+            (None, Some(_)) => check.open(&self.command, self.checkout, &text)?,
             (Some((attempt, contract)), Some(0))
                 if state
                     .operations
@@ -308,7 +332,12 @@ impl Evidence<'_> {
         )?)
     }
 
-    fn open(&self, command: &str, text: &str) -> Result<ContextTransition, LoopError> {
+    fn open(
+        &self,
+        command: &str,
+        checkout: bool,
+        text: &str,
+    ) -> Result<ContextTransition, LoopError> {
         let s = self.s;
         let goal = format!(
             "Repair the failed check. The scope closes when `{command}` exits successfully.\n{text}"
@@ -318,7 +347,9 @@ impl Evidence<'_> {
             id: s.next_id(),
             goal_ref,
             goal_brief_ref: Some(s.put_json(&format!("Repair the failed check: {command}"))?),
-            outcome_contract_ref: Some(s.put_json(&json!({"verona_after_edit_check": command}))?),
+            outcome_contract_ref: Some(
+                s.put_json(&json!({"verona_after_edit_check": command, "checkout": checkout}))?,
+            ),
             signal_hints: vec![],
             goal_authority: ActorRef::Harness,
             declared: Declaration::Upfront,

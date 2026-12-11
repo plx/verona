@@ -103,7 +103,7 @@ pub(super) fn limit_recorded_mode(
 pub(super) fn refresh(
     mut saved: toml::Table,
     config: Option<&Config>,
-) -> Result<toml::Table, SettingsError> {
+) -> Result<(toml::Table, bool), SettingsError> {
     let previous_mode = KeyPath::new(["permissions", "default_mode"])
         .lookup(&saved)
         .map(parse_mode)
@@ -118,10 +118,18 @@ pub(super) fn refresh(
             KeyPath::new(["permissions", "default_mode"]).segments(),
             toml::Value::try_from(restricted)?,
         );
-        return Ok(saved);
+        return Ok((saved, false));
     };
-    for values in policy(config, &config.host_settings()?)? {
+    let mut checkout_check = false;
+    for (layer, values) in config
+        .layers()
+        .iter()
+        .zip(policy(config, &config.host_settings()?)?)
+    {
+        if values.contains_key("checks") {
+            checkout_check = matches!(layer.layer(), Layer::Project | Layer::Local);
+        }
         merge(&mut saved, &values);
     }
-    Ok(saved)
+    Ok((saved, checkout_check))
 }

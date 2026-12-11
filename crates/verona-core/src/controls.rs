@@ -83,6 +83,8 @@ enum Values {
         reset: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         workspace_trusted: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        checkout_check: bool,
         toml: String,
     },
     User {
@@ -136,7 +138,8 @@ pub struct SessionSettings {
     startup: Option<(String, LoopConfig)>,
     mode_from_user: bool,
     has_config_snapshot: bool,
-    workspace_trusted: bool,
+    pub(crate) workspace_trusted: bool,
+    pub(crate) checkout_check: bool,
 }
 
 impl Default for SessionSettings {
@@ -151,6 +154,7 @@ impl Default for SessionSettings {
             mode_from_user: false,
             has_config_snapshot: false,
             workspace_trusted: false,
+            checkout_check: false,
         }
     }
 }
@@ -170,14 +174,19 @@ impl SessionSettings {
                 reset,
                 toml,
                 workspace_trusted,
+                checkout_check,
             } => {
                 let values: toml::Table = toml::from_str(&toml)?;
                 if reset {
                     self.workspace_trusted = workspace_trusted;
+                    self.checkout_check = false;
                     self.ambient.clear();
                     if !self.mode_from_user {
                         self.permission_mode = PermissionMode::default();
                     }
+                }
+                if crate::checks::command(&values)?.is_some() {
+                    self.checkout_check = checkout_check;
                 }
                 self.apply_layer(&values)?;
             }
@@ -347,7 +356,7 @@ impl Session {
             return Ok(());
         }
         if trust_changed {
-            let mut effective = trust::refresh(existing.ambient, ambient)?;
+            let (mut effective, checkout_check) = trust::refresh(existing.ambient, ambient)?;
             if let Some(parent) = crate::api::child_permission_ceiling(self)? {
                 trust::limit_recorded_mode(&mut effective, parent)?;
             }
@@ -355,6 +364,7 @@ impl Session {
                 &Values::Layer {
                     reset: true,
                     workspace_trusted: trusted,
+                    checkout_check,
                     toml: toml::to_string(&effective)?,
                 },
                 ConfigLayer::Invocation,
@@ -433,6 +443,7 @@ impl Session {
                     &Values::Layer {
                         reset: false,
                         workspace_trusted: false,
+                        checkout_check: false,
                         toml: toml::to_string(&layer)?,
                     },
                     ConfigLayer::Invocation,
@@ -480,6 +491,8 @@ impl Session {
                     &Values::Layer {
                         reset: drafts.is_empty(),
                         workspace_trusted: config.workspace_trusted(),
+                        checkout_check: values.contains_key("checks")
+                            && matches!(layer.layer(), Layer::Project | Layer::Local),
                         toml: toml::to_string(&values)?,
                     },
                 )?);
@@ -492,6 +505,7 @@ impl Session {
                 &Values::Layer {
                     reset: true,
                     workspace_trusted: config.workspace_trusted(),
+                    checkout_check: false,
                     toml: String::new(),
                 },
             )?);
