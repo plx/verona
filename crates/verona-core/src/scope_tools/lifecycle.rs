@@ -97,7 +97,11 @@ impl ScopeCall<'_> {
             kind,
             proposed_by: author.clone(),
             surface: ProposalSurface::ToolCall,
-            attempt_id: top,
+            attempt_id: if self.command == Command::Retry {
+                self.retry_target(session, top).ok()
+            } else {
+                top
+            },
             body_ref: session.put_json(&self.call.arguments)?,
             informed_by,
             defined_by: at,

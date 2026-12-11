@@ -331,7 +331,11 @@ pub(crate) fn check(
             ));
         }
         let in_place_of_result = removed.split_first().is_some_and(|(first, rest)| {
-            represents(first, retry_of) && rest.iter().all(|e| e.base.retention.anchor().is_some())
+            represents(first, retry_of)
+                && rest.iter().all(|entry| {
+                    entry.base.retention.anchor().is_some()
+                        || is_requesting_output(state, transition, entry)
+                })
         });
         if !removed.is_empty() && !in_place_of_result {
             return Err(malformed(
@@ -341,6 +345,45 @@ pub(crate) fn check(
         }
     }
     Ok(())
+}
+
+/// A tool proposal's own assistant output arrives after the context that
+/// requested it. Only that invocation's original output at its frozen head
+/// may be consumed along with the returned result. Sibling tool results and
+/// earlier parent work still require a separate rewind.
+fn is_requesting_output(
+    state: &SessionState,
+    transition: &ContextTransition,
+    entry: &crate::entry::ContextEntry,
+) -> bool {
+    use crate::proposal::ProposalSurface;
+    use crate::refs::{ActorRef, SourceRef};
+
+    let Some(proposal) = proposal_of(state, transition) else {
+        return false;
+    };
+    let ActorRef::Model {
+        invocation_id: Some(id),
+    } = proposal.proposed_by
+    else {
+        return false;
+    };
+    let EntryBody::Content {
+        protocol_group_id: Some(_),
+        source_refs,
+        ..
+    } = &entry.body
+    else {
+        return false;
+    };
+    proposal.surface == ProposalSurface::ToolCall
+        && !entry.base.is_copy()
+        && source_refs.as_slice() == [SourceRef::Invocation { invocation_id: id }]
+        && state
+            .invocations
+            .get(id)
+            .and_then(|i| state.context.revision(i.input.context_revision_id))
+            .is_some_and(|frozen| frozen.head == entry.base.parent)
 }
 
 #[cfg(test)]

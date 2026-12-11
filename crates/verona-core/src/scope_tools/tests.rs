@@ -323,6 +323,64 @@ async fn retry_of_an_open_attempt_reanswers_the_original_call_and_preserves_less
 }
 
 #[tokio::test]
+async fn retry_of_a_closed_child_targets_its_handle_and_preserves_parent_work() {
+    for (placement, parent_work, succeeds) in [
+        ("result", false, true),
+        ("result", true, false),
+        ("head", true, true),
+    ] {
+        let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+            "parent",
+            "scope_enter",
+            json!({"goal":"parent work"}),
+        )));
+        agent.run().await.unwrap();
+        p.push(Turn::new().tool_call("child", "scope_enter", json!({"goal":"child work"})));
+        agent.run().await.unwrap();
+        let state = agent.session().state();
+        let child = state.context.stack().unwrap().top().unwrap().attempt_id;
+        let handle = format!("a{}", state.context.revisions().count());
+        p.push(Turn::new().tool_call(
+            "close",
+            "scope_finish",
+            json!({"narrative":"old return value"}),
+        ));
+        agent.run().await.unwrap();
+        if parent_work {
+            p.push(Turn::new().tool_call("work", "lookup", json!({"text":"parent's progress"})));
+            agent.run().await.unwrap();
+        }
+        p.push(Turn::new().tool_call(
+            "replace",
+            "scope_retry",
+            json!({"attempt":handle,"placement":placement}),
+        ));
+        let run = agent.run().await.unwrap();
+        let receipt = recorded(&agent, run.operations[0]);
+        assert_eq!(
+            receipt["is_error"] == true,
+            !succeeds,
+            "{placement} {parent_work}: {receipt}"
+        );
+        if succeeds {
+            let state = agent.session().state();
+            let successor = state.context.stack().unwrap().top().unwrap().attempt_id;
+            assert_eq!(state.attempts.get(successor).unwrap().retry_of, Some(child));
+            p.push(
+                Turn::new()
+                    .expect(Matcher::tool_result(if placement == "head" {
+                        "replace"
+                    } else {
+                        "child"
+                    }))
+                    .text("ok"),
+            );
+            agent.run().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn rewind_and_fold_accept_only_issued_live_cut_handles() {
     for name in ["scope_rewind", "scope_fold"] {
         let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
@@ -411,6 +469,15 @@ async fn raise_chooses_a_hinted_ancestor_and_escalates_at_root() {
     agent.run().await.unwrap();
     p.push(Turn::new().tool_call("inner", "scope_enter", json!({"goal":"check the data"})));
     agent.run().await.unwrap();
+    let own = format!("a{}", agent.session().state().context.revisions().count());
+    p.push(Turn::new().tool_call(
+        "self",
+        "scope_raise",
+        json!({"kind":"premise_invalid","finding":"test","requested_receiver":own}),
+    ));
+    let refused = agent.run().await.unwrap();
+    assert_eq!(recorded(&agent, refused.operations[0])["is_error"], true);
+    assert!(agent.session().state().signals.is_empty());
     p.push(Turn::new().tool_call(
         "bad",
         "scope_raise",
@@ -610,6 +677,14 @@ async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
         json!({"missing":true}),
     )));
     agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("scope", "scope_enter", json!({"goal":"Check the report"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call(
+        "finished",
+        "scope_finish",
+        json!({"narrative":"Earlier outcome retained"}),
+    ));
+    agent.run().await.unwrap();
     p.push(Turn::new().tool_call("lookup", "lookup", json!({"text":"keep this result"})));
     agent.run().await.unwrap();
     p.push(Turn::new().tool_call(
@@ -640,7 +715,7 @@ async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
     ));
     let bad = agent.run().await.unwrap();
     assert_eq!(recorded(&agent, bad.operations[0])["is_error"], true);
-    p.push(Turn::new().tool_call("choose","scope_fold",json!({"cut":cut,"goal":"Find the report","rung":"trace","trace_calls":["lookup"],"stated_notes":[note]})));
+    p.push(Turn::new().tool_call("choose","scope_fold",json!({"cut":cut,"goal":"Find the report","rung":"trace","trace_calls":["lookup","scope"],"stated_notes":[note]})));
     let run = agent.run().await.unwrap();
     let result = recorded(&agent, run.operations[0]);
     assert_ne!(result["is_error"], true, "{result}");
@@ -661,12 +736,13 @@ async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
         .projection(&verona_model::outcome::Rung::TRACE)
         .unwrap();
     assert_eq!(trace.id, projection_id);
-    assert_eq!(trace.selected_entries.len(), 2);
+    assert_eq!(trace.selected_entries.len(), 4);
     assert_eq!(trace.stated_facts.len(), 1);
     assert_eq!(trace.elided.failed_operations, 2);
     let fallback: Item = crate::controls::read_object(s, trace.content_ref.unwrap()).unwrap();
     let text = serde_json::to_string(&fallback).unwrap();
     assert!(text.contains("keep this result"));
+    assert!(text.contains("Earlier outcome retained"));
     assert!(text.contains("The old report was stale."));
     assert!(text.contains("omitted"));
 }

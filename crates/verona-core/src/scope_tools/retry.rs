@@ -38,6 +38,24 @@ pub(super) fn handles(s: &Session) -> BTreeMap<String, AttemptId> {
 }
 
 impl ScopeCall<'_> {
+    pub(super) fn retry_target(
+        &self,
+        s: &Session,
+        top: Option<AttemptId>,
+    ) -> Result<AttemptId, DraftError> {
+        match self.call.arguments.get("attempt").and_then(|v| v.as_str()) {
+            Some(handle) => handles(s)
+                .get(handle)
+                .copied()
+                .ok_or_else(|| DraftError::Refuse(format!("Unknown attempt handle {handle}."))),
+            None => top.ok_or_else(|| {
+                DraftError::Refuse(
+                    "Supply the earlier attempt handle when no attempt is open.".into(),
+                )
+            }),
+        }
+    }
+
     pub(super) fn retry(
         &self,
         s: &Session,
@@ -46,17 +64,7 @@ impl ScopeCall<'_> {
         decision: LifecycleDecision,
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
         let args = &self.call.arguments;
-        let target = match args.get("attempt").and_then(|v| v.as_str()) {
-            Some(handle) => handles(s)
-                .get(handle)
-                .copied()
-                .ok_or_else(|| DraftError::Refuse(format!("Unknown attempt handle {handle}.")))?,
-            None => top.ok_or_else(|| {
-                DraftError::Refuse(
-                    "Supply the earlier attempt handle when no attempt is open.".into(),
-                )
-            })?,
-        };
+        let target = self.retry_target(s, top)?;
         let state = s.state();
         let attempt = state.attempts.get(target).expect("known attempt");
         let mode = args["placement"]

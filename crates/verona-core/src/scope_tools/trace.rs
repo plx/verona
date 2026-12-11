@@ -3,6 +3,7 @@
 use super::lifecycle::{DraftError, ScopeCall};
 use super::materialize::StoreMaterializer;
 use crate::controls::read_object;
+use crate::prepare::{Materialize, ScopeResultRef};
 use crate::session::{Session, SessionError};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,6 +75,24 @@ impl ScopeCall<'_> {
                     let item: Item = read_object(s, *content_ref)?;
                     render_fallback(&item, &mut text);
                 }
+            } else if selected
+                && let EntryBody::ScopeResult {
+                    represented_attempt_id,
+                    outcome_id,
+                    projection_id,
+                } = entry.body
+            {
+                let result = mat
+                    .scope_result(
+                        entry,
+                        ScopeResultRef {
+                            represented_attempt_id,
+                            outcome_id,
+                            projection_id,
+                        },
+                    )
+                    .map_err(|e| DraftError::Refuse(e.to_string()))?;
+                render_fallback(&result.into_item(), &mut text);
             }
         }
         let stated_facts = notes(
