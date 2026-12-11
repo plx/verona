@@ -1,7 +1,7 @@
 //! Recovery is idempotent at every durable dispatch or operation boundary.
 
 use super::*;
-use crate::prepare::RequestPreamble;
+use crate::prepare::{FrozenModelConfig, ModelConfig, RequestPreamble};
 use crate::session::SessionEnv;
 use proptest::prelude::*;
 use std::sync::Arc;
@@ -45,7 +45,13 @@ fn invocation(s: &mut Session, last: usize) -> InvocationId {
         control_revision_ref: s.state().session.created_by.expect("session creation"),
         adapter_id: "scripted".into(),
         adapter_version: "1".into(),
-        model_config_ref: object,
+        model_config_ref: s
+            .put_json(&FrozenModelConfig {
+                config: ModelConfig::new("fixture"),
+                role_resolution_ref: None,
+                headers: vec![],
+            })
+            .unwrap(),
         request_ref: object,
         source_map_ref: None,
         omitted_bound_content: vec![],
@@ -160,4 +166,49 @@ proptest! {
         prop_assert_eq!(again.head(), head);
         prop_assert_eq!(again.state(), opened.state());
     }
+}
+
+#[test]
+fn usage_survives_the_gap_between_observing_a_response_and_settling_it() {
+    use crate::retry::{TransportAttempt, TransportOutcome};
+    use verona_provider::event::{DecodedResponse, Usage};
+    let mut s = fixture();
+    let unsent = invocation(&mut s, 0);
+    let sent = invocation(&mut s, 1);
+    let counts = Usage {
+        input_tokens: Some(12),
+        output_tokens: Some(3),
+        ..Usage::default()
+    };
+    let output_ref = s
+        .put_json(&DecodedResponse {
+            usage: counts.clone(),
+            ..DecodedResponse::default()
+        })
+        .unwrap();
+    let attempt_ref = s
+        .put_json(&TransportAttempt {
+            number: 1,
+            max_attempts: 1,
+            elapsed: std::time::Duration::ZERO,
+            outcome: TransportOutcome::Succeeded { output_ref },
+        })
+        .unwrap();
+    record(
+        &mut s,
+        Payload::InvocationDispatched(InvocationProgressed {
+            invocation_id: sent,
+            progress: InvocationProgress::DispatchAttempted {
+                attempt_ref: Some(attempt_ref),
+            },
+        }),
+    );
+    let reader = s.reader();
+    let before = reader.usage().unwrap();
+    assert!(!before.invocations.contains_key(&unsent));
+    assert_eq!(before.invocations[&sent].usage, counts);
+    assert_eq!(before.invocations[&sent].role, "main");
+    assert_eq!(before.invocations[&sent].model, "fixture");
+    reconcile(&mut s).unwrap();
+    assert_eq!(reader.usage().unwrap(), before);
 }
