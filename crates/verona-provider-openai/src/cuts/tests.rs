@@ -28,26 +28,26 @@ fn result(id: &str) -> Item {
 #[test]
 fn only_the_target_round_must_finish_and_an_outside_result_can_answer_it() {
     let ids = SequentialIdGen::new();
-    let target = Some(ids.next_id());
-    let other = Some(ids.next_id());
+    let target = ids.next_id();
+    let other = ids.next_id();
     let batch = calls(&["a", "b"]);
     let pending = calls(&["elsewhere"]);
     let user = Item::text(Role::User, "separate user message");
     let a = result("a");
     let b = result("b");
     let sequence = [
-        (target, &batch),
-        (other, &pending),
+        (Some(target), &batch),
+        (Some(other), &pending),
         (None, &user),
-        (target, &b),
+        (Some(target), &b),
         (None, &a),
     ];
-    assert!(group_complete_in(target.unwrap(), sequence));
-    assert!(!group_complete_in(other.unwrap(), sequence));
+    assert!(group_complete_in(target, sequence));
+    assert!(!group_complete_in(other, sequence));
     assert_eq!(invalid_prefix_item(sequence), None);
     let mut foreign = sequence;
-    foreign[4].0 = other;
-    assert!(!group_complete_in(target.unwrap(), foreign));
+    foreign[4].0 = Some(other);
+    assert!(!group_complete_in(target, foreign));
     assert_eq!(invalid_prefix_item(foreign), Some(4));
     assert!(!trace_rounds_complete(&[&batch, &b, &a, &a]));
     assert!(!trace_rounds_complete(&[&a, &batch, &b]));

@@ -47,10 +47,11 @@ impl<'a, S: BuildHasher> ResponsesRules<'a, S> {
     pub const fn new(items: &'a HashMap<EntryId, Item, S>) -> Self {
         Self { items }
     }
-}
 
-impl<S: BuildHasher> ProtocolRules for ResponsesRules<'_, S> {
-    fn check_sequence(&self, entries: &[&ContextEntry]) -> Result<(), CutError> {
+    fn materialized<'b>(
+        &self,
+        entries: &[&'b ContextEntry],
+    ) -> Result<Vec<(&'b ContextEntry, &'a Item)>, CutError> {
         let mut materialized = Vec::new();
         for &entry in entries {
             if let Some(item) = self.items.get(&entry.id()) {
@@ -65,6 +66,13 @@ impl<S: BuildHasher> ProtocolRules for ResponsesRules<'_, S> {
                 });
             }
         }
+        Ok(materialized)
+    }
+}
+
+impl<S: BuildHasher> ProtocolRules for ResponsesRules<'_, S> {
+    fn check_sequence(&self, entries: &[&ContextEntry]) -> Result<(), CutError> {
+        let materialized = self.materialized(entries)?;
         if let Some(i) = invalid_prefix_item(
             materialized
                 .iter()
@@ -79,14 +87,12 @@ impl<S: BuildHasher> ProtocolRules for ResponsesRules<'_, S> {
     }
 
     fn group_complete(&self, group: ProtocolGroupId, entries: &[&ContextEntry]) -> bool {
-        group_complete_in(
-            group,
-            entries.iter().filter_map(|e| {
-                self.items
-                    .get(&e.id())
-                    .map(|item| (protocol_group(e), item))
-            }),
-        )
+        self.materialized(entries).is_ok_and(|items| {
+            group_complete_in(
+                group,
+                items.into_iter().map(|(e, item)| (protocol_group(e), item)),
+            )
+        })
     }
 }
 

@@ -738,12 +738,10 @@ fn successor_trace_includes_retained_work_before_its_marker() {
 #[test]
 fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
     use verona_provider::adapter::ProviderAdapter;
-    use verona_testkit::scripted::{Script, ScriptedProvider};
+    use verona_provider_openai::client::OpenAiClient;
 
     let mut s = session();
-    let responses = ScriptedProvider::new(
-        Script::new().adapter_info(verona_provider_openai::lower::adapter_info()),
-    );
+    let responses = OpenAiClient::new().unwrap();
     let messages = AnthropicClient::new().unwrap();
     let mut record_adapter = |adapter: &dyn ProviderAdapter| {
         let prepared = with_input(&s, |input, materializer| {
@@ -771,6 +769,8 @@ fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
         ),
         content(&s, &answer("a", "finished"), Some(group)),
     ];
+    let selected: Vec<_> = batch.iter().map(|entry| entry.id).collect();
+    let after = s.state().context.head().unwrap().head_id().unwrap();
     append_items(&mut s, batch);
     let reopened = Session::open(s.env().clone(), s.id()).unwrap();
     let entries = reopened.state().context.head().unwrap().entries();
@@ -780,6 +780,37 @@ fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
                 .cut_rules();
         assert_eq!(rules.group_complete(group, &entries), expected);
     }
+
+    // The archived round has a complete Responses input but Messages needs
+    // its cached text because another user block precedes the tool result.
+    let event = s.next_id();
+    let projection = trace(&s, event, &selected, 0, true);
+    fold_trace(&mut s, after, event, projection).unwrap();
+    let messages_body = request(&s);
+    assert!(messages_body.to_string().contains("cached account"));
+    let responses_body = with_input(&s, |input, materializer| {
+        let prepared = prepare(
+            input,
+            &materializer.with_adapter(&responses.info().id),
+            &NoHooks,
+            &responses,
+            s.store(),
+        )
+        .unwrap();
+        serde_json::from_slice::<Value>(&prepared.lowered.body).unwrap()
+    });
+    let items = responses_body["input"].as_array().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|item| item["type"] == "function_call" && item["call_id"] == "a")
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item["type"] == "function_call_output" && item["call_id"] == "a")
+    );
+    assert!(!responses_body.to_string().contains("cached account"));
 }
 
 #[test]
