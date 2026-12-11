@@ -541,7 +541,7 @@ fn apply_payload(
                 handled_by: at,
             });
         }
-        Payload::EpochStarted(epoch) => start_epoch(state, epoch.id),
+        Payload::EpochStarted(epoch) => start_epoch(state, epoch)?,
         Payload::PressureMeasured(measured) => state.record_pressure(*measured, at),
         Payload::InvocationPrepared(input) => prepare_invocation(state, input)?,
         Payload::InvocationDispatched(progressed)

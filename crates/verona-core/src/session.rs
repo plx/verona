@@ -457,6 +457,11 @@ impl Session {
             .collect();
         let mut drafts = std::collections::VecDeque::from(drafts);
         while let Some(draft) = drafts.pop_front() {
+            if let Some(active) = &epoch
+                && matches!(draft.payload, Payload::EpochStarted(_))
+            {
+                return Err(SessionError::EpochStarted(active.id));
+            }
             if let Payload::ContextTransitionCommitted(tx) = &draft.payload {
                 use verona_model::control::{GrantEndReason, GrantEnded};
                 // These revocations are in the same append as their closure, including an unwind.
@@ -795,14 +800,21 @@ impl Session {
 /// Keeps the latest epoch record. The reducer keeps only the epoch's id, and
 /// preparing an invocation needs its preamble reference (spec 4.3).
 fn track_epoch(epoch: &mut Option<Epoch>, event: &AnyEvent) {
-    if let JournalEvent::Known(SessionEvent {
-        data: Payload::EpochStarted(started),
-        ..
-    }) = event
-    {
+    let JournalEvent::Known(event) = event else {
+        return;
+    };
+    let started = match &event.data {
+        Payload::EpochStarted(started) => Some(started),
+        Payload::ContextTransitionCommitted(t) => t.rebuild.as_ref().map(|r| &r.epoch),
+        _ => None,
+    };
+    if let Some(started) = started {
         *epoch = Some(started.clone());
     }
 }
+
+#[cfg(test)]
+pub(crate) mod rebuild_tests;
 
 #[cfg(test)]
 mod tests {
@@ -814,7 +826,7 @@ mod tests {
 
     use super::*;
 
-    fn env() -> SessionEnv {
+    pub(super) fn env() -> SessionEnv {
         let journal = SqliteJournal::open_in_memory().expect("journal");
         SessionEnv::new(Arc::new(journal), Arc::new(MemoryObjectStore::new()))
             .with_ids(Arc::new(SequentialIdGen::new()))

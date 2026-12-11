@@ -81,6 +81,15 @@ pub trait ProtocolRules {
         Ok(())
     }
 
+    /// Verify a complete new epoch, including native results with no group annotation
+    /// and the positions of acknowledgments for scope calls that remain live.
+    ///
+    /// # Errors
+    /// Returns the provider's first invalid placement or an unreadable input.
+    fn check_rebuild(&self, sequence: &[&ContextEntry]) -> Result<(), CutError> {
+        self.check_sequence(sequence)
+    }
+
     /// Whether `group` is complete in `sequence`, the whole context a
     /// transition would produce, from the root to the new head.
     ///

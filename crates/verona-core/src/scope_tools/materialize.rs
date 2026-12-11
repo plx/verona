@@ -173,10 +173,6 @@ impl<'a> StoreMaterializer<'a> {
         mut id: AttemptId,
     ) -> Result<Option<(String, ProtocolGroupId)>, MaterializeError> {
         let state = self.state()?;
-        let tree = state
-            .context
-            .tree()
-            .ok_or_else(|| MaterializeError("missing entry tree".into()))?;
         loop {
             let attempt = state
                 .attempts
@@ -185,6 +181,10 @@ impl<'a> StoreMaterializer<'a> {
             let Some(opened_by) = attempt.opened_by else {
                 return Ok(None);
             };
+            let tree = state
+                .context
+                .tree_containing(opened_by.entry_id)
+                .ok_or_else(|| MaterializeError(format!("missing opening tree for {id}")))?;
             let marker = tree
                 .get(opened_by.entry_id)
                 .ok_or_else(|| MaterializeError(format!("missing opening marker for {id}")))?;
@@ -195,11 +195,16 @@ impl<'a> StoreMaterializer<'a> {
                 id = from_attempt_id;
                 continue;
             }
+            // A handoff's Finish proposal may itself come from a tool call.
+            // Its continued attempts have fresh markers and no opening call.
             let is_enter_call = attempt.retry_of.is_none()
                 && state
                     .context
                     .proposal_committed_at(attempt.defined_by)
-                    .is_some_and(|proposal| proposal.surface == ProposalSurface::ToolCall);
+                    .is_some_and(|proposal| {
+                        proposal.kind == verona_model::proposal::ProposalKind::Enter
+                            && proposal.surface == ProposalSurface::ToolCall
+                    });
             if !is_enter_call && attempt.retry_of.is_none() {
                 return Ok(None);
             }
@@ -428,6 +433,86 @@ impl ScopeCutRules<'_> {
 }
 
 impl ProtocolRules for ScopeCutRules<'_> {
+    fn check_rebuild(&self, entries: &[&ContextEntry]) -> Result<(), CutError> {
+        let Some(first) = entries.first() else {
+            return Ok(());
+        };
+        self.check_sequence(entries)?;
+        {
+            let all = self.materialized(entries)?;
+            let items: Vec<_> = all.items.iter().map(|it| &it.request.item).collect();
+            let complete = if self.materializer.responses {
+                responses::trace_rounds_complete(&items)
+            } else {
+                messages::trace_rounds_complete(&items)
+            };
+            if !complete {
+                return Err(CutError::ProtocolInput {
+                    entry: first.id(),
+                    reason: "incomplete native round in replacement epoch".into(),
+                });
+            }
+        }
+        // A selective rebuild must retain both sides of each live entering call,
+        // positioned so that a later finish replaces only its own acknowledgment.
+        for (i, entry) in entries.iter().enumerate() {
+            let EntryBody::ScopeOpen { attempt_id } = entry.body else {
+                continue;
+            };
+            if self
+                .materializer
+                .state
+                .is_none_or(|s| s.attempts.get(attempt_id).is_none())
+            {
+                continue;
+            }
+            let invalid = |reason: String| CutError::ProtocolInput {
+                entry: entry.id(),
+                reason,
+            };
+            let Some((call_id, group)) = self
+                .materializer
+                .opening_answer(attempt_id)
+                .map_err(|e| invalid(e.to_string()))?
+            else {
+                continue;
+            };
+            let prefix = self.materialized(&entries[..i])?;
+            let mut unanswered = std::collections::BTreeSet::new();
+            for it in prefix.items.iter().filter(|it| it.group == Some(group)) {
+                let item = &it.request.item;
+                unanswered.extend(item.tool_calls().map(|call| call.id.as_str()));
+                for answer in item.tool_results() {
+                    unanswered.remove(answer.call_id.as_str());
+                }
+            }
+            if unanswered != std::collections::BTreeSet::from([call_id.as_str()]) {
+                return Err(invalid(
+                    "the entering call and its sibling results must precede the rebuilt marker"
+                        .into(),
+                ));
+            }
+            drop(prefix);
+            let ack = entries
+                .get(i + 1)
+                .filter(|e| verona_model::cut::protocol_group(e) == Some(group));
+            let answered = if let Some(ack) = ack {
+                self.materialized(&[ack])?
+                    .items
+                    .iter()
+                    .any(|it| it.request.item.tool_results().any(|r| r.call_id == call_id))
+            } else {
+                false
+            };
+            if !answered {
+                return Err(invalid(
+                    "the entering acknowledgment must follow the rebuilt marker".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn check_sequence(&self, entries: &[&ContextEntry]) -> Result<(), CutError> {
         if let Some(entry) = self.materialized(entries)?.invalid_output {
             return Err(CutError::ProtocolInput {

@@ -209,7 +209,7 @@ impl StoreMaterializer<'_> {
         let state = self.state()?;
         let tree = state
             .context
-            .tree()
+            .tree_containing(refs[0].entry_id)
             .ok_or_else(|| MaterializeError("missing archive tree".into()))?;
         let attempt = state.attempts.get(id);
         let (after, through) = if let Some(range) = attempt.and_then(|a| a.covers.as_ref()) {
