@@ -79,6 +79,30 @@ expression: samples(&ids)
     "delivery": "ephemeral",
     "session": "ses_00000000000070008000000000000000",
     "event": {
+      "type": "block_started",
+      "invocation": "inv_00000000000170008000000000000001",
+      "index": 0,
+      "part": {
+        "kind": "reasoning",
+        "text": ""
+      }
+    }
+  },
+  {
+    "delivery": "ephemeral",
+    "session": "ses_00000000000070008000000000000000",
+    "event": {
+      "type": "reasoning_summary_delta",
+      "invocation": "inv_00000000000170008000000000000001",
+      "index": 0,
+      "part": 0,
+      "text": "Planning the check."
+    }
+  },
+  {
+    "delivery": "ephemeral",
+    "session": "ses_00000000000070008000000000000000",
+    "event": {
       "type": "reasoning_delta",
       "invocation": "inv_00000000000170008000000000000001",
       "index": 0,
@@ -89,10 +113,29 @@ expression: samples(&ids)
     "delivery": "ephemeral",
     "session": "ses_00000000000070008000000000000000",
     "event": {
+      "type": "block_stopped",
+      "invocation": "inv_00000000000170008000000000000001",
+      "index": 0
+    }
+  },
+  {
+    "delivery": "ephemeral",
+    "session": "ses_00000000000070008000000000000000",
+    "event": {
       "type": "text_delta",
       "invocation": "inv_00000000000170008000000000000001",
       "index": 1,
       "text": "Running"
+    }
+  },
+  {
+    "delivery": "ephemeral",
+    "session": "ses_00000000000070008000000000000000",
+    "event": {
+      "type": "tool_arguments_delta",
+      "invocation": "inv_00000000000170008000000000000001",
+      "index": 2,
+      "json": "{"
     }
   },
   {
