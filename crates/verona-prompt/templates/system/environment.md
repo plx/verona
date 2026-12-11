@@ -9,6 +9,9 @@
 - Git commit: {{ git.commit }}
 {% endif %}
 - Uncommitted changes: {{ "yes" if git.uncommitted_changes else "no" }}
+{% if git.diff_summary %}
+- Git changes: {{ git.diff_summary }}
+{% endif %}
 {% else %}
 - Git: the working directory is not in a git repository
 {% endif %}

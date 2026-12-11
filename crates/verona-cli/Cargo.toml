@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 verona-commands = { workspace = true }
 verona-core = { workspace = true }
+verona-checkpoint = { workspace = true }
 verona-content = { workspace = true }
 verona-model = { workspace = true }
 verona-provider = { workspace = true }

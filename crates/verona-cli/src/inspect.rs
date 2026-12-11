@@ -53,6 +53,8 @@ pub(crate) struct InspectArgs {
 
 #[derive(Debug, Subcommand)]
 enum View {
+    /// Show the current Git branch, commit and working tree changes.
+    Git,
     /// Show the exact frozen provider request and where its parts came from.
     Invocation { id: InvocationId },
     /// Show entries and estimated token costs on the selected context path.
@@ -72,6 +74,28 @@ enum View {
 
 pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
     let cwd = args.cwd.as_deref().unwrap_or(Path::new("."));
+    if matches!(args.view, View::Git) {
+        ensure!(
+            args.session.is_none(),
+            "inspect git takes a checkout directory and no session ID"
+        );
+        let git = verona_checkpoint::git::inspect(cwd)?;
+        if args.json {
+            return write_json(out, &git);
+        }
+        writeln!(
+            out,
+            "Branch  {}",
+            git.branch.as_deref().unwrap_or("(detached HEAD)")
+        )?;
+        writeln!(
+            out,
+            "Commit  {}",
+            git.commit.as_deref().unwrap_or("(unborn)")
+        )?;
+        writeln!(out, "{git}")?;
+        return Ok(());
+    }
     let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(cwd)?);
     inspect(project.dir(), args, out)
 }
@@ -92,6 +116,7 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
         .context("this project has no recorded sessions")?;
     let objects = project.join(OBJECTS_DIR);
     match args.view {
+        View::Git => unreachable!("live Git inspection runs before opening a session"),
         View::Invocation { id } => {
             let (session, record) = lookup_invocation(project, &sessions, id)?;
             show_invocation(out, args.json, session, &record, &objects)

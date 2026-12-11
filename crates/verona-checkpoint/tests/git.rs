@@ -1,0 +1,158 @@
+//! Compare Git summaries with real fixture repositories (#191).
+
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+use verona_checkpoint::git::{DiffSummary, inspect};
+
+fn run(dir: &Path, args: &[&str]) -> Output {
+    Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", dir.join("absent-config"))
+        .args(args)
+        .output()
+        .expect("run fixture Git")
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = run(dir, args);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("Git fixture output is UTF-8")
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn unborn_then_staged_unstaged_and_ignored_changes_preserve_the_index() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    assert!(inspect(root).is_err());
+    git(root, &["init", "-b", "main"]);
+    let unborn = inspect(root).unwrap();
+    assert_eq!(unborn.branch.as_deref(), Some("main"));
+    assert_eq!(unborn.commit, None);
+    assert!(unborn.is_clean());
+    fs::write(root.join("a"), "original\n").unwrap();
+    fs::write(root.join("b"), "original\n").unwrap();
+    fs::write(root.join(".gitignore"), "ignored\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "fixture"]);
+    let commit = git(root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("a"), "staged value\n").unwrap();
+    git(root, &["add", "a"]);
+    fs::write(root.join("a"), "new unstaged value\n").unwrap();
+    fs::remove_file(root.join("b")).unwrap();
+    fs::write(root.join("added"), "new").unwrap();
+    git(root, &["add", "added"]);
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/untracked"), "?").unwrap();
+    fs::write(root.join("sub/another"), "?").unwrap();
+    fs::write(root.join("ignored"), "ignored").unwrap();
+    let before = fs::read(root.join(".git/index")).unwrap();
+    let state = inspect(&root.join("sub")).unwrap();
+    assert_eq!(state.commit.as_deref(), Some(commit.as_str()));
+    assert_eq!(
+        state.staged,
+        DiffSummary {
+            added: 1,
+            modified: 1,
+            deleted: 0
+        }
+    );
+    assert_eq!(
+        state.unstaged,
+        DiffSummary {
+            added: 0,
+            modified: 1,
+            deleted: 1
+        }
+    );
+    assert_eq!(state.untracked, 2);
+    assert_eq!(state.conflicts, 0);
+    assert_eq!(fs::read(root.join(".git/index")).unwrap(), before);
+    let linked = temp.path().join("linked");
+    git(
+        root,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            linked.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let other = inspect(&linked).unwrap();
+    assert_eq!(other.branch, None);
+    assert_eq!(other.commit, Some(commit));
+    assert!(other.is_clean());
+}
+
+#[test]
+fn conflicted_path_is_counted_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-b", "main"]);
+    fs::write(root.join("tracked"), "base\n").unwrap();
+    git(root, &["add", "tracked"]);
+    git(root, &["commit", "-m", "base"]);
+    git(root, &["switch", "-c", "topic"]);
+    fs::write(root.join("tracked"), "topic\n").unwrap();
+    git(root, &["commit", "-am", "topic"]);
+    git(root, &["switch", "main"]);
+    fs::write(root.join("tracked"), "main\n").unwrap();
+    git(root, &["commit", "-am", "main"]);
+    assert!(!run(root, &["merge", "topic"]).status.success());
+    let state = inspect(root).unwrap();
+    assert_eq!(state.conflicts, 1);
+    assert_eq!(state.staged.total(), 0);
+    assert_eq!(state.unstaged.total(), 0);
+    assert!(!state.is_clean());
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #[test]
+    fn counts_match_git_porcelain_for_mixed_staged_and_worktree_edits(actions in proptest::collection::vec(0_u8..6, 1..9)) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-b", "main"]);
+        let files: Vec<_> = actions.iter().enumerate().map(|(i,_)|format!("test {i}\nfile")).collect();
+        for file in &files { fs::write(root.join(file),"base\n").unwrap(); }
+        git(root,&["add","."]);git(root,&["commit","-m","base"]);
+        for (file,action) in files.iter().zip(&actions) {
+            match action {
+                0 => {},
+                1 => fs::write(root.join(file),"unstaged bytes").unwrap(),
+                2 | 3 => {fs::write(root.join(file),"staged bytes").unwrap();git(root,&["add","--",file]);if *action==3 {fs::write(root.join(file),"later bytes").unwrap();}},
+                4 => fs::remove_file(root.join(file)).unwrap(),
+                _ => {git(root,&["rm","--",file]);fs::write(root.join(file),"untracked replacement").unwrap();},
+            }
+        }
+        let status=run(root,&["--no-optional-locks", "status","--porcelain=v1","--no-renames","-z","-uall"]);
+        assert!(status.status.success());
+        let lines:Vec<_>=status.stdout.split(|&c| c==0).filter(|r| !r.is_empty()).collect();
+        let summary = inspect(root).unwrap();
+        let count = |i:usize, byte:u8| lines.iter().filter(|line| line[i]==byte).count();
+        proptest::prop_assert_eq!(summary.staged.modified,count(0,b'M'));
+        proptest::prop_assert_eq!(summary.staged.deleted,count(0,b'D'));
+        proptest::prop_assert_eq!(summary.unstaged.modified,count(1,b'M'));
+        proptest::prop_assert_eq!(summary.unstaged.deleted,count(1,b'D'));
+        proptest::prop_assert_eq!(summary.untracked,count(0,b'?'));
+    }
+}

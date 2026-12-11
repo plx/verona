@@ -45,6 +45,7 @@ fn input(family: &str) -> SystemPromptInput {
                 branch: Some("main".to_owned()),
                 commit: Some("4f2a9c1".to_owned()),
                 uncommitted_changes: false,
+                diff_summary: None,
             }),
         },
     }

@@ -9,6 +9,9 @@
 <commit>{{ git.commit }}</commit>
 {% endif %}
 <uncommitted_changes>{{ "yes" if git.uncommitted_changes else "no" }}</uncommitted_changes>
+{% if git.diff_summary %}
+<diff_summary>{{ git.diff_summary }}</diff_summary>
+{% endif %}
 </git>
 {% else %}
 <git>not a git repository</git>

@@ -115,6 +115,8 @@ pub struct GitState {
     pub commit: Option<String>,
     /// Whether the working tree or index has uncommitted changes.
     pub uncommitted_changes: bool,
+    /// Optional aggregate of staged, unstaged, untracked and conflicting changes.
+    pub diff_summary: Option<String>,
 }
 
 /// The guidance section for one registered tool.
@@ -259,6 +261,7 @@ pub fn assemble(
             branch => &git.branch,
             commit => &git.commit,
             uncommitted_changes => git.uncommitted_changes,
+            diff_summary => &git.diff_summary,
         }
     });
     let rendered = registry.render(
@@ -335,6 +338,7 @@ mod tests {
                     branch: Some("main".to_owned()),
                     commit: Some("abc1234".to_owned()),
                     uncommitted_changes: true,
+                    diff_summary: None,
                 }),
             },
         }
