@@ -99,6 +99,10 @@ impl Edges {
         }
     }
     fn transition(&mut self, t: &ContextTransition) {
+        if let Some(rebuild) = &t.rebuild {
+            self.add(rebuild.epoch.preamble_ref, Kind::Preamble);
+            self.plain(rebuild.focus_ref);
+        }
         for e in &t.entries {
             if let Retention::Rederivable { trigger_ref } = e.base.retention {
                 self.plain([trigger_ref]);

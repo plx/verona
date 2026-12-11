@@ -299,6 +299,25 @@ fn entering_call_keeps_its_answer_through_closure_and_reopen() {
         Err(verona_model::transition::TransitionError::Cut(_))
     ));
     assert_eq!(before, s.head());
+    {
+        let entries = s.state().context.head().unwrap().entries();
+        let marker = entries
+            .iter()
+            .position(|e| e.body.is_scope_marker())
+            .unwrap();
+        let mut misplaced = entries.clone();
+        misplaced.swap(marker, marker + 1);
+        let rules = StoreMaterializer::new(s.store())
+            .with_state(s.state())
+            .cut_rules();
+        assert!(rules.check_rebuild(&misplaced).is_err());
+        let missing: Vec<_> = entries
+            .into_iter()
+            .filter(|e| verona_model::cut::protocol_group(e) != Some(group))
+            .collect();
+        assert!(rules.check_rebuild(&missing).is_err());
+    }
+    crate::session::rebuild_tests::copy_layout(&mut s, &RequestPreamble::default(), vec![]);
     close_scope(&mut s, attempt, false).unwrap();
     let closed = request(&s);
     let answers = &closed["messages"][2]["content"];
@@ -634,6 +653,21 @@ fn invalid_sources_are_atomic_and_incomplete_rounds_use_only_the_cached_renderin
     let body = request(&s).to_string();
     assert!(body.contains("cached account") && body.contains("Elided 1 entries"));
     assert!(!body.contains("tool_use"));
+}
+
+#[test]
+fn a_rebuilt_trace_resolves_its_archived_opening_marker_and_selected_entries() {
+    let mut s = session();
+    let attempt = open_scope(&mut s, None);
+    let sources = round(&mut s, "archived-round");
+    let event = s.next_id();
+    let projection = trace(&s, event, &sources, 1, false);
+    close_projection(&mut s, attempt, event, projection).unwrap();
+    let before = request(&s);
+    crate::session::rebuild_tests::copy_layout(&mut s, &RequestPreamble::default(), vec![]);
+    let after = request(&s);
+    assert_eq!(after["messages"], before["messages"]);
+    assert!(after["messages"].to_string().contains("archived-round"));
 }
 
 #[test]

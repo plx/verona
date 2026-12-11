@@ -67,7 +67,7 @@
 //!
 //! # Not yet here
 //!
-//! Continue fresh and rebuilds belong to later work. The reducer refuses a
+//! Continue fresh belongs to later work. The reducer refuses a
 //! transition for those operations with [`TransitionError::Unsupported`]
 //! until their rules are added. An unwind and a finish `through` an outer
 //! attempt, which close several levels at once, are built and checked by
@@ -195,6 +195,7 @@ impl TransitionOperation {
                 | Self::Retry
                 | Self::Rewind
                 | Self::Fold
+                | Self::Rebuild
         )
     }
 }
@@ -237,6 +238,9 @@ pub struct ContextTransition {
     pub operation: TransitionOperation,
     /// The class of transition.
     pub class: TransitionClass,
+    /// Epoch, provenance and dispositions for a complete replacement layout (spec 10.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebuild: Option<Box<crate::rebuild::Record>>,
     /// The new context revision.
     pub revision: ContextRevision,
     /// The added entries, in order. Their ids are `revision.added`. They
@@ -396,6 +400,7 @@ pub(crate) fn derive_with_steps<R: ProtocolRules + ?Sized>(
     let transition = ContextTransition {
         operation: draft.operation,
         class: draft.operation.class(),
+        rebuild: None,
         revision,
         entries,
         scopes: draft.scopes,
@@ -413,7 +418,7 @@ pub(crate) fn derive_with_steps<R: ProtocolRules + ?Sized>(
 }
 
 /// Places new entries after `after`, chaining each to the one before.
-fn place(
+pub(crate) fn place(
     epoch_id: EpochId,
     after: Option<EntryId>,
     defined_by: EventRef,
@@ -815,6 +820,7 @@ impl ProtocolRules for Recorded {
 #[derive(Debug, Clone, Default)]
 pub struct ContextState {
     live: Option<LiveContext>,
+    archived: BTreeMap<EpochId, std::sync::Arc<LiveContext>>,
     revisions: BTreeMap<RevisionId, ContextRevision>,
     closures: BTreeMap<AttemptId, AttemptClosure>,
     outcomes: BTreeMap<OutcomeId, Outcome>,
@@ -824,6 +830,7 @@ pub struct ContextState {
 impl PartialEq for ContextState {
     fn eq(&self, other: &Self) -> bool {
         self.live == other.live
+            && self.archived == other.archived
             && self.revisions == other.revisions
             && self.closures == other.closures
             && self.outcomes == other.outcomes
@@ -869,6 +876,25 @@ impl ContextState {
     #[must_use]
     pub fn tree(&self) -> Option<&EntryTree> {
         self.live.as_ref().map(|live| &live.tree)
+    }
+
+    /// The immutable tree of a recorded epoch, including previous epochs.
+    #[must_use]
+    pub fn epoch_tree(&self, epoch: EpochId) -> Option<&EntryTree> {
+        self.tree()
+            .filter(|t| t.epoch_id() == epoch)
+            .or_else(|| self.archived.get(&epoch).map(|old| &old.tree))
+    }
+
+    /// The tree containing a session-local entry, including archived branches and epochs.
+    #[must_use]
+    pub fn tree_containing(&self, entry: EntryId) -> Option<&EntryTree> {
+        self.tree().filter(|t| t.contains(entry)).or_else(|| {
+            self.archived
+                .values()
+                .map(|old| &old.tree)
+                .find(|tree| tree.contains(entry))
+        })
     }
 
     /// The live context: the selected path in the current epoch.
@@ -935,10 +961,14 @@ impl ContextState {
 
     /// Starts an epoch: a new, empty tree, selected at its start.
     fn start_epoch(&mut self, epoch_id: EpochId) {
-        self.live = Some(LiveContext {
+        let initial = LiveContext {
             tree: EntryTree::new(epoch_id),
             head: Path::empty(epoch_id),
-        });
+        };
+        if let Some(previous) = self.live.replace(initial) {
+            self.archived
+                .insert(previous.tree.epoch_id(), std::sync::Arc::new(previous));
+        }
     }
 
     /// Records a proposal (`proposal.recorded`).
@@ -978,15 +1008,36 @@ impl ContextState {
 
 /// Starts an epoch (`epoch.started`, spec 4.3): the session's current epoch,
 /// with a new, empty entry tree selected at its start.
-pub(crate) fn start_epoch(state: &mut SessionState, epoch_id: EpochId) {
-    state.epoch_id = Some(epoch_id);
-    state.context.start_epoch(epoch_id);
+pub(crate) fn start_epoch(
+    state: &mut SessionState,
+    epoch: &crate::epoch::Epoch,
+) -> Result<(), TransitionError> {
+    // Old journals can describe an epoch boundary with an epoch.started event
+    // followed by ordinary appends. Recover that history and retain its previous
+    // tree. Current writers require the complete layout in one transition.
+    if state.context.epoch_tree(epoch.id).is_some()
+        || (state.epoch_id.is_some()
+            && (epoch.rebuilt_from != state.head_revision_id
+                || !matches!(
+                    epoch.reason,
+                    crate::epoch::EpochReason::Rebuild | crate::epoch::EpochReason::PreambleChange
+                )))
+    {
+        return Err(TransitionError::Malformed {
+            operation: TransitionOperation::Rebuild,
+            reason: "invalid legacy epoch boundary",
+        });
+    }
+    state.epoch_id = Some(epoch.id);
+    state.context.start_epoch(epoch.id);
+    Ok(())
 }
 
 /// How the validated transition changes the tree.
 enum Plan {
     Extend,
     Cut(LegalCut),
+    Rebuild(LiveContext),
 }
 
 /// Applies a committed transition to `state` (spec 8.1). Called by the
@@ -1010,11 +1061,18 @@ pub(crate) fn apply_transition(
         .live
         .as_mut()
         .ok_or(TransitionError::NoEpoch)?;
-    let head = match plan {
-        Plan::Extend => live.tree.extend(&live.head, transition.entries.clone())?,
-        Plan::Cut(cut) => live.tree.cut_and_extend(cut)?,
-    };
-    live.head = head;
+    match plan {
+        Plan::Extend => live.head = live.tree.extend(&live.head, transition.entries.clone())?,
+        Plan::Cut(cut) => live.head = live.tree.cut_and_extend(cut)?,
+        Plan::Rebuild(new) => {
+            let previous = std::mem::replace(live, new);
+            state.epoch_id = Some(revision.epoch_id);
+            state
+                .context
+                .archived
+                .insert(previous.tree.epoch_id(), std::sync::Arc::new(previous));
+        }
+    }
 
     for scope in &transition.scopes {
         state.scopes.insert(scope.clone());
@@ -1066,6 +1124,49 @@ pub(crate) fn apply_transition(
 }
 
 /// Validates a transition against the state without changing anything.
+pub(crate) fn validate_transition<R: ProtocolRules + ?Sized>(
+    state: &SessionState,
+    transition: &ContextTransition,
+    rules: &R,
+) -> Result<(), TransitionError> {
+    check(state, transition, rules).map(|_| ())
+}
+
+fn check_revision(
+    state: &SessionState,
+    transition: &ContextTransition,
+) -> Result<(), TransitionError> {
+    let revision = &transition.revision;
+    if state.context.revisions.contains_key(&revision.id) {
+        return Err(TransitionError::DuplicateRevision(revision.id));
+    }
+    if let Some(entry) = transition
+        .entries
+        .iter()
+        .find(|e| state.context.tree_containing(e.id()).is_some())
+    {
+        return Err(TreeError::DuplicateEntry { entry: entry.id() }.into());
+    }
+    revision.check_shape()?;
+    if transition
+        .entries
+        .iter()
+        .map(ContextEntry::id)
+        .ne(revision.added.iter().copied())
+    {
+        return Err(TransitionError::EntriesMismatch);
+    }
+    // Invariant 5: the actual preceding head.
+    if revision.previous_head != state.head_revision_id {
+        return Err(TransitionError::StaleHead {
+            expected: revision.previous_head,
+            selected: state.head_revision_id,
+        });
+    }
+
+    Ok(())
+}
+
 fn check<R: ProtocolRules + ?Sized>(
     state: &SessionState,
     transition: &ContextTransition,
@@ -1084,31 +1185,19 @@ fn check<R: ProtocolRules + ?Sized>(
     let session_id = state.session_id.ok_or(TransitionError::NoSession)?;
     let live = state.context.live()?;
     let revision = &transition.revision;
-    if revision.epoch_id != live.tree.epoch_id() {
+    if transition.rebuild.is_some() != (operation == TransitionOperation::Rebuild) {
+        return Err(TransitionError::Malformed {
+            operation,
+            reason: "epoch record must accompany exactly a rebuild",
+        });
+    }
+    if operation != TransitionOperation::Rebuild && revision.epoch_id != live.tree.epoch_id() {
         return Err(TransitionError::WrongEpoch {
             expected: live.tree.epoch_id(),
             found: revision.epoch_id,
         });
     }
-    if state.context.revisions.contains_key(&revision.id) {
-        return Err(TransitionError::DuplicateRevision(revision.id));
-    }
-    revision.check_shape()?;
-    if transition
-        .entries
-        .iter()
-        .map(ContextEntry::id)
-        .ne(revision.added.iter().copied())
-    {
-        return Err(TransitionError::EntriesMismatch);
-    }
-    // Invariant 5: the actual preceding head.
-    if revision.previous_head != state.head_revision_id {
-        return Err(TransitionError::StaleHead {
-            expected: revision.previous_head,
-            selected: state.head_revision_id,
-        });
-    }
+    check_revision(state, transition)?;
 
     let before = live.head.stack()?;
     let (plan, after) = match transition.class {
@@ -1141,7 +1230,11 @@ fn check<R: ProtocolRules + ?Sized>(
             let after = cut.stack().clone();
             (Plan::Cut(cut), after)
         }
-        TransitionClass::Rebuild => return Err(TransitionError::Unsupported(operation)),
+        TransitionClass::Rebuild => {
+            let (tree, head) = crate::rebuild::validate(state, transition, &before, rules)?;
+            let after = head.stack()?;
+            (Plan::Rebuild(LiveContext { tree, head }), after)
+        }
     };
 
     // A transition that closes several levels at once has the shape rules
@@ -1270,7 +1363,7 @@ fn check_lifecycle(
             || attempt.child_session_id.is_some()
             // Retry provenance is checked by `crate::retry`.
             || (attempt.retry_of.is_some() && transition.operation != TransitionOperation::Retry)
-            || attempt.continues.is_some()
+            || (attempt.continues.is_some() && transition.operation != TransitionOperation::Rebuild)
         {
             return Err(TransitionError::MalformedAttempt(attempt.id));
         }
@@ -1522,10 +1615,13 @@ fn check_operation(
         }
         // Checked against the cut by `crate::retry`, `crate::rewind` and
         // `crate::fold`.
-        TransitionOperation::Retry | TransitionOperation::Rewind | TransitionOperation::Fold => {}
-        TransitionOperation::Unwind
-        | TransitionOperation::ContinueFresh
-        | TransitionOperation::Rebuild => return Err(TransitionError::Unsupported(operation)),
+        TransitionOperation::Retry
+        | TransitionOperation::Rewind
+        | TransitionOperation::Fold
+        | TransitionOperation::Rebuild => {}
+        TransitionOperation::Unwind | TransitionOperation::ContinueFresh => {
+            return Err(TransitionError::Unsupported(operation));
+        }
     }
     Ok(())
 }
@@ -2404,6 +2500,7 @@ mod tests {
         // The correspondence rule itself refuses it, whatever the operation.
         let t = ContextTransition {
             operation: TransitionOperation::Append,
+            rebuild: None,
             class: TransitionClass::Extend,
             revision: ContextRevision {
                 id: draft.revision_id,
