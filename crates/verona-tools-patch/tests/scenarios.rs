@@ -1,0 +1,288 @@
+//! Upstream apply-patch filesystem cases and Verona authorization/tracking regressions (#175).
+
+use serde::Deserialize;
+use std::{collections::BTreeMap, fs, path::Path};
+use tempfile::tempdir;
+use verona_exec::{env::Environment, local::LocalEnvironment};
+use verona_tools_fs::state::{FileSnapshot, FileStateTracker, ReadRange};
+use verona_tools_patch::{Change, Patch};
+
+#[derive(Deserialize)]
+struct Scenario {
+    name: String,
+    input: BTreeMap<String, String>,
+    patch: String,
+    expected: BTreeMap<String, String>,
+}
+
+async fn seed(
+    env: &LocalEnvironment,
+    tracker: &FileStateTracker,
+    path: &str,
+    content: &[u8],
+    seen: ReadRange,
+) {
+    env.write_atomic(Path::new(path), content)
+        .await
+        .expect("create input file");
+    let path = env.resolve(Path::new(path)).expect("resolve input");
+    let snapshot = FileSnapshot::new(
+        content,
+        env.metadata(&path).await.expect("input metadata").modified,
+    );
+    tracker.record_read(&path, snapshot, seen);
+}
+
+fn tree(root: &Path, dir: &Path, out: &mut BTreeMap<String, Option<Vec<u8>>>) {
+    for entry in fs::read_dir(dir).expect("scenario directory") {
+        let path = entry.expect("scenario entry").path();
+        let relative = path
+            .strip_prefix(root)
+            .expect("path under scenario root")
+            .to_str()
+            .expect("UTF-8 fixture name")
+            .replace('\\', "/");
+        if path.is_dir() {
+            out.insert(relative, None);
+            tree(root, &path, out);
+        } else {
+            out.insert(relative, Some(fs::read(&path).expect("read scenario file")));
+        }
+    }
+}
+
+#[tokio::test]
+async fn matches_upstream_trees_and_line_endings() {
+    let mut cases: Vec<Scenario> =
+        serde_json::from_str(include_str!("fixtures/codex-scenarios.json")).unwrap();
+    assert_eq!(cases.len(), 25);
+    cases.extend(
+        serde_json::from_str::<Vec<Scenario>>(include_str!("fixtures/codex-line-cases.json"))
+            .unwrap(),
+    );
+    for case in cases {
+        let dir = tempdir().unwrap();
+        let env = LocalEnvironment::new(dir.path()).unwrap();
+        let tracker = FileStateTracker::new();
+        for (path, text) in case.input {
+            seed(&env, &tracker, &path, text.as_bytes(), ReadRange::Full).await;
+        }
+        let outcome = match Patch::parse(&case.patch) {
+            Ok(patch) => patch.apply(&env, &tracker, |_, _| true).await,
+            Err(e) => Err(e),
+        };
+        let number = case
+            .name
+            .split('_')
+            .next()
+            .and_then(|n| n.parse::<u32>().ok());
+        assert_eq!(
+            outcome.is_err(),
+            matches!(number, Some(5..=9 | 12 | 13 | 15)),
+            "{}: {outcome:?}",
+            case.name
+        );
+        let mut actual = BTreeMap::new();
+        tree(dir.path(), dir.path(), &mut actual);
+        let mut expected = BTreeMap::new();
+        for (path, text) in case.expected {
+            for parent in Path::new(&path)
+                .ancestors()
+                .skip(1)
+                .take_while(|p| !p.as_os_str().is_empty())
+            {
+                expected.insert(parent.to_str().unwrap().replace('\\', "/"), None);
+            }
+            expected.insert(path, Some(text.into_bytes()));
+        }
+        assert_eq!(actual, expected, "{}", case.name);
+        if number == Some(15) {
+            let already_written = env.resolve(Path::new("created.txt")).unwrap();
+            assert_eq!(
+                outcome.unwrap_err().completed,
+                [Change::Written(already_written.clone())]
+            );
+            assert!(tracker.get(&already_written).is_some());
+        }
+    }
+}
+
+fn patch(body: &str) -> Patch {
+    Patch::parse(&format!("*** Begin Patch\n{body}\n*** End Patch"))
+        .expect("well-formed test patch")
+}
+
+#[tokio::test]
+async fn stale_source_or_destination_refuses_the_entire_patch() {
+    for stale in ["origin", "target"] {
+        let dir = tempdir().unwrap();
+        let env = LocalEnvironment::new(dir.path()).unwrap();
+        let tracker = FileStateTracker::new();
+        for path in ["origin", "target"] {
+            seed(&env, &tracker, path, b"known\n", ReadRange::Full).await;
+        }
+        fs::write(dir.path().join(stale), "newer\n").unwrap();
+        let change = patch(
+            "*** Add File: first\n+hello\n*** Update File: origin\n*** Move to: target\n@@\n-known\n+replacement",
+        );
+        let error = change.apply(&env, &tracker, |_, _| true).await.unwrap_err();
+        assert!(error.message.contains("changed"), "{error}");
+        assert_eq!(error.completed, []);
+        assert!(!dir.path().join("first").exists());
+        assert_eq!(
+            fs::read_to_string(dir.path().join(stale)).unwrap(),
+            "newer\n"
+        );
+    }
+}
+
+#[tokio::test]
+async fn update_after_partial_read_keeps_the_range_and_full_replacement_check() {
+    let dir = tempdir().unwrap();
+    let env = LocalEnvironment::new(dir.path()).unwrap();
+    let tracker = FileStateTracker::new();
+    let range = ReadRange::Lines { first: 1, count: 1 };
+    seed(&env, &tracker, "one", b"one\ntwo\n", range).await;
+    patch("*** Update File: one\n@@\n-one\n+changed")
+        .apply(&env, &tracker, |_, _| true)
+        .await
+        .unwrap();
+    let path = env.resolve(Path::new("one")).unwrap();
+    assert_eq!(tracker.get(&path).unwrap().range, range);
+    assert!(
+        patch("*** Add File: one\n+overwrite")
+            .apply(&env, &tracker, |_, _| true)
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(path).unwrap(), b"changed\ntwo\n");
+}
+
+#[tokio::test]
+async fn policy_checks_move_destinations_and_workspace_confinement_before_writing() {
+    let dir = tempdir().unwrap();
+    let env = LocalEnvironment::new(dir.path()).unwrap();
+    let tracker = FileStateTracker::new();
+    seed(&env, &tracker, "src", b"old\n", ReadRange::Full).await;
+    for dest in ["private", "../outside"] {
+        let change = patch(&format!(
+            "*** Add File: first\n+created\n*** Update File: src\n*** Move to: {dest}\n@@\n-old\n+new"
+        ));
+        assert_eq!(
+            change.paths().collect::<Vec<_>>(),
+            [Path::new("first"), Path::new("src"), Path::new(dest)]
+        );
+        let err = change
+            .apply(&env, &tracker, |_, p| !p.ends_with("private"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.completed, []);
+        assert!(!dir.path().join("first").exists());
+    }
+}
+
+#[tokio::test]
+async fn overlapping_eof_chunks_leave_the_source_intact() {
+    let dir = tempdir().unwrap();
+    let env = LocalEnvironment::new(dir.path()).unwrap();
+    let tracker = FileStateTracker::new();
+    seed(&env, &tracker, "one", b"one\n", ReadRange::Full).await;
+    let change =
+        patch("*** Update File: one\n@@\n-one\n+first\n@@\n-one\n+second\n*** End of File");
+    assert!(change.apply(&env, &tracker, |_, _| true).await.is_err());
+    assert_eq!(fs::read(dir.path().join("one")).unwrap(), b"one\n");
+}
+
+proptest::proptest! {
+    #[test]
+    fn a_generated_update_preserves_other_lines_and_their_terminators(
+        before in proptest::collection::vec("[a-zA-Z0-9]{0,15}", 0..20),
+        after in proptest::collection::vec("[a-zA-Z0-9]{0,15}", 0..20),
+        inserted in "[a-zA-Z0-9]{0,25}",
+        ending in proptest::prop_oneof![proptest::strategy::Just("\n"), proptest::strategy::Just("\r\n"), proptest::strategy::Just("\r")],
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let dir = tempdir().unwrap();
+            let env = LocalEnvironment::new(dir.path()).unwrap();
+            let tracker = FileStateTracker::new();
+            let make = |middle: &str| before.iter().map(String::as_str).chain([middle]).chain(after.iter().map(String::as_str)).collect::<Vec<_>>().join(ending) + ending;
+            seed(&env,&tracker,"file",make("!marker!").as_bytes(), ReadRange::Full).await;
+            patch(&format!("*** Update File: file\n@@\n-!marker!\n+{inserted}")).apply(&env,&tracker,|_,_|true).await.unwrap();
+            proptest::prop_assert_eq!(fs::read_to_string(dir.path().join("file")).unwrap(), make(&inserted));
+            Ok(())
+        })?;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_symlinks_obey_the_target_policy_and_deletion_unlinks_only_the_entry() {
+    use std::os::unix::fs::symlink;
+    let dir = tempdir().unwrap();
+    let env = LocalEnvironment::new(dir.path()).unwrap();
+    let tracker = FileStateTracker::new();
+    let target = env.resolve(Path::new("data/target")).unwrap();
+    let alias = env.resolve(Path::new("alias")).unwrap();
+    seed(&env, &tracker, "data/target", b"old\n", ReadRange::Full).await;
+    symlink(&target, &alias).unwrap();
+    tracker.record_read(&alias, FileSnapshot::new(b"old\n", None), ReadRange::Full);
+    let update = patch("*** Update File: alias\n@@\n-old\n+new");
+    assert!(
+        update
+            .apply(&env, &tracker, |_, t| t != target)
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"old\n");
+    update.apply(&env, &tracker, |_, _| true).await.unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"new\n");
+    patch("*** Delete File: alias")
+        .apply(&env, &tracker, |_, _| true)
+        .await
+        .unwrap();
+    assert!(fs::symlink_metadata(&alias).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"new\n");
+    assert!(tracker.get(&alias).is_none());
+
+    let outside = tempdir().unwrap();
+    let other = outside.path().join("other");
+    fs::write(&other, "outside").unwrap();
+    symlink(outside.path(), dir.path().join("remote")).unwrap();
+    let denied = patch("*** Add File: first\n+first\n*** Delete File: remote/other")
+        .apply(&env, &tracker, |_, _| true)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.completed, []);
+    assert_eq!(fs::read(&other).unwrap(), b"outside");
+    assert!(!dir.path().join("first").exists());
+}
+
+#[tokio::test]
+async fn named_environment_and_ordered_changes_are_preserved() {
+    let dir = tempdir().unwrap();
+    let env = LocalEnvironment::new(dir.path()).unwrap();
+    let tracker = FileStateTracker::new();
+    let change = patch("*** Environment ID: elsewhere\n*** Add File: txt\n+hello");
+    assert!(change.apply(&env, &tracker, |_, _| true).await.is_err());
+    let change = patch(&format!(
+        "*** Environment ID: {}\n*** Add File: a\n+first\n*** Update File: a\n*** Move to: b\n@@\n-first\n+second",
+        env.id().as_str()
+    ));
+    let a = env.resolve(Path::new("a")).unwrap();
+    let b = env.resolve(Path::new("b")).unwrap();
+    assert_eq!(
+        change.apply(&env, &tracker, |_, _| true).await.unwrap(),
+        [
+            Change::Written(a.clone()),
+            Change::Written(b.clone()),
+            Change::Removed(a.clone())
+        ]
+    );
+    assert!(tracker.get(&a).is_none());
+    assert!(
+        tracker
+            .check_write(&b, Some(&FileSnapshot::new(b"second\n", None)))
+            .is_ok()
+    );
+}
