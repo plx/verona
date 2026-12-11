@@ -454,6 +454,15 @@ pub trait Environment: Send + Sync + fmt::Debug {
     /// Reads a whole file.
     async fn read(&self, path: &Path) -> EnvResult<Vec<u8>>;
 
+    /// Read at most `limit` bytes from a regular file, including when it grows
+    /// while being read. Backends without bounded reads return an error.
+    async fn read_prefix(&self, _path: &Path, _limit: usize) -> EnvResult<Vec<u8>> {
+        Err(EnvError::Unsupported {
+            backend: self.kind(),
+            operation: "bounded file reads",
+        })
+    }
+
     /// Replaces a file's contents atomically, creating it and any missing
     /// parent directories.
     async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()>;

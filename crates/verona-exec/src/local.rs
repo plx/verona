@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::env::{
     CancelSignal, DirEntry, EnvError, EnvResult, Environment, EnvironmentId, EnvironmentKind,
@@ -282,6 +282,18 @@ impl Environment for LocalEnvironment {
         tokio::fs::read(&real)
             .await
             .map_err(|err| EnvError::from_io("read", &resolved, err))
+    }
+
+    async fn read_prefix(&self, path: &Path, limit: usize) -> EnvResult<Vec<u8>> {
+        let (resolved, real) = self.locate(path).await?;
+        let fail = |error| EnvError::from_io("read", &resolved, error);
+        let file = tokio::fs::File::open(real).await.map_err(fail)?;
+        let mut bytes = Vec::new();
+        file.take(limit as u64)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(fail)?;
+        Ok(bytes)
     }
 
     async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()> {

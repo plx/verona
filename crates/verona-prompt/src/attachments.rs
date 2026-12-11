@@ -1,0 +1,317 @@
+//! Resolve explicit user attachments to frozen canonical content and provenance (#169).
+//!
+//! Local paths use the caller's confined execution environment. URLs are
+//! fetched at attachment time. Replaying the serialized [`Attachment`] reads
+//! neither its original path nor its URL. Inputs, bytes sent to the model,
+//! and any truncation are recorded separately.
+
+//!
+//! ```no_run
+//! use verona_exec::local::LocalEnvironment;
+//! use verona_prompt::attachments::{AttachmentLimits, AttachmentResolver, Mention};
+//!
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! let environment = LocalEnvironment::new(".")?;
+//! let resolver = AttachmentResolver::new(&environment, AttachmentLimits::default())?;
+//! let selection: Mention = "@src/main.rs#L2-L7".parse()?;
+//! let attachment = resolver.resolve(&selection).await?;
+//! let receipt = serde_json::to_vec(&attachment)?;
+//! # Ok(())
+//! # }
+//! ```
+
+use crate::{
+    registry::TemplateRegistry,
+    template::{TemplateError, TemplateRef},
+};
+use reqwest::{Client, Url};
+use serde::{Deserialize, Serialize};
+use std::{path::PathBuf, str::FromStr, time::Duration};
+use verona_content::block::ContentBlock;
+use verona_exec::env::{EnvError, Environment, FileKind};
+
+mod content;
+
+/// An explicitly selected input. A filesystem path can resolve to text, an
+/// image, a PDF or a directory listing. Selections use inclusive, one-based lines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Mention {
+    /// A file or a directory within the execution environment.
+    Path {
+        /// The path as entered by the user.
+        path: PathBuf,
+    },
+    /// Selected lines of a text file.
+    Selection {
+        /// The file as entered by the user.
+        path: PathBuf,
+        /// First line to include.
+        start: usize,
+        /// Last line to include.
+        end: usize,
+    },
+    /// An explicit HTTP or HTTPS URL.
+    Url {
+        /// The URL as entered by the user.
+        url: String,
+    },
+}
+
+impl FromStr for Mention {
+    type Err = AttachmentError;
+    /// Parse a literal path, HTTP(S) URL, or `file#L2-L7`/`file#L2` selection.
+    /// A leading `@` is accepted for mention syntax. Use `./@name` for a
+    /// filename starting with a literal `@`.
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let input = input.strip_prefix('@').unwrap_or(input);
+        if input.is_empty() {
+            return Err(AttachmentError::Empty);
+        }
+        if input.contains("://") {
+            checked_url(input)?;
+            return Ok(Self::Url { url: input.into() });
+        }
+        if let Some((file, range)) = input.rsplit_once("#L")
+            && range.starts_with(|c: char| c.is_ascii_digit())
+        {
+            let (start, end) = range.split_once("-L").unwrap_or((range, range));
+            let start = start.parse().map_err(|_| AttachmentError::Range)?;
+            let end = end.parse().map_err(|_| AttachmentError::Range)?;
+            if file.is_empty() || start == 0 || end < start {
+                return Err(AttachmentError::Range);
+            }
+            return Ok(Self::Selection {
+                path: file.into(),
+                start,
+                end,
+            });
+        }
+        Ok(Self::Path { path: input.into() })
+    }
+}
+
+/// Where an attachment was resolved. This accompanies the exact included content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    /// The path in its execution environment.
+    Workspace {
+        /// Stable environment id.
+        environment: String,
+        /// Absolute resolved path.
+        path: PathBuf,
+    },
+    /// The final URL after redirects.
+    Remote {
+        /// Effective HTTP(S) URL.
+        url: String,
+    },
+}
+
+/// Journal-ready receipt. The first block identifies the source and any
+/// truncation; following blocks hold the selected text or native media.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// The user's original selection.
+    pub mention: Mention,
+    /// The resolved source.
+    pub origin: Origin,
+    /// BLAKE3 of the original body when the complete file/response was read.
+    /// A directory records the listing as canonical content instead.
+    pub source_digest: Option<String>,
+    /// Some source content was omitted due to a limit.
+    pub truncated: bool,
+    /// The template used to identify the attachment.
+    pub template: TemplateRef,
+    /// Template dependencies used to render the source line.
+    pub dependencies: Vec<TemplateRef>,
+    /// The exact blocks to include in the message.
+    pub blocks: Vec<ContentBlock>,
+}
+
+/// Per-attachment limits. Long text is shortened on a UTF-8 boundary and an
+/// oversized media body is omitted whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachmentLimits {
+    /// Maximum source bytes to materialize. Defaults to 5 MiB.
+    pub source_bytes: usize,
+    /// Maximum bytes of model-facing text per attachment, excluding its label. Defaults to 100 KiB.
+    pub text_bytes: usize,
+    /// Maximum names in a directory listing. Defaults to 256.
+    pub directory_entries: usize,
+}
+
+impl Default for AttachmentLimits {
+    fn default() -> Self {
+        Self {
+            source_bytes: 5 * 1024 * 1024,
+            text_bytes: 100 * 1024,
+            directory_entries: 256,
+        }
+    }
+}
+
+/// Failure to resolve an explicit user input.
+#[derive(Debug, thiserror::Error)]
+pub enum AttachmentError {
+    /// The reference was empty.
+    #[error("empty attachment mention")]
+    Empty,
+    /// A line range was malformed or outside the complete file.
+    #[error("attachment selection requires an existing, inclusive one-based line range")]
+    Range,
+    /// The reference did not identify a regular file or a directory, or a path was not UTF-8.
+    #[error("unsupported attachment path: {0}")]
+    Path(PathBuf),
+    /// Only HTTP(S) addresses without embedded credentials are accepted.
+    #[error("attachment requires an HTTP(S) URL without embedded credentials")]
+    Url,
+    /// The environment denied the path or could not read it.
+    #[error(transparent)]
+    Environment(#[from] EnvError),
+    /// The HTTP fetch failed.
+    #[error("fetching attachment: {0}")]
+    Http(#[from] reqwest::Error),
+    /// The file cannot be represented as text or supported media.
+    #[error("unsupported binary attachment: {0}")]
+    Binary(String),
+    /// A source label could not be rendered.
+    #[error(transparent)]
+    Template(#[from] TemplateError),
+}
+
+fn checked_url(raw: &str) -> Result<Url, AttachmentError> {
+    let url = Url::parse(raw).map_err(|_| AttachmentError::Url)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(AttachmentError::Url);
+    }
+    Ok(url)
+}
+
+/// A resolver for explicit user inputs. It carries no provider credentials.
+#[derive(Debug)]
+pub struct AttachmentResolver<'a> {
+    environment: &'a dyn Environment,
+    http: Client,
+    limits: AttachmentLimits,
+    templates: TemplateRegistry,
+}
+
+impl<'a> AttachmentResolver<'a> {
+    /// Build a resolver with bounded HTTP reads and the embedded source template.
+    ///
+    /// # Errors
+    ///
+    /// Returns a client setup or template error.
+    pub fn new(
+        environment: &'a dyn Environment,
+        limits: AttachmentLimits,
+    ) -> Result<Self, AttachmentError> {
+        let redirects = reqwest::redirect::Policy::custom(|hop| {
+            if checked_url(hop.url().as_str()).is_err() {
+                return hop.error("unsupported attachment redirect");
+            }
+            if hop.previous().len() >= 10 {
+                return hop.error("too many attachment redirects");
+            }
+            hop.follow()
+        });
+        let http = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(redirects)
+            .build()?;
+        let templates = TemplateRegistry::from_embedded([(
+            "attachments/source.md",
+            include_str!("../templates/attachments/source.md"),
+        )])?;
+        Ok(Self {
+            environment,
+            http,
+            limits,
+            templates,
+        })
+    }
+
+    /// Read and freeze one explicit attachment.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed error for unavailable sources, unsupported content, and invalid selections.
+    pub async fn resolve(&self, mention: &Mention) -> Result<Attachment, AttachmentError> {
+        let limit = self.limits.source_bytes.saturating_add(1);
+        let (origin, label, body) = match mention {
+            Mention::Path { path } | Mention::Selection { path, .. } => {
+                let resolved = self.environment.resolve(path)?;
+                let label = resolved
+                    .to_str()
+                    .ok_or_else(|| AttachmentError::Path(resolved.clone()))?
+                    .to_owned();
+                let origin = Origin::Workspace {
+                    environment: self.environment.id().as_str().into(),
+                    path: resolved.clone(),
+                };
+                let meta = self.environment.metadata(&resolved).await?;
+                let body = match meta.kind {
+                    FileKind::Dir if matches!(mention, Mention::Path { .. }) => content::directory(
+                        self.environment.read_dir(&resolved).await?,
+                        self.limits,
+                    )?,
+                    FileKind::File => {
+                        let bytes = self.environment.read_prefix(&resolved, limit).await?;
+                        content::body(bytes, mention, self.limits)?
+                    }
+                    _ => return Err(AttachmentError::Path(resolved)),
+                };
+                (origin, label, body)
+            }
+            Mention::Url { url } => {
+                let mut response = self
+                    .http
+                    .get(checked_url(url)?)
+                    .send()
+                    .await?
+                    .error_for_status()?;
+                let effective = checked_url(response.url().as_str())?.to_string();
+                let mut bytes = Vec::new();
+                while bytes.len() < limit {
+                    let Some(chunk) = response.chunk().await? else {
+                        break;
+                    };
+                    let take = chunk.len().min(limit - bytes.len());
+                    bytes.extend_from_slice(&chunk[..take]);
+                }
+                (
+                    Origin::Remote {
+                        url: effective.clone(),
+                    },
+                    effective,
+                    content::body(bytes, mention, self.limits)?,
+                )
+            }
+        };
+        let label = match mention {
+            Mention::Selection { start, end, .. } => format!("{label}#L{start}-L{end}"),
+            _ => label,
+        };
+        let rendered = self.templates.render(
+            "attachments/source.md",
+            &minijinja::context!(source=>label,truncated=>body.truncation.as_deref()),
+        )?;
+        let mut blocks = vec![ContentBlock::text(rendered.text)];
+        blocks.extend(body.content);
+        Ok(Attachment {
+            mention: mention.clone(),
+            origin,
+            source_digest: body.digest,
+            truncated: body.truncation.is_some(),
+            template: rendered.template,
+            dependencies: rendered.dependencies,
+            blocks,
+        })
+    }
+}

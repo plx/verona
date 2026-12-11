@@ -11,6 +11,10 @@ publish.workspace = true
 [dependencies]
 verona-content = { workspace = true }
 verona-model = { workspace = true }
+verona-exec = { workspace = true }
+verona-tools-fs = { workspace = true }
+base64 = { workspace = true }
+reqwest = { workspace = true }
 blake3 = { workspace = true }
 minijinja = { workspace = true }
 serde = { workspace = true }
@@ -19,6 +23,8 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+tokio = { workspace = true }
+wiremock = { workspace = true }
 
 [lints]
 workspace = true
