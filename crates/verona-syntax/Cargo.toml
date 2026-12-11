@@ -8,9 +8,18 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["bash", "python", "rust"]
+bash = ["dep:tree-sitter-bash"]
+python = ["dep:tree-sitter-python"]
+rust = ["dep:tree-sitter-rust"]
+
 [dependencies]
 tree-sitter = { workspace = true }
-tree-sitter-bash = { workspace = true }
+tree-sitter-bash = { workspace = true, optional = true }
+tree-sitter-python = { workspace = true, optional = true }
+tree-sitter-rust = { workspace = true, optional = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
