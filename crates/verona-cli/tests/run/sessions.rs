@@ -245,3 +245,75 @@ async fn sealed_sessions_keep_their_titles_and_never_win_latest_active() {
         .unwrap();
     assert_eq!(wrong.status.code(), Some(1));
 }
+
+#[tokio::test]
+async fn a_resumed_session_checks_the_current_checkout_trust_before_running_tools() {
+    let f = Fixture::new();
+    let config = f.0.join(".verona");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[permissions]\nallow=['Bash(printf:*)']\n",
+    )
+    .unwrap();
+    let server = MockServer::start().await;
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("POST")).and(path("/v1/messages"))
+        .respond_with(move |_: &wiremock::Request| {
+            let index = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let text = if index.is_multiple_of(2) {
+                response_with(
+                    &json!({"type":"tool_use","id":format!("trust-{index}"),"name":"shell","input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":r#"{"command":"printf 'fixture allowed'"}"#}),
+                    "tool_use",
+                )
+            } else {
+                response()
+            };
+            ResponseTemplate::new(200).set_body_raw(text,"text/event-stream")
+        }).expect(4).mount(&server).await;
+    let cmd = |decision| {
+        let mut c = f.subcommand("", "trust");
+        c.arg(decision);
+        c
+    };
+    assert!(cmd("--yes").output().await.unwrap().status.success());
+    let url = server.uri();
+    let first = json_output(
+        &f.command(&url)
+            .env("SHELL", "/bin/sh")
+            .args(["Call the fixture shell.", "-o", "json"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert!(cmd("--revoke").output().await.unwrap().status.success());
+    let id = first["session"].as_str().unwrap();
+    let resumed = json_output(
+        &sessions(&f, &url, false)
+            .env("SHELL", "/bin/sh")
+            .args([
+                "resume",
+                id,
+                "--prompt",
+                "Try the same operation again.",
+                "--json",
+            ])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(resumed["session"], id);
+    let requests = server.received_requests().await.unwrap();
+    for (index, allowed) in [(1, true), (3, false)] {
+        let body: Value = requests[index].body_json().unwrap();
+        let last = body["messages"].as_array().unwrap().last().unwrap();
+        let result = &last["content"][0];
+        assert_eq!(result["type"], "tool_result");
+        assert_eq!(
+            !result["is_error"].as_bool().unwrap_or(false),
+            allowed,
+            "{result}"
+        );
+    }
+}
