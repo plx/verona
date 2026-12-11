@@ -5,7 +5,7 @@
 //! in the project's data directory. Creation and resumption commit ordinary
 //! model events. Listing reads only the project's rebuildable catalog.
 
-use verona_model::apply::{Payload, SCHEMA_VERSION};
+use verona_model::apply::Payload;
 use verona_model::control::ConfigApplied;
 use verona_model::event::{EventPayload, RawEvent};
 use verona_model::id::{IdGen, Seq, SessionId, SystemIdGen};
@@ -164,7 +164,7 @@ impl ProjectStore {
                 recorded_at: Timestamp::from_millis(UnixMillis::now().0),
                 occurred_at: None,
                 kind: payload.kind(),
-                schema_version: SCHEMA_VERSION,
+                schema_version: payload.current_schema_version(),
                 actor: ActorRef::Harness,
                 caused_by: Vec::new(),
                 attribution: None,
