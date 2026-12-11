@@ -378,6 +378,7 @@ impl Loader {
 /// Merged configuration, with the provenance of every value.
 #[derive(Debug, Clone)]
 pub struct Config {
+    selected_profile: Option<String>,
     schema: Schema,
     layers: Vec<LayerData>,
     values: Table,
@@ -446,6 +447,7 @@ impl Config {
             });
         }
         let config = Self {
+            selected_profile: selected.map(str::to_owned),
             schema,
             layers,
             values,
@@ -465,6 +467,12 @@ impl Config {
             }
         }
         Ok(config)
+    }
+
+    /// Named profile selected after applying flag and environment precedence.
+    #[must_use]
+    pub fn selected_profile(&self) -> Option<&str> {
+        self.selected_profile.as_deref()
     }
 
     /// The merged values.

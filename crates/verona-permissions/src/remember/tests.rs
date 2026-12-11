@@ -89,6 +89,63 @@ allow = ['Read']
 }
 
 #[test]
+fn profile_overrides_receive_scoped_grants_and_are_rechecked_after_removal() {
+    use verona_config::{layer::KeyPath, load::Loader};
+    let (_dir, layout, _, files) = fixture();
+    let path = layout.config_dir().join("config.toml");
+    fs::create_dir_all(layout.config_dir()).unwrap();
+    let original = "# base rule\n[permissions]\nrules=[{effect='allow',tool={name='base'}}]\n[profiles.'team.one'.permissions]\nrules=[] # profile rules\n[profiles.empty]\n";
+    fs::write(&path, original).unwrap();
+    let load = |name| Loader::new().user_file(&path).profile(name).load().unwrap();
+    let effective = |name| -> Vec<Rule> {
+        load(name)
+            .get(&KeyPath::new(["permissions", "rules"]))
+            .unwrap()
+            .clone()
+            .try_into()
+            .unwrap()
+    };
+    let config = load("team.one");
+    let files = files.with_profile(config.selected_profile());
+    let scoped = allow("profile-only", RememberScope::User);
+    files.persist(&scoped).unwrap();
+    assert_eq!(effective("team.one"), std::slice::from_ref(&scoped.rule));
+    assert_eq!(
+        effective("empty"),
+        [allow("base", RememberScope::User).rule]
+    );
+    let mut shared = RuleSet::new();
+    files.include_recent(&mut shared).unwrap();
+    assert_eq!(
+        shared.layer(Layer::User),
+        std::slice::from_ref(&scoped.rule)
+    );
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .contains("# profile rules")
+    );
+    // Move the rule into the base only. The active profile still replaces it.
+    fs::write(
+        &path,
+        original.replace("name='base'", "name='profile-only'"),
+    )
+    .unwrap();
+    let mut removed = RuleSet::new();
+    files.include_recent(&mut removed).unwrap();
+    assert_eq!(removed.layer(Layer::User), []);
+    assert_eq!(effective("team.one"), []);
+    // A selected profile which inherits the base array writes there.
+    let inherited = allow("inherited", RememberScope::User);
+    files
+        .with_profile(Some("empty"))
+        .persist(&inherited)
+        .unwrap();
+    assert!(effective("empty").contains(&inherited.rule));
+    assert_eq!(effective("team.one"), []);
+}
+
+#[test]
 fn existing_inline_and_array_table_syntax_and_comments_survive() {
     let input = [
         "# preamble\n[permissions]\nrules = [] # keep array\n[other]\nx=1 # leave alone\n",
@@ -99,7 +156,7 @@ fn existing_inline_and_array_table_syntax_and_comments_survive() {
     let rule = Rule::allow(ToolSelector::name("shell"))
         .with_arg(ArgPattern::command("printf 'two words'"));
     for original in input {
-        let updated = append(original, &rule).unwrap().unwrap();
+        let updated = append(original, &rule, None).unwrap().unwrap();
         for comment in original
             .lines()
             .filter_map(|s| s.split_once('#').map(|(_, c)| c))
@@ -117,7 +174,7 @@ fn existing_inline_and_array_table_syntax_and_comments_survive() {
                 .rules,
             expected
         );
-        assert!(append(&updated, &rule).unwrap().is_none());
+        assert!(append(&updated, &rule, None).unwrap().is_none());
     }
 }
 
@@ -193,10 +250,10 @@ proptest! {
     fn permission_fields_roundtrip_through_repeated_writes(field in "[a-z_]{1,10}", words in "[A-Za-z 0-9']{1,25}") {
         let original = "# agent settings\n[permissions]\nrules=[] # existing\n";
         let rule = Rule::allow(ToolSelector::name("notes")).with_arg(ArgPattern::field(field, words));
-        let updated = append(original,&rule).unwrap().unwrap();
+        let updated = append(original,&rule,None).unwrap().unwrap();
         prop_assert!(updated.contains("# agent settings"));
         let config: PermissionConfig = toml_edit::de::from_str(&updated).unwrap();
         prop_assert_eq!(&config.permissions.rules, &vec![rule.clone()]);
-        prop_assert_eq!(append(&updated, &rule).unwrap(), None);
+        prop_assert_eq!(append(&updated, &rule, None).unwrap(), None);
     }
 }

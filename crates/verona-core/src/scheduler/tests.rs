@@ -431,7 +431,12 @@ async fn a_failed_config_write_keeps_the_recorded_decision_and_does_not_execute(
     std::fs::write(&file, "[unfinished").unwrap();
     let trace = Arc::new(Timeline::default());
     let mut first = agent(
-        two_turns(Turn::new().tool_call("c", "change", json!({})), "c"),
+        two_turns(
+            Turn::new()
+                .tool_call("c", "change", json!({}))
+                .tool_call("d", "change", json!({})),
+            "c",
+        ),
         probes(&trace),
         None,
     );
@@ -443,6 +448,15 @@ async fn a_failed_config_write_keeps_the_recorded_decision_and_does_not_execute(
     let outcome = first.run().await.unwrap();
     assert_eq!(trace.seen.lock().unwrap().len(), 0);
     assert_eq!(first.session.state().grants.active().count(), 0);
+    assert_eq!(outcome.operations.len(), 2);
+    let second = recorded(&first, outcome.operations[1]);
+    assert_eq!(second["approval"]["decision"]["kind"], "allow-and-remember");
+    assert!(
+        second["denial"]
+            .as_str()
+            .unwrap()
+            .contains("invalid permission configuration")
+    );
     let result = recorded(&first, outcome.operations[0]);
     let failure = first
         .session

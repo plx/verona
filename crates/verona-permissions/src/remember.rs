@@ -25,6 +25,7 @@ pub struct ApprovalFiles {
     user: PathBuf,
     personal: PathBuf,
     checkout: ProjectIdentity,
+    profile: Option<String>,
     recent: Arc<Mutex<RuleSet>>,
 }
 
@@ -36,8 +37,17 @@ impl ApprovalFiles {
             user: layout.config_dir().join("config.toml"),
             personal: layout.personal_file(&checkout),
             checkout,
+            profile: None,
             recent: Arc::default(),
         }
+    }
+
+    /// Select the loader's active profile. A file whose profile replaces its
+    /// base rules receives the grant in the effective profile array.
+    #[must_use]
+    pub fn with_profile(mut self, profile: Option<&str>) -> Self {
+        self.profile = profile.map(str::to_owned);
+        self
     }
 
     /// Add this approval to its file, retaining existing comments and rules.
@@ -69,7 +79,12 @@ impl ApprovalFiles {
             })?;
         }
         let header = (approval.scope == RememberScope::Project).then(|| self.checkout.header());
-        write_rule(&path, &approval.rule, header.as_deref().unwrap_or(""))?;
+        write_rule(
+            &path,
+            &approval.rule,
+            header.as_deref().unwrap_or(""),
+            self.profile.as_deref(),
+        )?;
         if matches!(approval.scope, RememberScope::User | RememberScope::Project) {
             let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
             if !recent.layer(approval.layer()).contains(&approval.rule) {
@@ -108,13 +123,15 @@ impl ApprovalFiles {
                     });
                 }
             };
-            let current: PermissionConfig =
-                toml_edit::de::from_str(&text).map_err(|error| RememberError::Config {
-                    path: path.clone(),
-                    detail: error.to_string(),
+            let (_, _, effective) =
+                parse_rules(&text, self.profile.as_deref()).map_err(|detail| {
+                    RememberError::Config {
+                        path: path.clone(),
+                        detail,
+                    }
                 })?;
             for rule in issued {
-                if current.permissions.rules.contains(rule) && !rules.layer(layer).contains(rule) {
+                if effective.contains(rule) && !rules.layer(layer).contains(rule) {
                     rules.push(layer, rule.clone());
                 }
             }
@@ -150,7 +167,12 @@ pub enum RememberError {
     NoDestination(RememberScope),
 }
 
-fn write_rule(path: &Path, rule: &Rule, header: &str) -> Result<(), RememberError> {
+fn write_rule(
+    path: &Path,
+    rule: &Rule,
+    header: &str,
+    profile: Option<&str>,
+) -> Result<(), RememberError> {
     let io = |source| RememberError::Io {
         path: path.to_owned(),
         source,
@@ -189,7 +211,7 @@ fn write_rule(path: &Path, rule: &Rule, header: &str) -> Result<(), RememberErro
         Err(error) if error.kind() == io::ErrorKind::NotFound => (header.to_owned(), None),
         Err(error) => return Err(io(error)),
     };
-    let Some(updated) = append(&text, rule).map_err(|detail| RememberError::Config {
+    let Some(updated) = append(&text, rule, profile).map_err(|detail| RememberError::Config {
         path: path.to_owned(),
         detail,
     })?
@@ -222,11 +244,48 @@ struct Rules {
     rules: Vec<Rule>,
 }
 
-fn append(text: &str, rule: &Rule) -> Result<Option<String>, String> {
-    let mut doc = text.parse::<DocumentMut>().map_err(|err| err.to_string())?;
-    let existing: PermissionConfig =
-        toml_edit::de::from_document(doc.clone()).map_err(|err| err.to_string())?;
-    if existing.permissions.rules.contains(rule) {
+/// Resolve the same-file array override used by the config loader, preserving
+/// the parsed document for an in-place edit of the selected destination.
+fn parse_rules<'a>(
+    text: &str,
+    profile: Option<&'a str>,
+) -> Result<(DocumentMut, Option<&'a str>, Vec<Rule>), String> {
+    let doc = text.parse::<DocumentMut>().map_err(|err| err.to_string())?;
+    let selected = profile.filter(|name| {
+        doc.get("profiles")
+            .and_then(|profiles| profiles.get(name))
+            .is_some()
+    });
+    let mut destination = None;
+    if let Some(name) = selected {
+        let table = doc["profiles"][name]
+            .as_table_like()
+            .ok_or("selected profile must be a table")?;
+        if let Some(permissions) = table.get("permissions")
+            && permissions
+                .as_table_like()
+                .ok_or("profile permissions must be a table")?
+                .contains_key("rules")
+        {
+            destination = Some(name);
+        }
+    }
+    let effective = match destination {
+        None => doc.clone(),
+        Some(name) => doc["profiles"][name]
+            .clone()
+            .into_table()
+            .map_err(|_| "profile must be a table")?
+            .into(),
+    };
+    let parsed: PermissionConfig =
+        toml_edit::de::from_document(effective).map_err(|error| error.to_string())?;
+    Ok((doc, destination, parsed.permissions.rules))
+}
+
+fn append(text: &str, rule: &Rule, profile: Option<&str>) -> Result<Option<String>, String> {
+    let (mut doc, destination, existing) = parse_rules(text, profile)?;
+    if existing.contains(rule) {
         return Ok(None);
     }
     // TOML stores a comment-only file as trailing trivia. Keep it above the
@@ -242,7 +301,13 @@ fn append(text: &str, rule: &Rule) -> Result<Option<String>, String> {
     let table = toml_edit::ser::to_document(rule)
         .map_err(|err| err.to_string())?
         .into_table();
-    let permissions = doc
+    let target: &mut dyn toml_edit::TableLike = match destination {
+        Some(name) => doc["profiles"][name]
+            .as_table_like_mut()
+            .ok_or("profile must be a table")?,
+        None => doc.as_table_mut(),
+    };
+    let permissions = target
         .entry("permissions")
         .or_insert_with(|| Item::Table(Table::new()));
     let inline = permissions.is_inline_table();
