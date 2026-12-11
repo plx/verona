@@ -215,6 +215,7 @@ pub fn command(
     Ok(Imported {
         value: Command::imported(
             name,
+            source,
             metadata,
             reference,
             Arguments {
