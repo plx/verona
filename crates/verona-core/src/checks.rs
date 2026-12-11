@@ -163,7 +163,7 @@ impl Check {
         }
         Ok(command(&settings.ambient)?.map(|cmd| Self {
             command: cmd.into(),
-            checkout: settings.checkout_check,
+            checkout: settings.check_authority == crate::controls::CheckAuthority::Checkout,
             active: None,
         }))
     }

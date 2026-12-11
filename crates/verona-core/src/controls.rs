@@ -121,6 +121,13 @@ pub struct ModelOverride {
     pub effort: Option<Effort>,
 }
 
+/// Authority that supplied a recorded after-edit command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckAuthority {
+    Host,
+    Checkout,
+}
+
 /// Session settings materialized from the reducer's configuration projection.
 #[derive(Debug)]
 pub struct SessionSettings {
@@ -139,7 +146,7 @@ pub struct SessionSettings {
     mode_from_user: bool,
     has_config_snapshot: bool,
     pub(crate) workspace_trusted: bool,
-    pub(crate) checkout_check: bool,
+    pub(crate) check_authority: CheckAuthority,
 }
 
 impl Default for SessionSettings {
@@ -154,7 +161,7 @@ impl Default for SessionSettings {
             mode_from_user: false,
             has_config_snapshot: false,
             workspace_trusted: false,
-            checkout_check: false,
+            check_authority: CheckAuthority::Host,
         }
     }
 }
@@ -179,14 +186,18 @@ impl SessionSettings {
                 let values: toml::Table = toml::from_str(&toml)?;
                 if reset {
                     self.workspace_trusted = workspace_trusted;
-                    self.checkout_check = false;
+                    self.check_authority = CheckAuthority::Host;
                     self.ambient.clear();
                     if !self.mode_from_user {
                         self.permission_mode = PermissionMode::default();
                     }
                 }
                 if crate::checks::command(&values)?.is_some() {
-                    self.checkout_check = checkout_check;
+                    self.check_authority = if checkout_check {
+                        CheckAuthority::Checkout
+                    } else {
+                        CheckAuthority::Host
+                    };
                 }
                 self.apply_layer(&values)?;
             }
