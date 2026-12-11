@@ -237,12 +237,12 @@ impl Pending {
             .get(choice.provider.as_str(), choice.model.as_str())
             .and_then(|m| u32::try_from(m.output_limit).ok())
             .unwrap_or(u32::MAX);
-        model.output.max_output_tokens = Some(
-            self.output_limit()
-                .min(catalog_limit)
-                .min(model.output.max_output_tokens.unwrap_or(u32::MAX))
-                .max(1),
-        );
+        let max_tokens = self
+            .output_limit()
+            .min(catalog_limit)
+            .min(model.output.max_output_tokens.unwrap_or(u32::MAX))
+            .max(1);
+        cap_summary_output(model, max_tokens);
         model.output_schema = None;
         model.tool_choice = ToolChoice::None;
     }
@@ -474,6 +474,33 @@ impl AgentLoop {
     }
 }
 
+fn cap_summary_output(model: &mut crate::prepare::ModelConfig, max_tokens: u32) {
+    model.output.max_output_tokens = Some(max_tokens);
+    // A manual budget must leave room for the handoff text. When the
+    // inherited allocation consumes the whole response, use provider defaults
+    // for this invocation. This also covers raw Messages thinking options.
+    if model
+        .reasoning
+        .and_then(|r| r.budget_tokens)
+        .is_some_and(|budget| budget >= max_tokens)
+    {
+        model.reasoning = None;
+    }
+    if let Some(options) = model
+        .extras
+        .get_mut(verona_provider_anthropic::lower::PROVIDER)
+        && options.get("thinking").is_some_and(|thinking| {
+            thinking["type"] == "enabled"
+                && thinking["budget_tokens"]
+                    .as_u64()
+                    .is_some_and(|budget| budget >= u64::from(max_tokens))
+        })
+    {
+        options.remove("thinking");
+        model.reasoning = None;
+    }
+}
+
 fn fit_excerpts(
     excerpts: &[(EntryId, String)],
     mut remaining: u64,
@@ -515,6 +542,44 @@ mod tests {
     use proptest::prelude::*;
     use verona_model::id::{IdGen, SequentialIdGen};
     use verona_tokens::heuristic::HeuristicEstimator;
+
+    #[test]
+    fn bounded_summary_lowers_on_a_manual_thinking_model() {
+        use verona_provider::request::ReasoningControls;
+        use verona_provider_anthropic::lower::{PROVIDER, lower};
+
+        for raw in [false, true] {
+            for limit in [512, 2048, 4096, 8192] {
+                let mut model = crate::prepare::ModelConfig::new("claude-sonnet-4-5");
+                if raw {
+                    model.extras.entry(PROVIDER.to_owned()).or_default().insert(
+                        "thinking".into(),
+                        serde_json::json!({"type":"enabled","budget_tokens":4096}),
+                    );
+                } else {
+                    model.reasoning = Some(ReasoningControls {
+                        budget_tokens: Some(4096),
+                        ..Default::default()
+                    });
+                }
+                cap_summary_output(&mut model, limit);
+                let mut request = CanonicalRequest::new(model.model.clone());
+                model.apply_to(&mut request);
+                request.items.push(RequestItem::new(
+                    "focus",
+                    Item::text(Role::User, "Summarize."),
+                ));
+                let lowered = lower(&request).expect("manual-thinking summary fits");
+                let body: serde_json::Value =
+                    serde_json::from_slice(&lowered.body).expect("Messages body");
+                assert_eq!(body["max_tokens"], limit);
+                assert_eq!(
+                    body["thinking"]["budget_tokens"].as_u64(),
+                    (limit > 4096).then_some(4096)
+                );
+            }
+        }
+    }
 
     proptest! {
         #[test]
