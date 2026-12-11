@@ -322,3 +322,309 @@ async fn unjoined_child_reports_original_outcome_after_restart_and_inherits_plan
     assert_eq!(result.status, verona_core::api::ChildStatus::Completed);
     assert_eq!(result.text, "planned change");
 }
+
+fn counts(input: u64, output: u64) -> verona_provider::event::Usage {
+    verona_provider::event::Usage {
+        input_tokens: Some(input),
+        output_tokens: Some(output),
+        ..Default::default()
+    }
+}
+fn configured_budget(f: &Fixture, p: ScriptedProvider, flags: &[&str], price: u64) -> Engine {
+    let catalog = verona_catalog::snapshot::from_models_dev_value(
+        json!({"scripted":{"models":{
+            "metered":{"limit":{"context":10000,"output":1000},"cost":{"input":price,"output":0}}
+        }}}),
+        None,
+    )
+    .expect("valid test pricing");
+    let config = verona_config::load::Loader::new()
+        .flags(flags.iter().copied())
+        .load()
+        .expect("valid host budget");
+    f.builder_with_provider(p)
+        .config(config)
+        .roles(verona_core::roles::RoleProviders::new(catalog))
+        .build()
+}
+
+#[tokio::test]
+async fn concurrent_children_cannot_both_spend_the_last_family_allowance() {
+    use verona_core::budgets::Metric;
+    use verona_core::r#loop::LoopStop;
+    for (name, cap, metric) in [
+        ("tokens", 10, Metric::Tokens),
+        ("cost_microusd", 8, Metric::CostMicrousd),
+        ("iterations", 1, Metric::Iterations),
+    ] {
+        let f = Fixture::new();
+        let turn = Turn::new()
+            .delay(Duration::from_millis(100))
+            .model("metered")
+            .usage(counts(8, 2))
+            .text("one reply");
+        let p = ScriptedProvider::new(Script::new().turn(turn));
+        let engine = configured_budget(
+            &f,
+            p.clone(),
+            &[&format!("budgets.session.{name}={cap}")],
+            1,
+        );
+        let parent = engine.open(start()).unwrap();
+        let (left, right) = tokio::join!(
+            engine.spawn_child(&parent, SystemIdGen.next_id(), "left"),
+            engine.spawn_child(&parent, SystemIdGen.next_id(), "right")
+        );
+        let (left, right) = (left.unwrap(), right.unwrap());
+        let (a, b) = tokio::join!(left.join(), right.join());
+        assert_eq!(a.unwrap().status, verona_core::api::ChildStatus::Stopped);
+        assert_eq!(b.unwrap().status, verona_core::api::ChildStatus::Stopped);
+        assert_eq!(p.canonical_requests().len(), 1, "{name}");
+        let a = left.handle().reader().state().unwrap();
+        let b = right.handle().reader().state().unwrap();
+        assert_eq!(
+            a.invocations.records().count() + b.invocations.records().count(),
+            1
+        );
+        let ancestor = format!("ancestor/{}/session/{name}", parent.id());
+        assert_eq!(a.controls.budgets[&ancestor].spent, cap);
+        assert_eq!(b.controls.budgets[&ancestor].spent, cap);
+        assert_eq!(
+            left.join().await.unwrap().status,
+            verona_core::api::ChildStatus::Stopped
+        );
+        parent.submit(message(&parent)).await.unwrap();
+        let end = parent.wait_idle().await.unwrap().unwrap();
+        let LoopStop::BudgetLimit(reason) = end.stop else {
+            panic!("expected shared budget stop");
+        };
+        assert_eq!(reason.metric, metric);
+        assert_eq!(reason.ancestor, None);
+        assert_eq!(reason.spent, Some(cap));
+        assert_eq!(p.canonical_requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn inherited_child_limits_clip_each_child_and_replay_aggregate_cost_at_frozen_prices() {
+    let f = Fixture::new();
+    let task = SystemIdGen.next_id();
+    let flags = [
+        "budgets.child.tokens=3",
+        "budgets.session.cost_microusd=100",
+    ];
+    let p = ScriptedProvider::new(
+        Script::new().turn(
+            Turn::new()
+                .model("metered")
+                .usage(counts(3, 0))
+                .text("old price"),
+        ),
+    );
+    let (parent_id, first_result) = {
+        let engine = configured_budget(&f, p, &flags, 1);
+        let parent = engine.open(start()).unwrap();
+        let child = engine.spawn_child(&parent, task, "first").await.unwrap();
+        let result = child.join().await.unwrap();
+        assert_eq!(result.status, verona_core::api::ChildStatus::Stopped);
+        assert!(result.reason.as_ref().unwrap().contains("session/tokens"));
+        assert_eq!(
+            child.handle().reader().state().unwrap().controls.budgets["session/tokens"].limit,
+            Some(3)
+        );
+        (parent.id(), result)
+    };
+    let p = ScriptedProvider::new(
+        Script::new().turn(
+            Turn::new()
+                .model("metered")
+                .usage(counts(3, 0))
+                .text("new price"),
+        ),
+    );
+    let engine = configured_budget(&f, p.clone(), &flags, 40);
+    let parent = engine
+        .open(ClientCommand::new(
+            "again",
+            Command::ResumeSession { session: parent_id },
+        ))
+        .unwrap();
+    let first = engine.spawn_child(&parent, task, "first").await.unwrap();
+    assert_eq!(first.join().await.unwrap(), first_result);
+    let second = engine
+        .spawn_child(&parent, SystemIdGen.next_id(), "second")
+        .await
+        .unwrap();
+    second.join().await.unwrap();
+    parent.submit(message(&parent)).await.unwrap();
+    let result = parent.wait_idle().await.unwrap().unwrap();
+    let verona_core::r#loop::LoopStop::BudgetLimit(reason) = result.stop else {
+        panic!("expected combined cost");
+    };
+    assert_eq!(reason.spent, Some(123));
+    assert_eq!(
+        parent.reader().state().unwrap().controls.budgets["session/cost_microusd"].spent,
+        123
+    );
+    assert_eq!(p.canonical_requests().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn child_elapsed_allowance_cancels_a_model_wait_before_its_parent_deadline() {
+    let f = Fixture::new();
+    let p = ScriptedProvider::new(
+        Script::new().turn(Turn::new().delay(Duration::from_secs(180)).text("late")),
+    );
+    let engine = configured_budget(
+        &f,
+        p,
+        &[
+            "budgets.child.elapsed_ms=60000",
+            "budgets.session.elapsed_ms=120000",
+        ],
+        1,
+    );
+    let parent = engine.open(start()).unwrap();
+    let child = engine
+        .spawn_child(&parent, SystemIdGen.next_id(), "slow task")
+        .await
+        .unwrap();
+    let result = child.join().await.unwrap();
+    assert_eq!(result.status, verona_core::api::ChildStatus::Stopped);
+    assert!(
+        result
+            .reason
+            .as_ref()
+            .unwrap()
+            .contains("elapsed_ms reached its limit of 60000")
+    );
+    assert_eq!(
+        child.handle().reader().state().unwrap().controls.budgets["session/elapsed_ms"].spent,
+        60000
+    );
+}
+
+#[tokio::test]
+async fn separate_engines_reopen_children_and_spend_the_last_ancestor_iteration_once() {
+    let f = Fixture::new();
+    let flags = ["budgets.session.iterations=3"];
+    let (parent_id, a, b) = {
+        let p = ScriptedProvider::new(
+            Script::new()
+                .turn(Turn::new().text("first"))
+                .turn(Turn::new().text("second")),
+        );
+        let engine = configured_budget(&f, p, &flags, 1);
+        let root = engine.open(start()).unwrap();
+        let a = engine
+            .spawn_child(&root, SystemIdGen.next_id(), "first task")
+            .await
+            .unwrap();
+        a.join().await.unwrap();
+        let b = engine
+            .spawn_child(&root, SystemIdGen.next_id(), "second task")
+            .await
+            .unwrap();
+        b.join().await.unwrap();
+        (root.id(), a.handle().id(), b.handle().id())
+    };
+    let p = ScriptedProvider::new(
+        Script::new().turn(Turn::new().delay(Duration::from_millis(100)).text("last")),
+    );
+    let first_engine = configured_budget(&f, p.clone(), &flags, 1);
+    let second_engine = configured_budget(&f, p.clone(), &flags, 1);
+    let resume = |engine: &Engine, session: SessionId| {
+        engine
+            .open(ClientCommand::new(
+                "reopen",
+                Command::ResumeSession { session },
+            ))
+            .unwrap()
+    };
+    let a = resume(&first_engine, a);
+    let b = resume(&second_engine, b);
+    let (first, second) = tokio::join!(a.submit(message(&a)), b.submit(message(&b)));
+    first.unwrap();
+    second.unwrap();
+    let (first, second) = tokio::join!(a.wait_idle(), b.wait_idle());
+    for result in [first, second] {
+        let verona_core::r#loop::LoopStop::BudgetLimit(limit) = result.unwrap().unwrap().stop
+        else {
+            panic!("expected aggregate iteration stop")
+        };
+        assert_eq!(limit.ancestor, Some(parent_id));
+        assert_eq!(limit.spent, Some(3));
+    }
+    assert_eq!(p.canonical_requests().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn siblings_with_independent_allowances_can_dispatch_concurrently() {
+    let f = Fixture::new();
+    let p = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().delay(Duration::from_secs(120)).text("slow"))
+            .turn(Turn::new().text("fast")),
+    );
+    let engine = configured_budget(&f, p.clone(), &["budgets.child.iterations=3"], 1);
+    let root = engine.open(start()).unwrap();
+    let first = engine
+        .spawn_child(&root, SystemIdGen.next_id(), "slow")
+        .await
+        .unwrap();
+    while p.canonical_requests().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let second = engine
+        .spawn_child(&root, SystemIdGen.next_id(), "fast")
+        .await
+        .unwrap();
+    assert_eq!(second.join().await.unwrap().text, "fast");
+    assert_eq!(
+        first
+            .handle()
+            .reader()
+            .state()
+            .unwrap()
+            .outbox
+            .messages()
+            .count(),
+        0
+    );
+    assert_eq!(first.join().await.unwrap().text, "slow");
+}
+
+#[tokio::test]
+async fn grandchildren_are_billed_once_at_every_ancestor() {
+    let f = Fixture::new();
+    let p = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().usage(counts(2, 1)).text("first"))
+            .turn(Turn::new().usage(counts(3, 1)).text("second")),
+    );
+    let engine = configured_budget(&f, p.clone(), &["budgets.session.tokens=7"], 1);
+    let root = engine.open(start()).unwrap();
+    let child = engine
+        .spawn_child(&root, SystemIdGen.next_id(), "first")
+        .await
+        .unwrap();
+    child.join().await.unwrap();
+    let gc = engine
+        .spawn_child(child.handle(), SystemIdGen.next_id(), "second")
+        .await
+        .unwrap();
+    gc.join().await.unwrap();
+    let state = gc.handle().reader().state().unwrap();
+    let count = |id| state.controls.budgets[&format!("ancestor/{id}/session/tokens")].spent;
+    assert_eq!(state.controls.budgets["session/tokens"].spent, 4);
+    assert_eq!(count(child.handle().id()), 7);
+    assert_eq!(count(root.id()), 7);
+    root.submit(message(&root)).await.unwrap();
+    let verona_core::r#loop::LoopStop::BudgetLimit(stop) =
+        root.wait_idle().await.unwrap().unwrap().stop
+    else {
+        panic!("expected root to include its grandchild")
+    };
+    assert_eq!(stop.spent, Some(7));
+    assert_eq!(p.canonical_requests().len(), 2);
+}

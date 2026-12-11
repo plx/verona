@@ -181,8 +181,8 @@ impl AgentLoop {
         let mut previous: Option<(EventRef, LoopError)> = None;
         loop {
             self.enter(LoopState::Preparing);
-            if let Some(reason) = self.check_budgets()? {
-                return Err(LoopError::BudgetReached(reason));
+            if !self.budget_admission().await? {
+                return Ok(None);
             }
             self.session.include_queued_messages()?;
             let settings = self.session.settings()?;
@@ -232,6 +232,7 @@ impl AgentLoop {
                 can_fallback,
             } = *failure;
             let failed = self.record_failure(invocation, &record, error_ref, observed)?;
+            self.family.permit = None;
             if !self.steering.interrupted()
                 && let Some(reason) = self.check_budgets()?
             {
