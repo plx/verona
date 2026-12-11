@@ -96,10 +96,10 @@ impl CredentialStore {
         }
     }
 
-    /// OAuth refresh tokens have a separate native-only namespace.
-    pub(crate) fn oauth_vault(&self) -> Self {
+    /// Each host-owned OAuth namespace uses native keychain storage.
+    pub(crate) fn native_vault(&self, namespace: &'static str) -> Self {
         Self {
-            directory: self.directory.with_file_name("oauth"),
+            directory: self.directory.with_file_name(namespace),
             platform: Platform::Native,
             ..self.clone()
         }

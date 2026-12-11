@@ -14,7 +14,7 @@ use oauth2::{
 };
 use url::Url;
 
-const CALLBACK: &str = "/oauth/callback";
+pub(super) const CALLBACK: &str = "/oauth/callback";
 const MAX_HEADERS: usize = 16 * 1024;
 
 pub(super) fn authorize(
@@ -39,15 +39,32 @@ pub(super) fn authorize(
     let mut auth = client_id
         .authorize_url(CsrfToken::new_random)
         .set_pkce_challenge(challenge);
+    if let Some(resource) = &client.resource {
+        auth = auth.add_extra_param("resource", resource);
+    }
     for scope in &client.scopes {
         auth = auth.add_scope(Scope::new(scope.clone()));
     }
     let (url, state) = auth.url();
     present(&url)?;
-    let code = wait(&listener, address, &state, Duration::from_secs(300))?;
-    client_id
+    let expected = client
+        .response_issuer
+        .as_ref()
+        .map(|(issuer, required)| (issuer.as_str(), *required));
+    let code = wait(
+        &listener,
+        address,
+        &state,
+        expected,
+        Duration::from_secs(300),
+    )?;
+    let mut exchange = client_id
         .exchange_code(AuthorizationCode::new(code))
-        .set_pkce_verifier(verifier)
+        .set_pkce_verifier(verifier);
+    if let Some(resource) = &client.resource {
+        exchange = exchange.add_extra_param("resource", resource);
+    }
+    exchange
         .request(&http::Http::new()?)
         .map_err(|_| OAuthError::Exchange)
 }
@@ -56,6 +73,7 @@ fn wait(
     listener: &TcpListener,
     address: SocketAddr,
     state: &CsrfToken,
+    expected_issuer: Option<(&str, bool)>,
     timeout: Duration,
 ) -> Result<String, OAuthError> {
     let deadline = Instant::now() + timeout;
@@ -69,11 +87,10 @@ fn wait(
             Err(_) => return Err(OAuthError::Callback),
         };
         let _ = socket.set_write_timeout(Some(Duration::from_secs(1)));
-        let outcome = parse_callback(&mut socket, address, state, deadline);
-        let (status, body) = if outcome.is_some() {
-            ("200 OK", "You may return to Verona.")
-        } else {
-            ("400 Bad Request", "Invalid callback.")
+        let outcome = parse_callback(&mut socket, address, state, expected_issuer, deadline);
+        let (status, body) = match &outcome {
+            Some(Ok(_) | Err(OAuthError::Denied)) => ("200 OK", "You may return to Verona."),
+            _ => ("400 Bad Request", "Invalid callback."),
         };
         let _ = write!(
             socket,
@@ -91,6 +108,7 @@ fn parse_callback(
     socket: &mut TcpStream,
     address: SocketAddr,
     state: &CsrfToken,
+    expected_issuer: Option<(&str, bool)>,
     deadline: Instant,
 ) -> Option<Result<String, OAuthError>> {
     let mut headers = Vec::new();
@@ -119,12 +137,13 @@ fn parse_callback(
     if hosts.next()?.1.trim() != address.to_string() || hosts.next().is_some() {
         return None;
     }
-    let (mut received, mut code, mut error) = (None, None, None);
+    let (mut received, mut code, mut error, mut issuer) = (None, None, None, None);
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
         let slot = match key.as_ref() {
             "state" => &mut received,
             "code" => &mut code,
             "error" => &mut error,
+            "iss" => &mut issuer,
             _ => continue,
         };
         if slot.replace(value.into_owned()).is_some() {
@@ -133,6 +152,13 @@ fn parse_callback(
     }
     if &CsrfToken::new(received?) != state {
         return None;
+    }
+    if let Some((expected, required)) = expected_issuer
+        && issuer
+            .as_deref()
+            .map_or(required, |found| found != expected)
+    {
+        return Some(Err(OAuthError::Exchange));
     }
     match (code, error) {
         (Some(code), None) if !code.is_empty() => Some(Ok(code)),
