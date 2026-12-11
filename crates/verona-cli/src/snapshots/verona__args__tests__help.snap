@@ -11,6 +11,7 @@ Usage: verona [OPTIONS] <COMMAND>
 Commands:
   run       Run the agent once on a prompt, without an interactive UI
   sessions  List, show, and resume sessions
+  commands  Discover and invoke user-facing slash commands
   inspect   Inspect a session's journal, context, and scope tree
   models    List models and show how roles resolve to them
   trust     Inspect or change trust for a checkout

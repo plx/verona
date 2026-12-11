@@ -459,13 +459,33 @@ pub struct Append {
 ///
 /// See [`derive_context`].
 pub fn append(state: &SessionState, command: Append) -> Result<ContextTransition, TransitionError> {
+    append_as(state, command, TransitionOperation::Append)
+}
+
+/// Appends capability additions or removals as a `capability.load` transition (spec 11.1).
+///
+/// # Errors
+///
+/// Rejects a stale head or a sequence containing any other entry kind.
+pub fn load_capability(
+    state: &SessionState,
+    command: Append,
+) -> Result<ContextTransition, TransitionError> {
+    append_as(state, command, TransitionOperation::LoadCapability)
+}
+
+fn append_as(
+    state: &SessionState,
+    command: Append,
+    operation: TransitionOperation,
+) -> Result<ContextTransition, TransitionError> {
     let basis = state.context.live()?.head.head_id();
     derive_context(
         state,
         TransitionDraft {
             expected_head: command.expected_head,
             revision_id: command.revision_id,
-            operation: TransitionOperation::Append,
+            operation,
             basis,
             added: command.added,
             scopes: Vec::new(),

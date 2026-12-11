@@ -198,7 +198,7 @@ Set `system_prompt` and `user_template` to the format used to train the served m
 
 New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. A nonempty `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
 
-Headless runs also offer named subagents from the project's `.claude/agents/` and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Setting `instructions.sources.claude=false` disables both Claude instruction and subagent discovery. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
+Headless runs also offer named subagents from the project's `.claude/agents/` and the personal Claude configuration's `agents/` directory. The personal directory defaults to `~/.claude` and follows `CLAUDE_CONFIG_DIR`. When agent names overlap, precedence runs from project Verona to project Claude, then personal Verona and personal Claude. Setting `instructions.sources.claude=false` disables discovery of Claude instructions, subagents and slash commands. [Subagent profile format](../crates/verona-commands/README.md#claude-code-compatibility)
 
 Each compatibility source is enabled by default. To disable one, use the effective configuration or a command-line override such as `-c instructions.sources.claude=false`.
 
@@ -211,7 +211,7 @@ agents = true
 
 | Source | Recognized resources |
 | --- | --- |
-| `claude` | Claude instruction files, including `.claude/AGENTS.md`; user and project `.claude/skills` and `.claude/agents/*.md`; the project-root `.mcp.json` and user `~/.claude.json` MCP configuration candidates |
+| `claude` | Claude instruction files, including `.claude/AGENTS.md`; user and project `.claude/skills`, `.claude/agents/*.md` and `.claude/commands/**/*.md`; the project-root `.mcp.json` and user `~/.claude.json` MCP configuration candidates |
 | `codex` | User `AGENTS.override.md` or `AGENTS.md`, project `AGENTS.override.md`, user and project `.codex/config.toml` MCP configuration candidates, and legacy `.codex/skills` directories |
 | `agents` | User and project `.agents/skills` directories |
 
