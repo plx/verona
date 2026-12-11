@@ -1,0 +1,155 @@
+//! Named child-agent profiles with a prompt, tool allow-list and model role (#209).
+
+use crate::command::{self, definition_name, frontmatter};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, path::Path};
+use thiserror::Error;
+use verona_prompt::template::{TemplateDigest, TemplateRef};
+use verona_roles::{
+    prefs::{ModelId, ProviderId, SessionOverride},
+    resolve::{
+        ModelCatalog, ProviderAvailability, Resolution, ResolveError, Resolver, ResolverInput,
+    },
+    role::RoleId,
+};
+
+/// A provider-specific model selected by a named agent definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelPin {
+    /// Registered adapter name.
+    pub provider: ProviderId,
+    /// Model identifier on that adapter.
+    pub model: ModelId,
+}
+
+fn child_role() -> RoleId {
+    "child".into()
+}
+const fn inherit() -> bool {
+    true
+}
+
+/// Agent profile metadata from YAML frontmatter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metadata {
+    /// Human-readable purpose shown in a list of agents.
+    pub description: String,
+    /// Requested role. Defaults to `child`.
+    #[serde(default = "child_role")]
+    pub role: RoleId,
+    /// Optional model pin for the requested role.
+    pub model: Option<ModelPin>,
+    /// Allow inheritance of the parent's per-role pins. Defaults to true.
+    #[serde(default = "inherit")]
+    pub inherit_overrides: bool,
+    /// Exact tool names allowed by the profile. Absent permits the host's set.
+    pub tools: Option<BTreeSet<String>>,
+}
+
+/// Named profile ready to use when delegating to a child session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    /// Filename stem used to select the agent.
+    pub name: String,
+    /// Parsed metadata and role policy.
+    pub metadata: Metadata,
+    /// Original Markdown body following the closing delimiter.
+    pub prompt: String,
+    /// Identity of the complete source file used to create this profile.
+    pub reference: TemplateRef,
+}
+
+/// Invalid native agent definition.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// Bad filename or missing shared frontmatter delimiters.
+    #[error(transparent)]
+    Format(#[from] command::Error),
+    /// Malformed or unknown YAML metadata.
+    #[error("invalid agent frontmatter: {0}")]
+    Yaml(#[source] Box<serde_saphyr::Error>),
+    /// A required field was blank.
+    #[error("agent {0} must contain non-whitespace text")]
+    Empty(&'static str),
+}
+
+impl Agent {
+    /// Parses one native Markdown agent file.
+    ///
+    /// # Errors
+    ///
+    /// Reports invalid YAML, fields, delimiters, names or an empty body.
+    pub fn parse(path: &Path, source: &str) -> Result<Self, Error> {
+        let name = definition_name(path)?;
+        let (header, prompt) = frontmatter(source)?;
+        let metadata: Metadata =
+            serde_saphyr::from_str(header).map_err(|e| Error::Yaml(Box::new(e)))?;
+        for (field, value) in [
+            ("description", metadata.description.as_str()),
+            ("role", metadata.role.as_str()),
+            ("prompt", prompt),
+        ] {
+            if value.trim().is_empty() {
+                return Err(Error::Empty(field));
+            }
+        }
+        if let Some(pin) = &metadata.model
+            && (pin.provider.as_str().trim().is_empty() || pin.model.as_str().trim().is_empty())
+        {
+            return Err(Error::Empty("model pin"));
+        }
+        if metadata
+            .tools
+            .iter()
+            .flatten()
+            .any(|tool| tool.trim().is_empty())
+        {
+            return Err(Error::Empty("tool name"));
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            metadata,
+            prompt: prompt.to_owned(),
+            reference: TemplateRef {
+                id: format!("agents/{name}.md"),
+                digest: TemplateDigest::of(source),
+            },
+        })
+    }
+
+    /// Whether the profile allows a tool that the host already offers.
+    #[must_use]
+    pub fn allows_tool(&self, tool: &str) -> bool {
+        self.metadata
+            .tools
+            .as_ref()
+            .is_none_or(|tools| tools.contains(tool))
+    }
+
+    /// Resolves the selected role using Verona's normal role resolver with
+    /// the agent's inheritance choice and optional pin. No provider call is made.
+    ///
+    /// # Errors
+    ///
+    /// Reports an unavailable role, provider, or unsuitable model with the resolver's trace.
+    pub fn resolve(
+        &self,
+        parent: &ResolverInput,
+        available: &dyn ProviderAvailability,
+        catalog: &dyn ModelCatalog,
+    ) -> Result<Resolution, ResolveError> {
+        let mut input = parent.clone();
+        if !self.metadata.inherit_overrides {
+            input.overrides.clear();
+        }
+        if let Some(pin) = &self.metadata.model {
+            input.overrides.insert(
+                self.metadata.role.clone(),
+                SessionOverride::new(pin.provider.clone(), pin.model.clone()),
+            );
+        }
+        Resolver::new(&input, available, catalog).resolve(&self.metadata.role)
+    }
+}
