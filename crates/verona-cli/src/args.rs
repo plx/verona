@@ -55,6 +55,8 @@ pub(crate) enum Command {
     Inspect(crate::inspect::InspectArgs),
     /// List models and show how roles resolve to them.
     Models(crate::models::ModelsArgs),
+    /// Inspect or change trust for a checkout.
+    Trust(crate::trust::TrustArgs),
     /// Inspect and validate layered configuration.
     Config(crate::config::ConfigArgs),
     /// Report recorded token usage and estimated USD cost.
@@ -74,6 +76,7 @@ impl Command {
             Self::Models(_) => "models",
             Self::Config(_) => "config",
             Self::Usage(_) => "usage",
+            Self::Trust(_) => "trust",
             Self::Doctor(_) => "doctor",
         }
     }
@@ -630,7 +633,8 @@ mod tests {
     #[test]
     fn help_snapshot_for_each_command() {
         for name in [
-            "run", "sessions", "commands", "inspect", "models", "config", "usage", "doctor",
+            "run", "sessions", "commands", "inspect", "models", "trust", "config", "usage",
+            "doctor",
         ] {
             insta::assert_snapshot!(format!("help_{name}"), long_help(&[name]));
         }
