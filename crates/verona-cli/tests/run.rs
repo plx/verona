@@ -1430,3 +1430,99 @@ async fn a_claude_only_project_loads_its_instructions_and_can_disable_that_sourc
         );
     }
 }
+
+async fn image_tool_round(tool: &'static str, deny_read: bool) {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.0.join("capture"),
+        include_bytes!("fixtures/image-read/two-pixels.png"),
+    )
+    .expect("extensionless screenshot");
+    if deny_read {
+        let dir = fixture.0.join("home/config");
+        std::fs::create_dir_all(&dir).expect("host config");
+        std::fs::write(
+            dir.join("config.toml"),
+            "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\n",
+        )
+        .expect("deny reads");
+    }
+    let first = responses_reply(
+        &json!({"type":"function_call","id":"fc_img","call_id":"call-img","name":tool,"arguments":r#"{"path":"capture"}"#,"status":"completed"}),
+    );
+    let last = responses_reply(
+        &json!({"type":"message","id":"msg_img","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Done.","annotations":[]}]}),
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(move |request: &wiremock::Request| {
+            let value: Value = request.body_json().expect("Responses body");
+            if value["input"]
+                .as_array()
+                .expect("input")
+                .iter()
+                .any(|item| item["type"] == "function_call_output")
+            {
+                last.clone()
+            } else {
+                first.clone()
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let out = fixture
+        .command(&server.uri())
+        .env_remove("ANTHROPIC_API_KEY")
+        .env("OPENAI_API_KEY", "fixture-image-key")
+        .env("OPENAI_BASE_URL", format!("{}/v1", server.uri()))
+        .args(["Look at capture."])
+        .output()
+        .await
+        .expect("run CLI");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = server.received_requests().await.expect("captured requests");
+    let first: Value = requests[0].body_json().expect("first turn");
+    assert!(
+        first["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .any(|t| t["name"] == tool)
+    );
+    let followup: Value = requests[1].body_json().expect("following turn");
+    let output = &followup["input"]
+        .as_array()
+        .expect("input")
+        .iter()
+        .find(|i| i["type"] == "function_call_output")
+        .expect("tool output")["output"];
+    if deny_read {
+        assert!(output.to_string().contains("Permission denied"));
+        assert!(!output.to_string().contains("data:image"));
+    } else {
+        assert!(
+            output
+                .as_array()
+                .expect("native blocks")
+                .iter()
+                .any(|part| part["type"] == "input_image"
+                    && part["image_url"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("data:image/png;base64,"))),
+            "{output}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn image_tools_reach_the_next_responses_request_and_respect_read_denials() {
+    image_tool_round("read", false).await;
+    image_tool_round("view_image", false).await;
+    image_tool_round("view_image", true).await;
+}
