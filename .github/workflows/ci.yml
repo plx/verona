@@ -99,6 +99,8 @@ jobs:
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo doc --workspace --no-deps --locked
+      - name: Type-check a client against the generated protocol
+        run: npm exec --yes --package=typescript@6.0.3 -- tsc --strict --noEmit crates/verona-protocol/tests/typescript/client.ts
 
   hk:
     name: hk checks
