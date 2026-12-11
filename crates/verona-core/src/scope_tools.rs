@@ -8,6 +8,7 @@ mod lifecycle;
 mod raise;
 mod records;
 mod retry;
+mod trace;
 
 use std::sync::{Arc, LazyLock};
 
@@ -142,7 +143,7 @@ impl Tool for Command {
                 "Ask with no cut for offered positions, then pass an offered cut and optional lessons to abandon a line of work and resume there."
             }
             Self::Fold => {
-                "Ask with no cut for offered positions, then pass an offered cut, a goal, and optional narrative or structured outcome to replace that range with a retroactive scope result."
+                "Ask with no cut for offered positions, then pass an offered cut, a goal, and optional narrative or structured outcome to replace that range with a retroactive scope result. To show a trace, set rung to trace and name the tool call IDs that worked and any recorded note IDs that explain the dead ends."
             }
 
             Self::Retry => {
@@ -174,7 +175,7 @@ impl Tool for Command {
                 json!({"type":"object","properties":{"cut":{"type":"string"},"lessons":{"type":"string"}},"additionalProperties":false})
             }
             Self::Fold => {
-                json!({"type":"object","properties":{"cut":{"type":"string"},"goal":{"type":"string","minLength":1},"narrative":{"type":"string"},"structured":{}},"dependentRequired":{"cut":["goal"]},"additionalProperties":false})
+                json!({"type":"object","properties":{"cut":{"type":"string"},"goal":{"type":"string","minLength":1},"narrative":{"type":"string"},"structured":{},"rung":{"enum":["result","trace"]},"trace_calls":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"stated_notes":{"type":"array","uniqueItems":true,"items":{"type":"string"}}},"dependentRequired":{"cut":["goal"]},"additionalProperties":false})
             }
 
             Self::Retry => {

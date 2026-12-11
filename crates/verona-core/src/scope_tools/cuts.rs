@@ -327,13 +327,18 @@ impl ScopeCall<'_> {
             defined_by: at,
         });
         let attempt_id = s.next_id();
-        let (outcome, projection_id) = self.outcome(
+        let (mut outcome, mut projection_id) = self.outcome(
             s,
             attempt_id,
             at,
             args["narrative"].as_str(),
             args.get("structured"),
         )?;
+        let trace = self.trace(s, after, actor, at)?;
+        if args["rung"] == "trace" {
+            projection_id = trace.id;
+        }
+        outcome.projections.push(trace);
         let disposition = ClosureDisposition::Completed;
         let rules = rules.with_outcome(&outcome, disposition);
         let tx = fold(

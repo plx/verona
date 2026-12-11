@@ -601,3 +601,72 @@ async fn cut_offers_include_labeled_live_checkpoints_and_a_corrected_call() {
         "{labels:?}"
     );
 }
+
+#[tokio::test]
+async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
+    let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "mistake",
+        "scope_note",
+        json!({"missing":true}),
+    )));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("lookup", "lookup", json!({"text":"keep this result"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call(
+        "note",
+        "scope_note",
+        json!({"text":"The old report was stale."}),
+    ));
+    agent.run().await.unwrap();
+    let s = agent.session();
+    let note = s
+        .env()
+        .journal
+        .read_events(&s.id(), Seq::ZERO)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind.as_str() == "note.recorded")
+        .unwrap()
+        .data["id"]
+        .clone();
+    p.push(Turn::new().tool_call("options", "scope_fold", json!({})));
+    let run = agent.run().await.unwrap();
+    let receipt = recorded(&agent, run.operations[0]);
+    let cut = receipt["structured"]["scope_cut_offers"][0]["handle"].clone();
+    p.push(Turn::new().tool_call(
+        "bad",
+        "scope_fold",
+        json!({"cut":cut,"goal":"Find the report","rung":"trace","trace_calls":["missing_call"]}),
+    ));
+    let bad = agent.run().await.unwrap();
+    assert_eq!(recorded(&agent, bad.operations[0])["is_error"], true);
+    p.push(Turn::new().tool_call("choose","scope_fold",json!({"cut":cut,"goal":"Find the report","rung":"trace","trace_calls":["lookup"],"stated_notes":[note]})));
+    let run = agent.run().await.unwrap();
+    let result = recorded(&agent, run.operations[0]);
+    assert_ne!(result["is_error"], true, "{result}");
+    let s = agent.session();
+    let EntryBody::ScopeResult {
+        outcome_id,
+        projection_id,
+        ..
+    } = s.state().context.head().unwrap().head().unwrap().body
+    else {
+        panic!("expected fold result")
+    };
+    let trace = s
+        .state()
+        .context
+        .outcome(outcome_id)
+        .unwrap()
+        .projection(&verona_model::outcome::Rung::TRACE)
+        .unwrap();
+    assert_eq!(trace.id, projection_id);
+    assert_eq!(trace.selected_entries.len(), 2);
+    assert_eq!(trace.stated_facts.len(), 1);
+    assert_eq!(trace.elided.failed_operations, 2);
+    let fallback: Item = crate::controls::read_object(s, trace.content_ref.unwrap()).unwrap();
+    let text = serde_json::to_string(&fallback).unwrap();
+    assert!(text.contains("keep this result"));
+    assert!(text.contains("The old report was stale."));
+    assert!(text.contains("omitted"));
+}
