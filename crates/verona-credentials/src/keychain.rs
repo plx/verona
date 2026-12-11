@@ -7,6 +7,8 @@
 //! Empty layouts never initialize the operating system's credential store.
 
 mod files;
+#[cfg(any(test, feature = "test-support"))]
+mod memory;
 mod native;
 #[cfg(test)]
 mod tests;
@@ -88,10 +90,13 @@ impl CredentialStore {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn simulated(layout: &StorageLayout) -> Self {
+    /// Creates an isolated in-memory native keychain for integration tests. All
+    /// path metadata and locks still use the supplied temporary layout.
+    #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulated(layout: &StorageLayout) -> Self {
         Self {
-            native: Arc::new(tests::Memory::default()),
+            native: Arc::new(memory::Memory::default()),
             ..Self::new(layout)
         }
     }

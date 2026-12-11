@@ -3639,6 +3639,7 @@ version = "3.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd5a841e76c67fd1268613d8117baaf6b021019b07bc152b2dca77865865fc2d"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "bytes",
  "futures",
@@ -3646,6 +3647,7 @@ dependencies = [
  "indexmap",
  "jiff",
  "libc",
+ "oauth2",
  "percent-encoding",
  "pin-project-lite",
  "process-wrap",
@@ -3661,6 +3663,7 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
+ "url",
 ]
 
 [[package]]
@@ -5021,6 +5024,7 @@ dependencies = [
  "verona-exec",
  "verona-instructions",
  "verona-lsp",
+ "verona-mcp",
  "verona-model",
  "verona-permissions",
  "verona-prompt",
@@ -5239,14 +5243,20 @@ dependencies = [
 name = "verona-mcp"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
+ "futures",
+ "http",
  "proptest",
  "reqwest",
  "rmcp",
+ "serde",
  "serde_json",
+ "sse-stream",
  "tempfile",
  "tokio",
  "url",
+ "verona-config",
  "verona-credentials",
  "verona-tools",
  "wiremock",

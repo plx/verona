@@ -116,6 +116,11 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     EDITING,
     BUDGETS,
     PROMPT_CACHE,
+    SectionSpec {
+        name: "mcp",
+        owner: "verona-mcp",
+        summary: "MCP server transports, enablement and tool filters.",
+    },
 ];
 
 /// The set of known top-level sections.
@@ -206,6 +211,8 @@ pub trait Section: DeserializeOwned {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TopLevel {
+    /// The `mcp` section.
+    pub mcp: Table,
     /// The `editing` section.
     pub editing: Table,
     /// The `roles` section.

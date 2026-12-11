@@ -816,14 +816,21 @@ mod tests {
     async fn cancelling_stops_the_command() {
         let token = CancellationToken::new();
         let ws = Workspace::with_cancellation(token.clone());
+        let ready = ws.root.join("ready");
         let cancel = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            let started = tokio::time::timeout(Duration::from_secs(10), async {
+                while !ready.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
             token.cancel();
+            started.expect("child should signal after writing its output");
         });
         let result = ws
             .run(
                 &ShellTool::new(),
-                json!({"command": "echo started; sleep 30"}),
+                json!({"command": "echo started; touch ready; sleep 30"}),
             )
             .await;
         cancel.await.unwrap();

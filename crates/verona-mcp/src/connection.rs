@@ -53,6 +53,7 @@ pub(super) struct Connection {
 impl Connection {
     pub(super) async fn start(
         endpoint: &Endpoint,
+        child_env: &std::collections::BTreeMap<String, String>,
         mode: Lifecycle,
         changes: watch::Sender<()>,
     ) -> Result<Self, ToolError> {
@@ -65,7 +66,11 @@ impl Connection {
                 secrets,
             } => {
                 let mut command = tokio::process::Command::new(program);
-                command.current_dir(cwd).args(args).kill_on_drop(true);
+                command
+                    .current_dir(cwd)
+                    .args(args)
+                    .envs(child_env)
+                    .kill_on_drop(true);
                 secrets.scrub(command.as_std_mut());
                 let (transport, _) = TokioChildProcess::builder(command)
                     .stderr(Stdio::null())
@@ -79,13 +84,17 @@ impl Connection {
                         "MCP HTTP endpoint requires an http or https URL",
                     ));
                 }
-                let client = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .map_err(failed)?;
+                let transport = StreamableHttpClientTransport::with_client(
+                    http_client()?,
+                    StreamableHttpClientTransportConfig::with_uri(url.as_str()),
+                );
+                handler.serve_with_lifecycle(transport, mode.into()).await
+            }
+            Endpoint::AuthorizedHttp(endpoint) => {
+                let client = crate::authorization::Client::new(http_client()?, endpoint.clone());
                 let transport = StreamableHttpClientTransport::with_client(
                     client,
-                    StreamableHttpClientTransportConfig::with_uri(url.as_str()),
+                    StreamableHttpClientTransportConfig::with_uri(endpoint.url().as_str()),
                 );
                 handler.serve_with_lifecycle(transport, mode.into()).await
             }
@@ -168,4 +177,11 @@ impl Drop for Connection {
             cancel.cancel();
         }
     }
+}
+
+fn http_client() -> Result<reqwest::Client, ToolError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(failed)
 }

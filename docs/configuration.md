@@ -29,6 +29,8 @@ verona credentials login SERVICE --client-id CLIENT_ID --device-url DEVICE_AUTHO
 
 The browser command prints an authorization link. The device command prints a verification link and user code. Both save the resulting grant in the native OS keychain under the service name. Verona resolves the grant after explicit keys, environment, file, helper, and stored API-key sources. Provider requests use the OAuth bearer token and refresh it before expiry when the service supplies a refresh token. Concurrent refreshes for one service share an account lock. Use `verona credentials list` to see names and `verona credentials remove SERVICE` to remove that service’s stored key and OAuth grant.
 
+Embedded hosts can also authorize a remote MCP server with its approved OAuth issuer and resource. Verona reuses the resource’s native-keychain grant across connections and invokes the host’s browser presenter when the server requests sign-in. [Connecting a remote MCP server with OAuth](../crates/verona-tools/README.md#remote-servers-with-oauth)
+
 ## Inspecting configuration
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
@@ -79,6 +81,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[editing]` | `verona-tools-patch` | Per-model selection of patch or exact-replace editing. |
 | `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 | `[prompt_cache]` | `verona-provider-anthropic` | Cache lifetime for Anthropic prompt breakpoints. |
+| `[mcp]` | `verona-mcp` | MCP server transports, enablement and tool filters. |
 
 <!-- END generated configuration sections -->
 
@@ -87,6 +90,30 @@ For role definitions, model names and provider priority examples, see the [model
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
 
 ## Workspace trust
+
+### MCP servers
+
+Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables from the child's environment after applying the table. Use `url` for a Streamable HTTP endpoint.
+
+```toml
+[mcp.servers.notes]
+command = "notes-mcp"
+args = ["serve"]
+enabled_tools = ["search", "get"]
+disabled_tools = ["get"]
+
+[mcp.servers.docs]
+url = "https://docs.example.com/mcp"
+enabled = false
+```
+
+An omitted allowlist includes every local tool, an empty allowlist includes none, and the denylist takes precedence. In this example the model sees `mcp__notes__search`. The registry applies conservative permission hints to every configured server.
+
+With the Claude source enabled, Verona also reads `mcpServers` from the host's Claude state file, its entry for this canonical project, and the checkout-root `.mcp.json`, in that order. Verona's native declarations take precedence. A native entry with only filters and enablement can configure an imported server of the same name. Disable a native server with `enabled = false` or a JSON declaration with `"disabled": true`.
+
+Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root. The tool catalogue is captured when the engine starts.
+
+### Checkout approval
 
 A checkout starts untrusted. Its project and checkout-local files can restrict tool calls, while grants, wider default modes, project language servers, and automatic post-edit commands require an explicit trust decision. Host credentials, provider endpoints and spending limits keep their original authority rules. Your user settings and private per-project settings apply across the same worktrees as before.
 

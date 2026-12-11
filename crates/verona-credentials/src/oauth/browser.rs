@@ -20,6 +20,7 @@ const MAX_HEADERS: usize = 16 * 1024;
 pub(super) fn authorize(
     client: &OAuthClient,
     authorization_url: &str,
+    active: &impl Fn() -> bool,
     present: impl FnOnce(&Url) -> Result<(), OAuthError>,
 ) -> Result<BasicTokenResponse, OAuthError> {
     let endpoint = AuthUrl::from_url(http::endpoint(authorization_url)?);
@@ -46,6 +47,9 @@ pub(super) fn authorize(
         auth = auth.add_scope(Scope::new(scope.clone()));
     }
     let (url, state) = auth.url();
+    if !active() {
+        return Err(OAuthError::Cancelled);
+    }
     present(&url)?;
     let expected = client
         .response_issuer
@@ -57,6 +61,7 @@ pub(super) fn authorize(
         &state,
         expected,
         Duration::from_secs(300),
+        active,
     )?;
     let mut exchange = client_id
         .exchange_code(AuthorizationCode::new(code))
@@ -75,9 +80,13 @@ fn wait(
     state: &CsrfToken,
     expected_issuer: Option<(&str, bool)>,
     timeout: Duration,
+    active: &impl Fn() -> bool,
 ) -> Result<String, OAuthError> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
+        if !active() {
+            return Err(OAuthError::Cancelled);
+        }
         let (mut socket, _) = match listener.accept() {
             Ok(stream) => stream,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {

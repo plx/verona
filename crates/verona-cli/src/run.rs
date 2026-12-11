@@ -120,7 +120,7 @@ fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let (engine, opening, structured) = setup::engine(args, logging, existing)?;
+        let (engine, opening, structured) = setup::engine(args, logging, existing).await?;
         drive(
             &engine,
             opening,

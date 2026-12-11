@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 verona-config = { workspace = true }
 blake3 = { workspace = true }

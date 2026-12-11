@@ -444,7 +444,11 @@ fn validate_local_name(name: &str) -> Result<(), RegistryError> {
     Ok(())
 }
 
-pub(crate) fn validate_namespace(namespace: &str) -> Result<(), RegistryError> {
+/// Check a source's namespace before connecting to its server.
+///
+/// # Errors
+/// Reports a namespace that cannot be qualified unambiguously.
+pub fn validate_namespace(namespace: &str) -> Result<(), RegistryError> {
     if namespace.is_empty() {
         return Err(invalid(namespace, "a namespace cannot be empty"));
     }

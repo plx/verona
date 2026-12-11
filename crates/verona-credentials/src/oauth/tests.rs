@@ -221,6 +221,7 @@ async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation(
         .save(&Record {
             client_id: "app".into(),
             resource: None,
+            scopes: Vec::new(),
             token_url: format!("{}/token", server.uri()),
             access_token: "original-access".into(),
             refresh_token: Some("original-refresh".into()),
@@ -302,6 +303,7 @@ async fn transient_refresh_errors_preserve_the_grant_for_a_successful_retry() {
         .save(&Record {
             client_id: "public".into(),
             resource: None,
+            scopes: Vec::new(),
             token_url: format!("{}/token", server.uri()),
             access_token: "previous".into(),
             refresh_token: Some("original".into()),
@@ -341,6 +343,7 @@ async fn rejected_refresh_preserves_grant_and_omits_server_text_from_errors() {
         .save(&Record {
             client_id: "app".into(),
             resource: None,
+            scopes: Vec::new(),
             token_url: format!("{}/token", server.uri()),
             access_token: "previous-access".into(),
             refresh_token: Some("old-refresh".into()),

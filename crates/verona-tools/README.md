@@ -8,8 +8,16 @@ A dynamic source returns a Tokio watch receiver from `subscribe` and sends a not
 
 ## Connecting an MCP server
 
-Use `verona_mcp::McpSource::connect(endpoint, lifecycle, timeout)` to connect an approved server. For a local process, `Endpoint::Stdio` takes a program, its argument vector, a working directory and the host's credential environment policy. For Streamable HTTP, pass the server URL to `Endpoint::Http`. The timeout covers the handshake and initial notification subscription.
+Use `verona_mcp::McpSource::connect(endpoint, lifecycle, timeout)` to connect an approved server. For a local process, `Endpoint::Stdio` takes a program, its argument vector, a working directory and the host's credential environment policy. For a Streamable HTTP server with anonymous access, pass the server URL to `Endpoint::Http`. The timeout covers the handshake and initial notification subscription.
 
 Choose `Lifecycle::Initialize` for a stateful 2025 server or `Lifecycle::Discover` for a stateless 2026-07-28 server. `Lifecycle::Auto` negotiates with either. Wrap the connected source in an `Arc` and pass a clone to `registry.attach_source(ToolOrigin::mcp("code"), SourceTrust::Untrusted, source.clone()).await`. Use `Trusted` only when the host can rely on the server's advertised behavior. The registry uses these hints for permissions and scheduling.
 
 Keep the source handle to query `health().await`, request a fresh connection with `restart().await`, or close it with `shutdown().await`. A failed call reports its error. A later call or listing can reconnect, and catalogue change notifications continue across that restart. Cancelling a tool's operation context cancels its outstanding MCP request.
+
+### Remote servers with OAuth
+
+Approve the remote endpoint, its canonical resource URI and its OAuth issuer in the host. Create a `verona_credentials::oauth::mcp::Target` from the issuer and resource. Pass the endpoint URL, target and optional Bearer challenge to `verona_mcp::authorization::discover` to obtain verified server metadata and initial scopes.
+
+Publish the host's HTTPS client ID metadata document and construct `ClientMetadata` with its URL and the host's name. Create a `TokenStore` from the Verona home's `CredentialStore`. The store keeps grants in the native OS keychain under their issuer and resource. Hosts can reuse a grant after reconnecting, and the store refreshes an expiring grant when the issuer provides a refresh token.
+
+Pass the URL, target, discovered metadata, client metadata, store, scopes and a browser presenter to `AuthorizedEndpoint::new`. Wrap the result in `Endpoint::AuthorizedHttp` and pass it to `McpSource::connect`. The presenter receives a sign-in URL on a blocking worker and can open it in a browser or display it to the user. A noninteractive presenter can return `Err(OAuthError::Presentation)`. A valid stored grant can still authorize the connection. When the server requires a new login or additional scopes, Verona invokes the presenter and can retry the rejected request once.
