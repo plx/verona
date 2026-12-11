@@ -93,6 +93,7 @@ use verona_tools::{
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
 
+mod pdf;
 pub(crate) mod sequence;
 pub use sequence::MaterializedItem;
 
@@ -1137,10 +1138,12 @@ pub(crate) fn prepare_resolved(
     } = build_request(input, materializer)?;
 
     let capabilities = adapter.capabilities(&request.model);
+    let conversions = pdf::fit_tool_media(&mut request, &capabilities);
     hooks.place_cache_breakpoints(&mut request, &resume_points, &capabilities);
     hooks.check_fit(input.path, &request, &capabilities)?;
 
-    let lowered = adapter.lower(&request)?;
+    let mut lowered = adapter.lower(&request)?;
+    lowered.transformations.splice(..0, conversions);
 
     let entry_ref = |entry_id| EntryRef {
         session_id: input.session_id,
@@ -1466,6 +1469,66 @@ mod tests {
 
     fn scripted() -> ScriptedProvider {
         ScriptedProvider::new(Script::new().turn(Turn::new().text("Done.")))
+    }
+
+    #[test]
+    fn pdf_tool_receipts_adapt_to_each_invocation_from_the_same_frozen_path() {
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+        let mut fixture = Fixture::new();
+        fixture.add(&Item::user(vec![ContentBlock::text("Read the manual.")]));
+        fixture.add(&Item::assistant(vec![
+            ToolCallBlock::new("doc", "enter", json!({})).into(),
+        ]));
+        let data = BASE64_STANDARD.encode(include_bytes!(
+            "../../verona-tools-fs/tests/fixtures/three-pages.pdf"
+        ));
+        let document = ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Base64 {
+                media_type: "application/pdf".into(),
+                data,
+            },
+            title: Some("fixture.pdf".into()),
+            context: None,
+            enable_citations: false,
+        });
+        fixture.add(&Item::user(vec![
+            verona_content::block::ToolResultBlock::new("doc", vec![document.clone()]).into(),
+        ]));
+        for documents in [true, false, true] {
+            let adapter = ScriptedProvider::new(Script::new().capabilities(Capabilities {
+                documents,
+                ..Capabilities::default()
+            }));
+            let prepared = fixture.prepare_with(&NoHooks, &adapter).unwrap();
+            let result = prepared
+                .request
+                .items
+                .last()
+                .unwrap()
+                .item
+                .content
+                .first()
+                .unwrap();
+            let ContentBlock::ToolResult(result) = result else {
+                panic!("expected tool result")
+            };
+            if documents {
+                assert_eq!(result.content.as_slice(), std::slice::from_ref(&document));
+                assert!(prepared.input.reported_transformations_ref.is_none());
+            } else {
+                let rendered = serde_json::to_string(&result.content).unwrap();
+                assert!(rendered.contains("second page text") && !rendered.contains("base64"));
+                let changes = load_object(
+                    &fixture.store,
+                    &prepared.input.reported_transformations_ref.unwrap(),
+                );
+                assert!(
+                    String::from_utf8(changes)
+                        .unwrap()
+                        .contains("PDF tool result")
+                );
+            }
+        }
     }
 
     #[tokio::test]

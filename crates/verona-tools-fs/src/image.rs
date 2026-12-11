@@ -187,6 +187,26 @@ fn preview(bytes: &[u8], side: u32, max_bytes: usize) -> Result<Preview, ToolErr
     }
 }
 
+/// Decode notebook display output using the same pixel and payload limits as an image read.
+pub(crate) fn notebook_preview(
+    encoded: &str,
+    budget: usize,
+) -> Result<(ToolContent, usize), ToolError> {
+    let encoded = encoded
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect::<Vec<_>>();
+    let data = BASE64_STANDARD
+        .decode(encoded)
+        .map_err(|_| ToolError::failed("invalid notebook image encoding"))?;
+    let image = preview(&data, MAX_SIDE, budget.min(MAX_PAYLOAD_BYTES))?;
+    let size = image.payload.len();
+    Ok((
+        ToolContent::image(image.mime, BASE64_STANDARD.encode(image.payload)),
+        size,
+    ))
+}
+
 pub(crate) fn output_schema() -> Value {
     json!({"type":"object","properties":{"path":{"type":"string"},"media_type":{"type":"string"},"width":{"type":"integer"},"height":{"type":"integer"},"source_width":{"type":"integer"},"source_height":{"type":"integer"}},"required":["path","media_type","width","height","source_width","source_height"],"additionalProperties":false})
 }

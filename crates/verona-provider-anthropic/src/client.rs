@@ -295,6 +295,11 @@ impl ProviderAdapter for AnthropicClient {
             reasoning: true,
             images: media.images,
             documents: media.documents,
+            media_limits: Some(verona_provider::adapter::MediaLimits {
+                images: media.count_limit,
+                pdf_pages: media.count_limit,
+                inline_bytes: lower::media::MAX_REQUEST_BYTES,
+            }),
             parallel_tool_calls: true,
         }
     }
