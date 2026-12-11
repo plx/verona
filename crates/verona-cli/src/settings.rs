@@ -31,15 +31,7 @@ pub(crate) fn load(
     layout: &StorageLayout,
     overrides: &[ConfigOverride],
 ) -> Result<(Config, Config)> {
-    let root = find_git_root(cwd).unwrap_or_else(|| cwd.to_owned());
-    let config = Loader::new()
-        .defaults(verona_roles::defaults::builtin_table()?)
-        .user_file(layout.config_dir().join("config.toml"))
-        .project_root(&root)
-        .personal_file(layout.personal_file(&ProjectIdentity::resolve(&root)?))
-        .process_env()
-        .flags(overrides.iter().map(|v| format!("{}={}", v.key, v.value)))
-        .load()?;
+    let config = loader(cwd, layout, overrides)?.load()?;
     // A project may contribute model preferences, but may not start
     // credential helpers or grant its own tool permissions.
     let host = Config::from_layers(
@@ -52,6 +44,21 @@ pub(crate) fn load(
             .collect(),
     )?;
     Ok((config, host))
+}
+
+pub(crate) fn loader(
+    cwd: &Path,
+    layout: &StorageLayout,
+    overrides: &[ConfigOverride],
+) -> Result<Loader> {
+    let root = find_git_root(cwd).unwrap_or_else(|| cwd.to_owned());
+    Ok(Loader::new()
+        .defaults(verona_roles::defaults::builtin_table()?)
+        .user_file(layout.config_dir().join("config.toml"))
+        .project_root(&root)
+        .personal_file(layout.personal_file(&ProjectIdentity::resolve(&root)?))
+        .process_env()
+        .flags(overrides.iter().map(|v| format!("{}={}", v.key, v.value))))
 }
 
 /// Home base supplied to the runtime permission matcher and its validator.

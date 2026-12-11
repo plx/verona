@@ -55,6 +55,9 @@ use toml::{Table, Value};
 use crate::layer::{KeyPath, Layer, LayerData, Origin, Source, key_at_offset};
 use crate::schema::{Schema, Section, TopLevel};
 
+/// Selects the named profile when neither the loader nor a flag selected one.
+pub const PROFILE_ENV: &str = "VERONA_PROFILE";
+
 /// The directory under a project root that holds Verona's project files.
 pub const PROJECT_DIR: &str = ".verona";
 
@@ -207,6 +210,7 @@ pub fn merge(base: &mut Table, overlay: &Table) {
 pub struct Loader {
     schema: Schema,
     defaults: Table,
+    profile: Option<String>,
     user_file: Option<PathBuf>,
     project_root: Option<PathBuf>,
     personal_file: Option<PathBuf>,
@@ -219,6 +223,15 @@ impl Loader {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Select a named profile. Each file applies its selected profile after
+    /// its ordinary keys, within the same layer. An explicit flag selector
+    /// takes precedence over this choice, which in turn overrides the environment.
+    #[must_use]
+    pub fn profile(mut self, name: impl Into<String>) -> Self {
+        self.profile = Some(name.into());
+        self
     }
 
     /// Uses `schema` to decide which top-level keys are known.
@@ -314,22 +327,51 @@ impl Loader {
     /// Any error from reading a layer (see [`LayerData`]), or
     /// [`ConfigError::Invalid`] when a known section is not a table.
     pub fn load(&self) -> Result<Config, ConfigError> {
+        let files = self
+            .files()
+            .into_iter()
+            .map(|(layer, path)| LayerData::read_file(layer, path))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.load_files(files.into_iter().flatten())
+    }
+
+    pub(crate) fn files(&self) -> Vec<(Layer, PathBuf)> {
+        [
+            self.user_file.clone().map(|p| (Layer::User, p)),
+            self.project_root
+                .as_deref()
+                .map(|root| (Layer::Project, project_file(root))),
+            self.personal_file.clone().map(|p| (Layer::Personal, p)),
+            self.project_root
+                .as_deref()
+                .map(|root| (Layer::Local, local_file(root))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    pub(crate) fn load_files(
+        &self,
+        files: impl IntoIterator<Item = LayerData>,
+    ) -> Result<Config, ConfigError> {
         let mut layers = vec![LayerData::defaults(self.defaults.clone())];
-        if let Some(path) = &self.user_file {
-            layers.extend(LayerData::read_file(Layer::User, path)?);
-        }
-        if let Some(root) = &self.project_root {
-            layers.extend(LayerData::read_file(Layer::Project, project_file(root))?);
-        }
-        if let Some(path) = &self.personal_file {
-            layers.extend(LayerData::read_file(Layer::Personal, path)?);
-        }
-        if let Some(root) = &self.project_root {
-            layers.extend(LayerData::read_file(Layer::Local, local_file(root))?);
-        }
+        layers.extend(files);
         layers.push(LayerData::from_env(self.env.iter().cloned()));
-        layers.push(LayerData::from_flags(&self.flags)?);
-        Config::from_layers(self.schema.clone(), layers)
+        let mut flags = LayerData::from_flags(&self.flags)?;
+        let flag_profile = flags.take_profile_selector()?;
+        let selected = flag_profile
+            .as_deref()
+            .or(self.profile.as_deref())
+            .or_else(|| {
+                self.env
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| key == PROFILE_ENV)
+                    .map(|(_, value)| value.as_str())
+            });
+        layers.push(flags);
+        Config::from_profile_layers(self.schema.clone(), layers, selected)
     }
 }
 
@@ -351,32 +393,58 @@ impl Config {
     ///
     /// [`ConfigError::Invalid`] when a section the schema knows is not a
     /// table.
-    pub fn from_layers(schema: Schema, mut layers: Vec<LayerData>) -> Result<Self, ConfigError> {
-        layers.sort_by_key(LayerData::layer);
+    pub fn from_layers(schema: Schema, layers: Vec<LayerData>) -> Result<Self, ConfigError> {
+        Self::from_profile_layers(schema, layers, None)
+    }
+
+    fn from_profile_layers(
+        schema: Schema,
+        raw: Vec<LayerData>,
+        selected: Option<&str>,
+    ) -> Result<Self, ConfigError> {
+        let mut raw = raw;
+        raw.sort_by_key(LayerData::layer);
+        let mut found = false;
+        let mut layers = Vec::with_capacity(raw.len());
         let mut values = Table::new();
         let mut provenance = BTreeMap::new();
         let mut warnings = Vec::new();
-
-        for layer in &layers {
-            warnings.extend(layer.warnings().iter().cloned());
-            for key in layer.values().keys() {
-                if !schema.is_known(key) {
-                    let key = KeyPath::new([key.as_str()]);
-                    warnings.push(Warning {
-                        source: layer.source_of(&key),
-                        kind: WarningKind::UnknownKey { key },
-                    });
+        for layer in raw {
+            let (mut base, overlay) = layer.split_profile(selected)?;
+            for piece in std::iter::once(&base).chain(overlay.as_ref()) {
+                warnings.extend(piece.warnings().iter().cloned());
+                for key in piece.values().keys() {
+                    if !schema.is_known(key) {
+                        let key = KeyPath::new([key.as_str()]);
+                        warnings.push(Warning {
+                            source: piece.source_of(&key),
+                            kind: WarningKind::UnknownKey { key },
+                        });
+                    }
                 }
+                merge_layer(
+                    &mut values,
+                    piece.values(),
+                    &KeyPath::root(),
+                    piece,
+                    &mut provenance,
+                );
             }
-            merge_layer(
-                &mut values,
-                layer.values(),
-                &KeyPath::root(),
-                layer,
-                &mut provenance,
-            );
+            if let Some(overlay) = overlay {
+                found = true;
+                base.apply_profile(overlay);
+            }
+            layers.push(base);
         }
-
+        if let Some(name) = selected
+            && !found
+        {
+            return Err(ConfigError::Invalid {
+                key: KeyPath::new(["profiles", name]),
+                at: None,
+                message: "unknown configuration profile".into(),
+            });
+        }
         let config = Self {
             schema,
             layers,
