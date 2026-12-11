@@ -686,7 +686,11 @@ async fn a_reaped_shell_keeps_the_output_captured_before_an_interrupt() {
     let unique: SessionId = SystemIdGen.next_id();
     let dir = std::env::temp_dir().join(format!("verona-interrupt-{unique}"));
     std::fs::create_dir(&dir).unwrap();
-    let environment: SharedEnvironment = Arc::new(LocalEnvironment::new(&dir).unwrap());
+    let environment: SharedEnvironment = Arc::new(
+        LocalEnvironment::new(&dir)
+            .unwrap()
+            .with_shell(verona_exec::process::Shell::system()),
+    );
     let turn = Turn::new().tool_call(
         "shell-call",
         "shell",
@@ -724,4 +728,66 @@ async fn a_reaped_shell_keeps_the_output_captured_before_an_interrupt() {
     assert_eq!(recorded(&agent, id)["structured"]["output"], "started\n");
     assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_dispatch_requires_permission_for_every_command_before_any_member_runs() {
+    use verona_exec::{process::Shell, shell_tool::ShellTool};
+    use verona_model::id::{IdGen, SessionId, SystemIdGen};
+    use verona_permissions::rule::ArgPattern;
+
+    let id: SessionId = SystemIdGen.next_id();
+    let dir = std::env::temp_dir().join(format!("verona-shell-permission-{id}"));
+    std::fs::create_dir(&dir).unwrap();
+    for (shell, line, expected) in [
+        (
+            Shell::system(),
+            "printf yes && printf please",
+            Effect::Allow,
+        ),
+        (Shell::system(), "printf yes && touch marker", Effect::Ask),
+        (Shell::system(), "touch marker && pwd", Effect::Deny),
+        (Shell::system(), "printf yes > marker", Effect::Ask),
+        (
+            Shell::new("unknown-shell", ["-c"]),
+            "printf yes",
+            Effect::Ask,
+        ),
+    ] {
+        let environment: SharedEnvironment =
+            Arc::new(LocalEnvironment::new(&dir).unwrap().with_shell(shell));
+        let mut agent = agent(
+            two_turns(
+                Turn::new().tool_call("shell", "shell", json!({"command":line})),
+                "shell",
+            ),
+            vec![Arc::new(ShellTool::new())],
+            Some(EnvironmentHandle::new(environment)),
+        );
+        let tool = ToolSelector::name("shell");
+        agent.scheduler.rules = RuleSet::new()
+            .with(
+                Layer::User,
+                Rule::allow(tool.clone()).with_arg(ArgPattern::command("printf *")),
+            )
+            .with(
+                Layer::User,
+                Rule::deny(tool).with_arg(ArgPattern::command("pwd")),
+            );
+        let result = agent.run().await.unwrap();
+        let record = recorded(&agent, result.operations[0]);
+        assert_eq!(
+            record["decision"]["effect"],
+            expected.as_str(),
+            "{line}: {record}"
+        );
+        if expected == Effect::Allow {
+            assert_eq!(record["structured"]["output"], "yesplease");
+        } else {
+            assert!(record["denial"].is_string());
+            assert!(!dir.join("marker").exists());
+        }
+    }
+    std::fs::remove_dir(dir).unwrap();
 }

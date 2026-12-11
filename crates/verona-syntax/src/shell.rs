@@ -44,10 +44,21 @@ pub struct SimpleCommand<'a> {
 /// ```
 #[must_use]
 pub fn parse(source: &str) -> CommandLine<'_> {
-    linear(source).map_or(CommandLine::Opaque(source), CommandLine::Linear)
+    linear(source, false).map_or(CommandLine::Opaque(source), CommandLine::Linear)
 }
 
-fn linear(source: &str) -> Option<Vec<SimpleCommand<'_>>> {
+/// Parses a single command pattern for a permission rule (#187).
+/// Uses the same word and quoting rules as [`parse`], with an additional
+/// literal `*` character for the matcher's wildcard. Redirects and command
+/// chains belong to runtime input and cannot form part of a word pattern.
+#[must_use]
+pub fn command_pattern(source: &str) -> Option<SimpleCommand<'_>> {
+    let mut commands = linear(source, true)?;
+    let command = commands.pop()?;
+    (commands.is_empty() && command.source == source.trim()).then_some(command)
+}
+
+fn linear(source: &str, pattern: bool) -> Option<Vec<SimpleCommand<'_>>> {
     if source.contains('\0') {
         return None;
     }
@@ -83,8 +94,8 @@ fn linear(source: &str) -> Option<Vec<SimpleCommand<'_>>> {
                 }
                 nodes[start..].reverse();
             }
-            "command" => commands.push(simple(node, source, node)?),
-            "redirected_statement" => {
+            "command" => commands.push(simple(node, source, node, pattern)?),
+            "redirected_statement" if !pattern => {
                 let body = node.child_by_field_name("body")?;
                 if body.kind() != "command" {
                     return None;
@@ -94,7 +105,7 @@ fn linear(source: &str) -> Option<Vec<SimpleCommand<'_>>> {
                         return None;
                     }
                 }
-                commands.push(simple(body, source, node)?);
+                commands.push(simple(body, source, node, pattern)?);
             }
             _ => return None,
         }
@@ -102,7 +113,12 @@ fn linear(source: &str) -> Option<Vec<SimpleCommand<'_>>> {
     (!commands.is_empty()).then_some(commands)
 }
 
-fn simple<'a>(command: Node<'_>, source: &'a str, full: Node<'_>) -> Option<SimpleCommand<'a>> {
+fn simple<'a>(
+    command: Node<'_>,
+    source: &'a str,
+    full: Node<'_>,
+    pattern: bool,
+) -> Option<SimpleCommand<'a>> {
     if !literal_gaps(command, source) {
         return None;
     }
@@ -116,9 +132,9 @@ fn simple<'a>(command: Node<'_>, source: &'a str, full: Node<'_>) -> Option<Simp
         let node = cursor.node();
         let raw = &source[node.byte_range()];
         match cursor.field_name() {
-            Some("name") => program = Some(literal(raw)?),
-            Some("argument") => arguments.push(literal(raw)?),
-            Some("redirect") if ordinary_redirect(node, source) => {}
+            Some("name") => program = Some(literal(raw, pattern)?),
+            Some("argument") => arguments.push(literal(raw, pattern)?),
+            Some("redirect") if !pattern && ordinary_redirect(node, source) => {}
             _ => return None,
         }
         if !cursor.goto_next_sibling() {
@@ -185,7 +201,7 @@ fn spacing(text: &str) -> bool {
 /// Remove quotes only when a parsed argument is wholly literal. Conservative
 /// unquoted characters keep globbing, brace expansion and tilde expansion
 /// out, including versions of those constructs lexed as plain Bash words.
-fn literal(word: &str) -> Option<String> {
+fn literal(word: &str, pattern: bool) -> Option<String> {
     let mut chars = word.chars();
     let mut out = String::new();
     while let Some(c) = chars.next() {
@@ -218,6 +234,7 @@ fn literal(word: &str) -> Option<String> {
                     out.push(escaped);
                 }
             }
+            '*' if pattern => out.push('*'),
             safe if safe.is_alphanumeric() || "_-./+:,@%=".contains(safe) => out.push(safe),
             _ => return None,
         }

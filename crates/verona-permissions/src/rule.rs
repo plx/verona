@@ -178,9 +178,10 @@ pub enum ArgPattern {
     /// other `*` also matches the bare command, so `git *` matches `git` and
     /// `git status` but not `gitk`.
     ///
-    /// Until shell parsing lands, a command with shell syntax such as `&&`,
-    /// `;`, `|`, `$(…)` or a redirection never matches an allow rule. Deny
-    /// and ask rules also try each piece between those operators.
+    /// Each member of a shell chain is matched separately after quote
+    /// removal. Literal word boundaries are significant. An allow rule
+    /// requires a parsed command. Deny and ask rules also check the
+    /// original spelling of opaque input.
     Command(String),
     /// A named top-level argument matches a wildcard pattern, with `*`
     /// matching any text. Only string values match.
@@ -246,10 +247,44 @@ impl fmt::Display for ArgPattern {
     }
 }
 
+/// A sample tool call for checking a permission rule when loading it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ExampleCall {
+    /// Full registered tool name.
+    pub tool: String,
+    /// Arguments as they would be sent to the tool.
+    pub args: serde_json::Value,
+    /// Which argument holds the Bash-compatible command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_arg: Option<String>,
+    /// Which arguments hold paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_args: Vec<String>,
+}
+
+/// Calls a rule should cover or exclude. A failed example prevents the
+/// matcher from installing the rule set.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub struct RuleExamples {
+    /// Calls the rule must cover.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matches: Vec<ExampleCall>,
+    /// Calls the rule must exclude.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_matches: Vec<ExampleCall>,
+}
+
+impl RuleExamples {
+    fn is_empty(&self) -> bool {
+        self.matches.is_empty() && self.not_matches.is_empty()
+    }
+}
+
 /// One permission rule: an effect, the tools it covers, and optional
 /// argument patterns that must all match.
 ///
-/// A rule without argument patterns covers every call to the selected tools.
+/// A rule without argument patterns covers every call to the selected tools,
+/// except that opaque shell commands are always excluded from allow rules.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rule {
     /// What the rule says about the calls it covers.
@@ -259,6 +294,9 @@ pub struct Rule {
     /// Conditions on the arguments. All of them must match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<ArgPattern>,
+    /// Optional self-tests evaluated with the same matcher as live calls.
+    #[serde(default, skip_serializing_if = "RuleExamples::is_empty")]
+    pub examples: RuleExamples,
 }
 
 impl Rule {
@@ -269,6 +307,7 @@ impl Rule {
             effect,
             tool,
             args: Vec::new(),
+            examples: RuleExamples::default(),
         }
     }
 
