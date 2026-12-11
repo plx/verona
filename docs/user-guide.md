@@ -99,6 +99,15 @@ verona inspect invocation "$INVOCATION_ID" --json
 verona inspect context --session "$SESSION_ID" --revision "$REVISION_ID"
 ```
 
+Compare two recorded context revisions in either order. The report lists entries removed from the first path and added to the second. It links folds and scope results to the changed entries they cover, and copied entries to their recorded sources. For a fold in the middle of a path, this shows which entries the result summarizes and which later entries were copied.
+
+```sh
+verona inspect diff revisions "$BEFORE_REVISION" "$AFTER_REVISION" --session "$SESSION_ID"
+verona inspect diff invocations "$BEFORE_INVOCATION" "$AFTER_INVOCATION" --json
+```
+
+Invocation comparisons search all sessions in the project unless you supply `--session`. The report shows changed fields of each frozen input. It gives the first changed byte offset in the provider request, the bytes removed there, and the bytes to insert to reproduce the second request. Each byte span is a UTF-8 string when possible and otherwise an array of byte values. An identical request has a JSON `request` value of `null`.
+
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
 
 ## Report recorded token usage
