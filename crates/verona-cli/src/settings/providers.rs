@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use verona_catalog::model::Catalog;
 use verona_config::load::Config;
 use verona_core::roles::RoleProviders;
@@ -12,8 +12,9 @@ use verona_provider::adapter::{Credentials, ProviderAdapter, Secret};
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
-    prefs::ProviderId,
-    resolve::{Availability, ProviderAvailability},
+    prefs::{ProviderId, SessionOverride},
+    resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
+    role::RoleId,
 };
 
 pub(crate) const SUPPORTED: [&str; 2] = [
@@ -52,7 +53,8 @@ pub(crate) struct HeadlessProviders {
 impl HeadlessProviders {
     pub(crate) fn load(host: &Config, catalog: Catalog) -> Result<Self> {
         let resolver = CredentialResolver::new(
-            host.section::<CredentialsConfig>("credentials")?
+            host.section::<CredentialsConfig>("credentials")
+                .map_err(|_| anyhow!("invalid host credential configuration"))?
                 .unwrap_or_default(),
         );
         let mut registry = RoleProviders::new(catalog);
@@ -78,6 +80,53 @@ impl HeadlessProviders {
         Ok(Self {
             registry,
             unavailable,
+        })
+    }
+
+    /// Select the startup transport against the same role and model the engine will pin.
+    pub(crate) fn select(
+        &self,
+        config: &Config,
+        role: &RoleId,
+        model: Option<&str>,
+    ) -> Result<Resolution> {
+        let mut input = verona_roles::config::load_roles(config)?.input;
+        let resolve = |input: &_| Resolver::new(input, self, &self.registry).resolve(role);
+        let result = if let Some(model) = model {
+            let model = model.into();
+            let (order, _) = input.priority.for_role(role);
+            // When an ID is cataloged, only its providers can serve it. A custom
+            // deployment can still serve an uncataloged ID under normal role checks.
+            let known = order
+                .iter()
+                .any(|p| self.registry.model_info(p, &model).is_some());
+            let candidates: Vec<_> = order
+                .iter()
+                .filter(|p| !known || self.registry.model_info(p, &model).is_some())
+                .cloned()
+                .collect();
+            let mut last_error = None;
+            for provider in candidates {
+                input
+                    .overrides
+                    .insert(role.clone(), SessionOverride::new(provider, model.clone()));
+                match resolve(&input) {
+                    Ok(choice) => return Ok(choice),
+                    Err(err) => last_error = Some(err),
+                }
+            }
+            Err(last_error
+                .with_context(|| format!("no provider in priority order for role {role}"))?)
+        } else {
+            resolve(&input)
+        };
+        result.map_err(|err| {
+            let reasons = self.unavailable_reasons();
+            if reasons.is_empty() {
+                anyhow!(err)
+            } else {
+                anyhow!("{err}: {reasons}")
+            }
         })
     }
 

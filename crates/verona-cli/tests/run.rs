@@ -761,3 +761,38 @@ async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
         assert!(!body.to_string().contains("fixture-openai-key"));
     }
 }
+
+#[tokio::test]
+async fn explicit_model_replaces_a_stale_preference_before_transport_selection() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"model": "claude-opus-5-5"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = Fixture::new()
+        .command(&server.uri())
+        .env("OPENAI_API_KEY", "openai-fixture")
+        .env("OPENAI_BASE_URL", "http://127.0.0.1:1")
+        .args([
+            "-c",
+            "providers.priority.global=['openai','anthropic']",
+            "-c",
+            "providers.anthropic.roles.main.model=unknown-model",
+            "--model",
+            "claude-opus-5-5",
+            "Say hello.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Hello."));
+}

@@ -234,3 +234,24 @@ fn both_available_transports_follow_priority_and_skip_an_invalid_endpoint() {
                 .is_some_and(|reason| reason.contains("transport settings"))
     }));
 }
+
+#[test]
+fn malformed_host_credentials_keep_their_values_out_of_diagnostics() {
+    let p = Project::new();
+    let sensitive = "fixture-value-that-must-stay-private";
+    fs::write(
+        p.0.join("home/config/config.toml"),
+        format!("[credentials.anthropic]\nenv = '{sensitive}'\n"),
+    )
+    .unwrap();
+    for format in [&["--json"][..], &[]] {
+        let out = output(p.models(&["resolve", "main"]).args(format), 1);
+        let diagnostic = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(diagnostic.contains("invalid host credential configuration"));
+        assert!(!diagnostic.contains(sensitive));
+    }
+}
