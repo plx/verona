@@ -16,7 +16,7 @@ use crate::id::{
 };
 use crate::outcome::{Elided, Outcome, Projection, Rung};
 use crate::proposal::{Decision, Proposal, ProposalKind, ProposalSurface, Verdict};
-use crate::refs::{ActorRef, EventRef, Timestamp};
+use crate::refs::{ActorRef, EventRef, SourceRef, Timestamp};
 use crate::revision::{Trigger, TriggerKind};
 use crate::scope::{ClosureDisposition, Declaration, Scope, ScopeDraft};
 use crate::state::SessionState;
@@ -179,7 +179,7 @@ impl Session {
             self.ids.next_id(),
             EntryBody::Content {
                 content_ref: obj(name),
-                source_refs: Vec::new(),
+                source_refs: vec![SourceRef::Object { object: obj(name) }],
                 origin_attempt_id: None,
                 protocol_group_id: None,
             },
