@@ -3650,6 +3650,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "verona-catalog",
  "verona-content",
  "verona-model",
  "verona-provider",

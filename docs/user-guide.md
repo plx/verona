@@ -30,6 +30,10 @@ printf '%s\n' 'Explain how this workspace is organized.' | verona run - --output
 verona run -C ./example --permission-mode plan --output-format stream-json "Review the last change."
 ```
 
+Pass `--attach` for each file, directory, line selection, or HTTP(S) URL to include. For example, `verona run --attach 'src/main.rs#L1-L30' --attach tests/cases "Review the implementation against the test cases."` submits the prompt followed by both attachments in that order. Verona records the selected content and its source when accepting the message. Later invocations reuse those bytes even if the source changes. Images and PDFs retain their native form for compatible adapters. The source label identifies a truncated preview.
+
+An engine host can report a workspace change with `SessionHandle::notify(Notice::FileChanged { path, change })`. The session records that observation immediately and inserts the harness-labelled notice after any outstanding tool results, before preparing the next invocation. An idle session keeps the notice for its next turn.
+
 The default text output prints the final model reply. JSON output includes the session ID, status, final text and any turn error. Stream JSON writes one client event per line as it arrives, including live output deltas. Use the session ID to inspect the recorded run. Logs and diagnostics go to standard error.
 
 To require JSON, pass a self-contained JSON Schema file. Relative paths resolve from the run's working directory. For example, save this contract as `count.schema.json`.

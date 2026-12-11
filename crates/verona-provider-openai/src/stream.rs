@@ -105,6 +105,7 @@ struct Block {
     kind: BlockKind,
     fields: BTreeMap<Field, String>,
     annotations: Vec<Value>,
+    native_reasoning: Option<Value>,
     stopped: bool,
 }
 
@@ -433,6 +434,7 @@ impl StreamDecoder {
                     kind,
                     fields: BTreeMap::new(),
                     annotations: Vec::new(),
+                    native_reasoning: None,
                     stopped: false,
                 },
             );
@@ -734,6 +736,16 @@ impl Block {
         // as provisional. Only the completed payload is replayable.
         if done && let Some(text) = value["encrypted_content"].as_str() {
             self.update(Field::Encrypted, text, true, out)?;
+            if self.native_reasoning.as_ref() != Some(value) {
+                self.native_reasoning = Some(value.clone());
+                out.push(ProviderEvent::ReasoningMetadata {
+                    index: self.index,
+                    payload: NativePayload {
+                        provider: PROVIDER.into(),
+                        value: value.clone(),
+                    },
+                });
+            }
         }
         Ok(())
     }

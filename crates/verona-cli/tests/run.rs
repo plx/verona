@@ -672,6 +672,20 @@ async fn structured_cli_emits_no_invalid_result_on_exhaustion_and_rejects_bad_se
     }
 }
 
+fn responses_reply(body: &Value) -> ResponseTemplate {
+    let created = json!({"type":"response.created","sequence_number":0,"response":{
+        "id":"resp-fixture","object":"response","status":"in_progress","model":"gpt-6.2-astra","output":[]
+    }});
+    let completed = json!({"type":"response.completed","sequence_number":1,"response":{
+        "id":"resp-fixture","object":"response","status":"completed","model":"gpt-6.2-astra",
+        "output":[body],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}
+    }});
+    ResponseTemplate::new(200).set_body_raw(
+        format!("data: {created}\n\ndata: {completed}\n\n"),
+        "text/event-stream",
+    )
+}
+
 #[tokio::test]
 async fn usage_reports_read_existing_projects_and_sessions_offline() {
     let server = MockServer::start().await;
@@ -777,31 +791,84 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
+    let fixture = Fixture::new();
+    let models = MockServer::start().await;
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(2)
+        .mount(&provider)
+        .await;
+    let offline = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+            .current_dir(&fixture.0)
+            .env("VERONA_HOME", fixture.0.join("home"))
+            .env_remove("OPENAI_API_KEY")
+            .env_remove("ANTHROPIC_API_KEY")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let mut versions = Vec::new();
+    let mut sessions = Vec::new();
+    for price in [1_000_000, 2_000_000] {
+        let mut feed: Value =
+            serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
+        feed["anthropic"]["models"]["claude-opus-5-5"]["cost"] = json!({"input":price,"output":0});
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(feed))
+            .expect(1)
+            .mount(&models)
+            .await;
+        let fresh = offline(&["models", "refresh", "--json", "--source", &models.uri()]);
+        versions.push(fresh["version"].clone());
+        let run = fixture
+            .command(&provider.uri())
+            .args(["--output-format", "json", "hello"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let result: Value = serde_json::from_slice(&run.stdout).unwrap();
+        sessions.push(result["session"].as_str().unwrap().to_owned());
+        models.verify().await;
+        models.reset().await;
+    }
+    assert_ne!(versions[0], versions[1]);
+    assert_eq!(offline(&["usage", "--json"])["total"]["cost_usd"], 24.0);
+    for (session, cost) in sessions.iter().zip([8.0, 16.0]) {
+        assert_eq!(
+            offline(&["usage", "--json", "--session", session])["total"]["cost_usd"],
+            cost
+        );
+    }
+}
+
 #[tokio::test]
 async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
     let server = MockServer::start().await;
     let file_value = "contents from the executed fixture tool";
     let fixture = Fixture::new();
     std::fs::write(fixture.0.join("greeting.txt"), file_value).unwrap();
-    let configure = |body: Value| {
-        let created = json!({"type":"response.created","sequence_number":0,"response":{
-            "id":"resp-fixture","object":"response","status":"in_progress","model":"gpt-6.2-astra","output":[]
-        }});
-        let completed = json!({"type":"response.completed","sequence_number":1,"response":{
-            "id":"resp-fixture","object":"response","status":"completed","model":"gpt-6.2-astra",
-            "output":[body],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}
-        }});
-        ResponseTemplate::new(200).set_body_raw(
-            format!("data: {created}\n\ndata: {completed}\n\n"),
-            "text/event-stream",
-        )
-    };
-    let first = configure(
-        json!({"type":"function_call","id":"fc_fixture","call_id":"call-read",
+    let first = responses_reply(
+        &json!({"type":"function_call","id":"fc_fixture","call_id":"call-read",
         "name":"read","arguments":r#"{"path":"greeting.txt"}"#,"status":"completed"}),
     );
-    let second = configure(
-        json!({"type":"message","id":"msg_fixture","role":"assistant","status":"completed",
+    let second = responses_reply(
+        &json!({"type":"message","id":"msg_fixture","role":"assistant","status":"completed",
         "content":[{"type":"output_text","text":"Read the file.","annotations":[]}]}),
     );
     Mock::given(method("POST"))
@@ -902,68 +969,96 @@ async fn explicit_model_replaces_a_stale_preference_before_transport_selection()
     assert!(String::from_utf8_lossy(&out.stdout).contains("Hello."));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn usage_prices_each_session_from_its_pinned_catalog_after_refresh() {
-    let fixture = Fixture::new();
-    let models = MockServer::start().await;
-    let provider = MockServer::start().await;
+#[tokio::test]
+async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt() {
+    use verona_protocol::{command::InputPart, event::Durable};
+
+    let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/v1/messages"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
-        .expect(2)
-        .mount(&provider)
+        .and(path("/v1/responses"))
+        .respond_with(responses_reply(
+            &json!({"type":"message","id":"msg_inputs","role":"assistant","status":"completed",
+            "content":[{"type":"output_text","text":"Accepted.","annotations":[]}]}),
+        ))
+        .expect(1)
+        .mount(&server)
         .await;
-    let offline = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
-            .current_dir(&fixture.0)
-            .env("VERONA_HOME", fixture.0.join("home"))
-            .env_remove("OPENAI_API_KEY")
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture.0.join("input.txt"),
+        "excluded before\nselected line\nexcluded after\n",
+    )
+    .unwrap();
+    std::fs::write(fixture.0.join("image.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    std::fs::write(fixture.0.join("file.pdf"), b"%PDF-1.4\n").unwrap();
+    let refs = ["input.txt#L2-L2", "image.png", "file.pdf"];
+    let configured = || {
+        let mut command = fixture.command("http://127.0.0.1:1");
+        command
             .env_remove("ANTHROPIC_API_KEY")
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+            .env("OPENAI_API_KEY", "fixture-openai-key")
+            .env("OPENAI_BASE_URL", format!("{}/v1", server.uri()))
+            .args(["--model", "gpt-6.2-astra"]);
+        command
     };
-    let mut versions = Vec::new();
-    let mut sessions = Vec::new();
-    for price in [1_000_000, 2_000_000] {
-        let mut feed: Value =
-            serde_json::from_str(verona_catalog::snapshot::SNAPSHOT_JSON).unwrap();
-        feed["anthropic"]["models"]["claude-opus-5-5"]["cost"] = json!({"input":price,"output":0});
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(feed))
-            .expect(1)
-            .mount(&models)
-            .await;
-        let fresh = offline(&["models", "refresh", "--json", "--source", &models.uri()]);
-        versions.push(fresh["version"].clone());
-        let run = fixture
-            .command(&provider.uri())
-            .args(["--output-format", "json", "hello"])
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            run.status.success(),
-            "{}",
-            String::from_utf8_lossy(&run.stderr)
-        );
-        let result: Value = serde_json::from_slice(&run.stdout).unwrap();
-        sessions.push(result["session"].as_str().unwrap().to_owned());
-        models.verify().await;
-        models.reset().await;
+    let mut command = configured();
+    command.args(["Compare the inputs.", "-o", "stream-json"]);
+    for reference in refs {
+        command.args(["--attach", reference]);
     }
-    assert_ne!(versions[0], versions[1]);
-    assert_eq!(offline(&["usage", "--json"])["total"]["cost_usd"], 24.0);
-    for (session, cost) in sessions.iter().zip([8.0, 16.0]) {
-        assert_eq!(
-            offline(&["usage", "--json", "--session", session])["total"]["cost_usd"],
-            cost
-        );
-    }
+    let out = command.output().await.unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let events: Vec<ClientEvent> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let content = events
+        .iter()
+        .find_map(|e| match e {
+            ClientEvent::Durable(e) => match &e.event {
+                Durable::MessageReceived { content, .. } => Some(content),
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap();
+    let expected = std::iter::once(InputPart::text("Compare the inputs."))
+        .chain(refs.iter().map(|r| InputPart::Attachment {
+            reference: (*r).into(),
+        }))
+        .collect::<Vec<_>>();
+    assert_eq!(content, &expected);
+    let requests = server.received_requests().await.unwrap();
+    let body: Value = requests[0].body_json().unwrap();
+    let user_message = body["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["role"] == "user")
+        .unwrap();
+    let blocks = user_message["content"].as_array().unwrap();
+    assert_eq!(blocks[0]["text"], "Compare the inputs.");
+    assert_eq!(blocks[2]["text"].as_str().unwrap().trim(), "selected line");
+    assert_eq!(
+        blocks[4],
+        json!({"type":"input_image","detail":"auto","image_url":"data:image/png;base64,iVBORw0KGgo="})
+    );
+    assert_eq!(
+        blocks[6],
+        json!({"type":"input_file","filename":"document.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQK"})
+    );
+    assert!(!user_message.to_string().contains("excluded"));
+
+    let failed = configured()
+        .args(["Try missing input.", "--attach", "absent.txt"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("absent.txt"));
 }

@@ -11,7 +11,8 @@ pub(crate) struct Body<'a> {
     pub model: &'a str,
     pub stream: bool,
     pub store: bool,
-    pub include: [&'static str; 1],
+    #[serde(skip_serializing_if = "<[&str]>::is_empty")]
+    pub include: &'static [&'static str],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instructions: Option<&'a str>,
     pub input: Vec<Value>,

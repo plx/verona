@@ -1,6 +1,7 @@
 //! Project engine, session command dispatch and the active writer (#116).
 
 use super::{SessionReader, approvals::Approvals};
+use crate::inputs::Incoming;
 use crate::{
     interrupt::{Steering, SteeringError},
     r#loop::{AgentLoop, LoopError, LoopSetup, RunOutcome},
@@ -17,19 +18,17 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 use verona_config::load::Config;
-use verona_content::{
-    block::{ContentBlock, ImageBlock, MediaSource},
-    item::Item,
-};
+use verona_exec::env::Environment;
 use verona_model::{
     apply::Payload,
-    id::{Seq, SessionId},
+    id::{IdGen, Seq, SessionId, SystemIdGen},
     refs::ActorRef,
     session::{SessionCreated, SessionProjectAssigned, SessionResumed},
 };
 use verona_permissions::approval::{ApprovalFlow, ApprovalRequest};
+use verona_prompt::notices::Notice;
 use verona_protocol::{
-    command::{ClientCommand, Command, CommandId, InputPart},
+    command::{ClientCommand, Command, CommandId},
     event::{ErrorInfo, ErrorKind, Rejection},
 };
 use verona_store::{
@@ -341,6 +340,12 @@ impl Engine {
         agent.set_scheduler(scheduler);
         let reader = agent.session().reader();
         let inner = Arc::new(Active {
+            environment: agent
+                .setup
+                .environment
+                .as_ref()
+                .and_then(|h| h.downcast_ref::<Arc<dyn Environment>>())
+                .cloned(),
             writer: Mutex::new(Some(agent)),
             reader,
             approvals,
@@ -401,6 +406,7 @@ enum RunState {
 
 #[derive(Debug)]
 struct Active {
+    environment: Option<Arc<dyn Environment>>,
     reader: SessionReader,
     writer: Mutex<Option<AgentLoop>>,
     approvals: Arc<Approvals>,
@@ -534,27 +540,50 @@ impl SessionHandle {
             return Ok(());
         }
         let action = match command.command {
-            Command::SendMessage { content, .. } => Action::Message(user_item(content)?),
+            Command::SendMessage { content, .. } => Action::Message(Arc::new(
+                Incoming::user(content, self.inner.environment.as_ref()).await?,
+            )),
             Command::SetControl { control, .. } => Action::Control(control),
             Command::Interrupt { .. } => Action::Interrupt,
             Command::Shutdown { .. } => return Err(invalid("durable shutdown is not supported")),
             _ => return Err(invalid("unsupported session command")),
         };
+        self.dispatch(&command.id, &action).await
+    }
+
+    /// Record a notice observed by the host. A notice arriving in flight is
+    /// durably queued until the tool round settles. An idle session presents it
+    /// with the next user turn. The host supplies the observation, never a client actor label.
+    ///
+    /// # Errors
+    ///
+    /// Returns the rejection when the writer cannot record the notice.
+    pub async fn notify(&self, notice: Notice) -> Result<(), ErrorInfo> {
+        let id = CommandId::from(
+            SystemIdGen
+                .next_id::<verona_model::id::CommandId>()
+                .to_string(),
+        );
+        self.dispatch(&id, &Action::Message(Arc::new(Incoming::notice(notice)?)))
+            .await
+    }
+
+    async fn dispatch(&self, command_id: &CommandId, action: &Action) -> CommandResult {
         loop {
             let mut phase = self.inner.phase.subscribe();
-            let Some(steering) = self.dispatch_idle(&command.id, &action)? else {
+            let Some(steering) = self.dispatch_idle(command_id, action)? else {
                 return Ok(());
             };
-            let id = Some(command.id.clone());
-            let result = match &action {
-                Action::Message(item) => steering.send(item.clone(), id).await.map(|_| ()),
+            let id = Some(command_id.clone());
+            let result = match action {
+                Action::Message(item) => steering.send_input(item.clone(), id).await.map(|_| ()),
                 Action::Control(control) => {
                     steering.set_control(control.clone(), id).await.map(|_| ())
                 }
                 Action::Interrupt => steering.interrupt(id).await.map(|_| ()),
             };
             match result {
-                Err(SteeringError::RunEnded) if !matches!(&action, Action::Interrupt) => {
+                Err(SteeringError::RunEnded) if !matches!(action, Action::Interrupt) => {
                     // Finishing the old run may race an accepted caller. Try
                     // the same untouched command against the next idle writer.
                     phase
@@ -582,10 +611,17 @@ impl SessionHandle {
             };
         };
         match action {
-            Action::Message(item) => {
+            Action::Message(input) => {
+                if input.actor == ActorRef::Harness {
+                    agent
+                        .session_mut()
+                        .with_command(id, |s| s.queue_input(input))
+                        .map_err(storage)?;
+                    return Ok(None);
+                }
                 agent
                     .session_mut()
-                    .with_command(id, |s| s.receive_user_message(item))
+                    .with_command(id, |s| s.receive_input(input))
                     .map_err(storage)?;
                 let mut agent = writer.take().expect("writer checked above");
                 self.inner
@@ -623,21 +659,7 @@ impl SessionHandle {
 }
 
 enum Action {
-    Message(Item),
+    Message(Arc<Incoming>),
     Control(verona_protocol::command::Control),
     Interrupt,
-}
-
-fn user_item(parts: Vec<InputPart>) -> Result<Item, ErrorInfo> {
-    let blocks = parts
-        .into_iter()
-        .map(|part| match part {
-            InputPart::Text { text } => Ok(ContentBlock::text(text)),
-            InputPart::Image { media_type, data } => Ok(ContentBlock::Image(ImageBlock {
-                source: MediaSource::Base64 { media_type, data },
-            })),
-            _ => Err(invalid("unsupported input part")),
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Item::user(blocks))
 }

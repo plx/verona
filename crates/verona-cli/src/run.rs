@@ -42,10 +42,18 @@ pub(crate) fn run(args: &RunArgs, logging: &LoggingArgs) -> Result<Exit> {
         .build()?;
     runtime.block_on(async {
         let (engine, controls) = setup::engine(args, logging)?;
+        let mut content = vec![InputPart::text(prompt)];
+        content.extend(
+            args.attachments
+                .iter()
+                .map(|reference| InputPart::Attachment {
+                    reference: reference.clone(),
+                }),
+        );
         drive(
             &engine,
             controls,
-            prompt,
+            content,
             args.output_format,
             args.output_schema.is_some(),
             &mut std::io::stdout().lock(),
@@ -66,7 +74,7 @@ fn rejection(error: &Rejection) -> anyhow::Error {
 async fn drive(
     engine: &Engine,
     controls: Vec<Control>,
-    prompt: String,
+    content: Vec<InputPart>,
     format: OutputFormat,
     require_structured: bool,
     out: &mut impl Write,
@@ -81,10 +89,7 @@ async fn drive(
     let session = handle.id();
     let mut stream = handle.reader().subscribe(Seq::ZERO)?;
     handle
-        .submit(command(Command::SendMessage {
-            session,
-            content: vec![InputPart::text(prompt)],
-        }))
+        .submit(command(Command::SendMessage { session, content }))
         .await
         .map_err(|e| rejection(&e))?;
     let mut final_text = String::new();
@@ -274,7 +279,7 @@ mod tests {
         let exit = drive(
             &engine,
             vec![],
-            "scripted input".into(),
+            vec![InputPart::text("scripted input")],
             OutputFormat::StreamJson,
             false,
             &mut bytes,

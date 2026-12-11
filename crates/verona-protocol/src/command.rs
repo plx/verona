@@ -182,6 +182,11 @@ pub enum InputPart {
         /// The text.
         text: String,
     },
+    /// An explicit filesystem path, URL or file line selection to resolve in the session environment.
+    Attachment {
+        /// The user's reference, for example `src/lib.rs#L2-L7`.
+        reference: String,
+    },
     /// An image.
     Image {
         /// The IANA media type, such as `image/png`.
@@ -364,6 +369,9 @@ mod tests {
                         InputPart::Image {
                             media_type: "image/png".into(),
                             data: "iVBORw0KGgo=".into(),
+                        },
+                        InputPart::Attachment {
+                            reference: "image.png".into(),
                         },
                     ],
                 },

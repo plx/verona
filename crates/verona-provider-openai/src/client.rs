@@ -1,6 +1,7 @@
 //! Authenticated, cancellable HTTP transport for the Responses API (#196).
 
-use std::pin::pin;
+use std::{pin::pin, sync::Arc};
+use verona_catalog::model::Catalog;
 
 use futures::{
     StreamExt, TryStreamExt,
@@ -28,6 +29,9 @@ pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// An invalid API endpoint, organization/project header, or HTTP client setup.
 #[derive(Debug, Error)]
 pub enum ClientError {
+    /// The bundled model capability data could not be loaded.
+    #[error("invalid bundled model catalog: {0}")]
+    Catalog(String),
     /// Expected an HTTP(S) API root without credentials, query, or fragment.
     #[error("invalid OpenAI API base URL")]
     InvalidBaseUrl,
@@ -44,6 +48,7 @@ pub enum ClientError {
 #[derive(Clone, Debug)]
 pub struct OpenAiClient {
     http: HttpClient,
+    catalog: Arc<Catalog>,
     endpoint: Url,
     organization: Option<HeaderValue>,
     project: Option<HeaderValue>,
@@ -54,7 +59,7 @@ impl OpenAiClient {
     ///
     /// # Errors
     ///
-    /// Returns an error when HTTP configuration fails.
+    /// Returns an error when HTTP or bundled capability configuration fails.
     pub fn new() -> Result<Self, ClientError> {
         Self::with_http(HttpClient::new(HttpConfig::default())?)
     }
@@ -63,14 +68,22 @@ impl OpenAiClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if the built-in endpoint cannot be constructed.
+    /// Returns an error if the built-in endpoint or capability catalog is invalid.
     pub fn with_http(http: HttpClient) -> Result<Self, ClientError> {
         Ok(Self {
             http,
+            catalog: lower::bundled_catalog().map_err(ClientError::Catalog)?,
             endpoint: endpoint(DEFAULT_BASE_URL)?,
             organization: None,
             project: None,
         })
+    }
+
+    /// Use an alternative model catalog for capability reporting and lowering.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: Arc<Catalog>) -> Self {
+        self.catalog = catalog;
+        self
     }
 
     /// Set the API root. For example, `https://example.test/proxy/v1` sends
@@ -190,9 +203,9 @@ impl ProviderAdapter for OpenAiClient {
     fn info(&self) -> AdapterInfo {
         lower::adapter_info()
     }
-    fn capabilities(&self, _model: &ModelId) -> Capabilities {
+    fn capabilities(&self, model: &ModelId) -> Capabilities {
         Capabilities {
-            reasoning: true,
+            reasoning: lower::supports_reasoning(&self.catalog, model.as_str()),
             images: true,
             documents: true,
             parallel_tool_calls: true,
@@ -200,7 +213,7 @@ impl ProviderAdapter for OpenAiClient {
         }
     }
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        lower::lower(request).map_err(Into::into)
+        lower::lower_with_catalog(request, &self.catalog).map_err(Into::into)
     }
     fn stream(
         &self,

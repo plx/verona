@@ -257,3 +257,45 @@ fn program_caller_is_retained_on_streamed_functions() {
     assert_eq!(caller.tool_type, "program");
     assert_eq!(caller.call_id, "program-1");
 }
+
+#[test]
+fn terminal_reasoning_metadata_supersedes_the_completed_output_item() {
+    let (prefix, terminal) = INTERLEAVED.rsplit_once("data: ").unwrap();
+    let mut terminal: Value = serde_json::from_str(terminal).unwrap();
+    let raw = &mut terminal["response"]["output"][2];
+    raw["extension"] = json!({"version":2,"parts":["b","a"]});
+    let expected = raw.clone();
+    let mut acc = ResponseAccumulator::new();
+    for event in collect(vec![Ok(wire(&format!("{prefix}data: {terminal}\n")))]) {
+        acc.apply(&event.unwrap()).unwrap();
+    }
+    let response = acc.finish();
+    let ContentBlock::Reasoning(block) = &response.blocks[2] else {
+        panic!("reasoning block")
+    };
+    assert_eq!(block.native.as_ref().unwrap().value, expected);
+}
+
+#[test]
+fn interrupted_completed_tool_round_keeps_finalized_reasoning_for_replay() {
+    let (prefix, _) = INTERLEAVED.rsplit_once("data: ").unwrap();
+    let mut events = collect(vec![Ok(wire(prefix))]);
+    let Err(ProviderError::StreamInterrupted { decoded, .. }) = events.pop().unwrap() else {
+        panic!("expected a disconnect before the terminal event")
+    };
+    assert!(decoded.stop.is_none());
+    assert!(
+        decoded.incomplete.is_empty(),
+        "completed items stay replayable after disconnect"
+    );
+    assert!(
+        matches!(&decoded.blocks[1], ContentBlock::ToolCall(call) if call.id == "call_fixture")
+    );
+    let ContentBlock::Reasoning(block) = &decoded.blocks[2] else {
+        panic!("expected reasoning")
+    };
+    assert_eq!(
+        block.native.as_ref().unwrap().value["encrypted_content"],
+        "encrypted-fixture"
+    );
+}

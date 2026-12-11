@@ -1,12 +1,18 @@
 //! Offline lowering of canonical requests to OpenAI Responses (#155).
 
+use std::sync::{Arc, LazyLock};
+
 use serde_json::{Map, Value, json};
 use thiserror::Error;
-use verona_content::block::{ContentBlock, DocumentBlock, MediaSource, ToolResultBlock};
+use verona_catalog::model::Catalog;
+use verona_content::block::{
+    ContentBlock, DocumentBlock, MediaSource, ReasoningBlock, ToolResultBlock,
+};
 use verona_provider::adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation};
 use verona_provider::error::{LowerError, ProtocolError};
 use verona_provider::request::{
-    CanonicalRequest, Provenance, ReasoningSummary, RequestItem, SourceRef, ToolChoice, ToolSpec,
+    CanonicalRequest, Provenance, ReasoningEffort, ReasoningSummary, RequestItem, SourceRef,
+    ToolChoice, ToolSpec,
 };
 
 use crate::wire::{Body, sdk};
@@ -104,6 +110,37 @@ fn invalid(source: &SourceRef, block: Option<usize>, reason: &'static str) -> Re
 /// Rejects invalid call/result pairings, incompatible content, unsupported
 /// control settings and extras that could replace the canonical history.
 pub fn lower(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
+    let catalog = bundled_catalog().map_err(Rejection::Setting)?;
+    lower_with_catalog(request, &catalog)
+}
+
+pub(crate) fn bundled_catalog() -> Result<Arc<Catalog>, String> {
+    static BUNDLED: LazyLock<Result<Arc<Catalog>, String>> = LazyLock::new(|| {
+        verona_catalog::snapshot::bundled()
+            .map(Arc::new)
+            .map_err(|error| error.to_string())
+    });
+    BUNDLED.clone()
+}
+
+pub(crate) fn supports_reasoning(catalog: &Catalog, model: &str) -> bool {
+    catalog
+        .get(PROVIDER, model)
+        .is_none_or(|m| m.features.reasoning)
+}
+
+/// Lower using the supplied per-model capability catalog. Unknown model IDs
+/// retain the endpoint's existing Responses behavior for custom deployments.
+///
+/// # Errors
+///
+/// Returns a preparation error for active reasoning controls on a model the
+/// catalog marks as nonreasoning, or for an invalid canonical request.
+pub fn lower_with_catalog(
+    request: &CanonicalRequest,
+    catalog: &Catalog,
+) -> Result<LoweredRequest, Rejection> {
+    let supports_reasoning = supports_reasoning(catalog, request.model.as_str());
     request.validate().map_err(Rejection::Protocol)?;
     if request.model.as_str().is_empty() {
         return Err(Rejection::Setting("empty model".into()));
@@ -119,13 +156,17 @@ pub fn lower(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
         model: request.model.as_str(),
         stream: true,
         store: false,
-        include: ["reasoning.encrypted_content"],
+        include: if supports_reasoning {
+            &["reasoning.encrypted_content"]
+        } else {
+            &[]
+        },
         instructions: None,
         input: Vec::new(),
         tools: Vec::new(),
         parallel_tool_calls: request.parallel_tool_calls,
         max_output_tokens: request.output.max_output_tokens,
-        reasoning: None,
+        reasoning: reasoning_controls(request, supports_reasoning)?,
         extras: extras(request)?,
         tool_choice: tool_choice(request)?,
     };
@@ -151,23 +192,6 @@ pub fn lower(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
             json!({"type":"json_schema","name":"verona_result","strict":true,"schema":schema}),
         );
     }
-    if let Some(controls) = &request.reasoning {
-        if controls.budget_tokens.is_some() {
-            return Err(Rejection::Setting("reasoning.budget_tokens".into()));
-        }
-        let mut reasoning = Map::new();
-        if let Some(effort) = controls.effort {
-            reasoning.insert("effort".into(), json!(effort));
-        }
-        if let Some(summary) = controls.summary
-            && summary != ReasoningSummary::Omitted
-        {
-            reasoning.insert("summary".into(), json!(summary));
-        }
-        if !reasoning.is_empty() {
-            body.reasoning = Some(Value::Object(reasoning));
-        }
-    }
     for (n, system) in request.preamble.system.iter().enumerate() {
         // The top-level field is a single string. Keep subsequent blocks as
         // separate instruction messages so each source has a distinct pointer.
@@ -185,7 +209,13 @@ pub fn lower(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
     }
     lower_tools(&request.preamble.tools, &mut body.tools, &mut sources)?;
     for item in &request.items {
-        lower_item(item, body.model, &mut body.input, &mut sources)?;
+        lower_item(
+            item,
+            body.model,
+            supports_reasoning,
+            &mut body.input,
+            &mut sources,
+        )?;
         sources.cache(&item.source, item.cache_breakpoint.is_some());
     }
     let mut lowered = LoweredRequest::new(
@@ -196,6 +226,42 @@ pub fn lower(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
     );
     lowered.transformations = sources.changes;
     Ok(lowered)
+}
+
+fn reasoning_controls(
+    request: &CanonicalRequest,
+    supports_reasoning: bool,
+) -> Result<Option<Value>, Rejection> {
+    if let Some(controls) = &request.reasoning {
+        if controls.budget_tokens.is_some() {
+            return Err(Rejection::Setting("reasoning.budget_tokens".into()));
+        }
+        let active = controls
+            .effort
+            .is_some_and(|effort| effort != ReasoningEffort::None)
+            || controls
+                .summary
+                .is_some_and(|summary| summary != ReasoningSummary::Omitted);
+        if active && !supports_reasoning {
+            return Err(Rejection::Setting(format!(
+                "model {} does not support reasoning",
+                request.model.as_str()
+            )));
+        }
+        let mut reasoning = Map::new();
+        if let Some(effort) = controls.effort {
+            reasoning.insert("effort".into(), json!(effort));
+        }
+        if let Some(summary) = controls.summary
+            && summary != ReasoningSummary::Omitted
+        {
+            reasoning.insert("summary".into(), json!(summary));
+        }
+        if supports_reasoning && !reasoning.is_empty() {
+            return Ok(Some(Value::Object(reasoning)));
+        }
+    }
+    Ok(None)
 }
 
 fn tool_choice(request: &CanonicalRequest) -> Result<Option<Value>, Rejection> {
@@ -342,6 +408,7 @@ fn flush_message(
 fn lower_item(
     item: &RequestItem,
     model: &str,
+    supports_reasoning: bool,
     input: &mut Vec<Value>,
     sources: &mut Sources,
 ) -> Result<(), Rejection> {
@@ -383,6 +450,10 @@ fn lower_item(
             }
             ContentBlock::ToolResult(result) => function_output(result, item, n, sources)?,
             ContentBlock::Reasoning(reasoning) => {
+                if !supports_reasoning {
+                    sources.omitted(at, n, "target model does not support reasoning");
+                    continue;
+                }
                 if !original || reasoning.binding.is_none() || reasoning.encrypted.is_none() {
                     sources.omitted(
                         at,
@@ -391,19 +462,7 @@ fn lower_item(
                     );
                     continue;
                 }
-                let summary = reasoning
-                    .summary
-                    .iter()
-                    .map(|s| json!({"type":"summary_text","text":s}))
-                    .collect::<Vec<_>>();
-                let mut wire = json!({"type":"reasoning","summary":summary,"encrypted_content":reasoning.encrypted});
-                if let Some(id) = &reasoning.provider_id {
-                    wire["id"] = json!(id);
-                }
-                if !reasoning.text.is_empty() {
-                    wire["content"] = json!([{"type":"reasoning_text","text":reasoning.text}]);
-                }
-                wire
+                reasoning_item(reasoning, at, n)?
             }
             ContentBlock::Opaque(opaque) => {
                 if opaque.provider != PROVIDER {
@@ -431,6 +490,43 @@ fn lower_item(
     }
     flush_message(input, sources, item, &mut parts);
     Ok(())
+}
+
+fn reasoning_item(
+    reasoning: &ReasoningBlock,
+    at: &SourceRef,
+    block: usize,
+) -> Result<Value, Rejection> {
+    if let Some(payload) = &reasoning.native {
+        let value = &payload.value;
+        if payload.provider != PROVIDER
+            || value["type"] != "reasoning"
+            || value["encrypted_content"].as_str() != reasoning.encrypted.as_deref()
+            || value["id"].as_str() != reasoning.provider_id.as_deref()
+        {
+            return Err(invalid(
+                at,
+                Some(block),
+                "native reasoning item does not match its canonical identity",
+            ));
+        }
+        Ok(value.clone())
+    } else {
+        let summary = reasoning
+            .summary
+            .iter()
+            .map(|s| json!({"type":"summary_text","text":s}))
+            .collect::<Vec<_>>();
+        let mut wire =
+            json!({"type":"reasoning","summary":summary,"encrypted_content":reasoning.encrypted});
+        if let Some(id) = &reasoning.provider_id {
+            wire["id"] = json!(id);
+        }
+        if !reasoning.text.is_empty() {
+            wire["content"] = json!([{"type":"reasoning_text","text":reasoning.text}]);
+        }
+        Ok(wire)
+    }
 }
 
 fn function_output(
