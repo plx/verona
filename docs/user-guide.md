@@ -32,6 +32,10 @@ verona run -C ./example --permission-mode plan --output-format stream-json "Revi
 
 Pass `--attach` for each file, directory, line selection, or HTTP(S) URL to include. For example, `verona run --attach 'src/main.rs#L1-L30' --attach tests/cases "Review the implementation against the test cases."` submits the prompt followed by both attachments in that order. Verona records the selected content and its source when accepting the message. Later invocations reuse those bytes even if the source changes. Images and PDFs retain their native form for compatible adapters. The source label identifies a truncated preview.
 
+Anthropic Messages and OpenAI Responses accept native image and PDF attachments. For example, run `verona run --attach diagram.png --attach design.pdf "Compare the diagram with the design."` with a model that accepts both inputs. Anthropic accepts JPEG, PNG, GIF and WebP images. Inline PDFs must be readable and unencrypted. Uploaded Anthropic file IDs and HTTP(S) media sources are also available to engine clients.
+
+For Anthropic, a 200k-context model accepts up to 100 images and 100 PDF pages across a request. The 1M-context models accept up to 600 of each. Earlier messages and tool results count toward those limits. The adapter checks a 10 MiB base64 limit per inline image, an 8,000-pixel maximum side (3,000 pixels when the request contains more than 20 images), and a 128 MiB limit on the encoded request. The CLI attachment resolver reads up to 5 MiB per source and records when it omits an oversized media body. Linked or uploaded media is checked by the provider when it resolves the reference. [Anthropic vision](https://platform.claude.com/docs/en/build-with-claude/vision) · [Anthropic PDF support](https://platform.claude.com/docs/en/build-with-claude/pdf-support)
+
 An engine host can report a workspace change with `SessionHandle::notify(Notice::FileChanged { path, change })`. The session records that observation immediately and inserts the harness-labelled notice after any outstanding tool results, before preparing the next invocation. An idle session keeps the notice for its next turn.
 
 The default text output prints the final model reply. JSON output includes the session ID, status, final text and any turn error. Stream JSON writes one client event per line as it arrives, including live output deltas. Use the session ID to inspect the recorded run. Logs and diagnostics go to standard error.
@@ -99,7 +103,18 @@ verona inspect invocation "$INVOCATION_ID" --json
 verona inspect context --session "$SESSION_ID" --revision "$REVISION_ID"
 ```
 
+Compare two recorded context revisions in either order. The report lists entries removed from the first path and added to the second. It links folds and scope results to the changed entries they cover, and copied entries to their recorded sources. For a fold in the middle of a path, this shows which entries the result summarizes and which later entries were copied.
+
+```sh
+verona inspect diff revisions "$BEFORE_REVISION" "$AFTER_REVISION" --session "$SESSION_ID"
+verona inspect diff invocations "$BEFORE_INVOCATION" "$AFTER_INVOCATION" --json
+```
+
+Invocation comparisons search all sessions in the project unless you supply `--session`. The report shows changed fields of each frozen input. It gives the first changed byte offset in the provider request, the bytes removed there, and the bytes to insert to reproduce the second request. Each byte span is a UTF-8 string when possible and otherwise an array of byte values. An identical request has a JSON `request` value of `null`.
+
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
+
+Context inspection uses the last received invocation’s model in the displayed epoch. For OpenAI models recognized by the pinned tiktoken vocabulary, `verona inspect context --json` names the encoding and reports offline text counts plus estimated message framing. Unmapped model names, sessions without an observed model, and other providers use the heuristic.
 
 ## Report recorded token usage
 

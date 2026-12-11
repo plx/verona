@@ -225,10 +225,9 @@ where
 /// to estimators.
 ///
 /// Lookup for a provider and model tries, in order: an exact model mapping,
-/// the longest matching model prefix, and the provider's default family. If
-/// none applies, or no estimator is registered for the family found, the
-/// registry returns its fallback estimator, which is the heuristic unless
-/// set otherwise.
+/// the longest matching model prefix, then the provider's default family.
+/// The default registry also recognizes OpenAI names from its pinned
+/// tokenizer. Unmapped models and unregistered families use the fallback.
 #[derive(Debug, Clone)]
 pub struct EstimatorRegistry {
     fallback: Arc<dyn TokenEstimator>,
@@ -240,7 +239,9 @@ pub struct EstimatorRegistry {
 
 impl Default for EstimatorRegistry {
     fn default() -> Self {
-        Self::new(Arc::new(HeuristicEstimator::new()))
+        let mut registry = Self::new(Arc::new(HeuristicEstimator::new()));
+        crate::tiktoken::TiktokenEstimator::register_all(&mut registry);
+        registry
     }
 }
 
@@ -317,7 +318,15 @@ impl EstimatorRegistry {
             .filter(|(p, prefix, _)| p == provider && model.starts_with(prefix.as_str()))
             .max_by_key(|(_, prefix, _)| prefix.len())
             .map(|(_, _, family)| family);
-        by_prefix.or_else(|| self.providers.get(provider))
+        by_prefix
+            .or_else(|| self.providers.get(provider))
+            .or_else(|| {
+                let family =
+                    crate::tiktoken::TiktokenEstimator::for_model(provider, model)?.family();
+                self.estimators
+                    .get_key_value(family)
+                    .map(|(registered, _)| registered)
+            })
     }
 
     /// The estimator registered for `family`, if any.
@@ -457,7 +466,7 @@ mod tests {
         assert_eq!(family("claude-haiku-3").as_str(), "claude-3");
         assert_eq!(family("not-claude").as_str(), "claude-3");
         assert_eq!(
-            registry.estimator_for("openai", "gpt-5").family(),
+            registry.estimator_for("other-provider", "gpt-5").family(),
             &TokenizerFamily::HEURISTIC
         );
     }

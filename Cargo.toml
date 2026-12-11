@@ -92,8 +92,11 @@ bytes = "1.12"
 http = "1.6"
 uuid = { version = "1.29", features = ["v7", "serde"] }
 base64 = "0.23.1"
+lopdf = { version = "0.48.0", default-features = false }
+imagesize = { version = "0.15.0", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 blake3 = "1.8.9"
 thiserror = "2.0"
+tiktoken-rs = "=0.12.1"
 anyhow = "1.0"
 
 # Async runtime.

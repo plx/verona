@@ -264,14 +264,15 @@ impl ProviderAdapter for AnthropicClient {
     /// What every current Claude model supports through the Messages API:
     /// prompt caching with up to [`MAX_CACHE_BREAKPOINTS`] breakpoints,
     /// reasoning controls, image and document input, and parallel tool
-    /// calls. Finer per-model detail belongs to the model catalog.
-    fn capabilities(&self, _model: &ModelId) -> Capabilities {
+    /// calls. Image and document support comes from the model catalog.
+    fn capabilities(&self, model: &ModelId) -> Capabilities {
+        let media = lower::media::support(model.as_str());
         Capabilities {
             prompt_caching: true,
             max_cache_breakpoints: u32::try_from(MAX_CACHE_BREAKPOINTS).ok(),
             reasoning: true,
-            images: true,
-            documents: true,
+            images: media.images,
+            documents: media.documents,
             parallel_tool_calls: true,
         }
     }
