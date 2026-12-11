@@ -8,7 +8,7 @@ use verona_instructions::{
     InstructionScope, InstructionSnapshot,
     layouts::{Harness, HarnessHomes, LayoutKind, LayoutPath, LayoutReport},
 };
-use verona_skills::discover::{self, Root};
+use verona_skills::discover;
 
 pub(super) fn check(
     report: &mut Report,
@@ -26,24 +26,7 @@ pub(super) fn check(
         super::check_manifest(report, &plan.root.join(".mcp.json"));
     }
     let paths = loader.harness_layouts()?;
-    let roots = paths
-        .skill_dirs()
-        .map(|item| {
-            let boundary = match item.scope {
-                InstructionScope::Project => plan.root.as_path(),
-                InstructionScope::User => homes
-                    .home
-                    .as_deref()
-                    .filter(|p| item.path.starts_with(p))
-                    .unwrap_or_else(|| item.path.parent().unwrap_or(&item.path)),
-            };
-            Root {
-                directory: item.path.clone(),
-                boundary: boundary.to_owned(),
-            }
-        })
-        .collect::<Vec<_>>();
-    let skills = discover::discover(&roots);
+    let skills = crate::skills::discover(layout, &plan, &homes, &paths);
     for skill in skills.skills {
         report.add(
             "layouts.skill",

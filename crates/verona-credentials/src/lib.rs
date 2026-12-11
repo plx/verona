@@ -4,5 +4,6 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod environment;
+pub mod keychain;
 pub mod resolve;
 pub mod secret;

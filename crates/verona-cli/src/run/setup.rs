@@ -78,13 +78,12 @@ pub(super) fn engine(
     let lsp = verona_lsp::registry::Registry::from_config(&config)?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
     let (tools, files) = tools(diagnostics.as_deref())?;
-    let family = if selection.provider.as_str() == "openai" {
-        "gpt"
-    } else {
-        "claude"
-    };
     let instructions = settings::instruction_settings(&config, &host)?;
     let claude = instructions.sources.claude;
+    let store = match &recorded {
+        Some(recorded) => recorded.store.clone(),
+        None => Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?),
+    };
     let preamble = if recorded.as_ref().is_some_and(|r| r.frozen_epoch) {
         // The engine loads the complete frozen preamble for this epoch.
         RequestPreamble::default()
@@ -93,9 +92,10 @@ pub(super) fn engine(
             &cwd,
             &layout,
             &tools,
-            family,
+            selection.provider.as_str(),
             instructions,
             &providers.secret_env,
+            &store,
         )?
     };
     let environment: Arc<dyn Environment> =
@@ -113,8 +113,7 @@ pub(super) fn engine(
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
     let assignment = assignment(&paths, &cwd)?;
-    let (store, opening, structured) =
-        opening(recorded, args, selection.provider.as_str(), &paths)?;
+    let (opening, structured) = opening(recorded, args, selection.provider.as_str());
     let scheduler = SchedulerConfig {
         file_tracker: Some(files),
         diagnostics,
@@ -141,31 +140,19 @@ pub(super) fn engine(
     ))
 }
 
-fn opening(
-    recorded: Option<Recorded>,
-    args: &RunArgs,
-    provider: &str,
-    paths: &ProjectDataPaths,
-) -> Result<(Arc<ProjectStore>, super::Opening, bool)> {
-    Ok(if let Some(recorded) = recorded {
+fn opening(recorded: Option<Recorded>, args: &RunArgs, provider: &str) -> (super::Opening, bool) {
+    if let Some(recorded) = recorded {
         let structured = recorded
             .settings
             .loop_config()
             .is_ok_and(|c| c.output_contract.is_some());
-        (
-            recorded.store,
-            super::Opening::Resume(recorded.id),
-            structured,
-        )
+        (super::Opening::Resume(recorded.id), structured)
     } else {
-        let controls = controls(args, provider);
-        let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
         (
-            store,
-            super::Opening::New(controls),
+            super::Opening::New(controls(args, provider)),
             args.output_schema.is_some(),
         )
-    })
+    }
 }
 
 fn assignment(paths: &ProjectDataPaths, cwd: &Path) -> Result<SessionProjectAssigned> {
@@ -340,10 +327,16 @@ fn preamble(
     cwd: &Path,
     layout: &StorageLayout,
     tools: &ToolRegistry,
-    family: &str,
+    provider: &str,
     instructions: verona_instructions::imports::InstructionSettings,
     secret_env: &verona_credentials::environment::SecretEnvironment,
+    store: &ProjectStore,
 ) -> Result<RequestPreamble> {
+    let family = if provider == "openai" {
+        "gpt"
+    } else {
+        "claude"
+    };
     let prompt = system::assemble(
         &system::system_registry()?,
         &SystemPromptInput {
@@ -368,8 +361,19 @@ fn preamble(
         },
     )?;
     let mut preamble = RequestPreamble::assemble(&prompt, tools);
-    let instructions =
-        settings::instruction_loader(cwd, layout, instructions, HarnessHomes::from_env()).load()?;
+    let homes = HarnessHomes::from_env();
+    let loader = settings::instruction_loader(cwd, layout, instructions, homes.clone());
+    let skills =
+        crate::skills::discover(layout, &loader.plan()?, &homes, &loader.harness_layouts()?);
+    for problem in &skills.problems {
+        eprintln!("verona skills: {problem}");
+    }
+    preamble.index_skills(
+        store.objects().as_ref(),
+        &skills,
+        verona_skills::snapshot::DEFAULT_LISTING_BYTES,
+    )?;
+    let instructions = loader.load()?;
     if !instructions.text.is_empty() {
         preamble.base.system.push(SystemBlock::new(
             "preamble:project-instructions",
