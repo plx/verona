@@ -16,7 +16,9 @@ A dependency must offer a license expression satisfied by the allowlist or a nam
 | Dependency or group | What to review |
 | --- | --- |
 | `ar_archive_writer` | Uses Apache-2.0 with LLVM-exception. The exception in the audit applies only to this crate. [LLVM exception](https://spdx.org/licenses/LLVM-exception.html) |
+| `notify` 9.0.0 | The native filesystem watcher uses CC0-1.0. The exception covers this exact package version. [CC0](https://spdx.org/licenses/CC0-1.0.html) |
 | `webpki-root-certs` | Contains trust-anchor data under CDLA-Permissive-2.0. Its audit exception applies only to this package. [Data license](https://spdx.org/licenses/CDLA-Permissive-2.0.html) |
+| `xxhash-rust` 0.8.21 | The watcher depends on this implementation under the Boost Software License. The exception covers this exact package version. [Boost Software License](https://www.boost.org/LICENSE_1_0.txt) |
 | ICU data, `unicode-ident` and related crates | Unicode-3.0 covers Unicode data and software. Some crates combine it with additional licenses. [Unicode license](https://spdx.org/licenses/Unicode-3.0.html) |
 | `aws-lc-sys`, `ring` and `encoding_rs` | The package metadata lists multiple required licenses. Check the package notices for the native or generated material when preparing a distribution. |
 | Proposed Monty integration | The roadmap records `MIT AND Python-2.0.1`. Review both terms before adding Monty to the graph. [Project license decision](https://github.com/plx/verona/issues/121) |

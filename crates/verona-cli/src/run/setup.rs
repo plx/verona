@@ -89,7 +89,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     install_logging(logging, secrets)?;
     let lsp = verona_lsp::registry::Registry::from_config(&host)?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
-    let tools = tools(diagnostics.as_deref())?;
+    let (tools, files) = tools(diagnostics.as_deref())?;
     let family = if selection.provider.as_str() == "openai" {
         "gpt"
     } else {
@@ -127,6 +127,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     };
     let controls = controls(args, &config, &host, selection.provider.as_str())?;
     let scheduler = SchedulerConfig {
+        file_tracker: Some(files),
         diagnostics,
         rules: settings::rules(&config)?,
         approval_files: Some(settings::approval_files(&cwd, &layout, &config)?),
@@ -187,7 +188,7 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
 
 fn tools(
     diagnostics: Option<&verona_core::diagnostics::DiagnosticFeedback>,
-) -> Result<ToolRegistry> {
+) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
     let files = Arc::new(FileStateTracker::new());
     let mut registry = ToolRegistry::new();
     let builtins: Vec<Arc<dyn Tool>> = vec![
@@ -195,7 +196,7 @@ fn tools(
         Arc::new(ViewImageTool::new(files.clone())),
         Arc::new(EditTool::new(files.clone())),
         Arc::new(MultiEditTool::new(files.clone())),
-        Arc::new(WriteTool::new(files)),
+        Arc::new(WriteTool::new(files.clone())),
         Arc::new(GlobTool::new()),
         Arc::new(ListTool::new()),
         Arc::new(GrepTool::new()),
@@ -210,7 +211,7 @@ fn tools(
             Arc::new(verona_core::diagnostics::DiagnosticsTool),
         )?;
     }
-    Ok(registry)
+    Ok((registry, files))
 }
 
 fn preamble(

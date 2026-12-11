@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+notify = { workspace = true }
 base64 = { workspace = true }
 image = { workspace = true }
 verona-tools = { workspace = true }
