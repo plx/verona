@@ -91,7 +91,7 @@ impl Default for SchedulerConfig {
 pub enum ScheduleError {
     /// The diagnostics notice template could not be rendered.
     #[error("could not render diagnostic notice: {0}")]
-    DiagnosticNotice(String),
+    DiagnosticNotice(#[source] verona_prompt::template::TemplateError),
     /// A permission rule could not be compiled.
     #[error(transparent)]
     Rules(#[from] MatcherError),
@@ -304,7 +304,7 @@ impl AgentLoop {
                 crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
                     report: report.text(),
                 })
-                .map_err(|e| ScheduleError::DiagnosticNotice(e.message))?;
+                .map_err(ScheduleError::DiagnosticNotice)?;
             self.session.queue_input(&notice)?;
         }
         Ok(())
