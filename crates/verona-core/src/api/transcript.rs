@@ -90,6 +90,17 @@ fn message_event(
                 }),
             )
         }
+        ActorRef::Session { session_id } => {
+            Ok(
+                received(store, recv.content_ref)?.map(|content| Durable::PeerMessageReceived {
+                    message: recv.message_id,
+                    sender: session_id,
+                    origin: recv.origin.map(|e| e.event_id),
+                    in_reply_to: recv.in_reply_to,
+                    content,
+                }),
+            )
+        }
         ActorRef::Harness => {
             let metadata: crate::inputs::InputMetadata = read_object(store, recv.content_ref)?;
             Ok(metadata.budget_notice.map(|report| {

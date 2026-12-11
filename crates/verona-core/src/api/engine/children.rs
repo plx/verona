@@ -8,11 +8,12 @@ use crate::{
     api::{SessionReader, transcript::read_object},
     session::{EventDraft, Session, SessionEnv},
 };
+mod outcome;
+pub use outcome::{ChildResult, ChildStatus};
+
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
-use verona_content::{
-    block::ContentBlock,
-    item::{Item, Role},
-};
+use verona_content::item::{Item, Role};
 use verona_model::{
     apply::Payload,
     id::{MessageId, Seq, SessionId},
@@ -22,10 +23,9 @@ use verona_model::{
     state::SentMessage,
 };
 use verona_protocol::{
-    command::{ClientCommand, Command},
+    command::{ClientCommand, Command, PermissionMode},
     event::ErrorInfo,
 };
-use verona_provider::event::{DecodedResponse, StopReason};
 
 /// Maximum nested depth and immediate children in a project engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,18 @@ impl Default for ChildLimits {
 pub(super) struct Reservation {
     pub(super) task: SentMessage,
     pub(super) parent: SessionChildOf,
+    pub(super) mode: PermissionMode,
+}
+
+// The parent's effective ceiling and routing context belong to the frozen
+// initial task. Replaying a reservation reads the same authority even if
+// the parent's current settings or selected scope have changed since then.
+#[derive(Serialize, Deserialize)]
+struct InitialTask {
+    #[serde(flatten)]
+    item: Item,
+    parent_mode: PermissionMode,
+    parent_attempt: Option<verona_model::id::AttemptId>,
 }
 
 impl SessionHandle {
@@ -85,11 +97,15 @@ impl SessionHandle {
     fn run_pending_child(&self, task: MessageId) {
         let mut writer = lock(&self.inner.writer);
         if writer.as_ref().is_some_and(|a| {
-            a.session()
-                .state()
+            let state = a.session().state();
+            state
                 .inbox
                 .get(task)
                 .is_some_and(|m| m.presented_in.is_empty())
+                && !state
+                    .outbox
+                    .messages()
+                    .any(|m| m.sent.in_reply_to == Some(task))
         }) && matches!(*self.inner.phase.borrow(), RunState::Idle(Ok(None)))
         {
             self.launch(writer.take().expect("writer checked above"));
@@ -187,23 +203,17 @@ fn reserve(
             .children
             .get(&child)
             .ok_or_else(|| invalid("message ID did not reserve a child"))?;
-        let expected = sent(s, task_id, child, task, None)?;
-        if expected != prior.sent
-            || s.env()
-                .journal
-                .read_events(&s.id(), Seq::ZERO)
-                .map_err(storage)?
-                .into_iter()
-                .find(|e| e.id == prior.sent_by.event_id)
-                .is_none_or(|e| !e.caused_by.contains(cause))
-        {
-            return Err(invalid("task ID already refers to another message"));
+        let recorded: InitialTask =
+            read_object(s.store(), prior.sent.content_ref).map_err(storage)?;
+        if recorded.item != Item::text(Role::User, task) || prior.sent.in_reply_to.is_some() {
+            return Err(invalid("task ID already refers to a different task"));
         }
         return Ok(Reservation {
             task: prior.clone(),
+            mode: recorded.parent_mode,
             parent: SessionChildOf {
                 parent_session_id: s.id(),
-                parent_attempt_id: None,
+                parent_attempt_id: recorded.parent_attempt,
                 cause: *cause,
             },
         });
@@ -236,7 +246,24 @@ fn reserve(
         }),
     );
     let cause = s.event_ref(spawn.id);
-    let message = sent(s, task_id, child, task, None)?;
+    let initial = InitialTask {
+        item: Item::text(Role::User, task),
+        parent_mode: s.settings().map_err(storage)?.permission_mode,
+        parent_attempt: s
+            .state()
+            .context
+            .stack()
+            .map_err(storage)?
+            .top()
+            .map(|a| a.attempt_id),
+    };
+    let message = MessageSent {
+        message_id: task_id,
+        target_session_id: child,
+        target_attempt_id: None,
+        in_reply_to: None,
+        content_ref: s.put_json(&initial).map_err(storage)?,
+    };
     let start = EventDraft::new(
         s.next_id(),
         ActorRef::Harness,
@@ -249,12 +276,44 @@ fn reserve(
             sent: message,
             sent_by: rows[1],
         },
+        mode: initial.parent_mode,
         parent: SessionChildOf {
             parent_session_id: s.id(),
-            parent_attempt_id: None,
+            parent_attempt_id: initial.parent_attempt,
             cause,
         },
     })
+}
+
+/// Freeze the original turn result on its writer before reporting it idle.
+/// The durable outbox can then deliver the same result even if the host
+/// disconnects before it joins the child.
+pub(super) fn finish_turn(
+    s: &mut Session,
+    run: &Result<Option<crate::r#loop::RunOutcome>, ErrorInfo>,
+) -> Result<(), ErrorInfo> {
+    let Some(parent) = s.state().session.parent else {
+        return Ok(());
+    };
+    let initial = s
+        .state()
+        .inbox
+        .messages()
+        .filter(|msg| {
+            msg.received.from
+                == ActorRef::Session {
+                    session_id: parent.parent_session_id,
+                }
+        })
+        .min_by_key(|msg| msg.received_seq)
+        .ok_or_else(|| invalid("child session has no initial parent task"))?;
+    outcome::reply(
+        s,
+        parent.parent_session_id,
+        initial.received.message_id,
+        run,
+    )?;
+    Ok(())
 }
 
 /// A child task and its ordinary session handle. Joining delivers its outcome
@@ -308,9 +367,6 @@ impl Engine {
             self.builder.store.objects().clone(),
         );
         let mut sessions = lock(&self.sessions);
-        if let Some(inner) = sessions.get(&id).and_then(std::sync::Weak::upgrade) {
-            return Ok(SessionHandle { inner });
-        }
         if env.journal.head(&id.to_string()).map_err(storage)? != Seq::ZERO {
             let state = SessionReader::open(&env, id)
                 .and_then(|r| r.state())
@@ -320,6 +376,10 @@ impl Engine {
             {
                 return Err(invalid("existing session has another creation cause"));
             }
+            if let Some(inner) = sessions.get(&id).and_then(std::sync::Weak::upgrade) {
+                return Ok(SessionHandle { inner });
+            }
+
             drop(sessions);
             return self.open_inner(&ClientCommand::new(
                 format!("child-resume/{id}"),
@@ -369,7 +429,13 @@ impl ChildSession {
         let text = text.into();
         let saved = from
             .with_writer(move |s| {
-                let message = sent(s, id, target, &text, None)?;
+                let message = sent(
+                    s,
+                    id,
+                    target,
+                    &format!("Message from session {}\n{text}", s.id()),
+                    None,
+                )?;
                 publish(s, message, None)
             })
             .await?;
@@ -383,78 +449,22 @@ impl ChildSession {
     /// # Errors
     ///
     /// When the outcome cannot be read or its message cannot be committed.
-    pub async fn join(&self) -> Result<MessageId, ErrorInfo> {
-        let run = self.child.wait_idle().await;
+    pub async fn join(&self) -> Result<ChildResult, ErrorInfo> {
         let task = self.task;
-        let target = self.parent.id();
-        let reply = self
+        let saved = self
             .child
-            .with_writer(move |s| {
-                if let Some(prior) = s
-                    .state()
-                    .outbox
-                    .messages()
-                    .find(|m| m.sent.in_reply_to == Some(task))
-                {
-                    return Ok(prior.clone());
-                }
-                let initial = s
-                    .state()
-                    .inbox
-                    .get(task)
-                    .ok_or_else(|| invalid("missing initial child task"))?;
-                let mut cause = initial.received_by;
-                let mut text = match &run {
-                    Err(error) => format!("Child session {} failed: {}", s.id(), error.message),
-                    Ok(Some(run)) => format!("Child session {} stopped: {:?}.", s.id(), run.stop),
-                    Ok(None) => format!(
-                        "Child session {} reopened after its writer stopped.",
-                        s.id()
-                    ),
-                };
-                let id = run
-                    .as_ref()
-                    .ok()
-                    .and_then(Option::as_ref)
-                    .and_then(|r| r.invocations.last())
-                    .or_else(|| initial.presented_in.last());
-                if let Some(record) = id.and_then(|id| s.state().invocations.get(*id))
-                    && let Some(reference) = record.output_ref
-                {
-                    let output: DecodedResponse =
-                        read_object(s.store(), reference).map_err(storage)?;
-                    if matches!(
-                        output.stop,
-                        Some(StopReason::EndTurn | StopReason::StopSequence { .. })
-                    ) {
-                        for block in output.blocks {
-                            if let ContentBlock::Text(block) = block {
-                                text.push('\n');
-                                text.push_str(&block.text);
-                            }
-                        }
-                    }
-                    // Link the reply to the child output, in addition to replying to the task.
-                    if let Some(at) = s
-                        .env()
-                        .journal
-                        .read_events(&s.id(), Seq::ZERO)
-                        .map_err(storage)?
-                        .into_iter()
-                        .rev()
-                        .find(|row| {
-                            row.kind == verona_model::event::EventKind::InvocationCompleted
-                                && row.attribution.as_ref().and_then(|a| a.invocation_id)
-                                    == id.copied()
-                        })
-                    {
-                        cause = at.event_ref();
-                    }
-                }
-                let msg = sent(s, s.next_id(), target, &text, Some(task))?;
-                publish(s, msg, Some(cause))
-            })
+            .with_writer(move |s| outcome::recorded(s, task))
             .await?;
-        self.parent.with_writer(move |s| receive(s, &reply)).await
+        let (reply, result) = if let Some(saved) = saved {
+            saved
+        } else {
+            let run = self.child.wait_idle().await;
+            let target = self.parent.id();
+            self.child
+                .with_writer(move |s| outcome::reply(s, target, task, &run))
+                .await?
+        };
+        self.parent.with_writer(move |s| receive(s, &reply)).await?;
+        Ok(result)
     }
 }

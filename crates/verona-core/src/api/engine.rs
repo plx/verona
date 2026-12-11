@@ -1,7 +1,7 @@
 //! Project engine, session command dispatch and the active writer (#116).
 
 mod children;
-pub use children::{ChildLimits, ChildSession};
+pub use children::{ChildLimits, ChildResult, ChildSession, ChildStatus};
 
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;
@@ -336,6 +336,10 @@ impl Engine {
         }
         let mut agent = self.start(session)?;
         if let Some(child) = child {
+            agent
+                .session_mut()
+                .inherit_child_mode(child.mode, child.parent.cause)
+                .map_err(storage)?;
             children::receive(agent.session_mut(), &child.task)?;
         }
         let rows = staging.read_events(&id, Seq::ZERO).map_err(storage)?;
@@ -643,8 +647,10 @@ impl SessionHandle {
             let mut writer = lock(&inner.writer);
             let outcome = match result {
                 Ok(result) => {
+                    let result = result.map(Some).map_err(run_error);
+                    let saved = children::finish_turn(agent.session_mut(), &result);
                     *writer = Some(agent);
-                    result.map(Some).map_err(run_error)
+                    saved.and(result)
                 }
                 Err(_) => Err(ErrorInfo::new(
                     ErrorKind::Internal,

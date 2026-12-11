@@ -494,32 +494,11 @@ fn apply_payload(
         Payload::SessionCreated(SessionCreated {}) => create_session(state, at)?,
         Payload::SessionProjectAssigned(assigned) => assign_project(state, assigned, at),
         Payload::SessionRenamed(renamed) => state.session.title = Some(renamed.title.clone()),
-        Payload::SessionResumed(SessionResumed {}) => {
-            state.session.status = Some(SessionStatus::Active);
-        }
+        Payload::SessionResumed(_) => state.session.status = Some(SessionStatus::Active),
         Payload::SessionSealed(sealed) => seal_session(state, sealed, at),
         Payload::SessionContinuedFrom(continued) => continue_session(state, continued)?,
-        Payload::SessionChildStarted(child) => {
-            if child.child_session_id == at.session_id
-                || state.session.children.contains_key(&child.child_session_id)
-            {
-                return Err(ApplyError::InvalidChildLink);
-            }
-            state
-                .session
-                .children
-                .insert(child.child_session_id, (*child, at));
-        }
-        Payload::SessionChildOf(parent) => {
-            if state.session.created_by.is_none()
-                || state.applied_through_seq != Some(Seq::new(1))
-                || parent.parent_session_id == at.session_id
-                || parent.cause.session_id != parent.parent_session_id
-            {
-                return Err(ApplyError::InvalidChildLink);
-            }
-            state.session.parent = Some(*parent);
-        }
+        Payload::SessionChildStarted(child) => record_child(state, *child, at)?,
+        Payload::SessionChildOf(parent) => record_parent(state, *parent, at, seq)?,
         Payload::ConfigApplied(config) => apply_config(state, config, at),
         Payload::PolicySelected(policies) => state.policies = Some(policies.clone()),
         Payload::ControlChanged(change) => state.controls.apply(change, at),
@@ -621,6 +600,41 @@ fn record_note(state: &mut SessionState, note: &Note) -> Result<(), ApplyError> 
         return Err(ApplyError::DuplicateNote(note.id));
     }
     state.notes.insert(note.id, note.clone());
+    Ok(())
+}
+
+fn record_child(
+    state: &mut SessionState,
+    child: SessionChildStarted,
+    at: EventRef,
+) -> Result<(), ApplyError> {
+    if child.child_session_id == at.session_id
+        || state.session.children.contains_key(&child.child_session_id)
+    {
+        return Err(ApplyError::InvalidChildLink);
+    }
+    state
+        .session
+        .children
+        .insert(child.child_session_id, (child, at));
+    Ok(())
+}
+
+fn record_parent(
+    state: &mut SessionState,
+    parent: SessionChildOf,
+    at: EventRef,
+    seq: Seq,
+) -> Result<(), ApplyError> {
+    if state.session.created_by.is_none()
+        || state.applied_through_seq != Some(Seq::new(1))
+        || seq != Seq::new(2)
+        || parent.parent_session_id == at.session_id
+        || parent.cause.session_id != parent.parent_session_id
+    {
+        return Err(ApplyError::InvalidChildLink);
+    }
+    state.session.parent = Some(parent);
     Ok(())
 }
 
@@ -1501,6 +1515,86 @@ mod tests {
             state.apply(&typed(next, requested(1, None))),
             Err(ApplyError::DuplicateOperation(op_id(1)))
         );
+    }
+
+    proptest! {
+        #[test]
+        fn child_reservations_and_replay_count_only_distinct_successful_starts(ids in proptest::collection::vec(2u128..18, 0..32)) {
+            let mut events = vec![typed(1, Payload::SessionCreated(SessionCreated{}))];
+            let mut state = SessionState::replay(&events).unwrap();
+            let mut seen = HashSet::new();
+            for value in ids {
+                let child: SessionId = id(value);
+                let event = typed(u64::try_from(events.len() + 1).unwrap(), Payload::SessionChildStarted(SessionChildStarted {child_session_id: child, attempt_id: None}));
+                if seen.insert(child) {
+                    state.apply(&event).unwrap();
+                    events.push(event);
+                } else {
+                    let before = state.clone();
+                    prop_assert_eq!(state.apply(&event), Err(ApplyError::InvalidChildLink));
+                    prop_assert_eq!(&state, &before);
+                }
+            }
+            prop_assert_eq!(state.session.children.len(),seen.len());
+            prop_assert_eq!(SessionState::replay(&events).unwrap(),state);
+        }
+    }
+
+    #[test]
+    fn child_links_preserve_origin_and_refuse_invalid_or_repeated_parentage_atomically() {
+        let created = typed(1, Payload::SessionCreated(SessionCreated {}));
+        let mut child = SessionState::replay([&created]).unwrap();
+        let parent: SessionId = id(99);
+        let cause = EventRef {
+            session_id: parent,
+            event_id: id(7),
+        };
+        let link = SessionChildOf {
+            parent_session_id: parent,
+            cause,
+            parent_attempt_id: Some(id(5)),
+        };
+        for wrong in [
+            typed(
+                2,
+                Payload::SessionChildOf(SessionChildOf {
+                    parent_session_id: ses(),
+                    ..link
+                }),
+            ),
+            typed(
+                2,
+                Payload::SessionChildOf(SessionChildOf {
+                    cause: defined_by(),
+                    ..link
+                }),
+            ),
+            typed(3, Payload::SessionChildOf(link)),
+        ] {
+            let before = child.clone();
+            assert_eq!(child.apply(&wrong), Err(ApplyError::InvalidChildLink));
+            assert_eq!(child, before);
+        }
+        child
+            .apply(&typed(2, Payload::SessionChildOf(link)))
+            .unwrap();
+        assert_eq!(child.session.parent, Some(link));
+        assert_eq!(
+            child.apply(&typed(3, Payload::SessionChildOf(link))),
+            Err(ApplyError::InvalidChildLink)
+        );
+        let start = SessionChildStarted {
+            child_session_id: id(101),
+            attempt_id: None,
+        };
+        child
+            .apply(&typed(3, Payload::SessionChildStarted(start)))
+            .unwrap();
+        assert_eq!(
+            child.apply(&typed(4, Payload::SessionChildStarted(start))),
+            Err(ApplyError::InvalidChildLink)
+        );
+        assert_eq!(child.session.children.len(), 1);
     }
 
     #[test]

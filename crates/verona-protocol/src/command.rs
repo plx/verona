@@ -282,6 +282,19 @@ pub enum PermissionMode {
     Bypass,
 }
 
+impl PermissionMode {
+    /// The more restrictive of a requested mode and a host or parent ceiling.
+    #[must_use]
+    pub const fn limited_by(self, ceiling: Self) -> Self {
+        match (self, ceiling) {
+            (Self::Plan, _) | (_, Self::Plan) => Self::Plan,
+            (Self::Default, _) | (_, Self::Default) => Self::Default,
+            (Self::AcceptEdits, _) | (_, Self::AcceptEdits) => Self::AcceptEdits,
+            (Self::Bypass, Self::Bypass) => Self::Bypass,
+        }
+    }
+}
+
 /// A person's answer to an approval request. Tagged by `kind`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]

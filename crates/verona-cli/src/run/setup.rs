@@ -256,15 +256,6 @@ fn git_state(cwd: &Path) -> Option<GitState> {
     Some(state)
 }
 
-fn rank(mode: PermissionMode) -> u8 {
-    match mode {
-        PermissionMode::Plan => 0,
-        PermissionMode::Default => 1,
-        PermissionMode::AcceptEdits => 2,
-        PermissionMode::Bypass => 3,
-    }
-}
-
 fn controls(
     args: &RunArgs,
     config: &Config,
@@ -292,7 +283,8 @@ fn controls(
     });
     let effective = settings::permission_mode(config)?;
     let host_mode = settings::permission_mode(host)?;
-    let mode = explicit.or_else(|| (rank(effective) > rank(host_mode)).then_some(host_mode));
+    let mode =
+        explicit.or_else(|| (effective.limited_by(host_mode) != effective).then_some(host_mode));
     if let Some(mode) = mode {
         controls.push(Control::PermissionMode { mode });
     }
