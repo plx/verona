@@ -354,3 +354,51 @@ async fn rejected_commands_leave_the_project_and_session_unmodified() {
     }
     assert_eq!(handle.reader().head().unwrap(), head);
 }
+
+#[tokio::test]
+async fn startup_controls_and_config_select_a_registered_provider() {
+    let f = Fixture::new();
+    let selected = Arc::new(ScriptedProvider::new(
+        Script::new().turn(Turn::new().text("alternate model")),
+    ));
+    let mut providers =
+        verona_core::roles::RoleProviders::new(verona_catalog::model::Catalog::default());
+    providers.register("alternate", selected.clone(), Credentials::None);
+    let config = verona_config::load::Loader::new()
+        .defaults(toml::toml! {
+            [roles.secondary]
+            params = {}
+            [providers.alternate.roles.secondary]
+            model = "alternate-model"
+            [providers.priority]
+            global = ["alternate"]
+        })
+        .load()
+        .unwrap();
+    let engine = f
+        .builder(Script::new())
+        .roles(providers)
+        .config(config)
+        .build();
+    let handle = engine
+        .open(ClientCommand::new(
+            "create-alt",
+            Command::StartSession {
+                cwd: None,
+                controls: vec![Control::Role {
+                    role: "secondary".into(),
+                }],
+            },
+        ))
+        .unwrap();
+    let events = handle.reader().subscribe(Seq::ZERO).unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    assert!(handle.wait_idle().await.unwrap().is_some());
+    selected.assert_finished();
+    drop(handle);
+    let events: Vec<_> = events.try_collect().await.unwrap();
+    assert!(events.iter().any(|e| matches!(e,ClientEvent::Durable(e) if matches!(&e.event,
+        Durable::InvocationStarted{role,provider,model,..} if role=="secondary" && provider=="alternate" && model=="alternate-model"))));
+    assert!(events.iter().any(|e| matches!(e,ClientEvent::Durable(e) if matches!(&e.event,
+        Durable::ControlChanged{..}) && e.command.as_ref().is_some_and(|id|id.as_str()=="create-alt"))));
+}
