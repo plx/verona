@@ -8,6 +8,7 @@ pub mod budgets;
 pub mod capabilities;
 pub mod checks;
 mod commands;
+mod compaction;
 pub mod controls;
 pub mod decisions;
 pub mod diagnostics;

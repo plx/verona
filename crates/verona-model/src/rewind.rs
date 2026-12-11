@@ -235,7 +235,8 @@ pub(crate) fn is_structure(entry: &ContextEntry) -> bool {
 
 /// A copy of `entry` with a new id (spec 4.2). It keeps the entry's body and
 /// retention and lists the entry in `derived_from`.
-pub(crate) fn copy_of(session_id: SessionId, entry: &ContextEntry, id: EntryId) -> NewEntry {
+#[must_use]
+pub fn copy_of(session_id: SessionId, entry: &ContextEntry, id: EntryId) -> NewEntry {
     NewEntry {
         id,
         retention: entry.base.retention,

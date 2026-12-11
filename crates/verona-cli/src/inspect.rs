@@ -159,6 +159,15 @@ pub(super) fn state_at(
     id: SessionId,
     revision: Option<RevisionId>,
 ) -> Result<SessionState> {
+    replay_through(project, id, revision, |_| {})
+}
+
+fn replay_through(
+    project: &Path,
+    id: SessionId,
+    revision: Option<RevisionId>,
+    mut inspect: impl FnMut(&verona_model::apply::AnyEvent),
+) -> Result<SessionState> {
     let conn = open_read_only(&project.join(session_file(&id)), &StoreOptions::default())
         .with_context(|| format!("opening session {id}"))?;
     let events = session_events(&conn, &id)?;
@@ -166,6 +175,7 @@ pub(super) fn state_at(
     let mut state = SessionState::default();
     for event in &events {
         state.apply(event)?;
+        inspect(event);
         if revision.is_some() && state.head_revision_id == revision {
             return Ok(state);
         }

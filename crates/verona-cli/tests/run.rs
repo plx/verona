@@ -29,6 +29,8 @@ struct Fixture(PathBuf);
 mod activate_skill;
 #[path = "run/commands.rs"]
 mod commands;
+#[path = "run/compaction.rs"]
+mod compaction;
 #[path = "run/skill_catalog.rs"]
 mod skill_catalog;
 

@@ -168,6 +168,15 @@ impl StreamFailure {
     }
 }
 
+type TurnOutput = (InvocationInput, ReceivedOutput, EventRef);
+
+enum AttemptResult {
+    Output(Box<TurnOutput>),
+    Pressure(Box<crate::compaction::Pending>),
+    Changed,
+    Interrupted,
+}
+
 impl AgentLoop {
     /// Runs one turn's model request, recording every observed send. An
     /// interrupt returns no response and balances any completed tool calls.
@@ -177,17 +186,62 @@ impl AgentLoop {
         operations: &mut Vec<OperationId>,
         limit: usize,
     ) -> Result<Option<(InvocationInput, ReceivedOutput, EventRef)>, LoopError> {
+        let mut pending: Option<Box<crate::compaction::Pending>> = None;
+        let mut rebuilt = false;
+        while invocations.len() < limit {
+            match self
+                .invoke_target(invocations, operations, limit, pending.as_deref())
+                .await?
+            {
+                AttemptResult::Output(out) => {
+                    let (input, output, at) = *out;
+                    if let Some(plan) = pending.take() {
+                        self.finish_compaction(&plan, &input, &output, at)?;
+                        self.family.permit = None;
+                        rebuilt = true;
+                    } else {
+                        return Ok(Some((input, output, at)));
+                    }
+                }
+                AttemptResult::Pressure(plan) if !rebuilt => {
+                    self.family.permit = None;
+                    pending = Some(plan);
+                }
+                AttemptResult::Pressure(_) => {
+                    return Err(LoopError::Compaction(
+                        "the compacted context still exceeds the resolved model's limit".into(),
+                    ));
+                }
+                AttemptResult::Changed => {
+                    pending = None;
+                }
+                AttemptResult::Interrupted => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    async fn invoke_target(
+        &mut self,
+        invocations: &mut Vec<InvocationId>,
+        operations: &mut Vec<OperationId>,
+        limit: usize,
+        compaction: Option<&crate::compaction::Pending>,
+    ) -> Result<AttemptResult, LoopError> {
         let mut unavailable = BTreeSet::new();
         let mut previous: Option<(EventRef, LoopError)> = None;
         loop {
             self.enter(LoopState::Preparing);
             if !self.budget_admission().await? {
-                return Ok(None);
+                return Ok(AttemptResult::Interrupted);
             }
             self.session.include_queued_messages()?;
             let settings = self.session.settings()?;
-            let role = crate::commands::scope_role(&self.session)?
-                .unwrap_or_else(|| RoleId::from(settings.role.as_str()));
+            if compaction.is_some_and(|p| !p.is_current(&self.session)) {
+                self.family.permit = None;
+                return Ok(AttemptResult::Changed);
+            }
+            let role = self.invocation_role(&settings, compaction.is_some())?;
             let candidates =
                 match self
                     .providers
@@ -207,8 +261,17 @@ impl AgentLoop {
                 let (_, error) = previous.expect("the primary is eligible on the first dispatch");
                 return Err(error);
             };
-            let (prepared, provider) = self.prepare(&choice, &settings)?;
+            let (prepared, provider) = self.prepare(&choice, &settings, compaction)?;
             let estimate = self.input_estimate(&prepared, choice.provider.as_str())?;
+            if compaction.is_none()
+                && let Some(plan) = self.pending_compaction(
+                    &prepared,
+                    choice.provider.as_str(),
+                    estimate.estimated,
+                )?
+            {
+                return Ok(AttemptResult::Pressure(Box::new(plan)));
+            }
             let invocation = prepared.input.invocation_id;
             let intent =
                 self.record_prepared(&prepared, &choice, previous.take().map(|(event, _)| event))?;
@@ -224,7 +287,10 @@ impl AgentLoop {
                 )
                 .await?;
             let failure = match result {
-                Ok(response) => return Ok(Some((prepared.input, response, observed))),
+                Ok(response) => {
+                    let received = (prepared.input, response, observed);
+                    return Ok(AttemptResult::Output(Box::new(received)));
+                }
                 Err(failure) => failure,
             };
             let FailedTransport {
@@ -248,7 +314,7 @@ impl AgentLoop {
                         failed,
                     )?);
                 }
-                return Ok(None);
+                return Ok(AttemptResult::Interrupted);
             }
             let error = LoopError::Invocation { invocation, reason };
             if invocations.len() == limit || !can_fallback {
@@ -260,6 +326,19 @@ impl AgentLoop {
             // received during the preceding transport before preparing it.
             self.session.include_queued_messages()?;
         }
+    }
+
+    fn invocation_role(
+        &self,
+        settings: &crate::controls::SessionSettings,
+        compaction: bool,
+    ) -> Result<RoleId, LoopError> {
+        Ok(if compaction {
+            RoleId::from(verona_context::compaction::ROLE)
+        } else {
+            crate::commands::scope_role(&self.session)?
+                .unwrap_or_else(|| RoleId::from(settings.role.as_str()))
+        })
     }
 
     fn input_estimate(
