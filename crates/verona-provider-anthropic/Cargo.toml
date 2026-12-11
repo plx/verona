@@ -9,6 +9,10 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+verona-catalog = { workspace = true }
+base64 = { workspace = true }
+lopdf = { workspace = true }
+imagesize = { workspace = true }
 verona-provider = { workspace = true }
 verona-model = { workspace = true }
 verona-content = { workspace = true }
@@ -24,6 +28,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 insta = { workspace = true }
 tokio = { workspace = true }
 tracing-subscriber = { workspace = true }
