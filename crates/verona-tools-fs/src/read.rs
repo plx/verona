@@ -16,10 +16,9 @@
 //! that change files can refuse to edit a file the model has not seen as it
 //! is now.
 //!
-//! Directories, binary files and files over the size limit are refused with
-//! a message that says what to do instead. Images, PDFs and Jupyter
-//! notebooks get a clear not-supported-yet result; reading them is #201 and
-//! #227.
+//! Raster images return a bounded native image preview (#201). Other binary
+//! files, directories, oversized inputs, PDFs and Jupyter notebooks return
+//! a diagnostic. PDF and notebook support is tracked in #227.
 //!
 //! The tool expects the call's environment to be an
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
@@ -41,6 +40,7 @@ use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::detect::{BinaryCategory, FileLimits};
+use crate::image;
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 use crate::text::{self, DecodeError, Decoded};
 
@@ -169,7 +169,7 @@ fn describe(limits: &ReadLimits) -> String {
          - To find something in a large file, search for it first and then read the lines \
          around it, rather than reading the whole file.\n\
          - This tool reads files only. List a directory to see what it contains. Binary files \
-         are refused. Images, PDFs and Jupyter notebooks are not supported yet.\n\
+         are refused except supported raster images, which return a native image block. PDFs and Jupyter notebooks are not supported yet.\n\
          - You can read several files at once by making several calls in parallel.",
         max_lines = limits.max_lines,
         max_bytes = Bytes(limits.max_bytes),
@@ -226,7 +226,7 @@ impl Tool for ReadTool {
     }
 
     fn output_schema(&self) -> Option<Value> {
-        Some(json!({
+        let text = json!({
             "type": "object",
             "properties": {
                 "path": {
@@ -273,7 +273,8 @@ impl Tool for ReadTool {
                 "lossy",
             ],
             "additionalProperties": false,
-        }))
+        });
+        Some(json!({"oneOf":[text,image::output_schema()]}))
     }
 
     fn meta(&self) -> ToolMeta {
@@ -338,7 +339,7 @@ struct Loaded {
 /// What came of loading a file: the file, or a result to return instead.
 enum Load {
     Loaded(Box<Loaded>),
-    Refused(ToolResult),
+    Response(ToolResult),
 }
 
 impl ReadTool {
@@ -349,9 +350,9 @@ impl ReadTool {
         shown: &str,
         request: Request,
     ) -> Result<ToolResult, ToolError> {
-        let loaded = match self.load(ctx, env, shown).await? {
+        let loaded = match self.load(ctx, env, shown, false).await? {
             Load::Loaded(loaded) => loaded,
-            Load::Refused(result) => return Ok(result),
+            Load::Response(result) => return Ok(result),
         };
         let Loaded {
             path,
@@ -429,17 +430,31 @@ impl ReadTool {
             }))
     }
 
+    pub(crate) async fn view_image(
+        &self,
+        ctx: &ToolContext,
+        shown: &str,
+    ) -> Result<ToolResult, ToolError> {
+        ctx.check_cancelled()?;
+        let env = ctx.environment_as::<Arc<dyn Environment>>()?;
+        match self.load(ctx, env.as_ref(), shown, true).await? {
+            Load::Response(result) => Ok(result),
+            Load::Loaded(_) => Err(ToolError::failed("expected a raster image")),
+        }
+    }
+
     /// Resolves, checks, reads and decodes the file, or explains why not.
     async fn load(
         &self,
         ctx: &ToolContext,
         env: &dyn Environment,
         shown: &str,
+        image_only: bool,
     ) -> Result<Load, ToolError> {
         if shown.is_empty() {
             return Err(ToolError::invalid_arguments("`path` cannot be empty"));
         }
-        let refuse = |result| Ok(Load::Refused(result));
+        let refuse = |result| Ok(Load::Response(result));
         let path = match env.resolve(Path::new(shown)) {
             Ok(path) => path,
             Err(error) => return refuse(env_error_result(env, shown, &error)),
@@ -459,6 +474,19 @@ impl ReadTool {
                 )));
             }
         }
+        let large_image = !image_only
+            && self.limits.file.check(metadata.len).is_err()
+            && metadata.len <= image::MAX_SOURCE_BYTES as u64
+            && env
+                .read_prefix(&path, 32)
+                .await
+                .is_ok_and(|prefix| image::recognized(&prefix));
+        if image_only || image::image_extension(&path) || large_image {
+            let bytes = image::read_bytes(env, &path, metadata.len).await?;
+            return Ok(Load::Response(
+                image::render(ctx, path, bytes, metadata.modified, &self.tracker).await?,
+            ));
+        }
         if let Some(kind) = Unsupported::from_extension(&path) {
             return refuse(kind.result(shown));
         }
@@ -477,11 +505,18 @@ impl ReadTool {
         };
         ctx.check_cancelled()?;
 
+        if image::recognized(&bytes) {
+            return Ok(Load::Response(
+                image::render(ctx, path, bytes, metadata.modified, &self.tracker).await?,
+            ));
+        }
         let decoded = match text::decode(&bytes) {
             Ok(decoded) => decoded,
             Err(DecodeError::Binary(info)) => {
                 return refuse(match info.category {
-                    BinaryCategory::Image => Unsupported::Image.result(shown),
+                    BinaryCategory::Image => ToolResult::error(format!(
+                        "{shown} uses an unsupported raster image format."
+                    )),
                     BinaryCategory::Pdf => Unsupported::Pdf.result(shown),
                     _ => ToolResult::error(format!(
                         "{shown} is a binary file ({info}), not text, so it cannot be read. \
@@ -693,17 +728,11 @@ impl fmt::Display for Bytes {
 /// File kinds the tool recognizes but cannot read yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Unsupported {
-    Image,
     Pdf,
     Notebook,
 }
 
 impl Unsupported {
-    /// Image extensions. SVG is text, so it is read as text.
-    const IMAGE_EXTENSIONS: &[&str] = &[
-        "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "heic", "heif", "avif",
-    ];
-
     fn from_extension(path: &Path) -> Option<Self> {
         let extension = path
             .extension()
@@ -712,19 +741,16 @@ impl Unsupported {
         match extension.as_str() {
             "pdf" => Some(Self::Pdf),
             "ipynb" => Some(Self::Notebook),
-            ext if Self::IMAGE_EXTENSIONS.contains(&ext) => Some(Self::Image),
             _ => None,
         }
     }
 
     fn result(self, shown: &str) -> ToolResult {
         let what = match self {
-            Self::Image => "an image",
             Self::Pdf => "a PDF",
             Self::Notebook => "a Jupyter notebook",
         };
         let kind = match self {
-            Self::Image => "images",
             Self::Pdf => "PDFs",
             Self::Notebook => "notebooks",
         };
@@ -1200,7 +1226,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn images_pdfs_and_notebooks_are_not_supported_yet() {
+    async fn extensionless_image_over_the_text_limit_tracks_the_original_bytes() {
+        let fx = Fixture::with_limits(ReadLimits {
+            file: FileLimits { max_text_bytes: 8 },
+            ..ReadLimits::default()
+        });
+        let mut source = std::io::Cursor::new(Vec::new());
+        ::image::DynamicImage::new_rgb8(7, 4)
+            .write_to(&mut source, ::image::ImageFormat::Bmp)
+            .expect("encode fixture");
+        let source = source.into_inner();
+        fx.dir.write("capture", &source);
+        let result = fx.read(json!({"path":"capture"})).await;
+        assert!(!result.is_error, "{result:?}");
+        let meta = result.structured.expect("native preview metadata");
+        assert_eq!(meta["source_width"], 7);
+        assert_eq!(meta["source_height"], 4);
+        assert_eq!(meta["media_type"], "image/png");
+        let record = fx.record("capture").expect("recorded read");
+        assert_eq!(record.range, ReadRange::Full);
+        assert!(
+            record
+                .snapshot
+                .same_contents(&FileSnapshot::new(&source, None))
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_images_pdfs_and_notebooks_explain_the_failure() {
         let fx = Fixture::new();
         fx.dir
             .write("logo.PNG", b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
@@ -1209,11 +1262,14 @@ mod tests {
         // An image without an image extension is recognized by its contents.
         fx.dir
             .write("picture", b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
+        for path in ["logo.PNG", "picture"] {
+            let result = fx.read(json!({"path":path})).await;
+            assert!(
+                result.is_error && result.joined_text().contains("image"),
+                "{result:?}"
+            );
+        }
         let cases = [
-            (
-                "logo.PNG",
-                "logo.PNG is an image. This tool cannot read images yet.",
-            ),
             (
                 "paper.pdf",
                 "paper.pdf is a PDF. This tool cannot read PDFs yet.",
@@ -1221,10 +1277,6 @@ mod tests {
             (
                 "analysis.ipynb",
                 "analysis.ipynb is a Jupyter notebook. This tool cannot read notebooks yet.",
-            ),
-            (
-                "picture",
-                "picture is an image. This tool cannot read images yet.",
             ),
         ];
         for (path, expected) in cases {

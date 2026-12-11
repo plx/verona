@@ -610,13 +610,7 @@ impl AgentLoop {
         if let Some(paths) = paths {
             denied = check_argument_path(&info, &mut args, paths, env).err();
         }
-        let mut decision = matcher.decide(&info, &args, mode);
-        let lexical = matcher.decide(&info, &call.arguments, mode);
-        if lexical.effect == Effect::Deny
-            || (lexical.effect == Effect::Ask && decision.effect == Effect::Allow)
-        {
-            decision = lexical;
-        }
+        let decision = call_decision(matcher, &info, call, &args, mode);
         if !self.setup.tools.contains(&call.name) {
             denied = Some(format!("unknown tool {}", call.name));
         }
@@ -1123,7 +1117,9 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
         info = info.read_only();
     }
     match name {
-        "read" | "glob" | "list" | "grep" | crate::diagnostics::TOOL => info.path_arg("path"),
+        "read" | "view_image" | "glob" | "list" | "grep" | crate::diagnostics::TOOL => {
+            info.path_arg("path")
+        }
         "write" | "edit" | "multi_edit" => info.path_arg("path").edits_files(),
         "shell" => {
             let mut info = info.path_arg("cwd").command_arg("command");
@@ -1139,6 +1135,39 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
         }
         _ => info,
     }
+}
+
+// Aliases that reveal the same file bytes honor both the named tool rule
+// and the underlying read rule at the lexical and resolved paths.
+fn call_decision(
+    matcher: &Matcher,
+    info: &ToolInfo,
+    call: &ToolCallBlock,
+    canonical: &Value,
+    mode: Mode,
+) -> Decision {
+    fn stricter(current: Decision, other: Decision) -> Decision {
+        if other.effect == Effect::Deny
+            || (other.effect == Effect::Ask && current.effect == Effect::Allow)
+        {
+            other
+        } else {
+            current
+        }
+    }
+    let named = stricter(
+        matcher.decide(info, canonical, mode),
+        matcher.decide(info, &call.arguments, mode),
+    );
+    if call.name != "view_image" {
+        return named;
+    }
+    let read = ToolInfo::new("read").read_only().path_arg("path");
+    let underlying = stricter(
+        matcher.decide(&read, canonical, mode),
+        matcher.decide(&read, &call.arguments, mode),
+    );
+    stricter(named, underlying)
 }
 
 fn check_argument_path(

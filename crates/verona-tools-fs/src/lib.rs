@@ -8,6 +8,7 @@ pub mod edit;
 pub mod glob;
 pub mod grep;
 pub mod ignore;
+pub mod image;
 pub mod list;
 pub mod read;
 pub mod state;

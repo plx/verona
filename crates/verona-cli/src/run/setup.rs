@@ -37,6 +37,7 @@ use verona_tools_fs::{
     edit::{EditTool, MultiEditTool},
     glob::GlobTool,
     grep::GrepTool,
+    image::ViewImageTool,
     list::ListTool,
     read::ReadTool,
     state::FileStateTracker,
@@ -181,6 +182,7 @@ fn tools(
     let mut registry = ToolRegistry::new();
     let builtins: Vec<Arc<dyn Tool>> = vec![
         Arc::new(ReadTool::new(files.clone())),
+        Arc::new(ViewImageTool::new(files.clone())),
         Arc::new(EditTool::new(files.clone())),
         Arc::new(MultiEditTool::new(files.clone())),
         Arc::new(WriteTool::new(files)),

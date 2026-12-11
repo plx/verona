@@ -97,6 +97,33 @@ command_arg = "command"
 args = { command = "git status && pwd" }
 ```
 
+## Claude Code permission strings
+
+Use Claude Code rule strings in the `allow`, `ask` and `deny` arrays of a Verona configuration file. You can combine them with structured `permissions.rules`. All three use the same matcher, where denying a call takes precedence over asking, and asking takes precedence over allowing. Project and checkout-local files can restrict calls. A host-controlled layer must supply an allowance.
+
+```toml
+[permissions]
+allow = ["Bash(git status:*)", "Edit(./notes/**)"]
+ask = ["mcp__issues__list_*"]
+deny = ["Bash(git clean:*)"]
+```
+
+| Claude Code rule | Verona representation |
+| --- | --- |
+| `Bash` or `Bash(*)` | The `shell` tool |
+| `Bash(git:*)` or `Bash(git *)` | Shell command pattern `git *`, including bare `git` |
+| `Bash(printf 'two words')` | Shell command with a single argument containing a space |
+| `Read(~/notes/**)` in an allow list | The `read` tool on the home-relative `notes` directory and its descendants |
+| `Edit(/src/**)` in a project ask list | The `edit`, `multi_edit` and `write` tools on the workspace's `src` directory and its descendants |
+| `Edit(//tmp/notes/**)` | File edits anchored at the absolute directory `/tmp/notes` |
+| `mcp__issues__list_*` | Registered MCP tool names matching the `list_` prefix on the `issues` server |
+
+A single leading slash anchors at the workspace for project rules and at `~/.claude` for user rules. Plain filenames can match at any depth. Use `./` for a workspace-relative path. Command patterns retain Verona’s shell parsing and argument boundaries.
+
+The importer reports unsupported entries with the list name, original index and source text. One invalid entry rejects the list. Unsupported forms include negated path exceptions, scalar parameter matches, unpinned tool-name allow globs, and domain or URL rules. Path-scoped `Read` denies also require filtering search results and attachments. The importer reports this limitation. Run `verona config validate` to check a policy offline. [Claude Code permissions](https://code.claude.com/docs/en/permissions)
+
+Embedders can pass a skill’s `allowed-tools` string to `verona_permissions::claude::skill_allowances`, or a string array to `import_rules`. The parser preserves spaces and commas inside a tool specifier. The host decides whether to grant a skill’s requested permissions.
+
 ## Checks after edits
 
 Set a command in your user configuration, personal project configuration, environment, or CLI overrides to run it once after a batch of successful file edits. The command runs in the workspace under the session's shell permissions. Tracked and checkout-local configuration cannot provide this command.

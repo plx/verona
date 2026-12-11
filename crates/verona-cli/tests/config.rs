@@ -322,3 +322,29 @@ fn project_local_decision_settings_do_not_require_a_host_backend() {
         assert_eq!(result["warnings"], json!([]));
     }
 }
+
+#[test]
+fn validate_claude_rule_lists_in_their_source_layer() {
+    let p = Project::new();
+    p.write(
+        "home/config/config.toml",
+        "[permissions]\nallow=['Bash(git:*)','Read(~/notes/**)']\n",
+    );
+    p.write(
+        "work/.verona/config.toml",
+        "[permissions]\nask=['Edit(/drafts/**)']\n",
+    );
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["valid"], true);
+    p.write("work/.verona/config.toml", "[permissions]\ndeny=['Bash(git status)', 'Read(!draft)', 'WebFetch(domain:example.test)']\n");
+    let result = report(&mut p.run(&["validate"]), 1);
+    let error = result["error"].as_str().unwrap();
+    for expected in [
+        "project layer",
+        "permissions.deny[1]",
+        "Read(!draft)",
+        "permissions.deny[2]",
+        "WebFetch(domain:example.test)",
+    ] {
+        assert!(error.contains(expected), "{error}");
+    }
+}

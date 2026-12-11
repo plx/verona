@@ -95,6 +95,7 @@ http = "1.6"
 uuid = { version = "1.29", features = ["v7", "serde"] }
 base64 = "0.23.1"
 lopdf = { version = "0.48.0", default-features = false }
+image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 imagesize = { version = "0.15.0", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 blake3 = "1.8.9"
 ctok-rs = "=0.1.3"
