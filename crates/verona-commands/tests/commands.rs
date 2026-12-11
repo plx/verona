@@ -1,0 +1,142 @@
+//! Parse, discover and render public command definitions (#180).
+use std::{fs, path::Path};
+
+use proptest::prelude::*;
+use serde_json::json;
+use tempfile::tempdir;
+use verona_commands::{
+    command::{Command, Error},
+    discover::{Cause, Origin, discover},
+};
+use verona_config::paths::StorageLayout;
+use verona_prompt::template::TemplateDigest;
+
+const SOURCE: &str = "---\ndescription: Review changes.\nargument_hint: BRANCH\ncapabilities: [repo-guide]\ntool_grants: [read, grep]\nrole: reviewer\nresult_contract: {type: object, required: [summary]}\n---\nReview {{ args[0] }} and report a summary.\n";
+
+#[test]
+fn renders_scope_fields_and_identifies_the_complete_definition() {
+    let path = Path::new("review.md");
+    let command = Command::parse(path, SOURCE).unwrap();
+    let rendered = command.render(&["topic".into()]).unwrap();
+    assert_eq!(rendered.goal, "Review topic and report a summary.\n");
+    assert_eq!(command.name(), "review");
+    assert_eq!(command.metadata().argument_hint.as_deref(), Some("BRANCH"));
+    assert_eq!(rendered.capabilities, ["repo-guide"]);
+    assert_eq!(rendered.tool_grants, ["read", "grep"]);
+    assert_eq!(rendered.role.unwrap().as_str(), "reviewer");
+    assert_eq!(
+        rendered.result_contract.unwrap(),
+        json!({"type":"object","required":["summary"]})
+    );
+    assert_eq!(rendered.template.id, "commands/review.md");
+    assert_eq!(rendered.template.digest, TemplateDigest::of(SOURCE));
+    let changed = SOURCE.replace("repo-guide", "another-guide");
+    let other = Command::parse(path, &changed)
+        .unwrap()
+        .render(&["topic".into()])
+        .unwrap();
+    assert_eq!(rendered.goal, other.goal);
+    assert_ne!(rendered.template.digest, other.template.digest);
+    assert!(command.render(&[]).is_err());
+}
+
+#[test]
+fn reports_malformed_fields_schemas_and_goals() {
+    let parse = |s: &str| Command::parse(Path::new("check.md"), s);
+    assert!(matches!(
+        parse("description: missing"),
+        Err(Error::Delimiter("opening"))
+    ));
+    assert!(matches!(
+        parse("---\ndescription: x"),
+        Err(Error::Delimiter("closing"))
+    ));
+    assert!(matches!(
+        parse("---\ndescription: x\ntool_grant: [write]\n---\nRun"),
+        Err(Error::Yaml(_))
+    ));
+    assert!(matches!(
+        parse("---\ndescription: x\nresult_contract: {type: typo}\n---\nRun"),
+        Err(Error::Contract(_))
+    ));
+    assert!(matches!(
+        parse("---\ndescription: x\n---\n{% if"),
+        Err(Error::Template(_))
+    ));
+    assert!(matches!(
+        parse("---\ndescription: x\n---\n  "),
+        Err(Error::Empty("goal"))
+    ));
+    assert!(matches!(
+        parse("---\ndescription: x\n---\n{% if args %}work{% endif %}")
+            .unwrap()
+            .render(&[]),
+        Err(Error::Empty("rendered goal"))
+    ));
+}
+
+#[test]
+fn discovery_retains_both_origins_and_reports_individual_bad_files() {
+    let root = tempdir().unwrap();
+    let layout = StorageLayout::under_home(root.path().join("home"));
+    let project = root.path().join("project");
+    let p = project.join(".verona/commands");
+    let u = layout.config_dir().join("commands");
+    fs::create_dir_all(&p).unwrap();
+    assert!(discover(&layout, &project).commands.is_empty());
+    fs::create_dir_all(&u).unwrap();
+    fs::write(p.join("bad.md"), "broken").unwrap();
+    fs::write(p.join("review.md"), SOURCE).unwrap();
+    fs::write(p.join("unrelated.txt"), "ignore").unwrap();
+    fs::write(u.join("review.md"), SOURCE).unwrap();
+    let found = discover(&layout, &project);
+    assert_eq!(
+        found
+            .commands
+            .iter()
+            .map(|c| (c.origin, c.command.name()))
+            .collect::<Vec<_>>(),
+        [(Origin::Project, "review"), (Origin::User, "review")]
+    );
+    assert_eq!(found.problems.len(), 1);
+    assert_eq!(found.problems[0].path, p.join("bad.md"));
+    assert!(matches!(found.problems[0].cause, Cause::Definition(_)));
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_keeps_both_directory_and_file_links_within_their_origin() {
+    use std::os::unix::fs::symlink;
+    let root = tempdir().unwrap();
+    let layout = StorageLayout::under_home(root.path().join("home"));
+    let project = root.path().join("project");
+    let commands = project.join(".verona/commands");
+    let outside = root.path().join("outside");
+    fs::create_dir_all(&commands).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("external.md"), SOURCE).unwrap();
+    symlink(outside.join("external.md"), commands.join("file.md")).unwrap();
+    fs::create_dir_all(layout.config_dir()).unwrap();
+    symlink(&outside, layout.config_dir().join("commands")).unwrap();
+    let found = discover(&layout, &project);
+    assert!(found.commands.is_empty());
+    assert_eq!(found.problems.len(), 2);
+    assert!(
+        found
+            .problems
+            .iter()
+            .all(|p| matches!(p.cause, Cause::Outside))
+    );
+}
+
+proptest! {
+    #[test]
+    fn arguments_are_data_and_identity_survives_arbitrary_render_inputs(arg in any::<String>(), crlf in any::<bool>()) {
+        let mut source = "---\ndescription: echo\n---\narg=[{{ args[0] }}]".to_owned();
+        if crlf { source = source.replace('\n', "\r\n"); }
+        let command = Command::parse(Path::new("echo.md"), &source).unwrap();
+        let rendered = command.render(std::slice::from_ref(&arg)).unwrap();
+        prop_assert_eq!(rendered.goal, format!("arg=[{arg}]"));
+        prop_assert_eq!(rendered.template.digest, TemplateDigest::of(&source));
+    }
+}
