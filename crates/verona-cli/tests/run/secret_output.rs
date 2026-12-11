@@ -7,7 +7,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::header};
 
 use super::{Fixture, response, response_with};
 
-fn assert_storage_scrubbed(dir: &Path, needle: &[u8]) {
+pub(super) fn assert_storage_scrubbed(dir: &Path, needle: &[u8]) {
     for item in fs::read_dir(dir).expect("read temporary storage directory") {
         let entry = item.expect("read temporary directory entry");
         if entry

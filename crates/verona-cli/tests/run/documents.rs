@@ -37,6 +37,27 @@ async fn read_sends_only_the_requested_pdf_page_as_a_document() {
     );
 }
 
+#[tokio::test]
+async fn a_pdf_with_an_embedded_credential_is_withheld_from_the_journal_and_next_request() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    let original = include_bytes!("../../../verona-tools-fs/tests/fixtures/three-pages.pdf");
+    let mut bytes = original.to_vec();
+    let text = b"second page text";
+    let offset = bytes
+        .windows(text.len())
+        .position(|window| window == text)
+        .unwrap();
+    bytes[offset..offset + text.len()].copy_from_slice(b"fixture-only-key");
+    std::fs::write(fixture.0.join("notes.pdf"), &bytes).unwrap();
+    let parts = read_result(&server, &fixture, json!({"path":"notes.pdf"})).await;
+    assert_eq!(parts[1]["type"], "text");
+    assert_eq!(parts[1]["text"], "[REDACTED]");
+    let home = fixture.0.join("home");
+    super::secret_output::assert_storage_scrubbed(&home, BASE64_STANDARD.encode(&bytes).as_bytes());
+    super::secret_output::assert_storage_scrubbed(&home, b"fixture-only-key");
+}
+
 async fn read_result(server: &MockServer, fixture: &Fixture, arguments: Value) -> Vec<Value> {
     Mock::given(method("POST"))
         .respond_with(move |req: &wiremock::Request| {

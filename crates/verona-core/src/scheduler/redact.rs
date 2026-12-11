@@ -15,18 +15,23 @@ pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult
         match part {
             ToolContent::Text { text } => redact_string(secrets, text),
             ToolContent::Image { media_type, data } => {
-                // Replacing bytes would produce an invalid image. Withhold a
-                // matching attachment, including metadata embedded in its bytes.
-                if matches!(secrets.redact(data), Cow::Owned(_))
-                    || matches!(secrets.redact(media_type), Cow::Owned(_))
-                    || BASE64_STANDARD
-                        .decode(data)
-                        .is_ok_and(|bytes| secrets.contains_bytes(&bytes))
-                {
+                if attachment_matches(secrets, media_type, data) {
                     *part = ToolContent::text(REDACTED);
                 }
             }
-            _ => {}
+            ToolContent::Document {
+                media_type,
+                data,
+                title,
+            } => {
+                if attachment_matches(secrets, media_type, data) {
+                    *part = ToolContent::text(REDACTED);
+                } else {
+                    redact_string(secrets, title);
+                }
+            }
+            // A new content type needs its own credential scan before it can leave the process.
+            _ => *part = ToolContent::text(REDACTED),
         }
     }
     if let Some(value) = &mut output.structured {
@@ -42,9 +47,28 @@ pub(super) fn result(secrets: &SecretList, mut output: ToolResult) -> ToolResult
                 redact_string(secrets, &mut file.unified);
             }
         }
-        _ => {}
+        Some(_) => output.rendering = None,
+        None => {}
     }
     output
+}
+
+// Binary attachments cannot be rewritten while preserving their format.
+fn attachment_matches(secrets: &SecretList, media_type: &str, data: &str) -> bool {
+    if secrets.contains_bytes(media_type.as_bytes()) || secrets.contains_bytes(data.as_bytes()) {
+        return true;
+    }
+    let Ok(bytes) = BASE64_STANDARD.decode(data) else {
+        return true;
+    };
+    let mime = media_type.split(';').next().unwrap_or(media_type).trim();
+    let pdf = mime.eq_ignore_ascii_case("application/pdf") || bytes.starts_with(b"%PDF-");
+    secrets.contains_bytes(&bytes)
+        || (pdf
+            && verona_tools_fs::documents::pdf_text_matches(&bytes, |page| {
+                secrets.contains_bytes(page.as_bytes())
+            })
+            .unwrap_or(true))
 }
 
 fn redact_string(secrets: &SecretList, value: &mut String) {
@@ -100,6 +124,51 @@ mod tests {
             let expected = format!("before {marker} after");
             proptest::prop_assert_eq!(clean.content[0].as_text(), Some(expected.as_str()));
             proptest::prop_assert_eq!(&clean.structured.unwrap()[0][REDACTED][0], &Value::String(marker));
+        }
+    }
+
+    #[test]
+    fn documents_redact_titles_and_withhold_matching_metadata_bytes_or_extracted_pdf_text() {
+        fn document(media_type: &str, data: &str, title: &str) -> ToolContent {
+            ToolContent::Document {
+                media_type: media_type.into(),
+                data: data.into(),
+                title: title.into(),
+            }
+        }
+        let secrets = SecretList::new();
+        secrets.add_credential("demo");
+        let safe = BASE64_STANDARD.encode(b"safe bytes");
+        let raw = BASE64_STANDARD.encode(b"binary credential: demo");
+        let mut pdf =
+            include_bytes!("../../../verona-tools-fs/tests/fixtures/three-pages.pdf").to_vec();
+        let from = b"(second page text)";
+        let offset = pdf
+            .windows(from.len())
+            .position(|bytes| bytes == from)
+            .unwrap();
+        pdf[offset..offset + from.len()].copy_from_slice(b"<64656d6f>        ");
+        assert!(!secrets.contains_bytes(&pdf));
+        let encoded_pdf = BASE64_STANDARD.encode(&pdf);
+        assert!(
+            verona_tools_fs::documents::extract_pdf_text(&encoded_pdf)
+                .unwrap()
+                .contains("demo")
+        );
+        let output = ToolResult::new(vec![
+            document("text/plain", &safe, "demo.txt"),
+            document("application/demo", &safe, "clean"),
+            document("text/plain", &raw, "clean"),
+            document("text/plain", "demo", "clean"),
+            document("application/pdf", &encoded_pdf, "clean.pdf"),
+        ]);
+        let clean = result(&secrets, output);
+        assert_eq!(
+            clean.content[0],
+            document("text/plain", &safe, "[REDACTED].txt")
+        );
+        for part in &clean.content[1..] {
+            assert_eq!(part.as_text(), Some(REDACTED));
         }
     }
 

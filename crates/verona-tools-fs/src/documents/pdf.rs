@@ -122,27 +122,69 @@ fn inline_bytes(data: &str) -> Result<Vec<u8>, ToolError> {
 /// Returns an error for an unreadable PDF or one outside the document read limits.
 pub fn extract_pdf_text(base64: &str) -> Result<String, ToolError> {
     let bytes = inline_bytes(base64)?;
-    let (doc, pages) = load(&bytes)?;
+    let mut text = String::new();
+    pdf_text_matches(&bytes, |part| {
+        let remaining = MAX_TEXT - text.len();
+        if part.len() > remaining {
+            text.push_str(&part[..part.floor_char_boundary(remaining)]);
+            text.push_str("\n[PDF text truncated at the output limit]");
+            return true;
+        }
+        text.push_str(part);
+        false
+    })?;
+    if text.trim().is_empty() {
+        text.push_str("[PDF has no extractable text]");
+    }
+    Ok(text)
+}
+
+/// Tests the extracted text of each page in a native document window, stopping on a match.
+/// Scans past the display limit used by [`extract_pdf_text`] while retaining the same
+/// per-page decompression and document-size bounds.
+///
+/// # Errors
+/// Returns an error for an unreadable PDF or one outside the document read limits.
+pub fn pdf_text_matches(
+    bytes: &[u8],
+    mut matches: impl FnMut(&str) -> bool,
+) -> Result<bool, ToolError> {
+    if bytes.len() > MAX_INPUT {
+        return Err(ToolError::failed("PDF exceeds the 32 MiB input limit"));
+    }
+    let (doc, pages) = load(bytes)?;
     if pages.len() > PAGE_LIMIT {
         return Err(ToolError::failed("PDF text window exceeds 100 pages"));
     }
-    let mut text = String::new();
     let count =
         u32::try_from(pages.len()).map_err(|_| ToolError::failed("PDF contains too many pages"))?;
     for page in 1..=count {
         let part = doc
             .extract_text_with_limit(&[page], MAX_DECODED_STREAM)
             .map_err(|e| ToolError::failed(format!("Cannot extract PDF page {page}: {e}")))?;
-        let remaining = MAX_TEXT - text.len();
-        if part.len() > remaining {
-            text.push_str(&part[..part.floor_char_boundary(remaining)]);
-            text.push_str("\n[PDF text truncated at the output limit]");
-            break;
+        if matches(&part) {
+            return Ok(true);
         }
-        text.push_str(&part);
     }
-    if text.trim().is_empty() {
-        text.push_str("[PDF has no extractable text]");
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_text_on_a_later_page_is_scanned_after_the_display_limit() {
+        let fixture = include_bytes!("../../tests/fixtures/three-pages.pdf");
+        let (mut doc, pages) = load(fixture).unwrap();
+        let large = format!("BT /F1 12 Tf ({} ) Tj ET", "x".repeat(MAX_TEXT + 1));
+        doc.change_page_content(pages[0], large.into_bytes())
+            .unwrap();
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let displayed = extract_pdf_text(&BASE64_STANDARD.encode(&bytes)).unwrap();
+        assert!(displayed.contains("PDF text truncated"));
+        assert!(!displayed.contains("second page text"));
+        assert!(pdf_text_matches(&bytes, |text| text.contains("second page text")).unwrap());
     }
-    Ok(text)
 }
