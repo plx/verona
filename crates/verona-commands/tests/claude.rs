@@ -1,0 +1,195 @@
+//! Claude command/agent compatibility tests (#238).
+
+use proptest::prelude::*;
+use std::{collections::BTreeSet, fs, path::Path};
+use tempfile::tempdir;
+use verona_commands::{
+    agent::ModelPin,
+    claude::{Sources, agent, command, discover_agents, discover_commands},
+    discover::Origin,
+};
+
+const FIXTURE: &str = include_str!("fixtures/claude/commands/maintenance/describe.md");
+
+fn tools(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn fixture_runs_as_a_versioned_verona_command() {
+    let tmp = tempdir().unwrap();
+    let project = tmp.path().join("repo");
+    let commands = project.join(".claude/commands/maintenance");
+    fs::create_dir_all(&commands).unwrap();
+    fs::write(commands.join("describe.md"), FIXTURE).unwrap();
+    fs::write(commands.join("bad.md"), "---\nargument-hint: {}\n---\nx").unwrap();
+    let home = tmp.path().join("personal");
+    fs::create_dir_all(home.join("commands")).unwrap();
+    fs::write(home.join("commands/plain.md"), "\nPlain prompt").unwrap();
+    let found = discover_commands(&project, Some(&home), &Sources::default());
+    assert_eq!(found.problems.len(), 1);
+    assert_eq!(found.problems[0].path, commands.join("bad.md"));
+    assert_eq!(found.definitions.len(), 2);
+    let located = &found.definitions[0];
+    assert_eq!(located.origin, Origin::Project);
+    assert_eq!(located.command.name(), "maintenance:describe");
+    assert_eq!(
+        located.command.metadata().argument_hint.as_deref(),
+        Some("[crate] [audience]")
+    );
+    let rendered = located
+        .command
+        .render_with_input(
+            &["store".into(), "new users".into()],
+            "store   \"new users\"",
+        )
+        .unwrap();
+    assert!(rendered.goal.contains("Describe store for new users."));
+    assert!(rendered.goal.contains("{{ crate.name }}"));
+    assert!(rendered.goal.contains("Invocation: store   \"new users\""));
+    assert_eq!(rendered.tool_grants, ["grep", "read"]);
+    assert_eq!(
+        rendered.template.digest,
+        verona_prompt::template::TemplateDigest::of(FIXTURE)
+    );
+    assert!(found.warnings.iter().all(|w| w.path == located.path));
+    assert!(found.warnings.iter().any(|w| w.message == "color"));
+    assert!(found.warnings.iter().any(|w| w.message.contains("Bash")));
+    let plain = &found.definitions[1];
+    assert_eq!(plain.origin, Origin::User);
+    assert_eq!(plain.command.metadata().description, "Plain prompt");
+    assert_eq!(
+        plain.command.render(&["sample".into()]).unwrap().goal,
+        "\nPlain prompt\n\nARGUMENTS: sample"
+    );
+}
+
+#[test]
+fn indexed_missing_named_and_escaped_placeholders() {
+    let cmd = command(Path::new("show.md"), "---\narguments: first second\n---\n$0/$ARGUMENTS[0]/$first/$second/$2/\\$0/\\\\$0/\\$unknown", &Sources::default()).unwrap().value;
+    assert_eq!(
+        cmd.render(&["$first".into()]).unwrap().goal,
+        "$first/$first/$first//$2/$0/\\\\$first/\\$unknown"
+    );
+    let cmd = command(Path::new("show.md"), "Only $12", &Sources::default())
+        .unwrap()
+        .value;
+    assert_eq!(
+        cmd.render(&["x".into()]).unwrap().goal,
+        "Only $12\n\nARGUMENTS: x"
+    );
+}
+
+#[test]
+fn imports_agent_model_prompt_and_exact_tool_ceiling() {
+    let mut sources = Sources {
+        tools: tools(&["read", "shell", "write", "mcp__issues__get"]),
+        ..Sources::default()
+    };
+    sources.models.insert(
+        "sonnet".into(),
+        ModelPin {
+            provider: "anthropic".into(),
+            model: "fixture-model".into(),
+        },
+    );
+    let source = "---\nname: investigator\ndescription: Understand the issue.\nmodel: sonnet\ndisallowedTools: Bash(git status:*), Write\ncolor: green\n---\nRead $ARGUMENTS literally.";
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join(".claude/agents");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("profile.md"), source).unwrap();
+    let report = discover_agents(tmp.path(), None, &sources);
+    assert!(report.problems.is_empty());
+    let profile = &report.definitions[0].agent;
+    assert_eq!(profile.name, "investigator");
+    assert_eq!(profile.prompt, "Read $ARGUMENTS literally.");
+    assert_eq!(
+        profile.metadata.model.as_ref().unwrap().model.as_str(),
+        "fixture-model"
+    );
+    assert_eq!(
+        profile.metadata.tools,
+        Some(tools(&["read", "mcp__issues__get"]))
+    );
+    assert_eq!(report.warnings[0].message, "color");
+    assert_eq!(profile.reference.id, "claude/agents/profile.md");
+    let limited = source.replace("color: green", "tools: [Read, Edit, 'Bash(cargo test *)']");
+    let imported = agent(Path::new("agent.md"), &limited, &sources).unwrap();
+    assert_eq!(
+        imported.value.metadata.tools,
+        Some(tools(&["read", "edit"]))
+    );
+    assert!(
+        imported
+            .warnings
+            .iter()
+            .any(|msg| msg.contains("qualified Bash"))
+    );
+    assert!(
+        agent(
+            Path::new("agent.md"),
+            &source.replace("color: green", "isolation: worktree"),
+            &sources
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("isolation")
+    );
+    assert!(
+        agent(
+            Path::new("agent.md"),
+            &source.replace("sonnet", "unresolved"),
+            &sources
+        )
+        .is_err()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn discovery_skips_linked_directories_and_rejects_an_escaping_file() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let commands = repo.join(".claude/commands");
+    fs::create_dir_all(&commands).unwrap();
+    fs::write(tmp.path().join("external.md"), "external").unwrap();
+    symlink(&commands, commands.join("cycle")).unwrap();
+    symlink(tmp.path().join("external.md"), commands.join("outside.md")).unwrap();
+    fs::write(commands.join("good.md"), "good").unwrap();
+    let found = discover_commands(&repo, None, &Sources::default());
+    assert_eq!(found.definitions.len(), 1);
+    assert_eq!(found.problems.len(), 1);
+    assert_eq!(found.problems[0].path, commands.join("outside.md"));
+}
+
+#[test]
+fn unsupported_runtime_behavior_gets_path_diagnostics() {
+    let sources = Sources::default();
+    assert!(
+        command(
+            Path::new("cmd.md"),
+            "---\ndisallowed-tools: Write\n---\nHi",
+            &sources
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("disallowed-tools")
+    );
+    assert!(
+        command(Path::new("cmd.md"), "Look !\x60echo test\x60", &sources)
+            .unwrap_err()
+            .to_string()
+            .contains("shell injection")
+    );
+    assert!(command(Path::new("../cmd.md"), "inline", &sources).is_err());
+}
+
+proptest! {
+    #[test]
+    fn supplied_values_are_substituted_once(value in "(.|\\n){0,180}") {
+        let cmd = command(Path::new("cmd.md"), "x$0|$ARGUMENTS[0]|$ARGUMENTS", &Sources::default()).unwrap().value;
+        let rendered = cmd.render(std::slice::from_ref(&value)).unwrap();
+        prop_assert_eq!(rendered.goal, format!("x{value}|{value}|{value}"));
+    }
+}
