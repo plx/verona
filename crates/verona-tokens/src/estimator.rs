@@ -114,8 +114,8 @@ pub struct CountMessage {
 
 /// The parts of a model request that a whole-request count needs.
 ///
-/// This is an interim, text-only shape. Once the canonical content blocks
-/// (#51) land, the count endpoint work (#225) can carry them here instead.
+/// This text-only shape supports local estimates. Use
+/// [`TokenEstimator::count_lowered`] for the full provider input.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountRequest {
     /// The provider's model id.
@@ -170,6 +170,19 @@ pub trait TokenEstimator: fmt::Debug + Send + Sync {
         request: &CountRequest,
     ) -> Result<Option<TokenEstimate>, EstimateError> {
         let _ = request;
+        Ok(None)
+    }
+
+    /// Counts the provider's lowered input, including native blocks, tool schemas
+    /// and version headers. Returns `None` for offline-only estimators.
+    ///
+    /// # Errors
+    ///
+    /// When the input is invalid or the provider cannot return a count.
+    async fn count_lowered(
+        &self,
+        _request: crate::endpoint::LoweredCountRequest<'_>,
+    ) -> Result<Option<TokenEstimate>, EstimateError> {
         Ok(None)
     }
 
