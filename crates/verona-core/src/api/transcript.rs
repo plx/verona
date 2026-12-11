@@ -77,6 +77,31 @@ fn received(
         .collect())
 }
 
+fn message_event(
+    store: &dyn ObjectStore,
+    recv: &verona_model::message::MessageReceived,
+) -> Result<Option<Durable>, ApiError> {
+    match recv.from {
+        ActorRef::User => {
+            Ok(
+                received(store, recv.content_ref)?.map(|content| Durable::MessageReceived {
+                    message: recv.message_id,
+                    content,
+                }),
+            )
+        }
+        ActorRef::Harness => {
+            let metadata: crate::inputs::InputMetadata = read_object(store, recv.content_ref)?;
+            Ok(metadata.budget_notice.map(|report| {
+                Durable::Notice(verona_protocol::event::Notice::warning(
+                    report.notice_text(),
+                ))
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn output(result: ToolResult) -> Result<ToolOutput, ApiError> {
     let mut content = Vec::new();
     for block in result.content {
@@ -128,14 +153,11 @@ pub(super) fn project(
             let control = serde_json::from_value(snapshot["control"].clone())?;
             Durable::ControlChanged { control }
         }
-        Payload::MessageReceived(recv) if recv.from == ActorRef::User => {
-            let Some(content) = received(store, recv.content_ref)? else {
+        Payload::MessageReceived(recv) => {
+            let Some(event) = message_event(store, &recv)? else {
                 return Ok(None);
             };
-            Durable::MessageReceived {
-                message: recv.message_id,
-                content,
-            }
+            event
         }
         Payload::InvocationPrepared(input) => {
             invocation_started(store, &input, attribution.attempt_id)?

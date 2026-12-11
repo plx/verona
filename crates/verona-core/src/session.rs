@@ -544,7 +544,7 @@ impl Session {
         Ok(message.message_id)
     }
 
-    fn receipt(
+    pub(crate) fn receipt(
         &self,
         input: &crate::inputs::Incoming,
     ) -> Result<(MessageReceived, EventDraft), SessionError> {

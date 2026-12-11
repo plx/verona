@@ -746,6 +746,46 @@ fn responses_reply(body: &Value) -> ResponseTemplate {
 }
 
 #[tokio::test]
+async fn session_cost_budget_stops_before_a_proposed_write_and_reports_its_reason() {
+    let server = MockServer::start().await;
+    let response = response_with(
+        &json!({"type":"tool_use","id":"write-after-budget","name":"write","input":{}}),
+        &json!({"type":"input_json_delta","partial_json":r#"{"path":"late","content":"late"}"#}),
+        "tool_use",
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let f = Fixture::new();
+    for limit in [0, 2] {
+        let out = f
+            .command(&server.uri())
+            .args([
+                "--permission-mode",
+                "bypass",
+                "-c",
+                &format!("budgets.session.cost_microusd={limit}"),
+                "-o",
+                "json",
+                "write late",
+            ])
+            .output()
+            .await
+            .unwrap();
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{result}");
+        assert_eq!(result["status"], "budget_limit", "{result}");
+        assert!(result["error"].as_str().unwrap().contains(&format!(
+            "budget session/cost_microusd reached its limit of {limit}"
+        )));
+        assert!(!f.0.join("late").exists());
+    }
+}
+
+#[tokio::test]
 async fn usage_reports_read_existing_projects_and_sessions_offline() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

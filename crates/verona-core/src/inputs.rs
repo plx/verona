@@ -27,6 +27,8 @@ pub(crate) struct InputMetadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) input_sources: Vec<ObjectRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) budget_notice: Option<crate::budgets::BudgetStop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) submitted_parts: Option<Vec<InputPart>>,
 }
 
@@ -37,6 +39,7 @@ pub(crate) struct Incoming {
     attachments: Vec<Attachment>,
     submitted_parts: Option<Vec<InputPart>>,
     notice: Option<NoticeSource>,
+    pub(crate) budget_notice: Option<crate::budgets::BudgetStop>,
 }
 
 #[derive(Debug, Serialize)]
@@ -54,6 +57,7 @@ impl Incoming {
             attachments: vec![],
             submitted_parts: None,
             notice: None,
+            budget_notice: None,
         }
     }
 
@@ -110,17 +114,15 @@ impl Incoming {
         Ok(incoming)
     }
 
-    pub(crate) fn notice(notice: Notice) -> Result<Self, ErrorInfo> {
-        let internal = |e: verona_prompt::template::TemplateError| {
-            ErrorInfo::new(ErrorKind::Internal, e.to_string())
-        };
-        let registry = notice_registry().map_err(internal)?;
-        let rendered = notice.render(&registry).map_err(internal)?;
+    pub(crate) fn notice(notice: Notice) -> Result<Self, verona_prompt::template::TemplateError> {
+        let registry = notice_registry()?;
+        let rendered = notice.render(&registry)?;
         Ok(Self {
             actor: rendered.actor,
             item: rendered.item,
             attachments: Vec::new(),
             submitted_parts: None,
+            budget_notice: None,
             notice: Some(NoticeSource {
                 notice,
                 template: rendered.template,
@@ -152,6 +154,7 @@ impl Incoming {
             item: &self.item,
             metadata: InputMetadata {
                 input_sources: sources,
+                budget_notice: self.budget_notice.clone(),
                 submitted_parts: self.submitted_parts.clone(),
             },
         })

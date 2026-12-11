@@ -107,6 +107,10 @@ impl AgentLoop {
         let mut previous = None;
         loop {
             self.enter(LoopState::Preparing);
+            if let Some(reason) = self.check_budgets()? {
+                return Err(LoopError::BudgetReached(reason));
+            }
+            self.session.include_queued_messages()?;
             let settings = self.session.settings()?;
             let candidates = self
                 .providers
@@ -137,6 +141,11 @@ impl AgentLoop {
                 stop,
             } = *failure;
             let failed = self.record_failure(invocation, &record, error_ref, observed)?;
+            if !self.steering.interrupted()
+                && let Some(reason) = self.check_budgets()?
+            {
+                self.steering.stop_for_budget(reason);
+            }
             if self.steering.interrupted() {
                 if let Some(partial) = record.partial {
                     operations.extend(self.balance_interrupted_calls(

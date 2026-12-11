@@ -4,6 +4,7 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod api;
+pub mod budgets;
 pub mod checks;
 pub mod controls;
 pub mod decisions;
