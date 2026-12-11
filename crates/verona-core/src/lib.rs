@@ -10,6 +10,7 @@ pub mod decisions;
 pub mod interrupt;
 pub mod r#loop;
 pub mod prepare;
+mod recovery;
 pub mod retry;
 pub mod roles;
 pub mod scheduler;

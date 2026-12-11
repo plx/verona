@@ -42,7 +42,7 @@ impl Fixture {
         );
         let mut tools = ToolRegistry::new();
         tools
-            .register(ToolOrigin::Builtin, Arc::new(Change))
+            .register(ToolOrigin::Builtin, Arc::new(Change(self.0.clone())))
             .expect("register tool");
         let setup = LoopSetup {
             adapter: Arc::new(ScriptedProvider::new(script)),
@@ -69,7 +69,7 @@ impl Drop for Fixture {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-struct Change;
+struct Change(PathBuf);
 #[async_trait]
 impl Tool for Change {
     fn name(&self) -> &'static str {
@@ -84,7 +84,21 @@ impl Tool for Change {
     fn input_schema(&self) -> Value {
         json!({"type":"object"})
     }
-    async fn call(&self, _: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
+    async fn call(&self, _: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        if let Some(name) = args["record"].as_str() {
+            use std::io::Write;
+            let mut effects = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.0.join("effects"))
+                .expect("open effect record");
+            writeln!(effects, "{name}").expect("record effect");
+            effects.sync_all().expect("effect is on disk");
+            if name == "uncertain" {
+                std::fs::write(self.0.join("inside-tool"), b"ready").expect("signal parent");
+                std::future::pending::<()>().await;
+            }
+        }
         Ok(ToolResult::text("done"))
     }
 }
@@ -425,4 +439,138 @@ async fn startup_controls_and_config_select_a_registered_provider() {
         Durable::InvocationStarted{role,provider,model,..} if role=="secondary" && provider=="alternate" && model=="alternate-model"))));
     assert!(events.iter().any(|e| matches!(e,ClientEvent::Durable(e) if matches!(&e.event,
         Durable::ControlChanged{..}) && e.command.as_ref().is_some_and(|id|id.as_str()=="create-alt"))));
+}
+
+/// Runs only in the subprocess started by the crash test. The parent kills
+/// this writer after its tool has made an observable durable filesystem change.
+#[tokio::test]
+async fn crash_writer_process() {
+    let Some(root) = std::env::var_os("VERONA_TEST_CRASH_WRITER") else {
+        return;
+    };
+    let f = Fixture(root.into());
+    let request = Turn::new()
+        .tool_call("done", "change", json!({"record":"completed"}))
+        .tool_call("running", "change", json!({"record":"uncertain"}))
+        .tool_call("later", "change", json!({"record":"never-started"}));
+    let engine = f.builder(Script::new().turn(request)).build();
+    let handle = engine
+        .open(ClientCommand::new(
+            "crash-fixture",
+            Command::StartSession {
+                cwd: None,
+                controls: vec![Control::PermissionMode {
+                    mode: PermissionMode::Bypass,
+                }],
+            },
+        ))
+        .unwrap();
+    std::fs::write(f.0.join("session-id"), handle.id().to_string()).unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    handle.wait_idle().await.unwrap();
+    panic!("writer unexpectedly finished");
+}
+
+#[tokio::test]
+async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_effect() {
+    use verona_model::operation::OperationState;
+    use verona_testkit::scripted::Matcher;
+    let fixture = Fixture::new();
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "crash_writer_process", "--nocapture"])
+        .env("VERONA_TEST_CRASH_WRITER", &fixture.0)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !fixture.0.join("inside-tool").exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "writer exited before reaching its tool"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("writer reached the filesystem effect");
+    let id: SessionId = std::fs::read_to_string(fixture.0.join("session-id"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let resume = ClientCommand::new("restart/1", Command::ResumeSession { session: id });
+    let engine = fixture
+        .builder(
+            Script::new().turn(
+                Turn::new()
+                    .expect(Matcher::tool_result("done"))
+                    .expect(Matcher::tool_result("running"))
+                    .expect(Matcher::tool_result("later"))
+                    .expect(Matcher::contains_text("external outcome is unknown"))
+                    .text("I will verify the earlier write."),
+            ),
+        )
+        .build();
+    assert!(
+        engine.open(resume.clone()).is_err(),
+        "a live writer retains ownership"
+    );
+    child.kill().await.unwrap();
+    let handle = engine.open(resume.clone()).unwrap();
+    let state = handle.reader().state().unwrap();
+    let ops: Vec<_> = state.operations.records().map(|op| op.state).collect();
+    assert_eq!(ops.len(), 3);
+    for expected in [
+        OperationState::Completed,
+        OperationState::Cancelled,
+        OperationState::Unknown,
+    ] {
+        assert!(ops.contains(&expected), "{ops:?}");
+    }
+    let unknown = state.operations.outstanding().next().unwrap().id;
+    let resumed_head = handle.reader().head().unwrap();
+    drop(handle);
+    let handle = engine.open(resume).unwrap();
+    assert_eq!(
+        handle.reader().head().unwrap(),
+        resumed_head,
+        "a second recovery appended no duplicates"
+    );
+    handle
+        .submit(ClientCommand::new(
+            "continue",
+            Command::SendMessage {
+                session: id,
+                content: vec![InputPart::text("What happened?")],
+            },
+        ))
+        .await
+        .unwrap();
+    handle.wait_idle().await.unwrap();
+    assert_eq!(
+        handle
+            .reader()
+            .state()
+            .unwrap()
+            .operations
+            .get(unknown)
+            .unwrap()
+            .state,
+        OperationState::Unknown
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.0.join("effects")).unwrap(),
+        "completed\nuncertain\n"
+    );
+    let events = handle.reader().subscribe(Seq::ZERO).unwrap();
+    drop(handle);
+    let events = events.try_collect::<Vec<_>>().await.unwrap();
+    let unknown_receipts = events.iter().filter(|event| {
+        let ClientEvent::Durable(row) = event else {
+            return false;
+        };
+        matches!(&row.event, Durable::ToolCallFinished {
+            operation, status: ToolCallStatus::Unknown, ..
+        } if *operation == unknown)
+    });
+    assert_eq!(unknown_receipts.count(), 1);
 }
