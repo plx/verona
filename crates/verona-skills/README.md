@@ -12,6 +12,10 @@ Each immediate package directory is checked for `SKILL.md`, with `skill.md` acce
 
 The epoch's stored preamble includes `skill_catalog_ref` and the selected metadata. Read the corresponding invocation's `request_ref` for the exact transmitted listing. Each manual retains the original source even after the manifest is edited or removed. [Agent Skills catalog and progressive disclosure](https://agentskills.io/client-implementation/adding-skills-support)
 
+## Activation and bundled files
+
+The engine registers `load_skill` when the frozen catalog has available packages. Calling it with `{"name":"guide"}` loads the winning manifest as a region-scoped capability. A known name omitted by the listing budget can also be loaded. Each startup records the physical directory that owns the package. After activation, use `read` with a `skill://guide/references/file.md` path, or use `shell` to run a bundled script from the recorded directory. These operations use the normal execution environment, approvals and path protections. The environment must make the package directory accessible for file or script operations.
+
 ## Validator conformance
 
 Run `just skill-conformance` with Python 3.11 or newer to compare Verona and the upstream `skills-ref validate` CLI on each fixture. The job installs the pinned validator in a temporary virtual environment and removes it after testing. A validator execution error also fails the check. `just ci` checks the same corpus against the expected results offline.
