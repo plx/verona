@@ -1,0 +1,382 @@
+//! Native public-client OAuth sign-in and refresh (#199).
+//!
+//! Browser sign-in uses an ephemeral loopback listener, S256 PKCE and state.
+//! Device sign-in delegates polling and pacing to the OAuth client. Tokens
+//! and the endpoint that issued them share one native keychain record.
+
+mod browser;
+mod http;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use oauth2::{
+    AuthType, ClientId, DeviceAuthorizationUrl, RefreshToken, Scope,
+    StandardDeviceAuthorizationResponse, TokenResponse, TokenUrl,
+    basic::{BasicClient, BasicTokenResponse, BasicTokenType},
+};
+use secrecy::zeroize::Zeroize;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::{
+    keychain::{CredentialStore, StoreError},
+    secret::{ApiKey, ExposeSecret},
+};
+
+/// OAuth failures are safe for logs. They exclude URLs, callbacks, server responses and secrets.
+#[derive(Debug, thiserror::Error)]
+pub enum OAuthError {
+    /// The configured endpoint is malformed or permits a non-loopback plaintext connection.
+    #[error("OAuth endpoints require HTTPS or a literal loopback HTTP address")]
+    Endpoint,
+    /// A required public-client setting is absent.
+    #[error("the OAuth client id and requested flow endpoint are required")]
+    Configuration,
+    /// The local redirect could not be served.
+    #[error("could not receive the OAuth callback on loopback")]
+    Callback,
+    /// Sign-in expired while waiting for the browser callback.
+    #[error("OAuth sign-in timed out")]
+    Timeout,
+    /// The resource owner declined the authorization request.
+    #[error("OAuth authorization was declined")]
+    Denied,
+    /// A callback or authorization instruction could not be presented.
+    #[error("could not present OAuth authorization instructions")]
+    Presentation,
+    /// The HTTP request failed or its response exceeded the body limit.
+    #[error("the OAuth endpoint could not be reached or returned an oversized response")]
+    Transport,
+    /// The issuer asked for a later retry or temporarily failed to serve a request.
+    #[error("the OAuth service is temporarily unavailable")]
+    Unavailable,
+    /// The token endpoint rejected the exchange or supplied unusable tokens.
+    #[error("the OAuth token exchange failed")]
+    Exchange,
+    /// A refresh failed. The existing record is preserved.
+    #[error("OAuth token refresh failed; sign in again if authorization has expired")]
+    Refresh,
+    /// A stored, expired credential has no refresh token.
+    #[error("the OAuth credential expired; sign in again")]
+    Expired,
+    /// A stored token record cannot be decoded.
+    #[error("the stored OAuth credential is invalid; sign in again")]
+    Record,
+    /// Native storage or its account-level lock could not be used.
+    #[error(transparent)]
+    Storage(#[from] StoreError),
+}
+
+type PublicClient = BasicClient<
+    oauth2::EndpointNotSet,
+    oauth2::EndpointNotSet,
+    oauth2::EndpointNotSet,
+    oauth2::EndpointNotSet,
+    oauth2::EndpointSet,
+>;
+
+/// Public client registration supplied by the host. No client secret is needed.
+#[derive(Debug, Clone)]
+pub struct OAuthClient {
+    client_id: String,
+    token_url: Url,
+    scopes: Vec<String>,
+}
+
+impl OAuthClient {
+    /// Creates a public-client registration that will exchange and refresh tokens at `token_url`.
+    ///
+    /// # Errors
+    /// Rejects an empty client ID or an unsafe endpoint URL.
+    pub fn new(client_id: impl Into<String>, token_url: &str) -> Result<Self, OAuthError> {
+        let client_id = client_id.into();
+        if client_id.trim().is_empty() {
+            return Err(OAuthError::Configuration);
+        }
+        Ok(Self {
+            client_id,
+            token_url: http::endpoint(token_url)?,
+            scopes: Vec::new(),
+        })
+    }
+
+    /// Adds an authorization scope, preserving the caller's order.
+    #[must_use]
+    pub fn with_scope(mut self, scope: impl Into<String>) -> Self {
+        self.scopes.push(scope.into());
+        self
+    }
+
+    /// Binds a loopback callback, presents the authorization URL, and stores the resulting grant.
+    /// A CLI may print the URL or open the system browser in `present`.
+    /// This is a blocking operation. Async hosts should run it on a blocking worker.
+    ///
+    /// # Errors
+    /// Reports invalid configuration, timeout, denial, transport or storage errors.
+    pub fn sign_in_browser(
+        &self,
+        account: &OAuthAccount,
+        authorization_url: &str,
+        present: impl FnOnce(&Url) -> Result<(), OAuthError>,
+    ) -> Result<(), OAuthError> {
+        crate::keychain::check_name(&account.name)?;
+        let tokens = browser::authorize(self, authorization_url, present)?;
+        account.replace(self, &tokens)
+    }
+
+    /// Requests a device code, presents its verification URI and user code, and polls until done.
+    /// This is a blocking operation. Async hosts should run it on a blocking worker.
+    ///
+    /// # Errors
+    /// Reports invalid configuration, a denied or expired grant, or storage errors.
+    pub fn sign_in_device(
+        &self,
+        account: &OAuthAccount,
+        device_url: &str,
+        present: impl FnOnce(&Url, &str) -> Result<(), OAuthError>,
+    ) -> Result<(), OAuthError> {
+        crate::keychain::check_name(&account.name)?;
+        let endpoint = DeviceAuthorizationUrl::from_url(http::endpoint(device_url)?);
+        let client = self.base().set_device_authorization_url(endpoint);
+        let http = http::Http::new()?;
+        let mut request = client.exchange_device_code();
+        for scope in &self.scopes {
+            request = request.add_scope(Scope::new(scope.clone()));
+        }
+        let grant: StandardDeviceAuthorizationResponse =
+            request.request(&http).map_err(|_| OAuthError::Exchange)?;
+        let verification = http::endpoint(grant.verification_uri().as_str())?;
+        present(&verification, grant.user_code().secret())?;
+        let tokens = client
+            .exchange_device_access_token(&grant)
+            .request(&http, thread::sleep, None)
+            .map_err(|_| OAuthError::Exchange)?;
+        account.replace(self, &tokens)
+    }
+
+    fn base(&self) -> PublicClient {
+        BasicClient::new(ClientId::new(self.client_id.clone()))
+            .set_auth_type(AuthType::RequestBody)
+            .set_token_uri(TokenUrl::from_url(self.token_url.clone()))
+    }
+}
+
+/// A named OAuth identity in the native keychain for a particular Verona home.
+#[derive(Debug, Clone)]
+pub struct OAuthAccount {
+    store: CredentialStore,
+    name: String,
+}
+
+impl PartialEq for OAuthAccount {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.store.same_location(&other.store)
+    }
+}
+impl Eq for OAuthAccount {}
+
+impl OAuthAccount {
+    /// Selects the separate, native-only OAuth namespace belonging to this store.
+    #[must_use]
+    pub fn new(store: &CredentialStore, name: impl Into<String>) -> Self {
+        Self {
+            store: store.oauth_vault(),
+            name: name.into(),
+        }
+    }
+
+    /// Lists OAuth account names without reading token values.
+    ///
+    /// # Errors
+    /// Reports a keychain metadata or host storage failure.
+    pub fn names(store: &CredentialStore) -> Result<Vec<String>, OAuthError> {
+        Ok(store.oauth_vault().list()?)
+    }
+
+    /// Deletes a grant while excluding an in-flight refresh for this account.
+    ///
+    /// # Errors
+    /// Reports a host storage or keychain failure.
+    pub fn remove(&self) -> Result<bool, OAuthError> {
+        if !self.store.list()?.contains(&self.name) {
+            return Ok(false);
+        }
+        let _guard = self.store.account_lock(&self.name)?;
+        Ok(self.store.remove(&self.name)?)
+    }
+
+    /// Returns the access token, refreshing before expiry. Concurrent refreshes for
+    /// the same account coalesce, including across processes.
+    ///
+    /// # Errors
+    /// Reports an expired grant, refresh failure or keychain error.
+    pub fn access_token(&self) -> Result<Option<ApiKey>, OAuthError> {
+        self.access_using(now)
+    }
+
+    #[cfg(test)]
+    fn access_at(&self, instant: u64) -> Result<Option<ApiKey>, OAuthError> {
+        self.access_using(|| instant)
+    }
+
+    fn access_using(&self, clock: impl Fn() -> u64) -> Result<Option<ApiKey>, OAuthError> {
+        let Some(record) = self.read()? else {
+            return Ok(None);
+        };
+        if let Some(key) = record.fresh(clock())? {
+            return Ok(Some(key));
+        }
+        let _guard = self.store.account_lock(&self.name)?;
+        let Some(record) = self.read()? else {
+            return Ok(None);
+        };
+        if let Some(key) = record.fresh(clock())? {
+            return Ok(Some(key));
+        }
+        // reqwest's blocking client owns its runtime. Resolution may be called
+        // by a synchronous host or from within an existing async runtime.
+        let client = OAuthClient::new(&record.client_id, &record.token_url)?;
+        let token = RefreshToken::new(record.refresh_token.clone().ok_or(OAuthError::Expired)?);
+        let tokens = thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    client
+                        .base()
+                        .exchange_refresh_token(&token)
+                        .request(&http::Http::new()?)
+                        .map_err(refresh_error)
+                })
+                .join()
+                .map_err(|_| OAuthError::Transport)?
+        })?;
+        let replacement =
+            Record::from_response(&client, &tokens, record.refresh_token.as_deref(), clock())?;
+        self.save(&replacement)?;
+        Ok(Some(ApiKey::new(replacement.access_token.as_str())))
+    }
+
+    fn read(&self) -> Result<Option<Record>, OAuthError> {
+        self.store
+            .get(&self.name)?
+            .map(|value| {
+                serde_json::from_str(value.expose_secret()).map_err(|_| OAuthError::Record)
+            })
+            .transpose()
+    }
+
+    fn replace(&self, client: &OAuthClient, tokens: &BasicTokenResponse) -> Result<(), OAuthError> {
+        let record = Record::from_response(client, tokens, None, now())?;
+        let _guard = self.store.account_lock(&self.name)?;
+        self.save(&record)
+    }
+
+    fn save(&self, record: &Record) -> Result<(), OAuthError> {
+        let value = serde_json::to_string(record).map_err(|_| OAuthError::Record)?;
+        self.store.add(&self.name, &ApiKey::new(value))?;
+        Ok(())
+    }
+}
+
+fn refresh_error(
+    error: oauth2::RequestTokenError<OAuthError, oauth2::basic::BasicErrorResponse>,
+) -> OAuthError {
+    use oauth2::RequestTokenError;
+    use oauth2::basic::BasicErrorResponseType;
+    match error {
+        RequestTokenError::Request(error) => error,
+        RequestTokenError::ServerResponse(response) => match response.error() {
+            BasicErrorResponseType::Extension(name)
+                if matches!(name.as_str(), "server_error" | "temporarily_unavailable") =>
+            {
+                OAuthError::Unavailable
+            }
+            BasicErrorResponseType::InvalidGrant
+            | BasicErrorResponseType::InvalidClient
+            | BasicErrorResponseType::UnauthorizedClient => OAuthError::Refresh,
+            _ => OAuthError::Exchange,
+        },
+        RequestTokenError::Parse(..) | RequestTokenError::Other(_) => OAuthError::Exchange,
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    client_id: String,
+    token_url: String,
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_at: Option<u64>,
+    refresh_at: Option<u64>,
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        self.access_token.zeroize();
+        self.refresh_token.zeroize();
+    }
+}
+
+impl Record {
+    fn from_response(
+        client: &OAuthClient,
+        response: &BasicTokenResponse,
+        previous: Option<&str>,
+        instant: u64,
+    ) -> Result<Self, OAuthError> {
+        let access = response.access_token().secret();
+        if response.token_type() != &BasicTokenType::Bearer
+            || access.trim().is_empty()
+            || response
+                .expires_in()
+                .is_some_and(|duration| duration.is_zero())
+        {
+            return Err(OAuthError::Exchange);
+        }
+        let ttl = response.expires_in().map(|d| d.as_secs());
+        Ok(Self {
+            client_id: client.client_id.clone(),
+            token_url: client.token_url.to_string(),
+            access_token: access.clone(),
+            refresh_token: response
+                .refresh_token()
+                .map(|s| s.secret().as_str())
+                .or(previous)
+                .map(str::to_owned),
+            expires_at: ttl.map(|seconds| instant.saturating_add(seconds)),
+            refresh_at: ttl.map(|seconds| {
+                instant.saturating_add(
+                    seconds
+                        .saturating_sub((seconds / 10).clamp(1, 60))
+                        .max(seconds.min(1)),
+                )
+            }),
+        })
+    }
+
+    fn fresh(&self, instant: u64) -> Result<Option<ApiKey>, OAuthError> {
+        let deadline = if self.refresh_token.is_some() {
+            self.refresh_at
+        } else {
+            self.expires_at
+        };
+        if deadline.is_none_or(|expires| instant < expires) {
+            return Ok(Some(ApiKey::new(self.access_token.as_str())));
+        }
+        if self.refresh_token.is_none() {
+            return Err(OAuthError::Expired);
+        }
+        Ok(None)
+    }
+}

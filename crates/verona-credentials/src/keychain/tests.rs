@@ -16,7 +16,7 @@ use proptest::prelude::*;
 use tempfile::TempDir;
 
 #[derive(Default)]
-struct Memory {
+pub(super) struct Memory {
     entries: Mutex<BTreeMap<(String, String), ApiKey>>,
     reads: AtomicUsize,
     locked: AtomicBool,

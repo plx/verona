@@ -51,6 +51,15 @@ impl Directory {
         &self.service
     }
 
+    pub(super) fn account_lock(&self, name: &str) -> io::Result<File> {
+        let flags =
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let name = format!("lock.{}", hex::encode(name));
+        let file = File::from(fs::openat(&self.fd, name, flags, Mode::RUSR | Mode::WUSR)?);
+        validate_file(&file)?;
+        Ok(file)
+    }
+
     pub(super) fn read(&self, name: &str) -> io::Result<Option<String>> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
         let file = match fs::openat(&self.fd, name, flags, Mode::empty()) {
@@ -58,14 +67,7 @@ impl Directory {
             Err(Errno::NOENT) => return Ok(None),
             Err(err) => return Err(err.into()),
         };
-        let meta = file.metadata()?;
-        if !meta.is_file()
-            || meta.uid() != geteuid().as_raw()
-            || meta.mode() & 0o077 != 0
-            || meta.nlink() != 1
-        {
-            return Err(denied());
-        }
+        validate_file(&file)?;
         let mut value = String::new();
         file.take((MAX_CREDENTIAL_BYTES + 1) as u64)
             .read_to_string(&mut value)?;
@@ -123,6 +125,18 @@ impl Directory {
         }
         Ok(names)
     }
+}
+
+fn validate_file(file: &File) -> io::Result<()> {
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.uid() != geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+        || meta.nlink() != 1
+    {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 fn denied() -> io::Error {

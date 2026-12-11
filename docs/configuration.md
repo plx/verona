@@ -18,6 +18,17 @@ Run `verona credentials add openai` to enter a key at a hidden terminal prompt. 
 
 Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service. On a headless Linux host without a session bus or an available Secret Service, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. The home keeps using its selected backend when reopened.
 
+## OAuth sign-in
+
+Register Verona as a public client with your service. For browser sign-in, use a registration that accepts a loopback redirect on a dynamic port and the path `/oauth/callback`. Supply the endpoints published by your service and any requested scopes.
+
+```sh
+verona credentials login SERVICE --client-id CLIENT_ID --authorization-url AUTHORIZATION_URL --token-url TOKEN_URL --scope SCOPE
+verona credentials login SERVICE --client-id CLIENT_ID --device-url DEVICE_AUTHORIZATION_URL --token-url TOKEN_URL
+```
+
+The browser command prints an authorization link. The device command prints a verification link and user code. Both save the resulting grant in the native OS keychain under the service name. Verona resolves the grant after explicit keys, environment, file, helper, and stored API-key sources. Provider requests use the OAuth bearer token and refresh it before expiry when the service supplies a refresh token. Concurrent refreshes for one service share an account lock. Use `verona credentials list` to see names and `verona credentials remove SERVICE` to remove that service’s stored key and OAuth grant.
+
 ## Inspecting configuration
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.

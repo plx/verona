@@ -14,6 +14,7 @@
 //! 4. The helper command named by [`ProviderCredentials::helper`], whose
 //!    standard output is the key.
 //! 5. The Verona credential store (OS keychain or headless Linux private file).
+//! 6. A native OAuth grant, refreshed before expiry.
 //!
 //! A blank value (empty or only whitespace) counts as absent at every step,
 //! so `ANTHROPIC_API_KEY=""` falls through to the next source. Values are
@@ -23,7 +24,6 @@
 //! falling through, so a misconfiguration is reported instead of hidden.
 //!
 //! Errors and [`KeySource`] values name where a key came from, never the key.
-//! OAuth (#199) is a later source in this chain.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -184,11 +184,14 @@ pub enum KeySource {
     Helper(String),
     /// The host-owned credential store.
     Stored,
+    /// A refreshable OAuth bearer credential held in this native account.
+    OAuth(crate::oauth::OAuthAccount),
 }
 
 impl fmt::Display for KeySource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::OAuth(_) => f.write_str("OAuth account"),
             Self::Stored => f.write_str("credential store"),
             Self::Override => f.write_str("explicit override"),
             Self::Env(name) => write!(f, "environment variable {name}"),
@@ -214,6 +217,9 @@ pub struct ResolvedKey {
 /// Messages name providers, variables, paths and programs, never a key.
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError {
+    /// A stored OAuth grant could not be used or refreshed.
+    #[error(transparent)]
+    OAuth(#[from] crate::oauth::OAuthError),
     /// The host-owned storage layout could not be resolved.
     #[error("cannot locate host credential storage: {0}")]
     Layout(#[from] PathsError),
@@ -513,6 +519,13 @@ impl<E: EnvSource> CredentialResolver<E> {
             });
         }
         checked.push(KeySource::Stored);
+        let account = crate::oauth::OAuthAccount::new(store, provider);
+        let token = account.access_token()?;
+        let source = KeySource::OAuth(account);
+        if let Some(key) = token {
+            return Ok(ResolvedKey { key, source });
+        }
+        checked.push(source);
         Err(not_found(provider, checked))
     }
 

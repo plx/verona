@@ -1,0 +1,414 @@
+//! Private mock authorization server and synthetic native vault tests (#199).
+
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use oauth2::{PkceCodeChallenge, PkceCodeVerifier};
+use serde_json::json;
+use tempfile::TempDir;
+use verona_config::paths::StorageLayout;
+use wiremock::{
+    Mock, MockServer, Request, ResponseTemplate,
+    matchers::{method, path},
+};
+
+use super::*;
+use crate::resolve::{CredentialResolver, CredentialsConfig, KeySource};
+
+fn fixture(name: &str) -> (TempDir, CredentialStore, OAuthAccount) {
+    let dir = TempDir::new().unwrap();
+    let store = CredentialStore::simulated(&StorageLayout::under_home(dir.path()));
+    let account = OAuthAccount::new(&store, name);
+    (dir, store, account)
+}
+
+fn fields(bytes: &[u8]) -> BTreeMap<String, String> {
+    url::form_urlencoded::parse(bytes).into_owned().collect()
+}
+
+#[tokio::test]
+async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() {
+    let server = MockServer::start().await;
+    let challenge = Arc::new(Mutex::new(String::new()));
+    let issued = challenge.clone();
+    Mock::given(method("GET"))
+        .and(path("/authorize"))
+        .respond_with(move |r: &Request| {
+            let args = fields(r.url.query().unwrap().as_bytes());
+            assert_eq!(args["client_id"], "public-app");
+            assert_eq!(args["scope"], "profile");
+            assert_eq!(args["response_type"], "code");
+            assert_eq!(args["code_challenge_method"], "S256");
+            *issued.lock().unwrap() = args["code_challenge"].clone();
+            let mut to = Url::parse(&args["redirect_uri"]).unwrap();
+            assert_eq!(to.host_str(), Some("127.0.0.1"));
+            assert_eq!(to.path(), "/oauth/callback");
+            to.query_pairs_mut()
+                .append_pair("code", "synthetic-code")
+                .append_pair("state", &args["state"]);
+            ResponseTemplate::new(302).insert_header("location", to.as_str())
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(move |r: &Request| {
+            let args = fields(&r.body);
+            assert_eq!(args["grant_type"], "authorization_code");
+            assert_eq!(args["client_id"], "public-app");
+            assert_eq!(args["code"], "synthetic-code");
+            assert!(!args.contains_key("client_secret"));
+            let verifier = PkceCodeVerifier::new(args["code_verifier"].clone());
+            let calculated = PkceCodeChallenge::from_code_verifier_sha256(&verifier);
+            assert_eq!(calculated.as_str(), &*challenge.lock().unwrap());
+            ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "synthetic-access",
+                "refresh_token": "synthetic-refresh",
+                "token_type": "Bearer",
+                "expires_in": 3600
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (_home, store, account) = fixture("service");
+    let base = server.uri();
+    let account_for_login = account.clone();
+    tokio::task::spawn_blocking(move || {
+        let client = OAuthClient::new("public-app", &format!("{base}/token"))
+            .unwrap()
+            .with_scope("profile");
+        let mut browser = None;
+        client
+            .sign_in_browser(&account_for_login, &format!("{base}/authorize"), |url| {
+                let url = url.clone();
+                browser = Some(thread::spawn(move || {
+                    let args = fields(url.query().unwrap().as_bytes());
+                    let mut wrong = Url::parse(&args["redirect_uri"]).unwrap();
+                    wrong
+                        .query_pairs_mut()
+                        .append_pair("state", "unrelated-state")
+                        .append_pair("code", "not-redeemed");
+                    let web = reqwest::blocking::Client::builder()
+                        .timeout(std::time::Duration::from_secs(5))
+                        .build()
+                        .unwrap();
+                    assert_eq!(web.get(wrong).send().unwrap().status(), 400);
+                    assert_eq!(web.get(url).send().unwrap().status(), 200);
+                }));
+                Ok(())
+            })
+            .unwrap();
+        browser.unwrap().join().unwrap();
+    })
+    .await
+    .unwrap();
+    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new())
+        .with_store(store.clone());
+    let credential = resolver.resolve("service").unwrap();
+    assert_eq!(credential.key.expose_secret(), "synthetic-access");
+    assert_eq!(credential.source, KeySource::OAuth(account.clone()));
+    assert_eq!(OAuthAccount::names(&store).unwrap(), ["service"]);
+    assert_eq!(store.list().unwrap(), Vec::<String>::new());
+    assert!(!format!("{account:?} {credential:?}").contains("synthetic-"));
+    assert!(account.remove().unwrap());
+    assert!(resolver.resolve("service").is_err());
+}
+
+#[tokio::test]
+async fn device_code_prompts_without_disclosing_the_device_secret_and_observes_polling() {
+    let server = MockServer::start().await;
+    let verify = format!("{}/verify", server.uri());
+    let expected = verify.clone();
+    Mock::given(method("POST"))
+        .and(path("/device"))
+        .respond_with(move |r: &Request| {
+            let args = fields(&r.body);
+            assert_eq!(args["client_id"], "public-app");
+            ResponseTemplate::new(200).set_body_json(json!({
+                "device_code": "synthetic-device",
+                "user_code": "USER-123",
+                "verification_uri": expected,
+                "expires_in": 60,
+                "interval": 1
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let polls = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(move |r: &Request| {
+            let args = fields(&r.body);
+            assert_eq!(args["device_code"], "synthetic-device");
+            assert_eq!(
+                args["grant_type"],
+                "urn:ietf:params:oauth:grant-type:device_code"
+            );
+            if polls.fetch_add(1, Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(400).set_body_json(json!({"error":"authorization_pending"}))
+            } else {
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"access_token":"device-access","token_type":"bearer"}))
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let (_home, _, account) = fixture("device-account");
+    let base = server.uri();
+    tokio::task::spawn_blocking(move || {
+        let client = OAuthClient::new("public-app", &format!("{base}/token")).unwrap();
+        let start = std::time::Instant::now();
+        client
+            .sign_in_device(&account, &format!("{base}/device"), |url, code| {
+                assert_eq!(url.as_str(), verify);
+                assert_eq!(code, "USER-123");
+                Ok(())
+            })
+            .unwrap();
+        assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+        assert_eq!(
+            account.access_token().unwrap().unwrap().expose_secret(),
+            "device-access"
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation() {
+    let server = MockServer::start().await;
+    let calls = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(move |r: &Request| {
+            let args = fields(&r.body);
+            assert_eq!(args["grant_type"], "refresh_token");
+            assert_eq!(args["client_id"], "app");
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                assert_eq!(args["refresh_token"], "original-refresh");
+                ResponseTemplate::new(200)
+                    .set_delay(std::time::Duration::from_millis(60))
+                    .set_body_json(json!({
+                        "access_token": "first-access",
+                        "refresh_token": "rotated-refresh",
+                        "token_type": "Bearer",
+                        "expires_in": 100,
+                    }))
+            } else {
+                assert_eq!(args["refresh_token"], "rotated-refresh");
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "access_token": "next-access",
+                    "token_type": "bearer",
+                    "expires_in": 100,
+                }))
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let (_home, store, account) = fixture("account");
+    account
+        .save(&Record {
+            client_id: "app".into(),
+            token_url: format!("{}/token", server.uri()),
+            access_token: "original-access".into(),
+            refresh_token: Some("original-refresh".into()),
+            expires_at: Some(100),
+            refresh_at: Some(90),
+        })
+        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        assert_eq!(
+            account.access_at(89).unwrap().unwrap().expose_secret(),
+            "original-access"
+        );
+        thread::scope(|scope| {
+            for _ in 0..12 {
+                let independent = OAuthAccount::new(&store, "account");
+                scope.spawn(move || {
+                    assert_eq!(
+                        independent.access_at(90).unwrap().unwrap().expose_secret(),
+                        "first-access"
+                    );
+                });
+            }
+        });
+        assert_eq!(
+            account.access_at(181).unwrap().unwrap().expose_secret(),
+            "next-access"
+        );
+        assert_eq!(
+            account.read().unwrap().unwrap().refresh_token.as_deref(),
+            Some("rotated-refresh")
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn endpoints_reject_plaintext_credentials_in_urls_and_fragments() {
+    for url in [
+        "http://example.com/token",
+        "http://127.0.0.1.example.com/token",
+        "https://admin:pass@example.com/token",
+        "https://example.com/token#fragment",
+        "file:///tmp/token",
+    ] {
+        assert!(OAuthClient::new("app", url).is_err());
+    }
+    for url in [
+        "http://127.0.0.1:9080/token",
+        "http://[::1]/token",
+        "https://issuer.example/token",
+    ] {
+        assert!(OAuthClient::new("app", url).is_ok());
+    }
+}
+
+#[tokio::test]
+async fn transient_refresh_errors_preserve_the_grant_for_a_successful_retry() {
+    let server = MockServer::start().await;
+    let attempts = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(move |request: &Request| {
+            assert_eq!(fields(&request.body)["refresh_token"], "original");
+            match attempts.fetch_add(1, Ordering::SeqCst) {
+                0 => ResponseTemplate::new(503).set_body_string("private server details"),
+                1 => ResponseTemplate::new(429),
+                2 => ResponseTemplate::new(400)
+                    .set_body_json(json!({"error": "temporarily_unavailable"})),
+                _ => ResponseTemplate::new(200)
+                    .set_body_json(json!({"access_token": "recovered", "token_type": "bearer"})),
+            }
+        })
+        .expect(4)
+        .mount(&server)
+        .await;
+    let (_home, _, account) = fixture("recoverable");
+    account
+        .save(&Record {
+            client_id: "public".into(),
+            token_url: format!("{}/token", server.uri()),
+            access_token: "previous".into(),
+            refresh_token: Some("original".into()),
+            expires_at: Some(20),
+            refresh_at: Some(18),
+        })
+        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        for _ in 0..3 {
+            assert!(matches!(
+                account.access_at(20),
+                Err(OAuthError::Unavailable)
+            ));
+        }
+        assert_eq!(
+            account.access_at(20).unwrap().unwrap().expose_secret(),
+            "recovered"
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rejected_refresh_preserves_grant_and_omits_server_text_from_errors() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(
+            json!({"error":"invalid_grant","error_description":"private-server-detail"}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (_home, _, account) = fixture("rejected");
+    account
+        .save(&Record {
+            client_id: "app".into(),
+            token_url: format!("{}/token", server.uri()),
+            access_token: "previous-access".into(),
+            refresh_token: Some("old-refresh".into()),
+            expires_at: Some(20),
+            refresh_at: Some(18),
+        })
+        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        let err = account.access_at(20).unwrap_err();
+        assert!(matches!(err, OAuthError::Refresh));
+        let text = format!("{err} {err:?}");
+        for private in ["private-server-detail", "previous-access", "old-refresh"] {
+            assert!(!text.contains(private));
+        }
+        let old = account.read().unwrap().unwrap();
+        assert_eq!(old.access_token, "previous-access");
+        assert_eq!(old.refresh_token.as_deref(), Some("old-refresh"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_state_bound_denial_does_not_exchange_or_store_a_bearer_token() {
+    let issuer = MockServer::start().await;
+    Mock::given(path("/token"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&issuer)
+        .await;
+    let (_home, _, account) = fixture("denied");
+    let base = issuer.uri();
+    tokio::task::spawn_blocking(move || {
+        let client = OAuthClient::new("app", &format!("{base}/token")).unwrap();
+        let mut callback = None;
+        let result = client.sign_in_browser(&account, &format!("{base}/authorize"), |url| {
+            let args = fields(url.query().unwrap().as_bytes());
+            let mut redirect = Url::parse(&args["redirect_uri"]).unwrap();
+            redirect
+                .query_pairs_mut()
+                .append_pair("state", &args["state"])
+                .append_pair("error", "access_denied");
+            callback = Some(thread::spawn(move || {
+                reqwest::blocking::get(redirect).unwrap().status()
+            }));
+            Ok(())
+        });
+        assert!(matches!(result, Err(OAuthError::Denied)));
+        assert_eq!(callback.unwrap().join().unwrap(), 200);
+        assert!(account.access_token().unwrap().is_none());
+    })
+    .await
+    .unwrap();
+}
+
+proptest::proptest! {
+    #[test]
+    fn freshness_moves_from_usable_to_due_to_refresh_for_each_positive_lifetime(seconds in 2_u64..200_000) {
+        let client = OAuthClient::new("id", "https://issuer.example/token").unwrap();
+        let response: BasicTokenResponse = serde_json::from_value(json!({
+            "access_token": "sample",
+            "refresh_token": "refresh",
+            "token_type": "bearer",
+            "expires_in": seconds
+        })).unwrap();
+        let record = Record::from_response(&client, &response, None, 100).unwrap();
+        let due = record.refresh_at.unwrap();
+        let expiry = record.expires_at.unwrap();
+        proptest::prop_assert!(100 < due && due < expiry);
+        proptest::prop_assert!(record.fresh(due - 1).unwrap().is_some());
+        proptest::prop_assert!(record.fresh(due).unwrap().is_none());
+        proptest::prop_assert!(record.fresh(expiry).unwrap().is_none());
+    }
+}
