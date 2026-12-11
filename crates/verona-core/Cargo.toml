@@ -56,3 +56,9 @@ workspace = true
 [[test]]
 name = "e2e"
 path = "../verona-testkit/tests/e2e/scenarios.rs"
+
+# Re-execute the test as a scripted engine peer with stdout reserved for RPC.
+[[test]]
+name = "wire_stdio"
+path = "tests/wire_stdio/main.rs"
+harness = false
