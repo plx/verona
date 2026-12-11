@@ -107,7 +107,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             settings::permission_mode(&config)?;
             settings::permission_mode(&host)?;
             let mut bases = PathBases::new(cwd);
-            bases.home = std::env::home_dir();
+            bases.home = settings::permission_home();
             Matcher::new(&settings::rules(&config)?, bases)?;
             host.section::<CredentialsConfig>("credentials")?;
             verona_core::checks::command(host.values())?;

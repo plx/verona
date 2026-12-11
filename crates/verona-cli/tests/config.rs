@@ -156,3 +156,19 @@ fn offline_validation_reports_warnings_and_rejects_runtime_configuration_errors(
             .contains("config.toml:1:")
     );
 }
+
+#[test]
+fn home_anchored_permission_validation_uses_the_headless_runtime_home() {
+    let project = Project::new();
+    project.write("home/config/config.toml", "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nargs=[{path={anchor='home',glob='private/**'}}]\n");
+    let missing = report(project.run(&["validate"]).env_remove("HOME"), 1);
+    assert_eq!(missing["valid"], false);
+    assert!(
+        missing["error"]
+            .as_str()
+            .unwrap()
+            .contains("home directory")
+    );
+    let present = report(&mut project.run(&["validate"]), 0);
+    assert_eq!(present["valid"], true);
+}
