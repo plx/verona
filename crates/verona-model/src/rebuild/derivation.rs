@@ -185,7 +185,9 @@ fn valid_method(
                     action: CapabilityAction::Add,
                     ..
                 }
-            ) && sources.iter().all(|s| s.body == entry.body)
+            ) && sources
+                .iter()
+                .all(|s| s.body == entry.body && s.base.retention == entry.base.retention)
         }
         Method::Merged | Method::Authored => {
             matches!(&entry.body, EntryBody::Content {source_refs,protocol_group_id:None,..} if !source_refs.is_empty())

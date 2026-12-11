@@ -84,7 +84,9 @@ fn example_15_6_coarsens_an_outcome_hoists_rules_and_finishes_at_the_new_resume_
         s.ids.next_id(),
         obj("rules"),
         CapabilityAction::Add,
-        Retention::Region,
+        Retention::Rederivable {
+            trigger_ref: obj("rules trigger"),
+        },
     );
     let rule_x = s.append(vec![rule.clone()])[0];
     let headline = finish_with_headline(&mut s, x);
@@ -126,6 +128,10 @@ fn example_15_6_coarsens_an_outcome_hoists_rules_and_finishes_at_the_new_resume_
     assert_eq!(t.revision.basis, None);
     assert_eq!(t.revision.previous_head, s.head());
     s.commit_transition(t);
+    assert!(crate::carry::rederivable_present(
+        s.state.context.head().unwrap(),
+        &obj("rules trigger")
+    ));
     assert_eq!(s.stack(), vec![a3]);
     assert_eq!(
         s.state.context.stack().unwrap().top().unwrap().resume_point,
@@ -142,6 +148,46 @@ fn example_15_6_coarsens_an_outcome_hoists_rules_and_finishes_at_the_new_resume_
     assert_eq!(&s.live()[..5], retained);
     assert_eq!(s.live().len(), 6);
     assert_eq!(s.replay(), s.state);
+}
+
+#[test]
+fn hoist_preserves_the_lifetime_and_trigger_of_every_source() {
+    let mut s = Session::new();
+    let trigger = Retention::Rederivable {
+        trigger_ref: obj("entered crate"),
+    };
+    let other = Retention::Rederivable {
+        trigger_ref: obj("reading Rust"),
+    };
+    for (second, replacement, accepted) in [
+        (trigger, trigger, true),
+        (trigger, Retention::Region, false),
+        (trigger, other, false),
+        (other, trigger, false),
+    ] {
+        let mut originals = Vec::new();
+        for retention in [trigger, second] {
+            s.enter("read local rules");
+            let rule = crate::capability::entry(
+                s.ids.next_id(),
+                obj("rules"),
+                CapabilityAction::Add,
+                retention,
+            );
+            originals.push(reference(s.append(vec![rule])[0]));
+            s.finish(ClosureDisposition::Completed);
+        }
+        let mut c = command(&s);
+        let mut rule = crate::capability::entry(
+            s.ids.next_id(),
+            obj("rules"),
+            CapabilityAction::Add,
+            replacement,
+        );
+        rule.derived_from = originals;
+        c.layout.push((rule, Method::Hoisted));
+        assert_eq!(rebuild(&s.state, c, &Rules).is_ok(), accepted);
+    }
 }
 
 fn handoff(s: &Session) -> Rebuild {
