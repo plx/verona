@@ -14,6 +14,7 @@ Commands:
   commands  Discover and invoke user-facing slash commands
   inspect   Inspect a session's journal, context, and scope tree
   models    List models and show how roles resolve to them
+  trust     Inspect or change trust for a checkout
   config    Inspect and validate layered configuration
   usage     Report recorded token usage and estimated USD cost
   doctor    Check the installation, configuration, and credentials

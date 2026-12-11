@@ -95,6 +95,8 @@ struct Policy {
 #[derive(Default, Deserialize)]
 struct PolicyEnvelope {
     #[serde(default)]
+    parent_mode: Option<PermissionMode>,
+    #[serde(default)]
     verona_child_tools: Policy,
 }
 
@@ -410,11 +412,21 @@ fn initial_message(s: &Session) -> Option<&verona_model::state::InboxMessage> {
         .min_by_key(|msg| msg.received_seq)
 }
 
-fn stored_policy(s: &Session) -> Result<Policy, crate::controls::SettingsError> {
-    let envelope: Option<PolicyEnvelope> = initial_message(s)
+fn initial_policy(s: &Session) -> Result<PolicyEnvelope, crate::controls::SettingsError> {
+    Ok(initial_message(s)
         .map(|m| crate::controls::read_object(s, m.received.content_ref))
-        .transpose()?;
-    Ok(envelope.unwrap_or_default().verona_child_tools)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+pub(crate) fn child_permission_ceiling(
+    s: &Session,
+) -> Result<Option<PermissionMode>, crate::controls::SettingsError> {
+    Ok(initial_policy(s)?.parent_mode)
+}
+
+fn stored_policy(s: &Session) -> Result<Policy, crate::controls::SettingsError> {
+    Ok(initial_policy(s)?.verona_child_tools)
 }
 
 /// Apply the task's recorded tool ceiling to both declarations and dispatch.

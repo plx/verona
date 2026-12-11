@@ -27,6 +27,7 @@ mod models;
 mod run;
 mod sessions;
 mod settings;
+mod trust;
 mod usage;
 
 use std::process::ExitCode;
@@ -100,6 +101,7 @@ where
     let mut out = std::io::stdout();
     let result = match &cli.command {
         args::Command::Run(args) => run::run(args, &cli.logging),
+        args::Command::Trust(args) => trust::run(args).map(|()| Exit::Success),
         args::Command::Sessions(args) => sessions::run(args, &cli.logging),
         args::Command::Commands(args) => commands::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Inspect(args) => inspect::run(args, &mut out).map(|()| Exit::Success),

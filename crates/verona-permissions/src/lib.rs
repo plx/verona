@@ -10,3 +10,4 @@ pub mod mode;
 pub mod paths;
 pub mod remember;
 pub mod rule;
+pub mod trust;
