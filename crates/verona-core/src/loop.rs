@@ -794,6 +794,11 @@ impl AgentLoop {
             }
             _ => CachePlacement::new(),
         };
+        let placement = if adapter_id.as_str() == verona_provider_anthropic::lower::PROVIDER {
+            placement.with_ttl(crate::controls::anthropic_cache_ttl(&settings.ambient)?)
+        } else {
+            placement
+        };
         let prepared = prepare_resolved(
             &input,
             &StoreMaterializer::new(session.store())

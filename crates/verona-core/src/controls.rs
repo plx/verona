@@ -57,6 +57,9 @@ pub enum SettingsError {
         /// The decoding error.
         source: serde_json::Error,
     },
+    /// The configured cache lifetime cannot be sent by the Messages adapter.
+    #[error("prompt_cache.anthropic_ttl must be 5m or 1h")]
+    InvalidCacheTtl,
     /// A configured after-edit check is not a nonempty shell command.
     #[error("checks.after_edit must be a nonempty command string")]
     InvalidCheck,
@@ -126,6 +129,25 @@ pub struct ModelOverride {
 pub(crate) enum CheckAuthority {
     Host,
     Checkout,
+}
+
+/// Read the configured lifetime of Anthropic cache writes. The default is five minutes.
+///
+/// # Errors
+/// Returns an error for an unsupported value.
+pub fn anthropic_cache_ttl(
+    values: &toml::Table,
+) -> Result<verona_provider::request::CacheTtl, SettingsError> {
+    let Some(value) = values
+        .get("prompt_cache")
+        .and_then(|section| section.get("anthropic_ttl"))
+    else {
+        return Ok(verona_provider::request::CacheTtl::Default);
+    };
+    value
+        .as_str()
+        .and_then(verona_provider_anthropic::cache::ttl)
+        .ok_or(SettingsError::InvalidCacheTtl)
 }
 
 /// Session settings materialized from the reducer's configuration projection.
@@ -478,12 +500,14 @@ impl Session {
         // Spending limits remain host-controlled even in trusted checkouts.
         let budget = KeyPath::new(["budgets"]);
         crate::budgets::Limits::parse(host.get(&budget))?;
+        anthropic_cache_ttl(config.values())?;
+        let cache_ttl = KeyPath::new(["prompt_cache", "anthropic_ttl"]);
         let root = KeyPath::root();
         let effective = config.provenance_under(&root).filter(|(key, _)| {
             matches!(
                 key.segments().first().map(String::as_str),
                 Some("roles" | "providers")
-            )
+            ) || *key == &cache_ttl
         });
         for (key, provenance) in effective.chain(host.provenance_under(&budget)) {
             trust::record_leaf(
