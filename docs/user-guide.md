@@ -140,6 +140,10 @@ Engine clients reopen a session with `resume_session`. The engine acquires its w
 
 The next model request includes an answer for each call in an interrupted round, including siblings that never started. Recovery itself makes no tool calls or provider requests. A new user message continues the session.
 
+## Changes to files you have read
+
+During a local run, Verona watches files returned by `read` and `view_image`. If another program modifies, removes or recreates one, Verona records a file-change notice for the next model turn. The model must read the file again before writing over stale contents. The watcher checks current read permissions before inspecting a path and coalesces repeated notifications. Writes performed by the same session update its recorded view of the file.
+
 ## Inspect a recorded session
 
 From the project that owns the session, use the context view to see the current sequence of entries and estimated token costs. The scopes view shows the attempt tree and recorded outcomes.

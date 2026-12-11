@@ -1,4 +1,6 @@
 //! Execute the headless CLI against scripted Anthropic events (#118).
+#[path = "run/file_changes.rs"]
+mod file_changes;
 #[path = "run/secret_output.rs"]
 mod secret_output;
 

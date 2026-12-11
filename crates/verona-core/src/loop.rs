@@ -392,6 +392,7 @@ pub struct AgentLoop {
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
+    pub(crate) file_watch: Option<verona_tools_fs::watch::FileWatch>,
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
     pub(crate) budgets: crate::budgets::Meter,
@@ -529,6 +530,7 @@ impl AgentLoop {
             cache_plan: None,
             events: InvocationEvents::new(),
             scheduler,
+            file_watch: None,
             steering: RunInput::default(),
             budgets: crate::budgets::Meter::default(),
             family: crate::budgets::family::Family::default(),
@@ -633,6 +635,7 @@ impl AgentLoop {
             if self.steering.interrupted() {
                 return Ok(LoopStop::Interrupted);
             }
+            self.queue_file_changes().await?;
             self.session.include_queued_messages()?;
             let Some((input, output, attempt)) = self
                 .invoke_with_retry(invocations, operations, limit)
@@ -667,6 +670,7 @@ impl AgentLoop {
             if self.steering.interrupted() {
                 return Ok(LoopStop::Interrupted);
             }
+            self.queue_file_changes().await?;
             let pending = self.session.include_queued_messages()?;
             if let Some(reason) = self.check_budgets()? {
                 return Ok(LoopStop::BudgetLimit(reason));

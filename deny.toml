@@ -20,7 +20,9 @@ allow = [
 # These licenses are accepted for the named locked dependencies.
 exceptions = [
     { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "notify@9.0.0", allow = ["CC0-1.0"] },
     { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "xxhash-rust@0.8.21", allow = ["BSL-1.0"] },
 ]
 
 [bans]
