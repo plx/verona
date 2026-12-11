@@ -37,7 +37,13 @@ pub struct Command {
     name: String,
     metadata: Metadata,
     reference: TemplateRef,
-    templates: TemplateRegistry,
+    body: Body,
+}
+
+#[derive(Debug, Clone)]
+enum Body {
+    Native(TemplateRegistry),
+    Claude(crate::claude::Arguments),
 }
 
 /// The values for constructing a scope, including the complete definition's identity.
@@ -153,8 +159,22 @@ impl Command {
             name: name.to_owned(),
             metadata,
             reference,
-            templates,
+            body: Body::Native(templates),
         })
+    }
+
+    pub(crate) const fn imported(
+        name: String,
+        metadata: Metadata,
+        reference: TemplateRef,
+        arguments: crate::claude::Arguments,
+    ) -> Self {
+        Self {
+            name,
+            metadata,
+            reference,
+            body: Body::Claude(arguments),
+        }
     }
 
     /// Name used after the leading slash.
@@ -175,14 +195,36 @@ impl Command {
     ///
     /// An unavailable argument, a template error or an empty rendered goal.
     pub fn render(&self, args: &[String]) -> Result<RenderedCommand, Error> {
+        match &self.body {
+            Body::Native(_) => self.render_with_input(args, ""),
+            Body::Claude(_) => self.render_with_input(args, &args.join(" ")),
+        }
+    }
+
+    /// Renders with the original argument line as typed. Claude-style
+    /// `$ARGUMENTS` retains its quoting and spacing, while positional
+    /// placeholders use the caller's already-tokenized arguments.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same validation and template errors as [`Self::render`].
+    pub fn render_with_input(
+        &self,
+        args: &[String],
+        input: &str,
+    ) -> Result<RenderedCommand, Error> {
         #[derive(Serialize)]
         struct Arguments<'a> {
             args: &'a [String],
         }
-        let goal = self
-            .templates
-            .render(&self.reference.id, &Arguments { args })?
-            .text;
+        let goal = match &self.body {
+            Body::Native(templates) => {
+                templates
+                    .render(&self.reference.id, &Arguments { args })?
+                    .text
+            }
+            Body::Claude(body) => body.render(args, input),
+        };
         if goal.trim().is_empty() {
             return Err(Error::Empty("rendered goal"));
         }

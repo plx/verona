@@ -5,13 +5,16 @@
 //! in the project's data directory. Creation and resumption commit ordinary
 //! model events. Listing reads only the project's rebuildable catalog.
 
+use std::fs::{File, OpenOptions, TryLockError};
+
 use verona_model::apply::Payload;
 use verona_model::control::ConfigApplied;
 use verona_model::event::{EventPayload, RawEvent};
 use verona_model::id::{IdGen, Seq, SessionId, SystemIdGen};
 use verona_model::refs::{ActorRef, Timestamp};
 use verona_model::session::{
-    SessionCreated, SessionProjectAssigned, SessionRenamed, SessionResumed,
+    SealReason, SessionCreated, SessionProjectAssigned, SessionRenamed, SessionResumed,
+    SessionSealed,
 };
 use verona_model::state::SessionState;
 
@@ -34,13 +37,19 @@ pub struct SessionStart {
     pub title: Option<String>,
 }
 
-/// A session could not be created, reconstructed, or resumed.
+/// A session lifecycle or writer-lease operation failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum SessionError {
     /// No journaled events exist for this ID in the selected project.
     #[error("session {0} has no events in this project")]
     NotFound(SessionId),
+    /// An existing session writer holds the project lease.
+    #[error("session {0} already has an active writer")]
+    ActiveWriter(SessionId),
+    /// The session lease could not be opened or locked.
+    #[error("session writer lease: {0}")]
+    Lease(#[from] std::io::Error),
     /// A referenced configuration snapshot could not be read.
     #[error(transparent)]
     Object(#[from] ObjectError),
@@ -59,13 +68,14 @@ impl ProjectStore {
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError`] if the ID already has events, a snapshot
+    /// Returns [`SessionError`] if another writer owns the ID, it already has events, a snapshot
     /// is missing, or the events cannot be committed.
     pub fn create_session(
         &self,
         session: SessionId,
         start: SessionStart,
     ) -> Result<SessionState, SessionError> {
+        let _lease = self.try_session_writer(session)?;
         let payloads = [
             Payload::SessionCreated(SessionCreated {}),
             Payload::SessionProjectAssigned(start.project),
@@ -77,7 +87,7 @@ impl ProjectStore {
                 .title
                 .map(|title| Payload::SessionRenamed(SessionRenamed { title })),
         );
-        self.commit_lifecycle(session, Seq::ZERO, payloads)
+        self.commit_lifecycle(session, Seq::ZERO, &ActorRef::Harness, payloads)
     }
 
     /// Loads the exact state at the session's journal frontier. A cold
@@ -106,7 +116,7 @@ impl ProjectStore {
     /// # Errors
     ///
     /// Returns [`SessionError::NotFound`] for an absent or empty journal.
-    /// A stale head, a sealed session, or a missing snapshot rejects the
+    /// An active writer, stale head, sealed session, or missing snapshot rejects the
     /// whole batch. Reload before deciding which changes still apply.
     pub fn resume_session(
         &self,
@@ -115,9 +125,83 @@ impl ProjectStore {
         changes: impl IntoIterator<Item = ConfigApplied>,
     ) -> Result<SessionState, SessionError> {
         self.require_session(session)?;
+        let _lease = self.try_session_writer(session)?;
         let payloads = std::iter::once(Payload::SessionResumed(SessionResumed {}))
             .chain(changes.into_iter().map(Payload::ConfigApplied));
-        self.commit_lifecycle(session, expected_head, payloads)
+        self.commit_lifecycle(session, expected_head, &ActorRef::Harness, payloads)
+    }
+
+    /// Acquires the session's exclusive writer lease. The file handle holds
+    /// the lease until dropped. Engine writers and offline management use the
+    /// same lock even when they open the project from different processes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::ActiveWriter`] on contention, or a filesystem error.
+    pub fn try_session_writer(&self, id: SessionId) -> Result<File, SessionError> {
+        let path = self.sessions_dir().join(format!("{id}.writer-lock"));
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        lock.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => SessionError::ActiveWriter(id),
+            TryLockError::Error(e) => SessionError::Lease(e),
+        })?;
+        Ok(lock)
+    }
+
+    /// Records the user's chosen session title at the expected journal head.
+    ///
+    /// # Errors
+    ///
+    /// Fails if another writer owns the session, the head moved, the session
+    /// is absent or sealed, or its event and projections cannot be committed.
+    pub fn rename_session(
+        &self,
+        session: SessionId,
+        expected_head: Seq,
+        title: String,
+    ) -> Result<SessionState, SessionError> {
+        self.manage_session(
+            session,
+            expected_head,
+            Payload::SessionRenamed(SessionRenamed { title }),
+        )
+    }
+
+    /// Archives a session by sealing its existing journal. The session and
+    /// its immutable objects remain available for inspection and export.
+    ///
+    /// # Errors
+    ///
+    /// Fails under the same conditions as [`Self::rename_session`].
+    pub fn archive_session(
+        &self,
+        session: SessionId,
+        expected_head: Seq,
+    ) -> Result<SessionState, SessionError> {
+        self.manage_session(
+            session,
+            expected_head,
+            Payload::SessionSealed(SessionSealed {
+                reason: SealReason::Archived,
+                continued_as: None,
+            }),
+        )
+    }
+
+    fn manage_session(
+        &self,
+        session: SessionId,
+        expected_head: Seq,
+        payload: Payload,
+    ) -> Result<SessionState, SessionError> {
+        self.require_session(session)?;
+        let _lease = self.try_session_writer(session)?;
+        self.commit_lifecycle(session, expected_head, &ActorRef::User, [payload])
     }
 
     /// Lists sessions with committed events in this project's catalog,
@@ -145,6 +229,7 @@ impl ProjectStore {
         &self,
         session: SessionId,
         expected_head: Seq,
+        actor: &ActorRef,
         payloads: impl IntoIterator<Item = Payload>,
     ) -> Result<SessionState, SessionError> {
         let mut seq = expected_head;
@@ -165,7 +250,7 @@ impl ProjectStore {
                 occurred_at: None,
                 kind: payload.kind(),
                 schema_version: payload.current_schema_version(),
-                actor: ActorRef::Harness,
+                actor: actor.clone(),
                 caused_by: Vec::new(),
                 attribution: None,
                 command_id: None,
@@ -312,6 +397,49 @@ mod tests {
     }
 
     #[test]
+    fn management_observes_the_writer_lease_expected_head_and_terminal_seal() {
+        let dirs = Projects::new();
+        let store = dirs.open("one");
+        let second = dirs.open("one");
+        let id = SystemIdGen.next_id();
+        let initial = store
+            .create_session(id, start())
+            .unwrap()
+            .applied_through_seq
+            .unwrap();
+        let lease = store.try_session_writer(id).unwrap();
+        assert!(
+            matches!(second.rename_session(id, initial, "Later".into()), Err(SessionError::ActiveWriter(s)) if s == id)
+        );
+        assert!(
+            matches!(second.archive_session(id, initial), Err(SessionError::ActiveWriter(s)) if s == id)
+        );
+        drop(lease);
+        let named = second
+            .rename_session(id, initial, "Reviewed setup".into())
+            .unwrap();
+        assert_eq!(named.session.title.as_deref(), Some("Reviewed setup"));
+        assert!(store.archive_session(id, initial).is_err());
+        let archived = store
+            .archive_session(id, named.applied_through_seq.unwrap())
+            .unwrap();
+        assert_eq!(
+            archived.session.sealed.as_ref().unwrap().sealed.reason,
+            SealReason::Archived
+        );
+        let end = archived.applied_through_seq.unwrap();
+        assert!(second.rename_session(id, end, "Too late".into()).is_err());
+        assert!(second.resume_session(id, end, []).is_err());
+        let receipts = second.read_events(&id, initial).unwrap();
+        assert_eq!(
+            receipts.iter().map(|r| &r.kind).collect::<Vec<_>>(),
+            [&EventKind::SessionRenamed, &EventKind::SessionSealed]
+        );
+        assert!(receipts.iter().all(|r| r.actor == ActorRef::User));
+        assert_eq!(second.load_session(id).unwrap(), archived);
+    }
+
+    #[test]
     fn listing_uses_only_the_selected_catalog_and_ignores_empty_files() {
         let dirs = Projects::new();
         let id = SystemIdGen.next_id();
@@ -392,6 +520,7 @@ mod tests {
             .commit_lifecycle(
                 id,
                 head,
+                &ActorRef::Harness,
                 [Payload::SessionSealed(SessionSealed {
                     reason: SealReason::Ended,
                     continued_as: None,
