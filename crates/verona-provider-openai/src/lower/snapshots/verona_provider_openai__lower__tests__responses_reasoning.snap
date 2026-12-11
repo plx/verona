@@ -1,0 +1,83 @@
+---
+source: crates/verona-provider-openai/src/lower/tests.rs
+expression: body
+---
+{
+  "include": [
+    "reasoning.encrypted_content"
+  ],
+  "input": [
+    {
+      "content": [
+        {
+          "text": "Read both files.",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "encrypted_content": "AA+/fixture==",
+      "id": "rs_fixture",
+      "summary": [
+        {
+          "text": "Checked the first result.",
+          "type": "summary_text"
+        },
+        {
+          "text": "Next step available.",
+          "type": "summary_text"
+        }
+      ],
+      "type": "reasoning"
+    },
+    {
+      "arguments": "{\"path\":\"a.rs\"}",
+      "call_id": "read-a",
+      "name": "read",
+      "type": "function_call"
+    },
+    {
+      "call_id": "read-a",
+      "output": [
+        {
+          "text": "data",
+          "type": "input_text"
+        }
+      ],
+      "type": "function_call_output"
+    }
+  ],
+  "model": "fixture-model",
+  "parallel_tool_calls": true,
+  "reasoning": {
+    "effort": "high",
+    "summary": "concise"
+  },
+  "store": false,
+  "stream": true,
+  "tool_choice": {
+    "name": "read",
+    "type": "function"
+  },
+  "tools": [
+    {
+      "description": "Read a file.",
+      "name": "read",
+      "parameters": {
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    }
+  ]
+}

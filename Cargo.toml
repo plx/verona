@@ -74,7 +74,7 @@ verona-sandbox = { path = "crates/verona-sandbox" }
 verona-script = { path = "crates/verona-script" }
 verona-skills = { path = "crates/verona-skills" }
 verona-store = { path = "crates/verona-store" }
-verona-syntax = { path = "crates/verona-syntax" }
+verona-syntax = { path = "crates/verona-syntax", default-features = false }
 verona-telemetry = { path = "crates/verona-telemetry" }
 verona-testkit = { path = "crates/verona-testkit" }
 verona-tokens = { path = "crates/verona-tokens" }
@@ -102,6 +102,9 @@ async-trait = "0.1.92"
 # Storage (#6).
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 rusqlite_migration = "2.9.0"
+
+# OpenAI Responses wire types, without the SDK network client (#155).
+async-openai = { version = "0.43.0", default-features = false, features = ["response-types"] }
 
 # Provider plumbing (#8).
 httpdate = "1.0.3"

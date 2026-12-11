@@ -556,7 +556,12 @@ impl AgentLoop {
             attribution.invocation_id = None;
             attribution.policy_id = Some(crate::checks::policy_id());
         }
-        let info = tool_info(&self.setup.tools, &call.name);
+        let env = self
+            .setup
+            .environment
+            .as_ref()
+            .and_then(|e| e.downcast_ref::<SharedEnvironment>());
+        let info = tool_info(&self.setup.tools, &call.name, env);
         let mode = self.permission_mode()?;
         let control_revision = self.session.state().controls.revision.or(self
             .session
@@ -566,11 +571,6 @@ impl AgentLoop {
         let mut args = call.arguments.clone();
         let mut denied = None;
         if let Some(paths) = paths {
-            let env = self
-                .setup
-                .environment
-                .as_ref()
-                .and_then(|e| e.downcast_ref::<SharedEnvironment>());
             denied = check_argument_path(&info, &mut args, paths, env).err();
         }
         let mut decision = matcher.decide(&info, &args, mode);
@@ -958,7 +958,7 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
 
 /// The permission vocabulary of the built-in tools. Names from external
 /// registries are qualified, so they cannot claim a built-in tool's shape.
-fn tool_info(tools: &ToolRegistry, name: &str) -> ToolInfo {
+fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) -> ToolInfo {
     let mut info = ToolInfo::new(name);
     if tools
         .get(name)
@@ -969,7 +969,18 @@ fn tool_info(tools: &ToolRegistry, name: &str) -> ToolInfo {
     match name {
         "read" | "glob" | "list" | "grep" => info.path_arg("path"),
         "write" | "edit" | "multi_edit" => info.path_arg("path").edits_files(),
-        "shell" => info.path_arg("cwd").command_arg("command"),
+        "shell" => {
+            let mut info = info.path_arg("cwd").command_arg("command");
+            info.opaque_shell = !env.is_some_and(|env| {
+                let shell = env.shell();
+                let executable = std::path::Path::new(&shell.program)
+                    .file_name()
+                    .and_then(|n| n.to_str());
+                matches!(executable, Some("bash" | "sh" | "dash"))
+                    && matches!(shell.args.as_slice(), [flag] if flag == "-c")
+            });
+            info
+        }
         _ => info,
     }
 }

@@ -218,7 +218,7 @@ impl Engine {
         // Take ownership before replay or any startup/resume append. A busy
         // lease is an ordinary command rejection and leaves the owner intact.
         let lease = self.lease(id)?;
-        let session = Session::open(env, id).map_err(|e| match e {
+        let mut session = Session::open(env, id).map_err(|e| match e {
             crate::session::SessionError::NotFound(_) => {
                 ErrorInfo::new(ErrorKind::UnknownSession, e.to_string())
             }
@@ -229,6 +229,9 @@ impl Engine {
         }
         let resume = matches!(command.command, Command::ResumeSession { .. })
             && !Receipts::default().contains(&session.reader(), &command.id)?;
+        // Only the new owner of the on-disk lease may declare another
+        // writer's work interrupted. Reconnecting clients never do this.
+        crate::recovery::reconcile(&mut session).map_err(run_error)?;
         let mut agent = self.start(session)?;
         if resume {
             record_resume(agent.session_mut(), &command.id)?;

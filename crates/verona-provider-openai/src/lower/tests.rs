@@ -1,0 +1,341 @@
+//! Offline wire fixtures and source-map invariants for #155.
+use super::*;
+use proptest::prelude::*;
+use verona_content::block::{
+    ImageBlock, OpaqueBlock, ProviderBinding, ReasoningBlock, ToolCallBlock,
+};
+use verona_content::item::{Item, Role};
+use verona_provider::request::{ReasoningControls, ReasoningEffort, SystemBlock, ToolDefinition};
+
+fn base() -> CanonicalRequest {
+    CanonicalRequest::new("fixture-model")
+}
+
+fn plain() -> CanonicalRequest {
+    let mut r = base();
+    r.preamble
+        .system
+        .push(SystemBlock::new("sys-1", "Use terse answers."));
+    r.preamble
+        .system
+        .push(SystemBlock::new("sys-2", "Keep file paths intact."));
+    r.items.push(RequestItem::new(
+        "q",
+        Item::text(Role::User, "Describe the workspace."),
+    ));
+    r.items.push(RequestItem::new(
+        "a",
+        Item::text(Role::Assistant, "It is a Rust workspace."),
+    ));
+    r.items.push(RequestItem::new(
+        "q2",
+        Item::text(Role::User, "Now inspect its tests."),
+    ));
+    r.output.max_output_tokens = Some(120);
+    r
+}
+
+fn tool_request() -> CanonicalRequest {
+    let mut r = base();
+    r.preamble.tools.push(ToolDefinition::function(
+        "read-schema",
+        "read",
+        "Read a file.",
+        json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+    ));
+    r.items.push(RequestItem::new(
+        "q",
+        Item::text(Role::User, "Read both files."),
+    ));
+    r.parallel_tool_calls = Some(true);
+    r.tool_choice = ToolChoice::Tool {
+        name: "read".into(),
+    };
+    r
+}
+
+fn call(id: &str, path: &str) -> ContentBlock {
+    ContentBlock::ToolCall(ToolCallBlock::new(id, "read", json!({"path":path})))
+}
+fn result(id: &str, text: &str) -> ContentBlock {
+    ContentBlock::ToolResult(ToolResultBlock::new(id, vec![ContentBlock::text(text)]))
+}
+
+fn reasoning() -> ReasoningBlock {
+    ReasoningBlock {
+        summary: vec![
+            "Checked the first result.".into(),
+            "Next step available.".into(),
+        ],
+        encrypted: Some("AA+/fixture==".into()),
+        provider_id: Some("rs_fixture".into()),
+        binding: Some(ProviderBinding::model(PROVIDER, "fixture-model")),
+        ..Default::default()
+    }
+}
+
+fn checked(r: &CanonicalRequest) -> (LoweredRequest, Value) {
+    let frozen = lower(r).unwrap();
+    let body = serde_json::from_slice::<Value>(&frozen.body).unwrap();
+    assert_eq!(frozen.unaccounted_sources(r), Vec::<&SourceRef>::new());
+    for mapping in frozen.source_map.mappings() {
+        assert!(body.pointer(&mapping.pointer).is_some(), "{mapping:?}");
+        assert_eq!(frozen.source_map.resolve(&mapping.pointer), Some(mapping));
+    }
+    assert_eq!(lower(r).unwrap().body, frozen.body);
+    assert_eq!(frozen.headers, []);
+    (frozen, body)
+}
+
+#[test]
+fn plain_text_and_each_instruction_have_independent_sources() {
+    let (frozen, body) = checked(&plain());
+    let _: sdk::CreateResponse = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(
+        frozen
+            .source_map
+            .resolve("/instructions")
+            .unwrap()
+            .source
+            .as_str(),
+        "sys-1"
+    );
+    assert_eq!(
+        frozen
+            .source_map
+            .resolve("/input/0")
+            .unwrap()
+            .source
+            .as_str(),
+        "sys-2"
+    );
+    insta::assert_json_snapshot!("responses_text", body);
+}
+
+#[test]
+fn functions_and_tool_choice() {
+    let (_, body) = checked(&tool_request());
+    let _: sdk::CreateResponse = serde_json::from_value(body.clone()).unwrap();
+    insta::assert_json_snapshot!("responses_tools", body);
+}
+
+#[test]
+fn parallel_calls_and_reversed_results_keep_their_ids_and_source_blocks() {
+    let mut r = tool_request();
+    r.items.push(RequestItem::new(
+        "calls",
+        Item::assistant(vec![
+            ContentBlock::text("Reading."),
+            call("b", "b.rs"),
+            call("a", "a.rs"),
+        ]),
+    ));
+    r.items.push(RequestItem::new(
+        "results",
+        Item::user(vec![
+            result("a", "first"),
+            result("b", "second"),
+            ContentBlock::text("What changed?"),
+        ]),
+    ));
+    let (frozen, body) = checked(&r);
+    let _: sdk::CreateResponse = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(
+        frozen.source_map.resolve("/input/2").unwrap().block,
+        Some(1)
+    );
+    assert_eq!(
+        frozen
+            .source_map
+            .resolve("/input/4")
+            .unwrap()
+            .source
+            .as_str(),
+        "results"
+    );
+    insta::assert_json_snapshot!("responses_parallel", body);
+}
+
+#[test]
+fn encrypted_reasoning_replays_in_place_and_is_omitted_for_incompatible_sources() {
+    let mut r = tool_request();
+    r.reasoning = Some(ReasoningControls {
+        effort: Some(ReasoningEffort::High),
+        summary: Some(ReasoningSummary::Concise),
+        budget_tokens: None,
+    });
+    r.items.push(RequestItem::new(
+        "assistant",
+        Item::assistant(vec![
+            ContentBlock::Reasoning(reasoning()),
+            call("read-a", "a.rs"),
+        ]),
+    ));
+    r.items.push(RequestItem::new(
+        "answer",
+        Item::user(vec![result("read-a", "data")]),
+    ));
+    let (_, body) = checked(&r);
+    let _: sdk::CreateResponse = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(body["input"][1]["encrypted_content"], "AA+/fixture==");
+    insta::assert_json_snapshot!("responses_reasoning", body);
+    r.items[1].provenance = Provenance::Copy;
+    let (frozen, body) = checked(&r);
+    assert_eq!(body["input"][1]["type"], "function_call");
+    assert!(
+        frozen
+            .transformations
+            .iter()
+            .any(|c| c.block == Some(0) && c.change == Change::OmittedBound)
+    );
+    r.items[1].provenance = Provenance::Original;
+    r.model = "different".into();
+    let (frozen, body) = checked(&r);
+    assert!(!body.to_string().contains("AA+/fixture"));
+    assert_eq!(frozen.transformations[0].change, Change::OmittedBound);
+}
+
+#[test]
+fn provider_native_items_and_multimodal_tool_failures_preserve_payloads() {
+    let mut r = tool_request();
+    let raw = json!({"type":"future_output","custom":[1,{"note":"verbatim"}]});
+    r.items.push(RequestItem::new(
+        "call",
+        Item::assistant(vec![
+            ContentBlock::Opaque(OpaqueBlock::new(PROVIDER, raw.clone())),
+            call("a", "image"),
+        ]),
+    ));
+    r.items.push(RequestItem::new(
+        "result",
+        Item::user(vec![ContentBlock::ToolResult(ToolResultBlock::error(
+            "a",
+            vec![ContentBlock::Image(ImageBlock {
+                source: MediaSource::File {
+                    provider: PROVIDER.into(),
+                    file_id: "file-x".into(),
+                },
+            })],
+        ))]),
+    ));
+    let (frozen, body) = checked(&r);
+    assert_eq!(body["input"][1], raw);
+    assert_eq!(body["input"][3]["output"][1]["file_id"], "file-x");
+    assert!(matches!(
+        frozen.transformations[0].change,
+        Change::Converted { .. }
+    ));
+}
+
+#[test]
+fn validation_rejects_orphan_results_control_conflicts_and_unrepresentable_content() {
+    let mut r = plain();
+    r.items.push(RequestItem::new(
+        "orphan",
+        Item::user(vec![result("missing", "output")]),
+    ));
+    assert!(matches!(lower(&r), Err(Rejection::Protocol(_))));
+    let mut r = plain();
+    for key in ["input", "store", "previous_response_id", "authorization"] {
+        r.extras.insert(
+            PROVIDER.into(),
+            Map::from_iter([(key.into(), json!("overridden"))]),
+        );
+        assert!(matches!(lower(&r), Err(Rejection::Setting(..))));
+    }
+    r.extras.insert(
+        PROVIDER.into(),
+        Map::from_iter([("temperature".into(), json!("wrong"))]),
+    );
+    assert!(matches!(lower(&r), Err(Rejection::Setting(..))));
+    r.extras.insert(
+        PROVIDER.into(),
+        Map::from_iter([("metadata".into(), json!({"fixture":"yes"}))]),
+    );
+    let (_, body) = checked(&r);
+    assert_eq!(body["metadata"]["fixture"], "yes");
+    r.items.push(RequestItem::new(
+        "image",
+        Item::user(vec![ContentBlock::Image(ImageBlock {
+            source: MediaSource::File {
+                provider: "foreign".into(),
+                file_id: "unreadable".into(),
+            },
+        })]),
+    ));
+    assert!(
+        matches!(lower(&r),Err(Rejection::Element{at,block:Some(0),..}) if at.as_str()=="image")
+    );
+}
+
+proptest! {
+    #[test]
+    fn arbitrary_parallel_calls_resolve_to_original_positions(
+        paths in prop::collection::vec(".{0,42}",1..13),
+        reversed in any::<bool>(),
+    ) {
+        let mut r=tool_request();
+        let calls=paths.iter().enumerate().map(|(i,p)|call(&format!("call{i}"),p)).collect();
+        let mut results:Vec<_>=paths.iter().enumerate().map(|(i,p)|result(&format!("call{i}"),p)).collect();
+        if reversed {results.reverse();}
+        r.items.push(RequestItem::new("calls",Item::assistant(calls)));
+        r.items.push(RequestItem::new("results",Item::user(results)));
+        let (frozen,body)=checked(&r);
+        for (i,path) in paths.iter().enumerate(){
+            let arguments=body["input"][1+i]["arguments"].as_str().unwrap();
+            prop_assert_eq!(serde_json::from_str::<Value>(arguments).unwrap(),json!({"path":path}));
+            let result_index=if reversed {paths.len()-1-i}else{i};
+            let ptr=format!("/input/{}",1+paths.len()+result_index);
+            prop_assert_eq!(frozen.source_map.resolve(&ptr).unwrap().block,Some(result_index));
+            prop_assert_eq!(&body.pointer(&ptr).unwrap()["call_id"],&json!(format!("call{i}")));
+        }
+    }
+}
+
+#[test]
+fn forced_hosted_tool_selects_the_native_type() {
+    let mut r = plain();
+    r.preamble.tools.push(ToolDefinition {
+        source: "search-tool".into(),
+        spec: ToolSpec::Native {
+            provider: PROVIDER.into(),
+            name: "search-docs".into(),
+            definition: json!({"type":"file_search","vector_store_ids":["vs_fixture"]}),
+        },
+        cache_breakpoint: None,
+    });
+    r.tool_choice = ToolChoice::Tool {
+        name: "search-docs".into(),
+    };
+    let (_, body) = checked(&r);
+    assert_eq!(body["tool_choice"], json!({"type":"file_search"}));
+}
+
+#[test]
+fn copies_preserve_unbound_native_items_and_omit_only_bound_data() {
+    let mut r = base();
+    let raw = json!({"type":"new_output","data":[42]});
+    let mut bound = OpaqueBlock::new(PROVIDER, json!({"type":"bound_output"}));
+    bound.binding = Some(ProviderBinding::model(PROVIDER, "fixture-model"));
+    let unbound = OpaqueBlock {
+        provider: PROVIDER.into(),
+        raw: raw.clone(),
+        binding: None,
+    };
+    r.items.push(RequestItem::copy(
+        "copied",
+        Item::assistant(vec![
+            ContentBlock::Opaque(unbound),
+            ContentBlock::Opaque(bound),
+        ]),
+    ));
+    let (frozen, body) = checked(&r);
+    assert_eq!(body["input"], json!([raw]));
+    assert_eq!(frozen.transformations.len(), 1);
+    assert_eq!(frozen.transformations[0].block, Some(1));
+    assert_eq!(frozen.transformations[0].change, Change::OmittedBound);
+    assert_eq!(
+        frozen.source_map.resolve("/input/0").unwrap().block,
+        Some(0)
+    );
+}

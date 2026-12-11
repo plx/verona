@@ -27,6 +27,31 @@ Tables merge recursively by key. For other values, including arrays, the value f
 
 For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
 
+## Shell permission rules
+
+The `shell` tool checks each literal command joined by a pipe, newline, semicolon, `&&` or `||`. A newline after the last command of a pipeline starts a new command. A newline inside a quoted argument stays in that argument. Every member needs an allowance. A deny rule on any member refuses the whole line, and an uncovered member normally requires approval. Patterns match program names and arguments after quote removal. A literal space between pattern words requires an argument boundary. A wildcard `*` can span multiple arguments.
+
+The scheduler analyzes `bash -c`, `sh -c` and `dash -c`. Other interpreters and unsupported constructs, including substitutions and redirection to ordinary files, are opaque. Opaque calls cannot match an allow rule. Bypass mode still honors explicit deny and ask rules.
+
+Each rule can declare sample calls in `examples.matches` and `examples.not_matches`. Supply the tool name, its arguments, and the command or path fields its registration declares. Verona checks these examples when it compiles the rules. A mismatch identifies the rule and example and prevents use of that rule set.
+
+```toml
+[[permissions.rules]]
+effect = "allow"
+tool = { name = "shell" }
+args = [{ command = "git status" }]
+
+[[permissions.rules.examples.matches]]
+tool = "shell"
+command_arg = "command"
+args = { command = "git status && git status" }
+
+[[permissions.rules.examples.not_matches]]
+tool = "shell"
+command_arg = "command"
+args = { command = "git status && pwd" }
+```
+
 ## Checks after edits
 
 Set a command in your user configuration, personal project configuration, environment, or CLI overrides to run it once after a batch of successful file edits. The command runs in the workspace under the session's shell permissions. Tracked and checkout-local configuration cannot provide this command.

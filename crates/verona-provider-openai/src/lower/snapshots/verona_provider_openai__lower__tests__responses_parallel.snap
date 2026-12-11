@@ -1,0 +1,100 @@
+---
+source: crates/verona-provider-openai/src/lower/tests.rs
+expression: body
+---
+{
+  "include": [
+    "reasoning.encrypted_content"
+  ],
+  "input": [
+    {
+      "content": [
+        {
+          "text": "Read both files.",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
+          "text": "Reading.",
+          "type": "input_text"
+        }
+      ],
+      "role": "assistant",
+      "type": "message"
+    },
+    {
+      "arguments": "{\"path\":\"b.rs\"}",
+      "call_id": "b",
+      "name": "read",
+      "type": "function_call"
+    },
+    {
+      "arguments": "{\"path\":\"a.rs\"}",
+      "call_id": "a",
+      "name": "read",
+      "type": "function_call"
+    },
+    {
+      "call_id": "a",
+      "output": [
+        {
+          "text": "first",
+          "type": "input_text"
+        }
+      ],
+      "type": "function_call_output"
+    },
+    {
+      "call_id": "b",
+      "output": [
+        {
+          "text": "second",
+          "type": "input_text"
+        }
+      ],
+      "type": "function_call_output"
+    },
+    {
+      "content": [
+        {
+          "text": "What changed?",
+          "type": "input_text"
+        }
+      ],
+      "role": "user",
+      "type": "message"
+    }
+  ],
+  "model": "fixture-model",
+  "parallel_tool_calls": true,
+  "store": false,
+  "stream": true,
+  "tool_choice": {
+    "name": "read",
+    "type": "function"
+  },
+  "tools": [
+    {
+      "description": "Read a file.",
+      "name": "read",
+      "parameters": {
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    }
+  ]
+}

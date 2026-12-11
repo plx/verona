@@ -11,7 +11,7 @@ use verona_model::{
     control::ConfigLayer,
     event::{JournalEvent, RawEvent},
     id::{AttemptId, ObjectRef},
-    invocation::{InvocationInput, InvocationProgress},
+    invocation::{InvocationInput, InvocationProgress, InvocationProgressed},
     operation::{OperationOutcomeUnknown, OperationSettled, OperationState},
     refs::ActorRef,
     state::SessionState,
@@ -140,15 +140,10 @@ pub(super) fn project(
             )
         }
         Payload::InvocationFailed(step) => {
-            let InvocationProgress::Failed { error_ref } = step.progress else {
+            let Some(event) = failed_invocation(store, &step)? else {
                 return Ok(None);
             };
-            let failure: FailureRecord = read_object(store, error_ref)?;
-            stream::finished(
-                step.invocation_id,
-                failure.outcome(),
-                failure.partial.as_ref(),
-            )
+            event
         }
         Payload::OperationRequested(op) => {
             let Some(invocation) = op.origin_invocation_id else {
@@ -218,6 +213,33 @@ fn settled_tool(
         operation: op.id,
         status,
         result,
+    }))
+}
+
+fn failed_invocation(
+    store: &dyn ObjectStore,
+    step: &InvocationProgressed,
+) -> Result<Option<Durable>, ApiError> {
+    Ok(Some(match step.progress {
+        InvocationProgress::Failed { error_ref } => {
+            let failure: FailureRecord = read_object(store, error_ref)?;
+            stream::finished(
+                step.invocation_id,
+                failure.outcome(),
+                failure.partial.as_ref(),
+            )
+        }
+        InvocationProgress::OutcomeUnknown => stream::finished(
+            step.invocation_id,
+            verona_protocol::event::InvocationOutcome::Failed {
+                error: verona_protocol::event::ErrorInfo::new(
+                    verona_protocol::event::ErrorKind::Internal,
+                    crate::recovery::INVOCATION_UNKNOWN,
+                ),
+            },
+            None,
+        ),
+        _ => return Ok(None),
     }))
 }
 
