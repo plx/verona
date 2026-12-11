@@ -113,10 +113,12 @@ impl<'a> Export<'a> {
                 .and_then(|(_, v)| v.as_dict())
                 .map_err(invalid)?;
             if let Ok(value) = entries.get(&name) {
-                groups
-                    .entry(group)
-                    .or_default()
-                    .set(name, self.copy(value, scope, depth + 1)?);
+                let copied = if group == b"ColorSpace" {
+                    self.color_space(value, scope, depth + 1)?
+                } else {
+                    self.copy(value, scope, depth + 1)?
+                };
+                groups.entry(group).or_default().set(name, copied);
             }
         }
         let mut result = Dictionary::new();
@@ -124,6 +126,57 @@ impl<'a> Export<'a> {
             result.set(key, group);
         }
         Ok(result)
+    }
+
+    /// Inline dependent named colour spaces so an image or mask does not rely
+    /// on an entry removed from its caller's resource dictionary.
+    fn color_space(&mut self, value: &'a Object, scope: Scope<'a>, depth: usize) -> Result<Object> {
+        if depth > 64 {
+            return Err(invalid("colour space nesting limit"));
+        }
+        let (_, actual) = self.source.dereference(value).map_err(invalid)?;
+        match actual {
+            Object::Name(name)
+                if !matches!(
+                    name.as_slice(),
+                    b"DeviceRGB"
+                        | b"DeviceCMYK"
+                        | b"DeviceGray"
+                        | b"Pattern"
+                        | b"RGB"
+                        | b"CMYK"
+                        | b"G"
+                ) =>
+            {
+                let definition = scope
+                    .dictionary
+                    .get_deref(b"ColorSpace", self.source)
+                    .and_then(Object::as_dict)
+                    .and_then(|d| d.get(name))
+                    .map_err(invalid)?;
+                self.color_space(definition, scope, depth + 1)
+            }
+            Object::Array(items) => {
+                let base = match items.first().and_then(|v| v.as_name().ok()) {
+                    Some(b"Indexed" | b"I" | b"Pattern") => Some(1),
+                    Some(b"DeviceN" | b"Separation") => Some(2),
+                    _ => None,
+                };
+                let items = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| {
+                        if Some(i) == base {
+                            self.color_space(item, scope, depth + 1)
+                        } else {
+                            self.copy(item, scope, depth + 1)
+                        }
+                    })
+                    .collect::<Result<_>>()?;
+                Ok(Object::Array(items))
+            }
+            _ => self.copy(value, scope, depth + 1),
+        }
     }
 
     fn copy(&mut self, value: &'a Object, scope: Scope<'a>, depth: usize) -> Result<Object> {
@@ -186,6 +239,9 @@ impl<'a> Export<'a> {
                 b"Resources" | b"Metadata" | b"PieceInfo" | b"LastModified" | b"AF" | b"OPI"
                 | b"Alternates" | b"StructParent" | b"StructParents" | b"OC" | b"Ref" => (),
                 b"Length" if stream.is_some() => (),
+                b"ColorSpace" | b"CS" | b"Alternate" => {
+                    result.set(key.clone(), self.color_space(value, caller, depth + 1)?)
+                }
                 _ => result.set(key.clone(), self.copy(value, caller, depth + 1)?),
             }
         }

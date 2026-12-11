@@ -1298,15 +1298,20 @@ mod tests {
             .as_dict()
             .unwrap();
         assert_eq!(nested.len(), 1);
-        assert_eq!(
-            nested
-                .get_deref(b"Visible", &pdf)
-                .unwrap()
-                .as_stream()
-                .unwrap()
-                .content,
-            b"ABCDEF>\n"
-        );
+        let image = nested
+            .get_deref(b"Visible", &pdf)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert_eq!(image.content, b"ABCDEF>\n");
+        let colors = image
+            .dict
+            .get_deref(b"ColorSpace", &pdf)
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(colors[0].as_name().unwrap(), b"CalRGB");
+        assert!(!String::from_utf8_lossy(&bytes).contains("OmittedColors"));
         assert!(!String::from_utf8_lossy(&bytes).contains("private omitted form contents"));
         assert!(!String::from_utf8_lossy(&bytes).contains("DECADE>"));
         assert!(!String::from_utf8_lossy(&bytes).contains("third page text"));
