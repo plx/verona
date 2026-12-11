@@ -483,6 +483,19 @@ impl FsObjectStore {
         Ok(Self { root })
     }
 
+    /// Reads and verifies an existing object without initializing any store
+    /// directories. Suits read-only clients such as the session inspector.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ObjectStore::get`].
+    pub fn read_existing(root: &Path, digest: &Digest) -> Result<Object, ObjectError> {
+        Self {
+            root: root.to_owned(),
+        }
+        .get(digest)
+    }
+
     /// Returns the root directory.
     #[must_use]
     pub fn root(&self) -> &Path {

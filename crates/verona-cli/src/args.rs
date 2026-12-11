@@ -50,7 +50,7 @@ pub(crate) enum Command {
     /// List, show, and resume sessions.
     Sessions(SessionsArgs),
     /// Inspect a session's journal, context, and scope tree.
-    Inspect(InspectArgs),
+    Inspect(crate::inspect::InspectArgs),
     /// List models and show how roles resolve to them.
     Models(ModelsArgs),
     /// Check the installation, configuration, and credentials.
@@ -315,10 +315,6 @@ impl std::error::Error for ConfigOverrideError {}
 #[derive(Debug, Clone, Args)]
 pub(crate) struct SessionsArgs {}
 
-/// Arguments for `verona inspect`. Filled in by #114.
-#[derive(Debug, Clone, Args)]
-pub(crate) struct InspectArgs {}
-
 /// Arguments for `verona models`. Filled in by #198.
 #[derive(Debug, Clone, Args)]
 pub(crate) struct ModelsArgs {}
@@ -379,7 +375,11 @@ mod tests {
 
     #[test]
     fn every_command_parses_and_reports_its_name() {
-        for name in ["run", "sessions", "inspect", "models", "doctor"] {
+        assert_eq!(
+            parse(&["inspect", "context"]).unwrap().command.name(),
+            "inspect"
+        );
+        for name in ["run", "sessions", "models", "doctor"] {
             let cli = parse(&[name]).unwrap_or_else(|err| panic!("{name}: {err}"));
             assert_eq!(cli.command.name(), name);
         }

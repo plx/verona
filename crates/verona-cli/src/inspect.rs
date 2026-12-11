@@ -1,1 +1,458 @@
-//! Stub owned by #114: Inspector: invocation input, context, and scope tree.
+//! Read-only inspection of frozen invocations, context revisions and the
+//! scope/attempt tree. Owned by #114 (spec 3.5, 13.1 and 16.2).
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Args, Subcommand};
+use serde::Serialize;
+use serde_json::{Value, json};
+use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
+use verona_content::item::Item;
+use verona_core::prepare::RequestCosts;
+use verona_model::{
+    entry::{ContextEntry, EntryBody},
+    id::{AttemptId, InvocationId, ObjectRef, RevisionId, SessionId},
+    invocation::InvocationRecord,
+    scope::ScopeAttempt,
+    state::SessionState,
+};
+use verona_provider::adapter::SourceMap;
+use verona_store::{
+    catalog::Catalog,
+    layout::{CATALOG_FILE, OBJECTS_DIR, session_file},
+    objects::{Digest, FsObjectStore, Object},
+    projections::{ProjectionError, Projections, open_read_only, session_events},
+    schema::StoreOptions,
+};
+use verona_tokens::{estimator::TokenEstimator, heuristic::HeuristicEstimator};
+
+/// Arguments shared by the inspector's three views.
+#[derive(Debug, Args)]
+pub(crate) struct InspectArgs {
+    /// Select this session. Context and scopes default to the most recently used session.
+    #[arg(long, global = true, value_name = "ID")]
+    session: Option<SessionId>,
+
+    /// Resolve the project from this working directory.
+    #[arg(short = 'C', long, global = true, value_name = "DIR")]
+    cwd: Option<PathBuf>,
+
+    /// Print a JSON object.
+    #[arg(long, global = true)]
+    json: bool,
+
+    #[command(subcommand)]
+    view: View,
+}
+
+#[derive(Debug, Subcommand)]
+enum View {
+    /// Show the exact frozen provider request and where its parts came from.
+    Invocation { id: InvocationId },
+    /// Show entries and estimated token costs on the selected context path.
+    Context {
+        /// Inspect this committed revision instead of the current head.
+        #[arg(long, value_name = "ID")]
+        revision: Option<RevisionId>,
+    },
+    /// Show the scope attempt tree and recorded outcomes.
+    Scopes,
+}
+
+pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
+    let cwd = args.cwd.as_deref().unwrap_or(Path::new("."));
+    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(cwd)?);
+    inspect(project.dir(), args, out)
+}
+
+fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<()> {
+    let sessions = if let Some(id) = args.session {
+        vec![id]
+    } else {
+        let catalog = open_read_only(&project.join(CATALOG_FILE), &StoreOptions::default())
+            .with_context(|| format!("opening the catalog in {}", project.display()))?;
+        let mut records = Catalog::read_sessions(&catalog)?;
+        records.retain(|r| r.created_at.is_some());
+        records.sort_by_key(|r| std::cmp::Reverse((r.last_used_at, r.session_id)));
+        records.into_iter().map(|r| r.session_id).collect()
+    };
+    let first = sessions
+        .first()
+        .context("this project has no recorded sessions")?;
+    let objects = project.join(OBJECTS_DIR);
+    match args.view {
+        View::Invocation { id } => {
+            let mut unreadable = None;
+            for session in sessions {
+                match find_invocation(project, session, id) {
+                    Ok(Some(record)) => {
+                        return show_invocation(out, args.json, session, &record, &objects);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        unreadable.get_or_insert(error);
+                    }
+                }
+            }
+            if let Some(error) = unreadable {
+                return Err(
+                    error.context(format!("could not finish searching for invocation {id}"))
+                );
+            }
+            bail!("invocation {id} was not found in the selected sessions")
+        }
+        View::Context { revision } => {
+            let state = state_at(project, *first, revision)?;
+            show_context(out, args.json, *first, &state, &objects)
+        }
+        View::Scopes => {
+            let state = state_at(project, *first, None)?;
+            show_scopes(out, args.json, *first, &state, &objects)
+        }
+    }
+}
+
+fn find_invocation(
+    project: &Path,
+    session: SessionId,
+    id: InvocationId,
+) -> Result<Option<InvocationRecord>> {
+    let path = project.join(session_file(&session));
+    let mut conn = open_read_only(&path, &StoreOptions::default())
+        .with_context(|| format!("opening session {session}"))?;
+    let tx = conn.transaction()?;
+    // Engine journals from before projected appends, and a lagging
+    // projection, are still inspectable.
+    match Projections::new(&tx) {
+        Ok(rows) if rows.is_current(&session)? => Ok(rows.invocation(&session, id)?),
+        Ok(_) | Err(ProjectionError::Version { .. }) => {
+            let events = session_events(&tx, &session)?;
+            Ok(SessionState::replay(&events)?.invocations.get(id).cloned())
+        }
+        Err(other) => Err(other.into()),
+    }
+}
+
+// The SQL projections store revision heads and closures. The entries and
+// authored outcomes themselves are in the journal. Stop at a named revision
+// so an epoch change cannot discard its historical entry tree.
+fn state_at(project: &Path, id: SessionId, revision: Option<RevisionId>) -> Result<SessionState> {
+    let conn = open_read_only(&project.join(session_file(&id)), &StoreOptions::default())
+        .with_context(|| format!("opening session {id}"))?;
+    let events = session_events(&conn, &id)?;
+    ensure!(!events.is_empty(), "session {id} contains no events");
+    let mut state = SessionState::default();
+    for event in &events {
+        state.apply(event)?;
+        if revision.is_some() && state.head_revision_id == revision {
+            return Ok(state);
+        }
+    }
+    if let Some(id) = revision {
+        bail!("unknown context revision {id}");
+    }
+    Ok(state)
+}
+
+fn object(root: &Path, reference: ObjectRef) -> Result<Object> {
+    FsObjectStore::read_existing(root, &Digest::from_bytes(*reference.digest()))
+        .with_context(|| format!("reading object {reference}"))
+}
+
+fn text_object(root: &Path, reference: ObjectRef) -> Result<String> {
+    String::from_utf8(object(root, reference)?.bytes)
+        .with_context(|| format!("decoding text object {reference}"))
+}
+
+fn write_json(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
+    serde_json::to_writer(&mut *out, value)?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn show_invocation(
+    out: &mut impl Write,
+    json_output: bool,
+    session: SessionId,
+    record: &InvocationRecord,
+    objects: &Path,
+) -> Result<()> {
+    let request = object(objects, record.input.request_ref)?;
+    let mappings: Option<SourceMap> = record
+        .input
+        .source_map_ref
+        .map(|r| -> Result<_> { Ok(serde_json::from_slice(&object(objects, r)?.bytes)?) })
+        .transpose()?;
+    let mut sources = BTreeMap::<&str, Vec<&str>>::new();
+    if let Some(map) = &mappings {
+        for mapping in map.mappings() {
+            sources
+                .entry(mapping.source.as_str())
+                .or_default()
+                .push(&mapping.pointer);
+        }
+    }
+    if json_output {
+        // Preserve whitespace, duplicate keys, number spelling, and all
+        // bytes, even when a provider's body is not UTF-8.
+        let body = match std::str::from_utf8(&request.bytes) {
+            Ok(text) => json!({"encoding":"utf-8", "body":text}),
+            Err(_) => json!({"encoding":"bytes", "body":request.bytes}),
+        };
+        return write_json(
+            out,
+            &json!({
+                "session_id": session,
+                "invocation": record,
+                "request": body,
+                "source_map": mappings.as_ref().map(|_| &sources)
+            }),
+        );
+    }
+    writeln!(
+        out,
+        "Invocation {} ({:?})",
+        record.input.invocation_id, record.status
+    )?;
+    writeln!(
+        out,
+        "Request {} ({} bytes)",
+        record.input.request_ref,
+        request.bytes.len()
+    )?;
+    out.write_all(&request.bytes)?;
+    writeln!(out)?;
+    if mappings.is_some() {
+        writeln!(out, "Source map ({} sources)", sources.len())?;
+        for (source, locations) in sources {
+            writeln!(out, "  {source}  {}", locations.join(", "))?;
+        }
+    } else {
+        writeln!(out, "No source map recorded")?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct ContextRow<'a> {
+    entry: &'a ContextEntry,
+    estimated_tokens: u64,
+    content: Option<Value>,
+}
+
+fn context_row<'a>(
+    entry: &'a ContextEntry,
+    state: &SessionState,
+    objects: &Path,
+    estimator: &HeuristicEstimator,
+) -> Result<ContextRow<'a>> {
+    let (cost, content) = match &entry.body {
+        EntryBody::Content { content_ref, .. } => {
+            let item: Item = serde_json::from_slice(&object(objects, *content_ref)?.bytes)
+                .with_context(|| format!("decoding content of entry {}", entry.id()))?;
+            (
+                RequestCosts::item_tokens(&item, estimator),
+                Some(serde_json::to_value(item)?),
+            )
+        }
+        EntryBody::ScopeResult {
+            outcome_id,
+            projection_id,
+            ..
+        } => {
+            let projection = state
+                .context
+                .outcome(*outcome_id)
+                .and_then(|o| o.projections.iter().find(|p| p.id == *projection_id))
+                .with_context(|| format!("missing outcome projection {projection_id}"))?;
+            match projection.content_ref {
+                Some(r) => {
+                    let text = text_object(objects, r)?;
+                    (
+                        estimator.count_text(&text).tokens,
+                        Some(Value::String(text)),
+                    )
+                }
+                None => (0, None),
+            }
+        }
+        // Structural markers and capability changes carry no item by default.
+        EntryBody::ScopeOpen { .. }
+        | EntryBody::ScopeSuccession { .. }
+        | EntryBody::Capability { .. } => (0, None),
+    };
+    Ok(ContextRow {
+        entry,
+        estimated_tokens: cost,
+        content,
+    })
+}
+
+fn show_context(
+    out: &mut impl Write,
+    json_output: bool,
+    session: SessionId,
+    state: &SessionState,
+    objects: &Path,
+) -> Result<()> {
+    let estimator = HeuristicEstimator::new();
+    let entries = state
+        .context
+        .head()
+        .into_iter()
+        .flat_map(|p| p.entries())
+        .map(|e| context_row(e, state, objects, &estimator))
+        .collect::<Result<Vec<_>>>()?;
+    let total = entries
+        .iter()
+        .fold(0u64, |sum, e| sum.saturating_add(e.estimated_tokens));
+    if json_output {
+        return write_json(
+            out,
+            &json!({
+                "session_id": session,
+                "revision_id": state.head_revision_id,
+                "estimator": estimator.family().as_str(),
+                "estimated_entry_tokens": total,
+                "entries": entries
+            }),
+        );
+    }
+    let revision = state
+        .head_revision_id
+        .map_or_else(|| "empty".to_owned(), |id| id.to_string());
+    writeln!(
+        out,
+        "Context {revision} ({} entries, {total} estimated tokens)",
+        entries.len()
+    )?;
+    for row in entries {
+        writeln!(
+            out,
+            "{}  {}  ~{} tokens",
+            row.entry.id(),
+            row.entry.kind(),
+            row.estimated_tokens
+        )?;
+        if let Some(content) = row.content {
+            writeln!(out, "  {content}")?;
+        }
+        if let EntryBody::ScopeResult {
+            represented_attempt_id,
+            ..
+        } = row.entry.body
+        {
+            writeln!(out, "  Result of {represented_attempt_id}")?;
+        }
+    }
+    Ok(())
+}
+
+fn show_scopes(
+    out: &mut impl Write,
+    json_output: bool,
+    session: SessionId,
+    state: &SessionState,
+    objects: &Path,
+) -> Result<()> {
+    let mut children = BTreeMap::<Option<AttemptId>, Vec<&ScopeAttempt>>::new();
+    for attempt in state.attempts.attempts() {
+        children
+            .entry(attempt.parent_attempt_id)
+            .or_default()
+            .push(attempt);
+    }
+    let mut stack: Vec<_> = children
+        .remove(&None)
+        .unwrap_or_default()
+        .into_iter()
+        .rev()
+        .map(|a| (0usize, a))
+        .collect();
+    let mut rows = Vec::new();
+    while let Some((depth, attempt)) = stack.pop() {
+        let scope = state
+            .scopes
+            .get(attempt.scope_id)
+            .context("missing scope for attempt")?;
+        let goal = text_object(objects, scope.shown_goal_ref())?;
+        let closure = state.context.closure(attempt.id);
+        let outcome = closure
+            .and_then(|c| c.outcome_id)
+            .map(|id| {
+                state
+                    .context
+                    .outcome(id)
+                    .with_context(|| format!("missing outcome {id}"))
+            })
+            .transpose()?;
+        let narrative = outcome
+            .and_then(|o| o.narrative_ref)
+            .map(|r| text_object(objects, r))
+            .transpose()?;
+        let mut renderings = BTreeMap::new();
+        for projection in outcome.into_iter().flat_map(|o| &o.projections) {
+            if let Some(reference) = projection.content_ref {
+                renderings.insert(projection.id, text_object(objects, reference)?);
+            }
+        }
+        if json_output {
+            rows.push(json!({
+                "depth": depth,
+                "scope": scope,
+                "goal": goal,
+                "attempt": attempt,
+                "closure": closure,
+                "outcome": outcome,
+                "narrative": narrative,
+                "projection_contents": renderings
+            }));
+        } else {
+            let indent = "  ".repeat(depth);
+            writeln!(out, "{indent}{} / {}  {goal}", scope.id(), attempt.id)?;
+            if let Some(closure) = closure {
+                writeln!(out, "{indent}  {:?}", closure.disposition)?;
+            } else {
+                writeln!(out, "{indent}  Open")?;
+            }
+            if let Some(outcome) = outcome {
+                writeln!(
+                    out,
+                    "{indent}  Outcome {}  {}",
+                    outcome.id,
+                    narrative.as_deref().unwrap_or("")
+                )?;
+                for p in &outcome.projections {
+                    let rendering = renderings.get(&p.id).map_or("", String::as_str);
+                    writeln!(
+                        out,
+                        "{indent}    {}  {}  {rendering}",
+                        p.rung.as_str(),
+                        p.id
+                    )?;
+                }
+            }
+        }
+        stack.extend(
+            children
+                .remove(&Some(attempt.id))
+                .unwrap_or_default()
+                .into_iter()
+                .rev()
+                .map(|a| (depth + 1, a)),
+        );
+    }
+    ensure!(
+        children.is_empty(),
+        "attempt tree contains unreachable attempts"
+    );
+    if json_output {
+        write_json(out, &json!({"session_id":session, "attempts":rows}))?;
+    } else if state.attempts.attempts().next().is_none() {
+        writeln!(out, "No scope attempts")?;
+    }
+    Ok(())
+}
