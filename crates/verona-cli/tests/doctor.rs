@@ -256,3 +256,120 @@ fn openai_only_install_has_healthy_roles_and_marks_anthropic_optional() {
     assert_eq!(check(&bad, "transport.openai")["status"], "failed");
     assert_eq!(check(&bad, "role.main")["status"], "failed");
 }
+
+#[test]
+fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_content() {
+    let setup = Setup::new();
+    fs::create_dir_all(setup.0.join("project/.claude/skills")).unwrap();
+    fs::create_dir_all(setup.0.join("project/.codex")).unwrap();
+    fs::create_dir_all(setup.0.join("home/.agents/skills/greeting")).unwrap();
+    fs::write(
+        setup.0.join("home/.agents/skills/greeting/SKILL.md"),
+        "---\nname: greeting\ndescription: Use this local fixture.\n---\nprivate skill body",
+    )
+    .unwrap();
+    fs::write(
+        setup.0.join("project/.claude/CLAUDE.md"),
+        "private prompt text",
+    )
+    .unwrap();
+    fs::write(
+        setup.0.join("project/.codex/config.toml"),
+        "[mcp_servers.alpha]\napi_key='private-MCP-key'\n",
+    )
+    .unwrap();
+    let project = setup.0.join("project").canonicalize().unwrap();
+    fs::write(setup.0.join("home/.claude.json"),serde_json::json!({
+        "mcpServers":{"shared":{"token":"private-msg"}},
+        "projects":{project.to_str().unwrap():{"mcpServers":{"local":{}}},"/elsewhere":{"mcpServers":{"foreign":{}}}}
+    }).to_string()).unwrap();
+    for enabled in [true, false] {
+        let checks = report(
+            setup
+                .doctor()
+                .args(["-c", &format!("instructions.sources.claude={enabled}")]),
+            1,
+        );
+        let instruction = check(&checks, "layouts.claude.instruction")["message"]
+            .as_str()
+            .unwrap();
+        assert!(instruction.contains(".claude/CLAUDE.md"));
+        assert!(instruction.contains(if enabled {
+            "Loaded in prompt"
+        } else {
+            "disabled by configuration"
+        }));
+        assert!(
+            check(&checks, "layouts.codex.mcp")["message"]
+                .as_str()
+                .unwrap()
+                .contains("declared servers: alpha")
+        );
+        assert!(
+            check(&checks, "layouts.agents.skills")["message"]
+                .as_str()
+                .unwrap()
+                .contains(".agents/skills")
+        );
+        assert!(
+            check(&checks, "layouts.skill")["message"]
+                .as_str()
+                .unwrap()
+                .contains("greeting/SKILL.md")
+        );
+        let private = check(&checks, "layouts.claude.mcp")["message"]
+            .as_str()
+            .unwrap();
+        assert!(private.contains(if enabled {
+            "declared servers: local, shared"
+        } else {
+            "disabled by configuration"
+        }));
+        assert!(!private.contains("foreign"));
+        let serialized = serde_json::to_string(&checks).unwrap();
+        assert!(
+            !serialized.contains("private prompt text")
+                && !serialized.contains("private-MCP-key")
+                && !serialized.contains("private skill body")
+        );
+    }
+}
+
+#[test]
+fn harness_home_overrides_select_the_matching_configuration_and_instruction_files() {
+    let setup = Setup::new();
+    let custom = setup.0.join("custom");
+    fs::create_dir_all(&custom).unwrap();
+    fs::create_dir_all(setup.0.join("home")).unwrap();
+    fs::write(
+        setup.0.join("home/.claude.json"),
+        r#"{"mcpServers":{"wrong-account":{}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        custom.join(".claude.json"),
+        r#"{"mcpServers":{"selected-account":{}}}"#,
+    )
+    .unwrap();
+    fs::write(custom.join("AGENTS.md"), "custom Codex guidance").unwrap();
+    fs::write(custom.join("CLAUDE.md"), "custom Claude guidance").unwrap();
+    let checks = report(
+        setup
+            .doctor()
+            .env("CLAUDE_CONFIG_DIR", &custom)
+            .env("CODEX_HOME", &custom),
+        1,
+    );
+    let state = check(&checks, "layouts.claude.mcp")["message"]
+        .as_str()
+        .unwrap();
+    assert!(state.contains("selected-account") && !state.contains("wrong-account"));
+    for source in ["layouts.claude.instruction", "layouts.codex.instruction"] {
+        assert!(
+            check(&checks, source)["message"]
+                .as_str()
+                .unwrap()
+                .contains("Loaded in prompt")
+        );
+    }
+}

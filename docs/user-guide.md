@@ -71,11 +71,16 @@ iterations = 40
 
 [budgets.scope]
 iterations = 10
+
+[budgets.child]
+iterations = 5
 ```
 
 Use a `[budgets.scopes."<scope ID>"]` table to change individual limits for one logical scope. Its spending includes nested scope work and every retry of the same goal. Context rewinds and session restarts retain spending. A checkout cannot raise the host's limits. A client may apply a new host configuration with `Session::apply_config`.
 
-Tokens include input, output and cache usage. Cost uses the session's frozen catalog prices and is measured in whole millionths of a US dollar. Each dispatched model invocation counts once, including a fallback that uses a different model. Elapsed time begins when the session is created or a scope is defined and includes idle time.
+Each detached child starts with the tighter of its session limits and the parent's per-child allowance. The reservation preserves this allowance on retry. Child and grandchild work also counts toward each ancestor session and the inline scopes in which it delegated the work. Children sharing a token, cost or invocation ceiling take turns dispatching model requests, including across engine processes. A child's result identifies an exhausted ancestor. Each session keeps its own elapsed clock.
+
+Tokens include input, output and cache usage. Cost uses each contributing session's frozen catalog prices and is measured in whole millionths of a US dollar. Each dispatched model invocation counts once, including a fallback that uses a different model. Elapsed time begins when the session is created or a scope is defined and includes idle time.
 
 The engine records a warning at 80% of each limit, rounded down. Time warnings arrive during a running request or tool. Token and cost checks use the provider's reported usage, so a single response can cross the limit in one step. If a required price or token count is unknown, the engine stops before spending more. A budget stop cancels pending tool calls, records the reason in the session transcript, and returns `budget_limit` in headless JSON with exit code 1.
 

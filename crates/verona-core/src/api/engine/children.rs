@@ -49,6 +49,7 @@ pub(super) struct Reservation {
     pub(super) task: SentMessage,
     pub(super) parent: SessionChildOf,
     pub(super) mode: PermissionMode,
+    pub(super) allowance: crate::budgets::Quota,
 }
 
 // The parent's effective ceiling and routing context belong to the frozen
@@ -59,6 +60,8 @@ struct InitialTask {
     #[serde(flatten)]
     item: Item,
     parent_mode: PermissionMode,
+    #[serde(default)]
+    allowance: crate::budgets::Quota,
     parent_attempt: Option<verona_model::id::AttemptId>,
 }
 
@@ -211,6 +214,7 @@ fn reserve(
         return Ok(Reservation {
             task: prior.clone(),
             mode: recorded.parent_mode,
+            allowance: recorded.allowance,
             parent: SessionChildOf {
                 parent_session_id: s.id(),
                 parent_attempt_id: recorded.parent_attempt,
@@ -246,9 +250,13 @@ fn reserve(
         }),
     );
     let cause = s.event_ref(spawn.id);
+    let settings = s.settings().map_err(storage)?;
     let initial = InitialTask {
         item: Item::text(Role::User, task),
-        parent_mode: s.settings().map_err(storage)?.permission_mode,
+        parent_mode: settings.permission_mode,
+        allowance: crate::budgets::Limits::parse(settings.ambient.get("budgets"))
+            .map_err(storage)?
+            .child,
         parent_attempt: s
             .state()
             .context
@@ -277,6 +285,7 @@ fn reserve(
             sent_by: rows[1],
         },
         mode: initial.parent_mode,
+        allowance: initial.allowance,
         parent: SessionChildOf {
             parent_session_id: s.id(),
             parent_attempt_id: initial.parent_attempt,

@@ -5,6 +5,7 @@
 //! Elapsed time starts at session creation or scope declaration and includes idle
 //! time. The writer arms a timer during provider, approval and tool waits.
 
+pub(crate) mod family;
 pub(crate) mod timer;
 
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,7 @@ use verona_model::{
     apply::{AnyEvent, Payload},
     control::ControlChange,
     event::{EventKind, JournalEvent},
-    id::{AttemptId, InvocationId, ScopeId, Seq},
+    id::{AttemptId, InvocationId, ScopeId, Seq, SessionId},
     invocation::DispatchStatus,
     refs::{ActorRef, Timestamp},
 };
@@ -33,7 +34,7 @@ use crate::{
 
 /// Cumulative limits, in whole tokens, millionths of a US dollar,
 /// milliseconds from creation, and distinct model invocations.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Quota {
     /// Total input (including cache reads and writes) plus generated output tokens.
@@ -46,12 +47,37 @@ pub struct Quota {
     pub iterations: Option<u64>,
 }
 
+impl Quota {
+    const fn has_provider_limit(self) -> bool {
+        self.tokens.is_some() || self.iterations.is_some() || self.cost_microusd.is_some()
+    }
+
+    /// Applies the lower of each specified ceiling. An omitted value imposes no additional restriction.
+    #[must_use]
+    pub(crate) fn tightened(self, other: Self) -> Self {
+        fn lower(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+            match (a, b) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                _ => a.or(b),
+            }
+        }
+        Self {
+            tokens: lower(self.tokens, other.tokens),
+            cost_microusd: lower(self.cost_microusd, other.cost_microusd),
+            elapsed_ms: lower(self.elapsed_ms, other.elapsed_ms),
+            iterations: lower(self.iterations, other.iterations),
+        }
+    }
+}
+
 /// The `budgets` configuration section. Every limit defaults to unlimited.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
     /// Limits across the entire session.
     pub session: Quota,
+    /// Additional ceiling frozen for each newly reserved child session.
+    pub child: Quota,
     /// Default limits for each logical inline scope, including work in its descendants.
     pub scope: Quota,
     /// Per-scope overrides. Fields omitted here inherit the default scope limit.
@@ -66,6 +92,15 @@ impl Limits {
             .transpose()
             .map(Option::unwrap_or_default)
             .map_err(SettingsError::from)
+    }
+
+    fn quota(&self, scope: Option<ScopeId>) -> Quota {
+        Quota {
+            tokens: self.limit(scope, Metric::Tokens),
+            cost_microusd: self.limit(scope, Metric::CostMicrousd),
+            elapsed_ms: self.limit(scope, Metric::ElapsedMs),
+            iterations: self.limit(scope, Metric::Iterations),
+        }
     }
 
     fn limit(&self, scope: Option<ScopeId>, metric: Metric) -> Option<u64> {
@@ -122,6 +157,9 @@ impl Metric {
 /// once billing information required to enforce it is unavailable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BudgetStop {
+    /// Ancestor session whose allowance stopped this child, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ancestor: Option<SessionId>,
     /// Logical scope, or the entire session when absent.
     pub scope: Option<ScopeId>,
     /// The constrained quantity.
@@ -133,7 +171,7 @@ pub struct BudgetStop {
 }
 impl BudgetStop {
     fn key(&self) -> String {
-        key(self.scope, self.metric)
+        accounting_key(self.ancestor, self.scope, self.metric)
     }
 }
 impl fmt::Display for BudgetStop {
@@ -154,6 +192,23 @@ impl fmt::Display for BudgetStop {
         }
     }
 }
+fn accounting_key(owner: Option<SessionId>, scope: Option<ScopeId>, metric: Metric) -> String {
+    let name = key(scope, metric);
+    match owner {
+        Some(parent) => format!("ancestor/{parent}/{name}"),
+        None => name,
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "catalog cost is a nonnegative USD estimate rounded down to whole microdollars"
+)]
+fn microusd(usd: f64) -> u64 {
+    (usd * 1_000_000.0).floor() as u64
+}
+
 fn key(scope: Option<ScopeId>, metric: Metric) -> String {
     scope.map_or_else(
         || format!("session/{}", metric.name()),
@@ -169,29 +224,14 @@ struct Spend {
 }
 
 impl Spend {
-    fn value(&self, metric: Metric, age: u64) -> Option<u64> {
-        match metric {
-            Metric::Iterations => Some(self.iterations),
-            Metric::ElapsedMs => Some(age),
-            Metric::Tokens => {
-                let u = &self.usage;
-                let total = u
-                    .input_tokens
-                    .saturating_add(u.output_tokens)
-                    .saturating_add(u.cache_read_tokens)
-                    .saturating_add(u.cache_write_tokens);
-                (!self.unknown_tokens).then(|| u64::try_from(total).unwrap_or(u64::MAX))
-            }
-            Metric::CostMicrousd => {
-                // Catalog rates are floating-point USD. Aggregate the charges
-                // before converting to whole microdollars once. Saturating
-                // float-to-integer conversion also covers very large costs.
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                self.usage
-                    .cost_usd
-                    .map(|usd| (usd * 1_000_000.0).floor() as u64)
-            }
-        }
+    fn tokens(&self) -> Option<u64> {
+        let u = &self.usage;
+        let total = u
+            .input_tokens
+            .saturating_add(u.output_tokens)
+            .saturating_add(u.cache_read_tokens)
+            .saturating_add(u.cache_write_tokens);
+        (!self.unknown_tokens).then(|| u64::try_from(total).unwrap_or(u64::MAX))
     }
 }
 
@@ -267,6 +307,9 @@ impl Meter {
             .read_events(&s.id(), self.since)
             .map_err(api::ApiError::from)?
         {
+            if row.seq > s.head() {
+                break;
+            }
             if row.kind == EventKind::SessionCreated {
                 self.started.insert(None, row.recorded_at);
             }
@@ -339,18 +382,26 @@ impl Meter {
     }
 }
 
-fn scope_chain(s: &Session, mut attempt: Option<AttemptId>) -> Vec<Option<ScopeId>> {
+fn scope_chain(s: &Session, attempt: Option<AttemptId>) -> Vec<Option<ScopeId>> {
+    scopes(attempt, |id| {
+        s.state()
+            .attempts
+            .get(id)
+            .map(|a| (a.scope_id, a.parent_attempt_id))
+    })
+}
+
+fn scopes(
+    mut attempt: Option<AttemptId>,
+    lookup: impl Fn(AttemptId) -> Option<(ScopeId, Option<AttemptId>)>,
+) -> Vec<Option<ScopeId>> {
     let mut scopes = vec![None];
     let mut visited = BTreeSet::new();
-    while let Some(frame) = attempt
-        .filter(|id| visited.insert(*id))
-        .and_then(|id| s.state().attempts.get(id))
-    {
-        let scope = Some(frame.scope_id);
-        if !scopes.contains(&scope) {
-            scopes.push(scope);
+    while let Some((id, parent)) = attempt.filter(|id| visited.insert(*id)).and_then(&lookup) {
+        if !scopes.contains(&Some(id)) {
+            scopes.push(Some(id));
         }
-        attempt = frame.parent_attempt_id;
+        attempt = parent;
     }
     scopes
 }
@@ -375,29 +426,60 @@ fn notice(s: &Session, reason: &BudgetStop) -> Result<EventDraft, LoopError> {
 }
 
 impl AgentLoop {
+    pub(crate) async fn budget_admission(&mut self) -> Result<bool, LoopError> {
+        if let Some(reason) = self.check_budgets()? {
+            return Err(LoopError::BudgetReached(reason));
+        }
+        while let Some(gate) = self.family.lock() {
+            let root = gate.root;
+            let Some(acquired) = self
+                .steering
+                .wait(&mut self.session, None, gate.acquire())
+                .await
+            else {
+                return Ok(false);
+            };
+            self.family.permit = Some(acquired?);
+            if let Some(reason) = self.check_budgets()? {
+                return Err(LoopError::BudgetReached(reason));
+            }
+            if self.family.root == Some(root) {
+                break;
+            }
+            // A host can replace the controlling ancestor while this writer waits.
+            self.family.permit = None;
+        }
+        Ok(true)
+    }
+
     pub(crate) fn check_budgets(&mut self) -> Result<Option<BudgetStop>, LoopError> {
         self.budgets.configure(&mut self.session)?;
         self.steering.budget_timers = timer::Timers::default();
-        if self.budgets.limits == Limits::default() {
+        if self.budgets.limits == Limits::default() && self.session.state().session.parent.is_none()
+        {
+            self.family.clear_root();
             return Ok(None);
         }
-        self.budgets
-            .refresh(&self.session, &self.providers.catalog)?;
-        let active = scope_chain(&self.session, self.top_attempt()?);
-        let now = self.session.env().clock.now().as_millis();
+        let active = self.top_attempt()?;
+        let targets = self.family.targets(
+            &self.session,
+            &mut self.budgets,
+            &self.providers.catalog,
+            active,
+        )?;
         let mut drafts = vec![];
         let mut stop = None;
         let timer_now = tokio::time::Instant::now();
-        for scope in active {
-            let started = self
-                .budgets
-                .started
-                .get(&scope)
-                .map_or(now, |at| at.as_millis());
-            let age = u64::try_from(now.saturating_sub(started)).unwrap_or_default();
-            let tally = self.budgets.spend.entry(scope).or_default();
+        for target in targets {
+            let family::Target {
+                owner,
+                scope,
+                quota,
+                spend,
+                age,
+            } = target;
             for metric in Metric::ALL {
-                let name = key(scope, metric);
+                let name = accounting_key(owner, scope, metric);
                 let old = self
                     .session
                     .state()
@@ -406,7 +488,7 @@ impl AgentLoop {
                     .get(&name)
                     .copied()
                     .unwrap_or_default();
-                let limit = self.budgets.limits.limit(scope, metric);
+                let limit = metric.limit(&quota);
                 let mut control = |change| {
                     drafts.push(EventDraft::new(
                         self.session.next_id(),
@@ -423,7 +505,7 @@ impl AgentLoop {
                 let Some(limit) = limit else {
                     continue;
                 };
-                let spent = tally.value(metric, age).map(|v| v.max(old.spent));
+                let spent = spend.value(metric, age).map(|v| v.max(old.spent));
                 if let Some(current) = spent
                     && current > old.spent
                 {
@@ -433,6 +515,7 @@ impl AgentLoop {
                     });
                 }
                 let reason = BudgetStop {
+                    ancestor: owner,
                     scope,
                     metric,
                     spent,

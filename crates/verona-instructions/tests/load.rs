@@ -675,3 +675,167 @@ fn a_new_claude_alias_can_expand_previously_loaded_agents_content() {
             .is_none()
     );
 }
+
+#[test]
+fn compatibility_resources_respect_source_toggles_project_boundaries_and_file_types() {
+    use verona_instructions::{
+        SearchPlan,
+        layouts::{Harness, HarnessHomes, HarnessSources, LayoutKind},
+    };
+    let tmp = TempDir::new();
+    tmp.mkdir("repo/.git");
+    let cwd = tmp.mkdir("repo/sub");
+    let home = tmp.mkdir("home");
+    let claude = tmp.write("repo/.claude/CLAUDE.md", "project");
+    let global = tmp.write("home/.codex/AGENTS.md", "user");
+    let mcp = tmp.write("repo/.mcp.json", "{}");
+    let config = tmp.write("repo/sub/.codex/config.toml", "[mcp_servers]");
+    let hidden = tmp.write("repo/sub/leaf/.codex/config.toml", "outside cwd");
+    let personal = tmp.mkdir("home/.agents/skills");
+    let shared = tmp.mkdir("repo/.agents/skills");
+    let broken = tmp.write("repo/sub/.agents/skills", "wrong file type");
+    let claude_skills = tmp.mkdir("repo/.claude/skills");
+    let plan = SearchPlan::new(&cwd, None, None).unwrap();
+    let homes = HarnessHomes::under(home);
+    let report = plan.harness_layouts(
+        &homes,
+        HarnessSources {
+            claude: false,
+            ..Default::default()
+        },
+    );
+    for path in [mcp, claude.clone(), claude_skills.clone()] {
+        assert!(
+            report
+                .paths
+                .iter()
+                .any(|r| r.path == path && !r.enabled && r.source == Harness::Claude)
+        );
+    }
+    assert!(report.paths.iter().any(|r| r.path == global
+        && r.scope == InstructionScope::User
+        && r.kind == LayoutKind::Instruction));
+    assert!(
+        report
+            .paths
+            .iter()
+            .any(|r| r.path == config && r.enabled && r.kind == LayoutKind::McpConfig)
+    );
+    assert!(!report.paths.iter().any(|r| r.path == hidden));
+    assert!(
+        report
+            .paths
+            .iter()
+            .any(|r| r.path == broken && r.error.is_some())
+    );
+    assert_eq!(
+        report.skill_dirs().map(|r| &r.path).collect::<Vec<_>>(),
+        [&personal, &shared]
+    );
+    let all = plan.harness_layouts(&homes, HarnessSources::default());
+    assert_eq!(
+        all.skill_dirs().map(|r| &r.path).collect::<Vec<_>>(),
+        [&personal, &shared, &claude_skills]
+    );
+}
+
+#[test]
+fn override_selection_user_import_roots_and_disabled_sources_apply_to_initial_and_nested_loads() {
+    use verona_instructions::{
+        imports::InstructionSettings,
+        layouts::{HarnessHomes, HarnessSources},
+    };
+    let tmp = TempDir::new();
+    let root = tmp.mkdir("repo/.git").parent().unwrap().to_owned();
+    let home = tmp.mkdir("home");
+    let global = tmp.write("home/.codex/AGENTS.md", "personal baseline");
+    tmp.write("home/.codex/AGENTS.override.md", "  \n\t");
+    let user = tmp.write("home/.claude/CLAUDE.md", "@rules.md @../outside.md");
+    let local_rule = tmp.write("home/.claude/rules.md", "personal rule");
+    tmp.write("home/outside.md", "outside the personal layout");
+    let ordinary = tmp.write("repo/AGENTS.md", "ordinary");
+    let override_path = tmp.write("repo/AGENTS.override.md", "override");
+    let nested = tmp.write("repo/sub/.claude/CLAUDE.md", "@notes.md");
+    let note = tmp.write("repo/sub/.claude/notes.md", "nested note");
+    let loader = InstructionLoader::new(&root).with_harness_homes(HarnessHomes::under(&home));
+    let snapshot = loader.load().unwrap();
+    for file in [&global, &user, &local_rule, &override_path] {
+        assert!(snapshot.contains(file), "{file:?}");
+    }
+    assert!(!snapshot.contains(&ordinary));
+    assert!(!snapshot.text.contains("outside the personal layout"));
+    assert!(
+        snapshot
+            .skipped
+            .iter()
+            .any(|skipped| skipped.path.ends_with("outside.md"))
+    );
+    let closest = loader
+        .load_closest(&root.join("sub/next.txt"), &snapshot)
+        .unwrap()
+        .unwrap();
+    assert_eq!(paths(&closest), [nested, note]);
+    let loader = loader.with_settings(InstructionSettings {
+        sources: HarnessSources {
+            claude: false,
+            codex: false,
+            agents: true,
+        },
+        ..Default::default()
+    });
+    let snapshot = loader.load().unwrap();
+    assert_eq!(paths(&snapshot), [ordinary]);
+    assert!(
+        loader
+            .load_closest(&root.join("sub/next.txt"), &snapshot)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn every_combination_of_layout_switches_preserves_other_sources() {
+    use verona_instructions::{imports::InstructionSettings, layouts::HarnessSources};
+    let tmp = TempDir::new();
+    let base = tmp.write("AGENTS.md", "ordinary rules");
+    let override_file = tmp.write("AGENTS.override.md", "Codex rules");
+    let claude_file = tmp.write(".claude/CLAUDE.md", "Claude rules");
+    let claude_skills = tmp.mkdir(".claude/skills");
+    let agent_skills = tmp.mkdir(".agents/skills");
+    let codex_skills = tmp.mkdir(".codex/skills");
+    for mask in 0..8 {
+        let sources = HarnessSources {
+            claude: mask & 1 != 0,
+            codex: mask & 2 != 0,
+            agents: mask & 4 != 0,
+        };
+        let loader = InstructionLoader::new(tmp.path()).with_settings(InstructionSettings {
+            sources,
+            ..Default::default()
+        });
+        let files = loader.load().unwrap();
+        assert_eq!(files.contains(&base), !sources.codex);
+        assert_eq!(files.contains(&override_file), sources.codex);
+        assert_eq!(files.contains(&claude_file), sources.claude);
+        let paths = loader.harness_layouts().unwrap();
+        let skills = paths.skill_dirs().map(|s| &s.path).collect::<Vec<_>>();
+        assert_eq!(skills.contains(&&claude_skills), sources.claude);
+        assert_eq!(skills.contains(&&codex_skills), sources.codex);
+        assert_eq!(skills.contains(&&agent_skills), sources.agents);
+    }
+}
+
+#[test]
+fn an_already_loaded_hidden_instruction_still_allows_a_new_parent_instruction() {
+    let tmp = TempDir::new();
+    tmp.mkdir(".git");
+    tmp.write("sub/.claude/CLAUDE.md", "sub rules");
+    let loader = InstructionLoader::new(tmp.path().join("sub"));
+    let startup = loader.load().unwrap();
+    let new = tmp.write("AGENTS.md", "new parent rules");
+    let fresh = loader
+        .load_closest(Path::new("next.rs"), &startup)
+        .unwrap()
+        .unwrap();
+    assert_eq!(paths(&fresh), [new]);
+}

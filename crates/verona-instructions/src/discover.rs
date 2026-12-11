@@ -13,7 +13,11 @@
 //! `CLAUDE.md` second (see [`INSTRUCTION_FILE_NAMES`]). Because later text
 //! is read as more specific, `CLAUDE.md` takes precedence over `AGENTS.md`
 //! in the same directory, and a closer directory takes precedence over an
-//! outer one. The loader can reverse the two names with its precedence setting.
+//! outer one. The loader can reverse the two families with its precedence setting.
+//! With compatibility enabled, a nonblank `AGENTS.override.md` takes the
+//! AGENTS position. Claude project files can also live in `.claude`, and
+//! `CLAUDE.local.md` follows the other Claude files at its level. See
+//! [`crate::layouts`] for the recognized sources.
 //!
 //! # Project root
 //!
@@ -31,13 +35,14 @@
 //! resolve to the same file are loaded once, under the first name found.
 
 use std::collections::HashSet;
-use std::io;
+use std::io::{self, BufRead};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::imports::Precedence;
+use crate::imports::{InstructionSettings, Precedence};
+use crate::layouts::{CLAUDE_PROJECT_FILES, HarnessHomes, HarnessSources};
 
 /// The cross-tool instruction file name.
 pub const AGENTS_MD: &str = "AGENTS.md";
@@ -97,6 +102,8 @@ pub struct Discovery {
     /// Each directly discovered spelling retains its own import scope even
     /// when another discovery root already supplied the same physical bytes.
     pub(crate) roots: Vec<Candidate>,
+    /// Directory whose instruction layouts matched a closest-directory search.
+    pub(crate) matched_dir: Option<PathBuf>,
     /// Files to load, in load order.
     pub files: Vec<Candidate>,
     /// Instruction file names that exist but cannot be loaded.
@@ -178,26 +185,55 @@ impl SearchPlan {
     /// Finds the instruction files for this plan, in load order.
     #[must_use]
     pub fn discover(&self) -> Discovery {
-        self.discover_ordered(Precedence::default())
+        self.discover_ordered(&InstructionSettings::default(), &HarnessHomes::default())
     }
 
-    pub(crate) fn discover_ordered(&self, precedence: Precedence) -> Discovery {
+    pub(crate) fn discover_ordered(
+        &self,
+        settings: &InstructionSettings,
+        homes: &HarnessHomes,
+    ) -> Discovery {
         let mut seen = HashSet::new();
         let mut discovery = Discovery::default();
+        for family in settings.precedence.file_names() {
+            let user = match family {
+                AGENTS_MD if settings.sources.codex => {
+                    homes.codex.as_deref().map(|dir| (dir, agents_name(dir)))
+                }
+                CLAUDE_MD if settings.sources.claude => {
+                    homes.claude.as_deref().map(|dir| (dir, CLAUDE_MD))
+                }
+                _ => None,
+            };
+            if let Some((dir, name)) = user {
+                probe_names(
+                    dir,
+                    InstructionScope::User,
+                    [name],
+                    &mut seen,
+                    &mut discovery,
+                );
+            }
+        }
         if let Some(user_dir) = &self.user_dir {
-            probe_dir(
+            let names = settings
+                .precedence
+                .file_names()
+                .into_iter()
+                .filter(|n| *n != CLAUDE_MD || settings.sources.claude);
+            probe_names(
                 user_dir,
                 InstructionScope::User,
-                precedence,
+                names,
                 &mut seen,
                 &mut discovery,
             );
         }
         for dir in self.project_dirs() {
-            probe_dir(
+            probe_project(
                 &dir,
-                InstructionScope::Project,
-                precedence,
+                settings.precedence,
+                settings.sources,
                 &mut seen,
                 &mut discovery,
             );
@@ -225,14 +261,19 @@ impl SearchPlan {
         path: &Path,
         exclude: &HashSet<PathBuf>,
     ) -> Result<Discovery, DiscoverError> {
-        self.closest_ordered(path, exclude, Precedence::default(), &HashSet::new())
+        self.closest_ordered(
+            path,
+            exclude,
+            &InstructionSettings::default(),
+            &HashSet::new(),
+        )
     }
 
     pub(crate) fn closest_ordered(
         &self,
         path: &Path,
         exclude: &HashSet<PathBuf>,
-        precedence: Precedence,
+        settings: &InstructionSettings,
         searched_dirs: &HashSet<PathBuf>,
     ) -> Result<Discovery, DiscoverError> {
         let absolute = if path.is_absolute() {
@@ -258,13 +299,14 @@ impl SearchPlan {
             if searched_dirs.contains(dir) {
                 continue;
             }
-            if probe_dir(
+            if probe_project(
                 dir,
-                InstructionScope::Project,
-                precedence,
+                settings.precedence,
+                settings.sources,
                 &mut seen,
                 &mut found,
             ) {
+                found.matched_dir = Some(dir.to_owned());
                 break;
             }
         }
@@ -342,17 +384,72 @@ fn probe(path: &Path) -> Probe {
     }
 }
 
-/// Probes both instruction file names in `dir`, appending to `out`.
-/// Returns whether any new file was found.
-fn probe_dir(
+fn agents_name(dir: &Path) -> &'static str {
+    let path = dir.join("AGENTS.override.md");
+    if path.is_file()
+        && std::fs::File::open(path)
+            .and_then(|f| {
+                let mut reader = io::BufReader::new(f);
+                loop {
+                    let bytes = reader.fill_buf()?;
+                    if bytes.is_empty() {
+                        return Ok(false);
+                    }
+                    if bytes.iter().any(|b| !b.is_ascii_whitespace()) {
+                        return Ok(true);
+                    }
+                    let len = bytes.len();
+                    reader.consume(len);
+                }
+            })
+            .unwrap_or(false)
+    {
+        "AGENTS.override.md"
+    } else {
+        AGENTS_MD
+    }
+}
+
+fn probe_project(
+    dir: &Path,
+    precedence: Precedence,
+    sources: HarnessSources,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Discovery,
+) -> bool {
+    let mut names = Vec::new();
+    for family in precedence.file_names() {
+        if family == AGENTS_MD {
+            names.push(if sources.codex {
+                agents_name(dir)
+            } else {
+                AGENTS_MD
+            });
+            if sources.claude {
+                names.push(".claude/AGENTS.md");
+            }
+        } else if sources.claude {
+            names.extend(
+                CLAUDE_PROJECT_FILES
+                    .iter()
+                    .copied()
+                    .filter(|name| !name.ends_with(AGENTS_MD)),
+            );
+        }
+    }
+    probe_names(dir, InstructionScope::Project, names, seen, out)
+}
+
+/// Record every root traversal but keep one content candidate per canonical path.
+fn probe_names(
     dir: &Path,
     scope: InstructionScope,
-    precedence: Precedence,
+    names: impl IntoIterator<Item = &'static str>,
     seen: &mut HashSet<PathBuf>,
     out: &mut Discovery,
 ) -> bool {
     let mut any = false;
-    for name in precedence.file_names() {
+    for name in names {
         let path = dir.join(name);
         match probe(&path) {
             Probe::Absent => {}

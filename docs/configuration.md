@@ -58,7 +58,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Language server commands and file detection. |
 | `[instructions]` | `verona-instructions` | Instruction file precedence and external imports. |
-| `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions and scopes. |
+| `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 
 <!-- END generated configuration sections -->
 
@@ -156,3 +156,24 @@ chat_template_kwargs = { enable_thinking = false }
 ```
 
 Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)
+
+## Other harness layouts
+
+New sessions can load project instructions from `.claude/CLAUDE.md` and `CLAUDE.local.md`. A nonempty `AGENTS.override.md` takes the place of the ordinary `AGENTS.md` in the same project directory. Verona checks each directory from the repository root down to the working directory. It also looks for personal instructions under `~/.codex` and `~/.claude`. The host can override these directories with `CODEX_HOME` and `CLAUDE_CONFIG_DIR`. With `CLAUDE_CONFIG_DIR` set, the user MCP state file is `$CLAUDE_CONFIG_DIR/.claude.json`. The same instruction byte cap applies across sources. [Claude Code configuration directories](https://code.claude.com/docs/en/devcontainer) and [Codex instruction discovery](https://learn.chatgpt.com/docs/agent-configuration/agents-md) describe the upstream layouts.
+
+Each compatibility source is enabled by default. To disable one, use the effective configuration or a command-line override such as `-c instructions.sources.claude=false`.
+
+```toml
+[instructions.sources]
+claude = true
+codex = true
+agents = true
+```
+
+| Source | Recognized resources |
+| --- | --- |
+| `claude` | Claude instruction files, including `.claude/AGENTS.md`; user and project `.claude/skills`; the project-root `.mcp.json` and user `~/.claude.json` MCP configuration candidates |
+| `codex` | User `AGENTS.override.md` or `AGENTS.md`, project `AGENTS.override.md`, user and project `.codex/config.toml` MCP configuration candidates, and legacy `.codex/skills` directories |
+| `agents` | User and project `.agents/skills` directories |
+
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The report reads MCP server names from Codex configuration and from Claude’s user and current-project settings. Other projects’ entries and configuration values stay out of the report. Discovery leaves project server startup to the MCP client and its approval flow.

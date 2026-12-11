@@ -213,6 +213,12 @@ pub struct RunOutcome {
 /// Why a run stopped with an error. The loop is idle again.
 #[derive(Debug, thiserror::Error)]
 pub enum LoopError {
+    /// The shared provider-dispatch lock could not be used.
+    #[error("could not lock the session family budget: {0}")]
+    BudgetLock(std::io::Error),
+    /// Cross-session accounting could not verify the journaled links.
+    #[error("invalid session family budget: {0}")]
+    BudgetFamily(String),
     /// The versioned budget notice could not be rendered.
     #[error(transparent)]
     BudgetNotice(#[from] verona_prompt::template::TemplateError),
@@ -389,6 +395,7 @@ pub struct AgentLoop {
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
     pub(crate) budgets: crate::budgets::Meter,
+    pub(crate) family: crate::budgets::family::Family,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
     cache_plan: Option<(
@@ -512,6 +519,7 @@ impl AgentLoop {
             scheduler: SchedulerConfig::default(),
             steering: RunInput::default(),
             budgets: crate::budgets::Meter::default(),
+            family: crate::budgets::family::Family::default(),
         })
     }
 
@@ -574,6 +582,7 @@ impl AgentLoop {
         let stop = self
             .iterate(&mut invocations, &mut operations, &mut structured_output)
             .await;
+        self.family.permit = None;
         let stop = match (
             self.steering.budget_stop.take(),
             self.steering.timer_failure.take(),
@@ -622,6 +631,7 @@ impl AgentLoop {
             let invocation_id = input.invocation_id;
             let response = output.response;
             let accepted = self.accept(&input, &response, output.output_ref, attempt)?;
+            self.family.permit = None;
             if !accepted.calls.is_empty() {
                 if let Some(reason) = self.check_budgets()? {
                     self.steering.stop_for_budget(reason);
@@ -1740,6 +1750,7 @@ mod tests {
             .submit(&Item::text(Role::User, "another turn"))
             .unwrap();
         let stop = LoopStop::BudgetLimit(BudgetStop {
+            ancestor: None,
             scope: None,
             metric: Metric::Tokens,
             limit: 10,
@@ -1770,6 +1781,7 @@ mod tests {
             );
             budget(&mut h.agent, &format!("budgets.session.{key}=10"));
             let stop = LoopStop::BudgetLimit(crate::budgets::BudgetStop {
+                ancestor: None,
                 scope: None,
                 metric,
                 limit: 10,
@@ -1827,6 +1839,7 @@ mod tests {
         assert_eq!(
             outcome.stop,
             LoopStop::BudgetLimit(crate::budgets::BudgetStop {
+                ancestor: None,
                 scope: None,
                 metric: crate::budgets::Metric::ElapsedMs,
                 spent: Some(60000),

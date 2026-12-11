@@ -857,6 +857,7 @@ async fn budget_counts_nested_attempts_and_preserves_spend_across_scope_retry() 
     assert_eq!(
         run.stop,
         LoopStop::BudgetLimit(crate::budgets::BudgetStop {
+            ancestor: None,
             scope: Some(scope),
             metric: crate::budgets::Metric::Iterations,
             spent: Some(4),
