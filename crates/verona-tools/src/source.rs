@@ -4,19 +4,20 @@
 //! local names and definitions. The registry qualifies names before advertising
 //! them and dispatches calls using the original local name.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::watch;
+use verona_catalog::family::ModelFamily;
 
 use crate::{
     context::ToolContext,
     meta::ToolMeta,
     registry::{RegistryError, ToolOrigin, ToolRegistry, validate_namespace},
     result::{ToolError, ToolResult},
-    tool::{Tool, ToolDefinition},
+    tool::{Tool, ToolDefinition, ToolVariant},
 };
 
 /// Whether the host accepts a source's behavioral hints for scheduling and permissions.
@@ -244,6 +245,9 @@ impl Tool for SourceTool {
     }
     fn output_schema(&self) -> Option<Value> {
         self.definition.output_schema.clone()
+    }
+    fn variants(&self) -> BTreeMap<ModelFamily, ToolVariant> {
+        self.definition.variants.clone()
     }
     fn meta(&self) -> ToolMeta {
         self.definition.meta

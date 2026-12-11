@@ -501,7 +501,7 @@ impl AgentLoop {
         if let Some(epoch) = session.epoch() {
             setup.preamble = read_object(&session, epoch.preamble_ref)?;
         } else if let Some(contract) = contract {
-            setup.preamble.0.system.push(contract.instruction());
+            setup.preamble.base.system.push(contract.instruction());
         }
         crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
             .map_err(ScheduleError::from)?;
@@ -1228,7 +1228,7 @@ mod tests {
             tools
                 .register(ToolOrigin::Builtin, meddle.clone())
                 .expect("register meddle");
-            let preamble = RequestPreamble(Preamble {
+            let preamble = RequestPreamble::from(Preamble {
                 system: vec![SystemBlock::new("preamble:system:0", "Be brief.")],
                 tools: tools
                     .definitions()

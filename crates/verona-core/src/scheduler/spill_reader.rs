@@ -25,7 +25,7 @@ const SOURCE: &str = "preamble:verona:read_spill";
 pub(super) fn advertised(setup: &LoopSetup) -> bool {
     setup
         .preamble
-        .0
+        .base
         .tools
         .iter()
         .any(|t| t.source.as_str() == SOURCE && t.spec.name() == NAME)
@@ -41,11 +41,16 @@ pub(crate) fn install_spill_reader(
         if !new_epoch
             || setup.tools.is_empty()
             || setup.tools.contains(NAME)
-            || setup.preamble.0.tools.iter().any(|t| t.spec.name() == NAME)
+            || setup
+                .preamble
+                .base
+                .tools
+                .iter()
+                .any(|t| t.spec.name() == NAME)
         {
             return Ok(());
         }
-        setup.preamble.0.tools.push(ToolDefinition::function(
+        setup.preamble.base.tools.push(ToolDefinition::function(
             SOURCE,
             NAME,
             Reader.description(),

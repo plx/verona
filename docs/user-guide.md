@@ -61,6 +61,12 @@ Use `verona models resolve main --explain` to see why the headless runtime selec
 
 Use `read` or `view_image` to inspect a local screenshot. Both accept a file path and return a native image in the next model request. Verona recognizes PNG, JPEG, GIF, WebP, BMP, TIFF and ICO, including extensionless images with a recognized signature. It displays the first frame, applies the recorded orientation, and resizes oversized images proportionally. The preview has a longest side of at most 1,568 pixels and at most 3.5 MB of encoded image bytes before base64. Source files are limited to 64 MiB and decoded pixels to 192 MiB. `view_image` checks both its named permissions and the file's read permissions.
 
+### Model-specific tool definitions
+
+An SDK tool can implement `Tool::variants` to supply a description and input schema for each model family. Every presentation uses the same qualified tool name, implementation and permissions. Verona chooses the longest registered family matching the model ID on a hyphen boundary after any provider prefix. For example, `gpt-oss` takes precedence over `gpt` for `openai/gpt-oss-120b`. ChatGPT and OpenAI’s numbered reasoning models can fall back to the `gpt` family. Models without a matching variant receive the tool’s default definition.
+
+The epoch stores the registered alternatives. Each invocation’s `model_config_ref` records which presentation it used in `tool_variants`, keyed by qualified tool name. A null value means the invocation used the default for that tool. The stored request contains the exact description and schema sent to the provider.
+
 ## Set spending and time limits
 
 Set limits in your user or personal configuration, a named host profile, or with a flag such as `-c budgets.session.cost_microusd=500000` (50 US cents). Omitted limits have no ceiling. A zero limit stops before the first dispatch.

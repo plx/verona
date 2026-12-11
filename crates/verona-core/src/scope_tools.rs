@@ -72,7 +72,7 @@ impl LoopSetup {
         let registry = Arc::make_mut(&mut self.tools);
         for (command, tool) in TOOLS.iter() {
             registry.register(ToolOrigin::Builtin, tool.clone())?;
-            self.preamble.0.tools.push(ToolDefinition::function(
+            self.preamble.base.tools.push(ToolDefinition::function(
                 format!("preamble:tool:{}", command.name()),
                 command.name(),
                 command.description(),
@@ -80,7 +80,7 @@ impl LoopSetup {
             ));
         }
         self.preamble
-            .0
+            .base
             .system
             .push(SystemBlock::new("preamble:scope-guidance", SCOPE_GUIDANCE));
         Ok(self)
