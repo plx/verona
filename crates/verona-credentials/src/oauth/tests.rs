@@ -56,16 +56,27 @@ async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() 
         .expect(1)
         .mount(&server)
         .await;
-    Mock::given(method("POST")).and(path("/token")).respond_with(move |r: &Request| {
-        let args = fields(&r.body);
-        assert_eq!(args["grant_type"], "authorization_code");
-        assert_eq!(args["client_id"], "public-app");
-        assert_eq!(args["code"], "synthetic-code");
-        assert!(!args.contains_key("client_secret"));
-        let calculated = PkceCodeChallenge::from_code_verifier_sha256(&PkceCodeVerifier::new(args["code_verifier"].clone()));
-        assert_eq!(calculated.as_str(), &*challenge.lock().unwrap());
-        ResponseTemplate::new(200).set_body_json(json!({"access_token":"synthetic-access","refresh_token":"synthetic-refresh","token_type":"Bearer","expires_in":3600}))
-    }).expect(1).mount(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(move |r: &Request| {
+            let args = fields(&r.body);
+            assert_eq!(args["grant_type"], "authorization_code");
+            assert_eq!(args["client_id"], "public-app");
+            assert_eq!(args["code"], "synthetic-code");
+            assert!(!args.contains_key("client_secret"));
+            let verifier = PkceCodeVerifier::new(args["code_verifier"].clone());
+            let calculated = PkceCodeChallenge::from_code_verifier_sha256(&verifier);
+            assert_eq!(calculated.as_str(), &*challenge.lock().unwrap());
+            ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "synthetic-access",
+                "refresh_token": "synthetic-refresh",
+                "token_type": "Bearer",
+                "expires_in": 3600
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
     let (_home, store, account) = fixture("service");
     let base = server.uri();
     let account_for_login = account.clone();
@@ -115,11 +126,22 @@ async fn device_code_prompts_without_disclosing_the_device_secret_and_observes_p
     let server = MockServer::start().await;
     let verify = format!("{}/verify", server.uri());
     let expected = verify.clone();
-    Mock::given(method("POST")).and(path("/device")).respond_with(move |r: &Request| {
-        let args = fields(&r.body);
-        assert_eq!(args["client_id"],"public-app");
-        ResponseTemplate::new(200).set_body_json(json!({"device_code":"synthetic-device","user_code":"USER-123","verification_uri":expected,"expires_in":60,"interval":1}))
-    }).expect(1).mount(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/device"))
+        .respond_with(move |r: &Request| {
+            let args = fields(&r.body);
+            assert_eq!(args["client_id"], "public-app");
+            ResponseTemplate::new(200).set_body_json(json!({
+                "device_code": "synthetic-device",
+                "user_code": "USER-123",
+                "verification_uri": expected,
+                "expires_in": 60,
+                "interval": 1
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
     let polls = AtomicUsize::new(0);
     Mock::given(method("POST"))
         .and(path("/token"))
@@ -327,9 +349,14 @@ async fn a_state_bound_denial_does_not_exchange_or_store_a_bearer_token() {
 proptest::proptest! {
     #[test]
     fn freshness_moves_from_usable_to_due_to_refresh_for_each_positive_lifetime(seconds in 2_u64..200_000) {
-        let client = OAuthClient::new("id","https://issuer.example/token").unwrap();
-        let response: BasicTokenResponse = serde_json::from_value(json!({"access_token":"sample","refresh_token":"refresh","token_type":"bearer","expires_in":seconds})).unwrap();
-        let record = Record::from_response(&client,&response,None,100).unwrap();
+        let client = OAuthClient::new("id", "https://issuer.example/token").unwrap();
+        let response: BasicTokenResponse = serde_json::from_value(json!({
+            "access_token": "sample",
+            "refresh_token": "refresh",
+            "token_type": "bearer",
+            "expires_in": seconds
+        })).unwrap();
+        let record = Record::from_response(&client, &response, None, 100).unwrap();
         let due = record.refresh_at.unwrap();
         let expiry = record.expires_at.unwrap();
         proptest::prop_assert!(100 < due && due < expiry);

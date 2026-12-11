@@ -676,6 +676,58 @@ mod tests {
         assert!(providers.get(&"anthropic".into()).is_none());
     }
 
+    #[tokio::test]
+    async fn dispatch_requires_a_current_oauth_grant_and_static_registration_replaces_it() {
+        use verona_credentials::{
+            keychain::CredentialStore,
+            oauth::OAuthAccount,
+            resolve::{KeySource, ResolvedKey},
+            secret::ApiKey,
+        };
+
+        let home = tempfile::tempdir().expect("isolated home");
+        let layout = verona_config::paths::StorageLayout::under_home(home.path());
+        let account = OAuthAccount::new(&CredentialStore::new(&layout), "alpha");
+        let mut run = harness(&configured(&["alpha"]));
+        let id = ProviderId::from("alpha");
+        run.agent.providers.register_resolved(
+            id.clone(),
+            run.alpha.clone(),
+            ResolvedKey {
+                key: ApiKey::new("synthetic-stale-token"),
+                source: KeySource::OAuth(account.clone()),
+            },
+        );
+        assert_eq!(run.agent.providers.oauth_account(&id), Some(account));
+        assert!(matches!(
+            &run.agent.providers.get(&id).expect("registration").credentials,
+            Credentials::BearerToken(secret) if secret.expose() == "synthetic-stale-token"
+        ));
+
+        // An empty isolated home has no provisioned native account. Dispatch
+        // must re-read it and fail before handing the prior token to the adapter.
+        run.agent
+            .submit(&Item::text(Role::User, "go"))
+            .expect("submit");
+        assert!(matches!(
+            run.agent.run().await,
+            Err(LoopError::Invocation {
+                reason: crate::r#loop::InvocationFailure::Provider(
+                    verona_provider::error::ProviderError::Auth(_)
+                ),
+                ..
+            })
+        ));
+        assert_eq!(run.alpha.remaining(), 4);
+
+        run.agent
+            .providers
+            .register(id.clone(), run.alpha.clone(), Credentials::None);
+        assert_eq!(run.agent.providers.oauth_account(&id), None);
+        invoke(&mut run.agent).await;
+        assert_eq!(run.alpha.requests().len(), 1);
+    }
+
     proptest::proptest! {
         #[test]
         fn candidates_follow_the_order_of_distinct_callable_providers(

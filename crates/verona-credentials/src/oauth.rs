@@ -213,21 +213,26 @@ impl OAuthAccount {
     /// # Errors
     /// Reports an expired grant, refresh failure or keychain error.
     pub fn access_token(&self) -> Result<Option<ApiKey>, OAuthError> {
-        self.access_at(now())
+        self.access_using(now)
     }
 
+    #[cfg(test)]
     fn access_at(&self, instant: u64) -> Result<Option<ApiKey>, OAuthError> {
+        self.access_using(|| instant)
+    }
+
+    fn access_using(&self, clock: impl Fn() -> u64) -> Result<Option<ApiKey>, OAuthError> {
         let Some(record) = self.read()? else {
             return Ok(None);
         };
-        if let Some(key) = record.fresh(instant)? {
+        if let Some(key) = record.fresh(clock())? {
             return Ok(Some(key));
         }
         let _guard = self.store.account_lock(&self.name)?;
         let Some(record) = self.read()? else {
             return Ok(None);
         };
-        if let Some(key) = record.fresh(instant)? {
+        if let Some(key) = record.fresh(clock())? {
             return Ok(Some(key));
         }
         // reqwest's blocking client owns its runtime. Resolution may be called
@@ -247,7 +252,7 @@ impl OAuthAccount {
                 .map_err(|_| OAuthError::Transport)?
         })?;
         let replacement =
-            Record::from_response(&client, &tokens, record.refresh_token.as_deref(), instant)?;
+            Record::from_response(&client, &tokens, record.refresh_token.as_deref(), clock())?;
         self.save(&replacement)?;
         Ok(Some(ApiKey::new(replacement.access_token.as_str())))
     }

@@ -850,8 +850,7 @@ impl AgentLoop {
         Ok(self.session.event_ref(intent_id))
     }
 
-    /// Sends the request and rebuilds the response. On failure, returns why
-    /// and what was decoded before it.
+    /// Resolves a registered OAuth account again immediately before dispatch.
     async fn stream_credentials(
         &mut self,
         invocation: InvocationId,
@@ -881,6 +880,8 @@ impl AgentLoop {
         ))
     }
 
+    /// Sends the request and rebuilds the response. On failure, returns why
+    /// and what was decoded before it.
     pub(crate) async fn stream(
         &mut self,
         invocation: InvocationId,
