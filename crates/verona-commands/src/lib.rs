@@ -1,4 +1,6 @@
-//! Slash commands and agent definitions.
+//! User-authored slash commands and named child agent definitions.
 //!
-//! Part of the Verona coding-agent harness. See `AGENTS.md` at the repository
-//! root for the dependency-direction rule this crate follows.
+//! [`command`] parses and renders a command as a scope template (#180).
+
+pub mod command;
+pub mod discover;
