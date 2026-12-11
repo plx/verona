@@ -174,6 +174,22 @@ impl SessionReader {
         &self,
         after: Seq,
     ) -> Result<BoxStream<'static, Result<ClientEvent, ApiError>>, ApiError> {
+        Ok(self
+            .subscribe_frames(after)?
+            .filter_map(|frame| async move {
+                match frame {
+                    Ok(CursorUpdate::Event(event)) => Some(Ok(event)),
+                    Ok(CursorUpdate::PreviewGap) => None,
+                    Err(error) => Some(Err(error)),
+                }
+            })
+            .boxed())
+    }
+
+    fn subscribe_frames(
+        &self,
+        after: Seq,
+    ) -> Result<BoxStream<'static, Result<CursorUpdate, ApiError>>, ApiError> {
         let live = self
             .live
             .as_ref()
@@ -197,6 +213,11 @@ impl SessionReader {
     }
 }
 
+enum CursorUpdate {
+    Event(ClientEvent),
+    PreviewGap,
+}
+
 struct Cursor {
     reader: SessionReader,
     live: Option<broadcast::Receiver<Notice>>,
@@ -207,7 +228,7 @@ struct Cursor {
 }
 
 impl Cursor {
-    async fn next(&mut self) -> Result<Option<ClientEvent>, ApiError> {
+    async fn next(&mut self) -> Result<Option<CursorUpdate>, ApiError> {
         loop {
             let seq = self.state.applied_through_seq.unwrap_or(Seq::ZERO);
             if seq < self.target {
@@ -229,7 +250,7 @@ impl Cursor {
                     row,
                     visible,
                 )? {
-                    return Ok(Some(event));
+                    return Ok(Some(CursorUpdate::Event(event)));
                 }
                 continue;
             }
@@ -239,12 +260,13 @@ impl Cursor {
             match live.recv().await {
                 Ok(Notice::Committed(head)) => self.target = self.target.max(head),
                 Ok(Notice::Preview { at, event }) if at >= self.target && at >= self.after => {
-                    return Ok(Some((*event).clone()));
+                    return Ok(Some(CursorUpdate::Event((*event).clone())));
                 }
-                Ok(Notice::Preview { .. }) => {}
+                Ok(Notice::Preview { .. }) => return Ok(Some(CursorUpdate::PreviewGap)),
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     *live = live.resubscribe();
                     self.target = self.reader.head()?;
+                    return Ok(Some(CursorUpdate::PreviewGap));
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     self.live = None;
@@ -262,3 +284,57 @@ pub use engine::{
     SessionHandle,
 };
 pub(crate) use engine::{apply_child_profile, child_permission_ceiling};
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_protocol::event::{Ephemeral, EphemeralEvent};
+    use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
+
+    #[tokio::test]
+    async fn a_lagged_reader_reports_a_gap_before_any_later_text_delta() {
+        let ids = SequentialIdGen::new();
+        let session = ids.next_id();
+        let invocation = ids.next_id();
+        let (tx, _) = broadcast::channel(2);
+        let reader = SessionReader {
+            session,
+            journal: Arc::new(SqliteJournal::open_in_memory().unwrap()),
+            objects: Arc::new(MemoryObjectStore::new()),
+            live: Some(tx.downgrade()),
+        };
+        let send = |text: &str| {
+            tx.send(Notice::Preview {
+                at: Seq::ZERO,
+                event: Arc::new(ClientEvent::Ephemeral(EphemeralEvent::new(
+                    session,
+                    Ephemeral::TextDelta {
+                        invocation,
+                        index: 0,
+                        text: text.into(),
+                    },
+                ))),
+            })
+            .unwrap();
+        };
+        let mut frames = reader.subscribe_frames(Seq::ZERO).unwrap();
+        send("first");
+        assert!(matches!(
+            frames.next().await,
+            Some(Ok(CursorUpdate::Event(_)))
+        ));
+        for text in ["missed", "also missed", "later"] {
+            send(text);
+        }
+        assert!(matches!(
+            frames.next().await,
+            Some(Ok(CursorUpdate::PreviewGap))
+        ));
+        send("after the gap");
+        assert!(
+            matches!(frames.next().await, Some(Ok(CursorUpdate::Event(ClientEvent::Ephemeral(event))))
+            if matches!(&event.event,Ephemeral::TextDelta {text,..} if text=="after the gap"))
+        );
+    }
+}

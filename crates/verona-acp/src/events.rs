@@ -22,9 +22,15 @@ pub(crate) struct Events {
     preview: BTreeMap<(InvocationId, u32), String>,
     tools: BTreeSet<String>,
     finished: BTreeSet<InvocationId>,
+    previews_paused: bool,
 }
 
 impl Events {
+    // Once any live text is missing, only committed output can fill its suffix.
+    pub(super) fn pause_previews(&mut self) {
+        self.previews_paused = true;
+    }
+
     pub(super) fn pending(
         &mut self,
         question: &verona_protocol::wire::PendingApproval,
@@ -44,7 +50,7 @@ impl Events {
                 self.after = frame.seq;
                 self.durable(&frame.event, cwd, history)
             }
-            ClientEvent::Ephemeral(frame) => match &frame.event {
+            ClientEvent::Ephemeral(frame) if !self.previews_paused => match &frame.event {
                 Ephemeral::TextDelta {
                     invocation,
                     index,
@@ -296,6 +302,13 @@ mod tests {
             let mut events=Events::default();
             let mut shown=String::new();
             for part in parts.iter().take(before) {
+                let preview=ClientEvent::Ephemeral(EphemeralEvent::new(session,Ephemeral::TextDelta{ invocation,index:0,text:part.clone() }));
+                shown+=&text(events.map(&preview,Path::new("/project"),false));
+            }
+            // A slow reader can miss an interior delta, then see a later one.
+            // Until replay fills the gap, none of those trailing deltas is authoritative.
+            events.pause_previews();
+            for part in parts.iter().skip(before.saturating_add(1)) {
                 let preview=ClientEvent::Ephemeral(EphemeralEvent::new(session,Ephemeral::TextDelta{ invocation,index:0,text:part.clone() }));
                 shown+=&text(events.map(&preview,Path::new("/project"),false));
             }

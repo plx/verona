@@ -340,3 +340,66 @@ async fn denied_and_unrecognized_permission_choices_leave_the_workspace_untouche
         editor.close().await;
     }
 }
+
+#[tokio::test]
+async fn slow_attachment_can_be_cancelled_while_the_same_editor_opens_another_session() {
+    let provider = write_provider(0).await;
+    let attachment = MockServer::start().await;
+    let requested = std::sync::Arc::new(tokio::sync::Notify::new());
+    let started = requested.clone();
+    Mock::given(method("GET"))
+        .respond_with(move |_: &wiremock::Request| {
+            started.notify_one();
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(30))
+                .set_body_raw("late attachment", "text/plain")
+        })
+        .expect(1)
+        .mount(&attachment)
+        .await;
+    let fixture = Fixture::new();
+    let cwd = fixture.0.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, &provider.uri());
+    editor.init().await;
+    let session = editor
+        .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await["sessionId"]
+        .clone();
+    editor.send(json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":session,
+        "prompt":[{"type":"resource_link","name":"slow","uri":format!("{}/slow",attachment.uri())}]}})).await;
+    timeout(Duration::from_secs(10), requested.notified())
+        .await
+        .expect("HTTP request started");
+    timeout(Duration::from_secs(5), async {
+        let other = editor
+            .request(4, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+            .await;
+        assert_ne!(other["sessionId"], session);
+        editor
+            .send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}))
+            .await;
+        let reply = editor
+            .until(|f| f["id"] == 3 && f.get("method").is_none())
+            .await;
+        assert_eq!(reply["result"]["stopReason"], "cancelled");
+    })
+    .await
+    .expect("dispatch remains responsive during attachment download");
+    editor.close().await;
+    let mut restored = Editor::start(&fixture, &provider.uri());
+    restored.init().await;
+    restored
+        .request(
+            10,
+            "session/load",
+            json!({"cwd":cwd,"sessionId":session,"mcpServers":[]}),
+        )
+        .await;
+    assert!(
+        restored
+            .updates
+            .iter()
+            .all(|update| update["sessionUpdate"] != "user_message_chunk")
+    );
+    restored.close().await;
+}

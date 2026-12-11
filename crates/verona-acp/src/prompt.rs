@@ -36,9 +36,18 @@ enum Input {
     Unsupported,
 }
 
+struct PromptLease(std::sync::Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>);
+impl Drop for PromptLease {
+    fn drop(&mut self) {
+        self.0.lock().expect("active prompt").take();
+    }
+}
+
 pub(super) struct Turn<S> {
     handle: S,
-    _guard: tokio::sync::OwnedMutexGuard<()>,
+    _guard: PromptLease,
+    cancelled: tokio::sync::watch::Receiver<bool>,
+    parts: Vec<InputPart>,
     events: Events,
     start: super::Position,
     feed: futures::stream::BoxStream<
@@ -48,14 +57,17 @@ pub(super) struct Turn<S> {
 }
 
 impl<H: SessionHost> Project<H> {
-    pub(super) async fn start_prompt(&self, request: Prompt) -> Result<Turn<H::Session>> {
+    pub(super) fn reserve_prompt(&self, request: Prompt) -> Result<Turn<H::Session>> {
         let session = self.get(&request.session_id)?;
         let handle = &session.handle;
-        let guard = session
-            .prompt
-            .clone()
-            .try_lock_owned()
-            .map_err(|_| invalid("a prompt is already active"))?;
+        let (signal, cancelled) = tokio::sync::watch::channel(false);
+        let mut active = session.active_prompt.lock().expect("active prompt");
+        if active.is_some() {
+            return Err(invalid("a prompt is already active"));
+        }
+        *active = Some(signal);
+        drop(active);
+        let guard = PromptLease(session.active_prompt.clone());
         let id = handle.id();
         let parts = request
             .prompt
@@ -76,16 +88,11 @@ impl<H: SessionHost> Project<H> {
             )
             .map_err(engine_error)?
             .feed;
-        handle
-            .submit(command(Command::SendMessage {
-                session: id,
-                content: parts,
-            }))
-            .await
-            .map_err(|r| engine_error(r.error))?;
         Ok(Turn {
             handle: handle.clone(),
             _guard: guard,
+            cancelled,
+            parts,
             events,
             start,
             feed,
@@ -96,19 +103,41 @@ impl<H: SessionHost> Project<H> {
         let Turn {
             handle,
             _guard,
+            mut cancelled,
+            parts,
             mut events,
             start,
             mut feed,
         } = turn;
         let id = handle.id();
+        if !self
+            .host
+            .accept_prompt(&handle, parts, cancelled.clone())
+            .await
+            .map_err(engine_error)?
+        {
+            return Ok(json!({"stopReason":super::StopReason::Cancelled}));
+        }
+        let mut interrupted = false;
         let outcome = self.host.wait_turn(&handle);
         tokio::pin!(outcome);
         let mut questions = BTreeSet::new();
         let mut answers = FuturesUnordered::new();
         let result = loop {
             tokio::select! {
+                biased;
+                _ = async { let _ = cancelled.wait_for(|cancel| *cancel).await; }, if !interrupted => {
+                    interrupted = true;
+                    // The submit completed before we interrupt the writer. If the turn
+                    // already settled in the meantime, the outcome below is authoritative.
+                    if let Err(rejection) = handle.submit(command(Command::Interrupt {session:id})).await
+                        && rejection.error.kind != ErrorKind::InvalidCommand {
+                        return Err(engine_error(rejection.error));
+                    }
+                }
                 result = &mut outcome => break result,
                 item = feed.next() => match item.transpose().map_err(engine_error)? {
+                    Some(FeedItem::PreviewGap) => events.pause_previews(),
                     Some(FeedItem::Event(event)) => self.publish(peer, id, &mut events, &event, false).await?,
                     Some(FeedItem::Approvals(snapshot)) => {
                         if !snapshot.pending.is_empty() {

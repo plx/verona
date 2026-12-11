@@ -19,7 +19,7 @@ use std::{
 };
 use verona_model::id::{IdGen, RevisionId, Seq, SessionId, SystemIdGen};
 use verona_protocol::{
-    command::{ClientCommand, Command},
+    command::{ClientCommand, Command, InputPart},
     event::{ErrorInfo, ErrorKind},
     wire::{FeedItem, Subscribe, Subscription, WireEngine, WireSession},
 };
@@ -82,6 +82,19 @@ pub trait SessionHost: WireEngine + 'static {
         request: Subscribe,
     ) -> std::result::Result<Subscription<Self::Session>, ErrorInfo>;
 
+    /// Resolves prompt attachments and durably accepts the message. Returns false
+    /// when the client cancels during preparation, before the message is submitted.
+    ///
+    /// # Errors
+    ///
+    /// Returns an attachment or writer error when the prompt cannot be accepted.
+    async fn accept_prompt(
+        &self,
+        session: &Self::Session,
+        parts: Vec<InputPart>,
+        cancelled: tokio::sync::watch::Receiver<bool>,
+    ) -> std::result::Result<bool, ErrorInfo>;
+
     /// Waits for the entire turn, including any tool calls and later invocations.
     ///
     /// # Errors
@@ -95,7 +108,7 @@ pub trait SessionHost: WireEngine + 'static {
 
 struct Attached<S> {
     handle: S,
-    prompt: Arc<tokio::sync::Mutex<()>>,
+    active_prompt: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
 }
 
 struct Project<H: SessionHost> {
@@ -196,7 +209,7 @@ impl<H: SessionHost> Project<H> {
             .or_insert_with(|| {
                 Arc::new(Attached {
                     handle,
-                    prompt: Arc::default(),
+                    active_prompt: Arc::default(),
                 })
             });
     }

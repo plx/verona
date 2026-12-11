@@ -1,5 +1,5 @@
 //! ACP v1 JSON-RPC framing, prompt dispatch and client permission responses (#287).
-use super::{Project, SessionHost, command, invalid};
+use super::{Project, SessionHost, invalid};
 use futures::StreamExt;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -15,10 +15,7 @@ use tokio::{
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
 use verona_model::id::{CommandId, IdGen, SessionId, SystemIdGen};
-use verona_protocol::{
-    command::Command,
-    wire::{MAX_FRAME_LEN, WireSession},
-};
+use verona_protocol::wire::MAX_FRAME_LEN;
 
 #[derive(Serialize)]
 pub(super) struct Error {
@@ -184,25 +181,27 @@ async fn dispatch<H: SessionHost>(
         if let Some(id) = params["sessionId"].as_str()
             && let Ok(session) = project.get(id)
         {
-            let _ = session
-                .handle
-                .submit(command(Command::Interrupt {
-                    session: session.handle.id(),
-                }))
-                .await;
+            if let Some(cancelled) = session
+                .active_prompt
+                .lock()
+                .expect("active prompt")
+                .as_ref()
+            {
+                cancelled.send_replace(true);
+            }
         }
         return Ok(());
     }
     let Some(id) = id else { return Ok(()) };
     if method == "session/prompt" {
         let turn = match serde_json::from_value(params.clone()) {
-            Ok(request) => project.start_prompt(request).await,
+            Ok(request) => project.reserve_prompt(request),
             Err(error) => Err(error.into()),
         };
         match turn {
             Ok(turn) => {
-                // The writer has accepted the command. Release dispatch so a cancel or
-                // permission response can arrive while this prompt is still pending.
+                // Reserve the turn in receive order. Resolve attachments and run
+                // the turn independently so this reader can keep dispatching.
                 let (project, peer, id) = (Arc::clone(project), peer.clone(), id.clone());
                 tasks.spawn(async move {
                     let result = project.finish_prompt(turn, &peer).await;

@@ -20,6 +20,14 @@ impl SessionHost for Host {
     fn history(&self, request: Subscribe) -> Result<Subscription<SessionHandle>, ErrorInfo> {
         Engine::replay(&self.project, request)
     }
+    async fn accept_prompt(
+        &self,
+        session: &SessionHandle,
+        parts: Vec<verona_protocol::command::InputPart>,
+        cancelled: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<bool, ErrorInfo> {
+        session.send_interruptible_prompt(parts, cancelled).await
+    }
     async fn wait_turn(&self, session: &SessionHandle) -> Result<StopReason, ErrorInfo> {
         let outcome = session
             .wait_idle()

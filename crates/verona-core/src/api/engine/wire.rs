@@ -91,12 +91,14 @@ fn event_feed(
     request: Subscribe,
 ) -> Result<futures::stream::BoxStream<'static, Result<FeedItem, ErrorInfo>>, ErrorInfo> {
     Ok(reader
-        .subscribe(request.after)
+        .subscribe_frames(request.after)
         .map_err(super::storage)?
         .map(|item| {
-            item.map(Box::new)
-                .map(FeedItem::Event)
-                .map_err(super::storage)
+            item.map(|frame| match frame {
+                crate::api::CursorUpdate::Event(event) => FeedItem::Event(Box::new(event)),
+                crate::api::CursorUpdate::PreviewGap => FeedItem::PreviewGap,
+            })
+            .map_err(super::storage)
         })
         .boxed())
 }

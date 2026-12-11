@@ -167,6 +167,8 @@ pub struct Approvals {
 /// One event or pending-approval snapshot delivered by the host.
 #[derive(Debug)]
 pub enum FeedItem {
+    /// Live previews were dropped. Committed events still follow in sequence.
+    PreviewGap,
     /// A client-facing journal fact or live preview.
     Event(Box<ClientEvent>),
     /// Current pending approvals.

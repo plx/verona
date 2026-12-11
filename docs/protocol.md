@@ -82,3 +82,5 @@ After changing a Rust protocol type or wire method, run `just protocol-bindings`
 Editors can launch `verona serve --acp` for ACP v1 over stdio. The agent implements `initialize`, `session/new`, `session/load`, `session/prompt` and `session/cancel`. A prompt response follows the whole turn, including tool execution and subsequent model requests. Verona emits `session/update` notifications and calls the editor’s `session/request_permission` method when an operation needs approval. See the configuration example in the [user guide](user-guide.md#use-verona-from-an-acp-editor).
 
 Run `just acp-conformance` to exercise the production binary from the pinned official Rust SDK client. The client builds in its own Cargo workspace so its JSON serialization features cannot change Verona’s recorded provider requests or generated bindings.
+
+ACP resolves prompt attachments without blocking requests for other sessions. Cancelling while an attachment is still downloading discards the pending message. If a live subscriber falls behind, the editor fills the rest of the turn from committed output.
