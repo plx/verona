@@ -4,7 +4,7 @@
 //! bytes. Switching providers freezes a fresh input with its own resolution
 //! trace, caused by the failed invocation. Neither creates a scope attempt.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, BinaryHeap};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,10 @@ use verona_provider::error::ProviderError;
 use verona_provider::event::DecodedResponse;
 use verona_provider::retry::{DelaySource, GiveUpReason, RetryPolicy, RetrySchedule};
 use verona_roles::role::RoleId;
+use verona_tokens::endpoint::{InputEstimate, Reconciliation};
+use verona_tokens::estimator::EstimatorRegistry;
+
+use crate::prepare::{PreparedInvocation, RequestCosts};
 
 use crate::r#loop::{
     AgentLoop, FailureRecord, InvocationFailure, LoopError, LoopState, StreamFailure,
@@ -33,8 +37,26 @@ pub struct TransportAttempt {
     pub max_attempts: u32,
     /// How long the transport ran before the result was observed.
     pub elapsed: Duration,
+    /// Comparison with this response's reported input usage, when available (#225).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_reconciliation: Option<Reconciliation>,
     /// Observed result and, on failure, the policy's decision.
     pub outcome: TransportOutcome,
+}
+
+impl TransportAttempt {
+    /// Reads optional calibration evidence without imposing a schema on older
+    /// or third-party transport diagnostics.
+    #[must_use]
+    pub fn reconciliation_from(bytes: &[u8]) -> Option<Reconciliation> {
+        #[derive(Deserialize)]
+        struct Evidence {
+            input_reconciliation: Option<Reconciliation>,
+        }
+        serde_json::from_slice::<Evidence>(bytes)
+            .ok()?
+            .input_reconciliation
+    }
 }
 
 /// The result observed from one adapter stream.
@@ -123,12 +145,13 @@ impl AgentLoop {
                 return Err(error);
             };
             let (prepared, provider) = self.prepare(&choice, &settings)?;
+            let estimate = self.input_estimate(&prepared, choice.provider.as_str())?;
             let invocation = prepared.input.invocation_id;
             let intent =
                 self.record_prepared(&prepared, &choice, previous.take().map(|(event, _)| event))?;
             invocations.push(invocation);
             let (observed, result) = self
-                .send_with_retry(invocation, &provider, prepared.lowered, intent)
+                .send_with_retry(invocation, &provider, prepared.lowered, &estimate, intent)
                 .await?;
             let failure = match result {
                 Ok(response) => return Ok(Some((prepared.input, response, observed))),
@@ -173,11 +196,67 @@ impl AgentLoop {
         }
     }
 
+    fn input_estimate(
+        &self,
+        prepared: &PreparedInvocation,
+        provider: &str,
+    ) -> Result<InputEstimate, LoopError> {
+        let input = &prepared.input;
+        let model = prepared.request.model.as_str();
+        let estimator = EstimatorRegistry::default().estimator_for(&input.adapter_id, model);
+        let baseline = RequestCosts::count(&prepared.request, estimator.as_ref()).total_tokens();
+        let mut estimate = InputEstimate {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            family: estimator.family().clone(),
+            baseline,
+            estimated: baseline,
+        };
+
+        // The epoch preamble fixes the tool set and the adapter version fixes the
+        // lowering. Consult the latest comparable dispatch's durable observation
+        // so opening the same session in a new process gives the same prediction.
+        let mut previous: BinaryHeap<_> = self
+            .session
+            .state()
+            .invocations
+            .records()
+            .filter(|record| {
+                record.input.preamble_ref == input.preamble_ref
+                    && record.input.adapter_id == input.adapter_id
+                    && record.input.adapter_version == input.adapter_version
+            })
+            .filter_map(|record| {
+                Some((
+                    record.input.observed_through_seq,
+                    *record.transport_attempts.last()?,
+                ))
+            })
+            .collect();
+        // Read newest first. A missing counter or an intervening model switch
+        // must not mask an earlier observation for this provider and tokenizer.
+        while let Some((_, reference)) = previous.pop() {
+            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
+            let object = self
+                .session
+                .store()
+                .get(&digest)
+                .map_err(crate::controls::SettingsError::from)?;
+            if let Some(sample) = TransportAttempt::reconciliation_from(&object.bytes)
+                && estimate.calibrate(&sample)
+            {
+                break;
+            }
+        }
+        Ok(estimate)
+    }
+
     async fn send_with_retry(
         &mut self,
         invocation: InvocationId,
         provider: &RoleProvider,
         request: LoweredRequest,
+        estimate: &InputEstimate,
         mut intent: EventRef,
     ) -> Result<(EventRef, Result<ReceivedOutput, Box<FailedTransport>>), LoopError> {
         let policy = RetryPolicy::default();
@@ -189,6 +268,13 @@ impl AgentLoop {
             let result = self.stream(invocation, request.clone(), provider).await;
             let elapsed = started.elapsed();
             self.enter(LoopState::Committing);
+            let attempt = |outcome, input_reconciliation| TransportAttempt {
+                number,
+                max_attempts,
+                elapsed,
+                input_reconciliation,
+                outcome,
+            };
             let error = match result {
                 Ok(response) => {
                     let output_ref = self.session.put_json(&response)?;
@@ -196,12 +282,7 @@ impl AgentLoop {
                     let observed = self.observe(
                         invocation,
                         intent,
-                        &TransportAttempt {
-                            number,
-                            max_attempts,
-                            elapsed,
-                            outcome,
-                        },
+                        &attempt(outcome, reconcile(estimate, &response)),
                     )?;
                     return Ok((
                         observed,
@@ -226,16 +307,8 @@ impl AgentLoop {
                 },
                 Err(reason) => TransportOutcome::GaveUp { error_ref, reason },
             };
-            let observed = self.observe(
-                invocation,
-                intent,
-                &TransportAttempt {
-                    number,
-                    max_attempts,
-                    elapsed,
-                    outcome,
-                },
-            )?;
+            let check = record.partial.as_ref().and_then(|r| reconcile(estimate, r));
+            let observed = self.observe(invocation, intent, &attempt(outcome, check))?;
             let delay = match decision {
                 Ok((delay, _)) => delay,
                 Err(stop) => {
@@ -315,6 +388,14 @@ impl AgentLoop {
         self.session.commit(vec![row])?;
         Ok(self.session.event_ref(id))
     }
+}
+
+/// The local margin is five percent of reported input, with a 16-token
+/// allowance for small prompts. Missing uncached input is unknown.
+fn reconcile(estimate: &InputEstimate, response: &DecodedResponse) -> Option<Reconciliation> {
+    response.usage.input_tokens?;
+    let input = response.usage.total_input_tokens();
+    Some(estimate.reconcile(input, (input / 20).max(16)))
 }
 
 #[cfg(test)]

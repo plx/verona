@@ -34,6 +34,7 @@ pub struct Definition {
 #[serde(default, deny_unknown_fields)]
 struct Section {
     servers: BTreeMap<String, Definition>,
+    diagnostics: crate::diagnostics::Settings,
 }
 
 /// Invalid configuration, an unavailable program or a failed installation.
@@ -54,6 +55,8 @@ pub enum RegistryError {
 #[derive(Debug)]
 pub struct Registry {
     pub(crate) definitions: BTreeMap<String, Definition>,
+    /// Host policy for diagnostic feedback after an edit.
+    pub diagnostics: crate::diagnostics::Settings,
     extensions: BTreeMap<String, (String, String)>,
 }
 
@@ -102,7 +105,9 @@ impl Registry {
             );
         }
         definitions.extend(custom.servers);
-        Self::new(definitions)
+        let mut registry = Self::new(definitions)?;
+        registry.diagnostics = custom.diagnostics;
+        Ok(registry)
     }
 
     /// Use the supplied definitions as the complete registry.
@@ -147,6 +152,7 @@ impl Registry {
         }
         Ok(Self {
             definitions,
+            diagnostics: crate::diagnostics::Settings::default(),
             extensions,
         })
     }

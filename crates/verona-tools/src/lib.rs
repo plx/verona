@@ -8,5 +8,6 @@ pub mod meta;
 pub mod registry;
 pub mod result;
 pub mod schema;
+pub mod source;
 pub mod tool;
 pub mod validate;

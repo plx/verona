@@ -204,6 +204,17 @@ fn show_invocation(
         .source_map_ref
         .map(|r| -> Result<_> { Ok(serde_json::from_slice(&object(objects, r)?.bytes)?) })
         .transpose()?;
+    let reconciliation = record
+        .transport_attempts
+        .last()
+        .map(|reference| -> Result<_> {
+            let bytes = object(objects, *reference)?.bytes;
+            Ok(verona_core::retry::TransportAttempt::reconciliation_from(
+                &bytes,
+            ))
+        })
+        .transpose()?
+        .flatten();
     let mut sources = BTreeMap::<&str, Vec<&str>>::new();
     if let Some(map) = &mappings {
         for mapping in map.mappings() {
@@ -221,6 +232,7 @@ fn show_invocation(
             &json!({
                 "session_id": session,
                 "invocation": record,
+                "input_reconciliation": reconciliation,
                 "request": encoded_body(&request.bytes),
                 "source_map": mappings.as_ref().map(|_| &sources)
             }),
@@ -237,6 +249,21 @@ fn show_invocation(
         record.input.request_ref,
         request.bytes.len()
     )?;
+    if let Some(check) = reconciliation {
+        writeln!(
+            out,
+            "Input tokens: estimated {}, reported {}, absolute error {} (margin {}, {})",
+            check.prediction.estimated,
+            check.reported,
+            check.absolute_error,
+            check.margin,
+            if check.outside_margin {
+                "outside margin"
+            } else {
+                "within margin"
+            }
+        )?;
+    }
     out.write_all(&request.bytes)?;
     writeln!(out)?;
     if mappings.is_some() {

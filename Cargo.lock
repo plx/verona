@@ -3832,6 +3832,7 @@ dependencies = [
  "verona-decision",
  "verona-exec",
  "verona-instructions",
+ "verona-lsp",
  "verona-model",
  "verona-permissions",
  "verona-prompt",
@@ -3923,6 +3924,7 @@ dependencies = [
  "tokio",
  "url",
  "verona-config",
+ "verona-permissions",
 ]
 
 [[package]]
@@ -4039,6 +4041,7 @@ dependencies = [
  "verona-credentials",
  "verona-model",
  "verona-provider",
+ "verona-tokens",
  "wiremock",
 ]
 
@@ -4167,6 +4170,7 @@ dependencies = [
  "futures",
  "proptest",
  "serde",
+ "serde_json",
  "thiserror",
  "tiktoken-rs",
  "verona-content",
@@ -4179,10 +4183,12 @@ dependencies = [
  "async-trait",
  "insta",
  "jsonschema",
+ "proptest",
  "schemars",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "verona-content",
 ]
 

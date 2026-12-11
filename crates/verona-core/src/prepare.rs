@@ -511,6 +511,15 @@ pub struct RequestCosts {
 }
 
 impl RequestCosts {
+    /// Total estimated input across the preamble, tools, framing and all entries.
+    #[must_use]
+    pub fn total_tokens(&self) -> u64 {
+        self.entries
+            .values()
+            .copied()
+            .fold(self.fixed, u64::saturating_add)
+    }
+
     /// Estimates one materialized item's token cost including message
     /// framing. Shared by preparation and the offline context inspector.
     #[must_use]

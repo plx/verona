@@ -1221,6 +1221,109 @@ async fn ordered_attachments_reach_the_headless_adapter_and_the_client_receipt()
     assert!(String::from_utf8_lossy(&failed.stderr).contains("absent.txt"));
 }
 
+async fn diagnostic_round(mode: &str, deny_read: bool) {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    let dir = fixture.0.join("home/config");
+    std::fs::create_dir_all(&dir).expect("host configuration directory");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../verona-lsp/tests/server.py");
+    std::fs::write(dir.join("config.toml"), format!("[lsp.diagnostics]\nmode='{mode}'\nlimit=1\nquiet_ms=10\n[lsp.servers.fixture]\ncommand='python3'\nargs=['{script}','--edit-diagnostics']\nlanguages={{fixture=['diag']}}\n")).expect("host diagnostic config");
+    if deny_read {
+        use std::io::Write;
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("config.toml"))
+            .expect("configure read denial");
+        writeln!(
+            config,
+            "[[permissions.rules]]\neffect='deny'\ntool={{name='read'}}"
+        )
+        .expect("configure read denial");
+    }
+    let requested = mode == "on_request";
+    Mock::given(method("POST"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = req.body_json().expect("request body");
+            let history = body["messages"].to_string();
+            let call = if !history.contains("write-fixture") {
+                Some((
+                    "write-fixture",
+                    "write",
+                    json!({"path":"new/nested/created.diag","content":"bad_type x\nbad_type y\n"}),
+                ))
+            } else if requested && !history.contains("query-fixture") {
+                Some((
+                    "query-fixture",
+                    "lsp_diagnostics",
+                    json!({"path":"new/nested/created.diag"}),
+                ))
+            } else {
+                None
+            };
+            let data = call.map_or_else(response, |(id, tool, args)| {
+                response_with(
+                    &json!({"type":"tool_use","id":id,"name":tool,"input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":args.to_string()}),
+                    "tool_use",
+                )
+            });
+            ResponseTemplate::new(200).set_body_raw(data, "text/event-stream")
+        })
+        .expect(if requested { 3 } else { 2 })
+        .mount(&server)
+        .await;
+    let out = fixture
+        .command(&server.uri())
+        .args(["--permission-mode", "accept-edits", "Write the fixture."])
+        .output()
+        .await
+        .expect("run diagnostic session");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = server.received_requests().await.expect("captured requests");
+    let bodies: Vec<Value> = requests
+        .iter()
+        .map(|r| r.body_json().expect("request body"))
+        .collect();
+    let final_turn = &bodies.last().expect("completed round")["messages"];
+    let displayed = final_turn.to_string();
+    if deny_read {
+        assert!(!displayed.contains("type mismatch in edited file"));
+        assert!(!displayed.contains("Language-server output"));
+        if requested {
+            assert!(displayed.contains("requires read access"));
+        }
+        return;
+    }
+    assert_eq!(
+        displayed.matches("type mismatch in edited file").count(),
+        1,
+        "{displayed}"
+    );
+    assert!(displayed.contains("1 additional diagnostics omitted"));
+    if requested {
+        assert!(
+            !bodies[1]["messages"]
+                .to_string()
+                .contains("type mismatch in edited file")
+        );
+        assert!(displayed.contains("query-fixture"));
+    } else {
+        assert!(displayed.contains("Language-server output"));
+    }
+}
+
+#[tokio::test]
+async fn post_edit_diagnostics_deliver_one_capped_notice_or_wait_for_the_model_request() {
+    for mode in ["auto", "on_request"] {
+        diagnostic_round(mode, false).await;
+        diagnostic_round(mode, true).await;
+    }
+}
+
 #[tokio::test]
 async fn instruction_imports_reach_the_frozen_request_under_host_authority() {
     let server = MockServer::start().await;
