@@ -42,11 +42,19 @@
 use std::collections::VecDeque;
 use std::collections::vec_deque::Drain;
 use std::fmt;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use futures::stream::{FusedStream, Stream};
+use crate::{
+    adapter::{CancelToken, ProviderStream},
+    error::{EventSequenceError, ProviderError},
+    event::{ProviderEvent, ResponseAccumulator},
+};
+use futures::{
+    future::{self, Either},
+    stream::{FusedStream, Stream, StreamExt},
+};
 
 /// The UTF-8 byte order mark, dropped once at the start of a stream.
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -356,6 +364,135 @@ where
 {
     fn is_terminated(&self) -> bool {
         self.done && self.parser.ready.is_empty()
+    }
+}
+
+/// Provider-specific mapping used by [`decoded_stream`] to decode one response.
+pub trait SseDecoder {
+    /// Decode a dispatched SSE frame into zero or more canonical events.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider error or a protocol violation from this frame.
+    fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError>;
+    /// Whether the provider's terminal event was received.
+    fn is_finished(&self) -> bool;
+    /// Validate that the body ended at a complete response.
+    ///
+    /// # Errors
+    ///
+    /// Returns a transport failure on a premature end of stream.
+    fn finish(&mut self) -> Result<(), ProviderError>;
+    /// Attach provider and request context to a canonical sequence failure.
+    fn sequence_error(&self, error: EventSequenceError) -> ProviderError;
+}
+
+/// Decode an SSE body, honoring cancellation and preserving already-yielded
+/// canonical output in [`ProviderError::StreamInterrupted`] on failure.
+pub fn decoded_stream<S, B, D>(decoder: D, chunks: S, cancel: CancelToken) -> ProviderStream
+where
+    S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
+    B: AsRef<[u8]> + Send + 'static,
+    D: SseDecoder + Send + 'static,
+{
+    let reader = Reader {
+        sse: SseStream::new(chunks),
+        decoder,
+        accumulator: ResponseAccumulator::new(),
+        ready: VecDeque::new(),
+        yielded: false,
+        done: false,
+        cancel,
+    };
+    futures::stream::unfold(reader, |mut reader| async move {
+        let item = reader.next().await?;
+        Some((item, reader))
+    })
+    .boxed()
+}
+
+/// The state behind [`decoded_stream`].
+struct Reader<S, D> {
+    sse: SseStream<S>,
+    decoder: D,
+    /// Everything yielded so far, for an interruption to carry.
+    accumulator: ResponseAccumulator,
+    /// Decoded events not yet yielded.
+    ready: VecDeque<ProviderEvent>,
+    /// Whether any event has been yielded.
+    yielded: bool,
+    /// Whether the stream has ended.
+    done: bool,
+    cancel: CancelToken,
+}
+
+impl<S, B, D: SseDecoder> Reader<S, D>
+where
+    S: Stream<Item = Result<B, ProviderError>>,
+    B: AsRef<[u8]>,
+{
+    async fn next(&mut self) -> Option<Result<ProviderEvent, ProviderError>> {
+        loop {
+            if let Some(event) = self.ready.pop_front() {
+                if let Err(error) = self.accumulator.apply(&event) {
+                    let cause = self.decoder.sequence_error(error);
+                    return Some(Err(self.fail(cause)));
+                }
+                self.yielded = true;
+                return Some(Ok(event));
+            }
+            if self.done {
+                return None;
+            }
+            if self.decoder.is_finished() {
+                self.done = true;
+                return self
+                    .decoder
+                    .finish()
+                    .err()
+                    .map(|cause| Err(self.fail(cause)));
+            }
+            let next = if self.cancel.is_cancelled() {
+                None
+            } else {
+                let cancelled = pin!(self.cancel.cancelled());
+                match future::select(self.sse.next(), cancelled).await {
+                    Either::Left((next, _)) => Some(next),
+                    Either::Right(((), _)) => None,
+                }
+            };
+            let failure = match next {
+                None => ProviderError::Cancelled,
+                Some(Some(Ok(event))) => match self.decoder.decode(&event) {
+                    Ok(events) => {
+                        self.ready.extend(events);
+                        continue;
+                    }
+                    Err(error) => error,
+                },
+                Some(Some(Err(error))) => error,
+                Some(None) => match self.decoder.finish() {
+                    Ok(()) => continue,
+                    Err(error) => error,
+                },
+            };
+            return Some(Err(self.fail(failure)));
+        }
+    }
+
+    /// End the stream with `cause`, wrapped as an interruption if events
+    /// were already yielded.
+    fn fail(&mut self, cause: ProviderError) -> ProviderError {
+        self.done = true;
+        self.ready.clear();
+        if self.yielded {
+            ProviderError::StreamInterrupted {
+                cause: Box::new(cause),
+                decoded: Box::new(self.accumulator.snapshot()),
+            }
+        } else {
+            cause
+        }
     }
 }
 

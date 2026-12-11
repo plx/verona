@@ -184,6 +184,14 @@ pub(crate) struct RunArgs {
     )]
     pub(crate) output_format: OutputFormat,
 
+    /// Require a final JSON value matching the JSON Schema in this file.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) output_schema: Option<PathBuf>,
+
+    /// Maximum correction requests after a schema mismatch (default 2).
+    #[arg(long, requires = "output_schema", value_name = "COUNT")]
+    pub(crate) schema_retries: Option<u8>,
+
     /// Work in this directory instead of the current one.
     #[arg(short = 'C', long = "cwd", value_name = "DIR")]
     pub(crate) cwd: Option<PathBuf>,

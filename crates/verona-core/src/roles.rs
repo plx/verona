@@ -141,6 +141,12 @@ impl RoleProviders {
         }
     }
 
+    pub(crate) fn supports_structured_output(&self, choice: &Resolution) -> bool {
+        self.catalog
+            .get(choice.provider.as_str(), choice.model.as_str())
+            .is_some_and(|m| m.features.structured_output)
+    }
+
     /// Registers a callable transport and its credentials under the provider
     /// id used in role preferences. Returns the prior registration, if any.
     pub fn register(

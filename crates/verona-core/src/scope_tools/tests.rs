@@ -772,3 +772,44 @@ async fn fold_trace_records_the_complete_selected_group_and_elision_counts() {
         1
     );
 }
+
+#[tokio::test]
+async fn a_nullable_scope_contract_requires_a_present_structured_value() {
+    let script = Script::new()
+        .turn(Turn::new().tool_call(
+            "open",
+            "scope_enter",
+            json!({"goal":"Return null", "outcome_contract":{"type":"null"}}),
+        ))
+        .turn(Turn::new().tool_call("missing", "scope_finish", json!({"narrative":"missing"})))
+        .turn(
+            Turn::new()
+                .expect(Matcher::contains_text("requires a structured outcome"))
+                .tool_call("valid", "scope_finish", json!({"structured":null})),
+        )
+        .turn(Turn::new().text("done"));
+    let (mut agent, provider) = engine(script, ApprovalMode::AcceptAll);
+    assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
+    let state = agent.session().state();
+    assert!(state.context.stack().unwrap().is_empty());
+    let outcome = state
+        .context
+        .head()
+        .unwrap()
+        .iter_rev()
+        .find_map(|entry| match entry.body {
+            EntryBody::ScopeResult { outcome_id, .. } => state.context.outcome(outcome_id),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        outcome.contract_check.as_ref().unwrap().result,
+        ContractResult::Met
+    );
+    assert_eq!(
+        crate::controls::read_object::<Value>(agent.session(), outcome.structured_ref.unwrap())
+            .unwrap(),
+        Value::Null
+    );
+    provider.assert_finished();
+}

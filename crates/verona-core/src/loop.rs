@@ -87,6 +87,8 @@ use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, m
 use crate::scheduler::{ScheduleError, SchedulerConfig};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
+use crate::structured::{OutputContract, OutputError};
+use verona_tools::validate::CompiledSchema;
 
 /// Where the loop is (#105).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -118,6 +120,9 @@ pub struct LoopConfig {
     /// The iteration guard: the most invocations one [`AgentLoop::run`]
     /// makes before it stops.
     pub max_iterations: NonZeroUsize,
+    /// The JSON Schema and correction budget for final responses (#259).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_contract: Option<OutputContract>,
 }
 
 impl LoopConfig {
@@ -127,7 +132,15 @@ impl LoopConfig {
         Self {
             model,
             max_iterations: DEFAULT_MAX_ITERATIONS,
+            output_contract: None,
         }
+    }
+
+    /// Require a validated JSON value at the end of each turn.
+    #[must_use]
+    pub fn with_output_contract(mut self, contract: OutputContract) -> Self {
+        self.output_contract = Some(contract);
+        self
     }
 
     /// The same configuration with another iteration guard.
@@ -191,11 +204,16 @@ pub struct RunOutcome {
     pub invocations: Vec<InvocationId>,
     /// The operations it ran, in order.
     pub operations: Vec<OperationId>,
+    /// The validated final result when this run completed under an output contract.
+    pub structured_output: Option<serde_json::Value>,
 }
 
 /// Why a run stopped with an error. The loop is idle again.
 #[derive(Debug, thiserror::Error)]
 pub enum LoopError {
+    /// The final output contract was invalid or the correction budget was exhausted.
+    #[error(transparent)]
+    Output(#[from] OutputError),
     /// The tool scheduler could not prepare its policy or record a result.
     #[error(transparent)]
     Schedule(#[from] ScheduleError),
@@ -360,6 +378,7 @@ pub struct AgentLoop {
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
     state: LoopState,
+    output_schema: Option<CompiledSchema>,
     cache_plan: Option<(
         verona_roles::prefs::ProviderId,
         verona_roles::prefs::ModelId,
@@ -432,9 +451,18 @@ impl AgentLoop {
         if providers.get(&primary.as_str().into()).is_none() {
             providers.register(primary, setup.adapter.clone(), setup.credentials.clone());
         }
+        let recorded = session.settings()?;
+        let contract = recorded
+            .loop_config()
+            .unwrap_or(&setup.config)
+            .output_contract
+            .as_ref();
+        let output_schema = contract.map(OutputContract::compile).transpose()?;
         session.initialize_settings(setup.adapter.info().id, &setup.config, ambient)?;
         if let Some(epoch) = session.epoch() {
             setup.preamble = read_object(&session, epoch.preamble_ref)?;
+        } else if let Some(contract) = contract {
+            setup.preamble.0.system.push(contract.instruction());
         }
         crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
             .map_err(ScheduleError::from)?;
@@ -446,6 +474,7 @@ impl AgentLoop {
             setup,
             providers,
             state: LoopState::Idle,
+            output_schema,
             cache_plan: None,
             events: InvocationEvents::new(),
             scheduler: SchedulerConfig::default(),
@@ -508,7 +537,10 @@ impl AgentLoop {
     pub async fn run(&mut self) -> Result<RunOutcome, LoopError> {
         let mut invocations = Vec::new();
         let mut operations = Vec::new();
-        let stop = self.iterate(&mut invocations, &mut operations).await;
+        let mut structured_output = None;
+        let stop = self
+            .iterate(&mut invocations, &mut operations, &mut structured_output)
+            .await;
         self.steering = RunInput::default();
         self.enter(LoopState::Idle);
         if let Err(LoopError::Role(error)) = &stop {
@@ -516,6 +548,7 @@ impl AgentLoop {
         }
         Ok(RunOutcome {
             stop: stop?,
+            structured_output,
             invocations,
             operations,
         })
@@ -525,8 +558,12 @@ impl AgentLoop {
         &mut self,
         invocations: &mut Vec<InvocationId>,
         operations: &mut Vec<OperationId>,
+        structured_output: &mut Option<serde_json::Value>,
     ) -> Result<LoopStop, LoopError> {
-        let limit = self.session.settings()?.loop_config()?.max_iterations.get();
+        let settings = self.session.settings()?;
+        let config = settings.loop_config()?;
+        let limit = config.max_iterations.get();
+        let mut corrections = config.output_contract.as_ref().map_or(0, |c| c.max_retries);
         while invocations.len() < limit {
             self.steering.drain(&mut self.session, None);
             if self.steering.interrupted() {
@@ -564,6 +601,24 @@ impl AgentLoop {
                 return Ok(LoopStop::Interrupted);
             }
             let pending = self.session.include_queued_messages()?;
+            if matches!(
+                response.stop,
+                Some(StopReason::EndTurn | StopReason::StopSequence { .. })
+            ) && let Some(schema) = &self.output_schema
+            {
+                if pending {
+                    continue;
+                }
+                match crate::structured::validate(schema, &response) {
+                    Ok(value) => *structured_output = Some(value),
+                    Err(error) if corrections > 0 && invocations.len() < limit => {
+                        corrections -= 1;
+                        self.request_correction(invocation_id, accepted.at, &error)?;
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
             match response.stop {
                 Some(StopReason::EndTurn) if pending => {}
                 Some(StopReason::EndTurn) => return Ok(LoopStop::EndTurn),
@@ -642,11 +697,14 @@ impl AgentLoop {
             .get(&choice.provider)
             .expect("the resolver selected a registered transport")
             .clone();
-        let model = model_config(
+        let mut model = model_config(
             &settings.loop_config()?.model,
             choice,
             &provider.adapter.info().id,
         )?;
+        if self.providers.supports_structured_output(choice) {
+            model.output_schema = self.output_schema.as_ref().map(|s| s.schema().clone());
+        }
         let resolution_ref = RecordedResolution::record(session, choice)?;
         let input = PrepareInput {
             session_id: session.id(),
@@ -1094,6 +1152,14 @@ mod tests {
 
     impl Harness {
         fn new(script: Script, max_iterations: usize) -> Self {
+            Self::configured(
+                script,
+                LoopConfig::new(ModelConfig::new("scripted-model"))
+                    .with_max_iterations(NonZeroUsize::new(max_iterations).expect("nonzero")),
+            )
+        }
+
+        fn configured(script: Script, config: LoopConfig) -> Self {
             let journal = SqliteJournal::open_in_memory().expect("journal");
             let env = SessionEnv::new(Arc::new(journal), Arc::new(MemoryObjectStore::new()))
                 .with_ids(Arc::new(SequentialIdGen::new()));
@@ -1129,8 +1195,7 @@ mod tests {
                 tools: Arc::new(tools),
                 preamble,
                 environment: Some(EnvironmentHandle::new(String::from("/workspace"))),
-                config: LoopConfig::new(ModelConfig::new("scripted-model"))
-                    .with_max_iterations(NonZeroUsize::new(max_iterations).expect("nonzero")),
+                config,
             };
             let mut agent = AgentLoop::start(session, setup).expect("start");
             agent.scheduler.rules.push(
@@ -1229,6 +1294,114 @@ mod tests {
         match item.content.as_slice() {
             [ContentBlock::ToolResult(result)] => result,
             other => panic!("not one tool result: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn structured_output_validates_only_the_final_visible_text_and_survives_resume() {
+        let contract = OutputContract::new(json!({"type":"integer", "minimum": 10}));
+        let script = Script::new()
+            .turn(
+                Turn::new()
+                    .text("looking")
+                    .tool_call("r", "read", json!({"path":"a"})),
+            )
+            .turn(Turn::new().expect(Matcher::tool_result("r")).text("9"))
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text("minimum"))
+                    .text("an explanation"),
+            )
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text("invalid JSON"))
+                    .reasoning("unrelated")
+                    .text("1")
+                    .text("0"),
+            );
+        let mut h = Harness::configured(
+            script,
+            LoopConfig::new(ModelConfig::new("scripted-model")).with_output_contract(contract),
+        );
+        let run = h.agent.run().await.unwrap();
+        assert_eq!(run.structured_output, Some(json!(10)));
+        assert_eq!(run.operations.len(), 1);
+        assert_eq!(run.invocations.len(), 4);
+        let requests = h.provider.canonical_requests();
+        for request in requests {
+            assert!(
+                request.output_schema.is_none(),
+                "scripted model has no native grammar"
+            );
+            assert_eq!(
+                request
+                    .preamble
+                    .system
+                    .iter()
+                    .filter(|b| b.text.contains("final response must be one JSON"))
+                    .count(),
+                1
+            );
+        }
+        let mut setup = h.agent.setup.clone();
+        setup.config.output_contract = None;
+        let reopened = Session::open(h.env.clone(), h.agent.session.id()).unwrap();
+        let mut agent = AgentLoop::start(reopened, setup).unwrap();
+        agent.submit(&Item::text(Role::User, "again")).unwrap();
+        h.provider.push(Turn::new().text("false"));
+        h.provider.push(Turn::new().text("12"));
+        let resumed = agent.run().await.unwrap();
+        assert_eq!(resumed.structured_output, Some(json!(12)));
+        h.provider.assert_finished();
+    }
+
+    #[tokio::test]
+    async fn structured_output_exhaustion_obeys_both_budgets_and_preserves_stop_reasons() {
+        for (limit, retries, attempts) in [(5, 0, 1), (5, 1, 2), (1, 2, 1)] {
+            let mut script = Script::new();
+            for _ in 0..attempts {
+                script = script.turn(Turn::new().text("false"));
+            }
+            let contract = OutputContract {
+                schema: json!({"type":"null"}),
+                max_retries: retries,
+            };
+            let mut h = Harness::configured(
+                script,
+                LoopConfig::new(ModelConfig::new("scripted-model"))
+                    .with_output_contract(contract)
+                    .with_max_iterations(NonZeroUsize::new(limit).unwrap()),
+            );
+            assert!(matches!(
+                h.agent.run().await,
+                Err(LoopError::Output(OutputError::Mismatch(_)))
+            ));
+            assert_eq!(h.provider.canonical_requests().len(), attempts);
+            assert_eq!(h.agent.state(), LoopState::Idle);
+            h.agent
+                .submit(&Item::text(Role::User, "try once more"))
+                .unwrap();
+            h.provider.push(
+                Turn::new()
+                    .text("partial")
+                    .stop(StopReason::MaxOutputTokens),
+            );
+            let stopped = h.agent.run().await.unwrap();
+            assert_eq!(stopped.structured_output, None);
+            assert_eq!(stopped.stop, LoopStop::Stopped(StopReason::MaxOutputTokens));
+            h.agent
+                .submit(&Item::text(Role::User, "return null"))
+                .unwrap();
+            h.provider.push(
+                Turn::new()
+                    .text("null")
+                    .stop(StopReason::StopSequence { sequence: None }),
+            );
+            assert_eq!(
+                h.agent.run().await.unwrap().structured_output,
+                Some(Value::Null)
+            );
+            h.provider.assert_finished();
         }
     }
 
@@ -1463,6 +1636,78 @@ mod tests {
         h.provider.push(Turn::new().text("Recovered."));
         let outcome = h.agent.run().await.expect("run again");
         assert_eq!(outcome.stop, LoopStop::EndTurn);
+    }
+
+    #[tokio::test]
+    async fn session_usage_prices_recorded_responses_and_partial_failures_once() {
+        use verona_catalog::snapshot::from_models_dev_value;
+        use verona_provider::event::Usage;
+        let counts = Usage {
+            input_tokens: Some(250_000),
+            cache_read_tokens: Some(500_000),
+            output_tokens: Some(1),
+            ..Usage::default()
+        };
+        let script = Script::new()
+            .turn(
+                Turn::new()
+                    .model("served")
+                    .usage(counts.clone())
+                    .usage(Usage {
+                        output_tokens: Some(125_000),
+                        ..Usage::default()
+                    })
+                    .text("first"),
+            )
+            .turn(
+                Turn::new()
+                    .model("served")
+                    .usage(Usage {
+                        input_tokens: Some(0),
+                        output_tokens: Some(125_000),
+                        ..Usage::default()
+                    })
+                    .interrupt_after(
+                        2,
+                        ProviderError::InvalidRequest(ErrorDetail::new("stream stopped")),
+                    ),
+            )
+            .turn(Turn::new().model("unlisted").usage(counts).text("third"));
+        let mut h = Harness::new(script, 10);
+        let reader = h.agent.session().reader();
+        let a = h.agent.run().await.unwrap();
+        let catalog = from_models_dev_value(json!({"scripted":{"models":{
+            "served": {"limit":{"context":1000,"output":20},"cost":{"input":4,"output":16,"cache_read":1}}
+        }}}), None).unwrap();
+        let usage = reader.usage().unwrap();
+        let first = &usage.invocations[&a.invocations[0]];
+        assert_eq!(
+            (&*first.role, &*first.provider, &*first.model),
+            ("main", "scripted", "served")
+        );
+        assert_eq!(first.usage.output_tokens, Some(125_000));
+        assert_eq!(usage.total(&catalog).cost_usd, Some(3.5));
+        h.agent.submit(&Item::text(Role::User, "again")).unwrap();
+        let LoopError::Invocation {
+            invocation: failed, ..
+        } = h.agent.run().await.unwrap_err()
+        else {
+            panic!("expected a recorded partial failure")
+        };
+        let usage = reader.usage().unwrap();
+        assert_eq!(usage.invocations[&failed].cost_usd(&catalog), Some(2.0));
+        assert_eq!(usage.total(&catalog).cost_usd, Some(5.5));
+        h.agent.submit(&Item::text(Role::User, "one more")).unwrap();
+        let c = h.agent.run().await.unwrap();
+        let usage = reader.usage().unwrap();
+        assert_eq!(usage.invocations[&c.invocations[0]].model, "unlisted");
+        assert_eq!(
+            usage.for_invocations(&catalog, &a.invocations).cost_usd,
+            Some(3.5)
+        );
+        assert_eq!(usage.by_role(&catalog)["main"].cost_usd, None);
+        let cold = crate::api::SessionReader::open(&h.env, h.agent.session().id()).unwrap();
+        assert_eq!(cold.usage().unwrap(), usage);
     }
 
     #[tokio::test]

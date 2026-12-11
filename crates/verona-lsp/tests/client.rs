@@ -1,0 +1,237 @@
+//! Stdio integration with an independent peer and a real language server (#148).
+use std::time::Duration;
+
+use lsp_types::{
+    DocumentSymbolParams, Uri, WorkspaceFolder,
+    request::{DocumentSymbolRequest, Request},
+};
+use serde_json::{Value, json};
+use tokio::process::Command;
+use verona_lsp::client::{Client, ClientOptions, Error};
+
+enum Probe {}
+impl Request for Probe {
+    type Params = Value;
+    type Result = Value;
+    const METHOD: &'static str = "test/probe";
+}
+
+async fn fixture() -> Client {
+    let mut command = Command::new("python3");
+    command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"));
+    Client::spawn(
+        &mut command,
+        ClientOptions {
+            folders: vec![WorkspaceFolder {
+                uri: "file:///workspace".parse().expect("workspace URI"),
+                name: "workspace".into(),
+            }],
+            settings: json!({"editor":{"theme":"dark"}}),
+            timeout: Duration::from_secs(2),
+        },
+    )
+    .await
+    .expect("launch the scripted stdio peer")
+}
+
+#[tokio::test]
+async fn handshake_sync_indexing_and_server_requests() {
+    let mut client = fixture().await;
+    let uri: Uri = "file:///workspace/text".parse().unwrap();
+    let snapshot = client.request::<Probe>(json!("snapshot")).await.unwrap();
+    let responses = &snapshot["responses"];
+    assert_eq!(responses["settings"]["result"], json!(["dark", null]));
+    assert_eq!(
+        responses["folders"]["result"][0]["uri"],
+        "file:///workspace"
+    );
+    assert_eq!(responses["unknown"]["error"]["code"], -32601);
+
+    client
+        .open(uri.clone(), "plaintext", "one\r\ntwo\r🍵".into())
+        .unwrap();
+    assert!(
+        client
+            .open(uri.clone(), "plaintext", String::new())
+            .is_err()
+    );
+    client.request::<Probe>(json!("snapshot")).await.unwrap();
+    let quiet = Duration::from_millis(5);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), client.wait_for_idle(quiet))
+            .await
+            .is_err()
+    );
+    client.request::<Probe>(json!("finish")).await.unwrap();
+    assert_eq!(
+        client
+            .wait_for_diagnostics(&uri, quiet)
+            .await
+            .unwrap()
+            .version,
+        Some(1)
+    );
+    client.replace(&uri, "next".into()).unwrap();
+    assert_eq!(
+        client
+            .wait_for_diagnostics(&uri, quiet)
+            .await
+            .unwrap()
+            .version,
+        Some(2)
+    );
+    let snapshot = client.request::<Probe>(json!("snapshot")).await.unwrap();
+    let event = snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event[0] == "textDocument/didChange")
+        .unwrap();
+    assert_eq!(
+        event[1]["contentChanges"][0],
+        json!({"range":{"start":{"line":0,"character":0},"end":{"line":2,"character":2}},"text":"next"})
+    );
+    client.close(&uri).unwrap();
+    assert!(client.diagnostics(&uri).is_none());
+    assert!(client.replace(&uri, "unopened".into()).is_err());
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn request_ids_survive_out_of_order_replies_cancellation_timeout_and_disconnect() {
+    let client = fixture().await;
+    let (first, second) = tokio::join!(
+        client.request::<Probe>(json!([1])),
+        client.request::<Probe>(json!([2]))
+    );
+    assert_eq!(first.unwrap(), json!([1]));
+    assert_eq!(second.unwrap(), json!([2]));
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(25),
+            client.request::<Probe>(json!("hold"))
+        )
+        .await
+        .is_err()
+    );
+    assert!(matches!(
+        client.request::<Probe>(json!("hold")).await,
+        Err(Error::Timeout("test/probe"))
+    ));
+    let snapshot = client.request::<Probe>(json!("snapshot")).await.unwrap();
+    let cancelled = snapshot["cancelled"].as_array().unwrap();
+    assert_eq!(cancelled.len(), 2);
+    assert_ne!(cancelled[0], cancelled[1]);
+    assert!(matches!(
+        client.request::<Probe>(json!("disconnect")).await,
+        Err(Error::Closed)
+    ));
+    assert!(matches!(
+        client.wait_for_idle(Duration::ZERO).await,
+        Err(Error::Closed)
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires clangd on PATH; CI runs this test explicitly"]
+async fn clangd_reports_diagnostics_and_symbols_after_a_real_edit() {
+    let mut command = Command::new("clangd");
+    command.args(["--background-index=false", "--log=error"]);
+    let mut client = Client::spawn(&mut command, ClientOptions::default())
+        .await
+        .unwrap();
+    let uri: Uri = "file:///tmp/verona-clangd-fixture.c".parse().unwrap();
+    let quiet = Duration::from_millis(40);
+    client
+        .open(
+            uri.clone(),
+            "c",
+            "int answer(void) { return absent_name; }\n".into(),
+        )
+        .unwrap();
+    let problems = client.wait_for_diagnostics(&uri, quiet).await.unwrap();
+    assert!(
+        problems
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("absent_name"))
+    );
+    client
+        .replace(&uri, "int correct_answer(void) { return 42; }\n".into())
+        .unwrap();
+    let problems = client.wait_for_diagnostics(&uri, quiet).await.unwrap();
+    assert_eq!(problems.diagnostics, []);
+    let params: DocumentSymbolParams =
+        serde_json::from_value(json!({"textDocument":{"uri":uri}})).unwrap();
+    let symbols = client
+        .request::<DocumentSymbolRequest>(params)
+        .await
+        .unwrap();
+    assert!(
+        json!(symbols)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|symbol| symbol["name"] == "correct_answer")
+    );
+    client.close(&uri).unwrap();
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn immediate_unversioned_diagnostics_survive_document_updates() {
+    let mut client = fixture().await;
+    let uri: Uri = "file:///workspace/unversioned".parse().unwrap();
+    client
+        .open(uri.clone(), "plaintext", "first".into())
+        .unwrap();
+    client.request::<Probe>(json!("finish")).await.unwrap();
+    for n in 0..20 {
+        assert_eq!(
+            client
+                .wait_for_diagnostics(&uri, Duration::ZERO)
+                .await
+                .unwrap()
+                .version,
+            None
+        );
+        client.replace(&uri, n.to_string()).unwrap();
+    }
+    client
+        .wait_for_diagnostics(&uri, Duration::ZERO)
+        .await
+        .unwrap();
+    let _ = client.request::<Probe>(json!("disconnect")).await;
+    assert!(client.replace(&uri, "unsent".into()).is_err());
+    assert!(client.diagnostics(&uri).is_some());
+}
+
+#[tokio::test]
+async fn reopening_drops_cached_and_late_diagnostics_from_the_old_text() {
+    let mut client = fixture().await;
+    let uri: Uri = "file:///workspace/reopen".parse().unwrap();
+    client
+        .open(uri.clone(), "plaintext", "first".into())
+        .unwrap();
+    client.request::<Probe>(json!("finish")).await.unwrap();
+    client.close(&uri).unwrap();
+    client.request::<Probe>(json!("snapshot")).await.unwrap();
+    assert_eq!(client.diagnostics(&uri).unwrap().version, Some(1));
+
+    client
+        .open(uri.clone(), "plaintext", "changed".into())
+        .unwrap();
+    assert!(client.diagnostics(&uri).is_none());
+    client.request::<Probe>(json!("snapshot")).await.unwrap();
+    assert!(client.diagnostics(&uri).is_none());
+    client.replace(&uri, "another edit".into()).unwrap();
+    assert_eq!(
+        client
+            .wait_for_diagnostics(&uri, Duration::ZERO)
+            .await
+            .unwrap()
+            .version,
+        Some(3)
+    );
+    client.shutdown().await.unwrap();
+}

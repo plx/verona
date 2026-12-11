@@ -18,6 +18,7 @@ use verona_core::{
     prepare::{ModelConfig, RequestPreamble},
     roles::RoleProviders,
     scheduler::SchedulerConfig,
+    structured::OutputContract,
 };
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
 use verona_instructions::{InstructionLoader, find_git_root};
@@ -46,6 +47,23 @@ use verona_tools_fs::{
 
 pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, Vec<Control>)> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
+    let output_contract = args
+        .output_schema
+        .as_ref()
+        .map(|file| -> Result<_> {
+            let path = cwd.join(file);
+            let bytes = std::fs::read(&path)
+                .with_context(|| format!("reading output schema {}", path.display()))?;
+            let schema = serde_json::from_slice(&bytes)
+                .with_context(|| format!("parsing output schema {}", path.display()))?;
+            let mut contract = OutputContract::new(schema);
+            if let Some(count) = args.schema_retries {
+                contract.max_retries = count;
+            }
+            contract.compile()?;
+            Ok(contract)
+        })
+        .transpose()?;
     let layout = StorageLayout::from_env()?;
     let project = ProjectIdentity::resolve(&cwd)?;
     let (config, host) = settings::load(&cwd, &layout, &args.config)?;
@@ -72,13 +90,15 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         .and_then(|v| v.as_str())
         .context("the Anthropic main role has no model")?;
     let environment: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&cwd)?);
+    let mut loop_config = LoopConfig::new(ModelConfig::new(model));
+    loop_config.output_contract = output_contract;
     let setup = LoopSetup {
         adapter,
         credentials,
         preamble,
         tools: Arc::new(tools),
         environment: Some(EnvironmentHandle::new(environment)),
-        config: LoopConfig::new(ModelConfig::new(model)),
+        config: loop_config,
     }
     .with_scope_tools()?;
     let paths = layout.project_data(&project);

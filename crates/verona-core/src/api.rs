@@ -9,7 +9,7 @@ use std::{collections::VecDeque, sync::Arc};
 use futures::{StreamExt, stream, stream::BoxStream};
 use tokio::sync::broadcast;
 use verona_model::{
-    apply::ApplyError,
+    apply::{AnyEvent, ApplyError},
     event::{DecodeError, RawEvent},
     id::{ObjectRef, Seq, SessionId},
     state::SessionState,
@@ -23,6 +23,7 @@ use verona_store::{
 use crate::session::{Session, SessionEnv};
 
 mod transcript;
+mod usage;
 
 /// A durable frontier or a preview belonging to that frontier. Both pass
 /// through the same channel on the writer's thread in commit order.
@@ -125,9 +126,18 @@ impl SessionReader {
     ///
     /// When the journal cannot be read or reduced.
     pub fn state(&self) -> Result<SessionState, ApiError> {
+        self.state_observing(|_| {})
+    }
+
+    fn state_observing(
+        &self,
+        mut observe: impl FnMut(&AnyEvent),
+    ) -> Result<SessionState, ApiError> {
         let mut state = SessionState::default();
         for row in self.journal.read_events(&self.session, Seq::ZERO)? {
-            state.apply(&verona_model::apply::AnyEvent::from_raw(row)?)?;
+            let event = AnyEvent::from_raw(row)?;
+            state.apply(&event)?;
+            observe(&event);
         }
         Ok(state)
     }

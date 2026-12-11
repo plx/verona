@@ -129,6 +129,28 @@ pub fn lower(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
         extras: extras(request)?,
         tool_choice: tool_choice(request)?,
     };
+    if let Some(schema) = request.output_schema.as_ref().and_then(|schema| {
+        verona_provider::output_schema::grammar(
+            schema,
+            verona_provider::output_schema::Dialect::Responses,
+        )
+    }) {
+        let text = body
+            .extras
+            .entry("text")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| Rejection::Setting("text must be an object".into()))?;
+        if text.contains_key("format") {
+            return Err(Rejection::Setting(
+                "text.format conflicts with the output schema".into(),
+            ));
+        }
+        text.insert(
+            "format".into(),
+            json!({"type":"json_schema","name":"verona_result","strict":true,"schema":schema}),
+        );
+    }
     if let Some(controls) = &request.reasoning {
         if controls.budget_tokens.is_some() {
             return Err(Rejection::Setting("reasoning.budget_tokens".into()));

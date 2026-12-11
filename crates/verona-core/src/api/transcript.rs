@@ -30,7 +30,7 @@ use verona_tools::result::{ToolContent as ResultContent, ToolResult};
 use super::ApiError;
 use crate::{r#loop::FailureRecord, prepare::FrozenModelConfig, roles::RecordedResolution, stream};
 
-fn read_object<T: DeserializeOwned>(
+pub(super) fn read_object<T: DeserializeOwned>(
     store: &dyn ObjectStore,
     reference: ObjectRef,
 ) -> Result<T, ApiError> {
@@ -327,24 +327,32 @@ fn scope_change(
     }
 }
 
-fn invocation_started(
+pub(super) fn frozen_identity(
     store: &dyn ObjectStore,
     input: &InvocationInput,
-    attempt: Option<AttemptId>,
-) -> Result<Durable, ApiError> {
+) -> Result<(FrozenModelConfig, String, String), ApiError> {
     let frozen: FrozenModelConfig = read_object(store, input.model_config_ref)?;
-    let effort = frozen
-        .config
-        .reasoning
-        .and_then(|r| r.effort)
-        .map(|e| serde_json::from_value(serde_json::to_value(e)?))
-        .transpose()?;
     let (role, provider) = if let Some(reference) = frozen.role_resolution_ref {
         let resolution: RecordedResolution = read_object(store, reference)?;
         (resolution.role.to_string(), resolution.provider.to_string())
     } else {
         ("main".to_owned(), input.adapter_id.clone())
     };
+    Ok((frozen, role, provider))
+}
+
+fn invocation_started(
+    store: &dyn ObjectStore,
+    input: &InvocationInput,
+    attempt: Option<AttemptId>,
+) -> Result<Durable, ApiError> {
+    let (frozen, role, provider) = frozen_identity(store, input)?;
+    let effort = frozen
+        .config
+        .reasoning
+        .and_then(|r| r.effort)
+        .map(|e| serde_json::from_value(serde_json::to_value(e)?))
+        .transpose()?;
     Ok(Durable::InvocationStarted {
         invocation: input.invocation_id,
         attempt,

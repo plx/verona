@@ -122,12 +122,10 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::pin::pin;
 
-use futures::future::{self, Either};
-use futures::stream::{Stream, StreamExt};
+use futures::stream::Stream;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -137,11 +135,9 @@ use verona_content::block::{
     TextBlock, ToolCallBlock, ToolCaller,
 };
 use verona_provider::adapter::{CancelToken, ProviderStream};
-use verona_provider::error::{ErrorDetail, ProviderError};
-use verona_provider::event::{
-    Delta, ProviderEvent, RawEvent, ResponseAccumulator, StopReason, Usage,
-};
-use verona_provider::sse::{SseEvent, SseStream};
+use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
+use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
+use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
 
 /// The provider name on passthrough events, bindings and native payloads.
 const PROVIDER: &str = "anthropic";
@@ -334,20 +330,7 @@ impl StreamDecoder {
         S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
         B: AsRef<[u8]> + Send + 'static,
     {
-        let reader = Reader {
-            sse: SseStream::new(chunks),
-            decoder: self,
-            accumulator: ResponseAccumulator::new(),
-            ready: VecDeque::new(),
-            yielded: false,
-            done: false,
-            cancel,
-        };
-        futures::stream::unfold(reader, |mut reader| async move {
-            let item = reader.next().await?;
-            Some((item, reader))
-        })
-        .boxed()
+        decoded_stream(self, chunks, cancel)
     }
 
     fn decode_event(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
@@ -678,81 +661,18 @@ impl StreamDecoder {
     }
 }
 
-/// The state behind [`StreamDecoder::into_stream`].
-struct Reader<S> {
-    sse: SseStream<S>,
-    decoder: StreamDecoder,
-    /// Everything yielded so far, for an interruption to carry.
-    accumulator: ResponseAccumulator,
-    /// Decoded events not yet yielded.
-    ready: VecDeque<ProviderEvent>,
-    /// Whether any event has been yielded.
-    yielded: bool,
-    /// Whether the stream has ended.
-    done: bool,
-    cancel: CancelToken,
-}
-
-impl<S, B> Reader<S>
-where
-    S: Stream<Item = Result<B, ProviderError>>,
-    B: AsRef<[u8]>,
-{
-    async fn next(&mut self) -> Option<Result<ProviderEvent, ProviderError>> {
-        loop {
-            if let Some(event) = self.ready.pop_front() {
-                if let Err(error) = self.accumulator.apply(&event) {
-                    let cause = self.decoder.malformed(error);
-                    return Some(Err(self.fail(cause)));
-                }
-                self.yielded = true;
-                return Some(Ok(event));
-            }
-            if self.done || self.decoder.is_finished() {
-                self.done = true;
-                return None;
-            }
-            let next = if self.cancel.is_cancelled() {
-                None
-            } else {
-                let cancelled = pin!(self.cancel.cancelled());
-                match future::select(self.sse.next(), cancelled).await {
-                    Either::Left((next, _)) => Some(next),
-                    Either::Right(((), _)) => None,
-                }
-            };
-            let failure = match next {
-                None => ProviderError::Cancelled,
-                Some(Some(Ok(event))) => match self.decoder.decode(&event) {
-                    Ok(events) => {
-                        self.ready.extend(events);
-                        continue;
-                    }
-                    Err(error) => error,
-                },
-                Some(Some(Err(error))) => error,
-                Some(None) => match self.decoder.finish() {
-                    Ok(()) => continue,
-                    Err(error) => error,
-                },
-            };
-            return Some(Err(self.fail(failure)));
-        }
+impl SseDecoder for StreamDecoder {
+    fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.decode(event)
     }
-
-    /// End the stream with `cause`, wrapped as an interruption if events
-    /// were already yielded.
-    fn fail(&mut self, cause: ProviderError) -> ProviderError {
-        self.done = true;
-        self.ready.clear();
-        if self.yielded {
-            ProviderError::StreamInterrupted {
-                cause: Box::new(cause),
-                decoded: Box::new(self.accumulator.snapshot()),
-            }
-        } else {
-            cause
-        }
+    fn finish(&mut self) -> Result<(), ProviderError> {
+        self.finish()
+    }
+    fn is_finished(&self) -> bool {
+        self.is_finished()
+    }
+    fn sequence_error(&self, err: EventSequenceError) -> ProviderError {
+        self.malformed(err)
     }
 }
 
@@ -1267,11 +1187,12 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
+    use futures::StreamExt;
     use futures::executor::block_on;
     use futures::stream;
     use serde::Serialize;
     use serde_json::json;
-    use verona_provider::event::DecodedResponse;
+    use verona_provider::event::{DecodedResponse, ResponseAccumulator};
 
     use super::*;
 

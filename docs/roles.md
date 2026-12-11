@@ -103,3 +103,12 @@ and default request `params`. A provider preference takes `model`, `effort`
 (`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`) and `params`.
 Inside the `providers` section, `priority` is reserved for the priority
 order and is not a provider name.
+
+
+## Reported token costs
+
+Engine clients can call `SessionReader::usage()` to read the provider’s recorded token counts, including a partial response saved on failure. Each invocation keeps its requested role, selected provider, and responding model. The frozen request supplies the model when the response omits it.
+
+Use `InvocationUsage::cost_usd`, `SessionUsage::total`, or `SessionUsage::by_role` with the catalog snapshot and price overrides for the run. Pass `RunOutcome::invocations` to `SessionUsage::for_invocations` to price one run within a session. These estimates use the catalog’s USD base prices per million tokens for uncached input, cache reads, cache writes, and output. Output includes reasoning. The catalog covers token charges only.
+
+A missing model, a missing price for a used category, or a missing input or output count leaves the cost unknown. A group that contains an unknown invocation also has an unknown cost. Its reported token counts remain available. An explicitly free price produces a known zero.
