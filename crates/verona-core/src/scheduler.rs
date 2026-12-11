@@ -782,6 +782,26 @@ impl AgentLoop {
         Ok(None)
     }
 
+    fn settled_plan(
+        &self,
+        call: &ToolCallBlock,
+        successful: bool,
+    ) -> Result<Option<verona_tools_session::plan::Plan>, SessionError> {
+        if !successful || !self.has_plan(&call.name) || call.arguments.get("items").is_none() {
+            return Ok(None);
+        }
+        let mut plan = verona_tools_session::plan::Plan::from_update(call.arguments.clone())
+            .map_err(SessionError::Plan)?;
+        // Keep the typed state readable even if a credential coincides
+        // with a field name or status in the model-visible JSON.
+        for item in &mut plan.items {
+            if let std::borrow::Cow::Owned(clean) = self.scheduler.secrets.redact(&item.text) {
+                item.text = clean;
+            }
+        }
+        Ok(Some(plan))
+    }
+
     fn has_plan(&self, name: &str) -> bool {
         name == verona_tools_session::plan::NAME
             && self
@@ -993,31 +1013,14 @@ impl AgentLoop {
         end: End,
         context: ResultContext,
     ) -> Result<EventRef, LoopError> {
-        let plan_update = if matches!(end, End::Known)
-            && !result.is_error
-            && self.has_plan(&op.call.name)
-            && op.call.arguments.get("items").is_some()
-        {
-            let mut plan = verona_tools_session::plan::Plan::from_update(op.call.arguments.clone())
-                .map_err(SessionError::Plan)?;
-            // Keep the typed state readable even if a credential coincides
-            // with a field name or status in the model-visible JSON.
-            for item in &mut plan.items {
-                if let std::borrow::Cow::Owned(clean) = self.scheduler.secrets.redact(&item.text) {
-                    item.text = clean;
-                }
-            }
-            Some(plan)
-        } else {
-            None
-        };
         let result_ref = self.session.put_json(&RecordedResult {
             result,
             decision: &op.decision,
             approval: op.approval.as_ref(),
             denial: op.denied.as_deref(),
             truncation,
-            plan_update,
+            plan_update: self
+                .settled_plan(op.call, matches!(end, End::Known) && !result.is_error)?,
         })?;
         let settled = OperationSettled {
             operation_id: op.id,
