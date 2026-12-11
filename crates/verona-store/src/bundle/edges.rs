@@ -157,7 +157,6 @@ impl Edges {
             | Payload::SessionSealed(_)
             | Payload::PolicySelected(_)
             | Payload::ControlChanged(_)
-            | Payload::GrantRevoked(_)
             | Payload::MessageDispositionRecorded(_)
             | Payload::OperationStarted(_)
             | Payload::OperationCancellationRequested(_)
@@ -171,6 +170,11 @@ impl Edges {
             Payload::GrantGiven(p) => {
                 self.actor(&p.granted_by);
                 self.plain([p.permits_ref]);
+            }
+            Payload::GrantRevoked(p) => {
+                if let verona_model::control::GrantEndReason::Revoked { by } = &p.reason {
+                    self.actor(by);
+                }
             }
             Payload::CancellationRequested(p) => self.plain(p.reason_ref),
             Payload::MessageReceived(p) => {

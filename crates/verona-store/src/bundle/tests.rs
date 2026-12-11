@@ -254,3 +254,80 @@ fn nested_runtime_receipts_include_their_typed_dependencies() {
     );
     assert!(counts.values().all(|n| *n == 1));
 }
+
+#[test]
+fn corrupt_existing_bytes_prevent_publication_even_with_matching_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = store(&dir, "from");
+    let target = store(&dir, "to");
+    let reference = put(&source, &MediaType::JSON, b"{}");
+    let id = create(&source, reference, "source".into());
+    let bundle = export(&source, id);
+    put(&target, &MediaType::JSON, b"{}");
+    let path = target.objects().object_path(&digest(reference));
+    let mut stored = std::fs::read(&path).unwrap();
+    *stored.last_mut().unwrap() ^= 1;
+    std::fs::write(path, stored).unwrap();
+    assert!(matches!(
+        target.import_session(&bundle[..]),
+        Err(BundleError::Object(ObjectError::Corrupt { .. }))
+    ));
+    assert_eq!(target.read_events(&id, Seq::ZERO).unwrap(), []);
+}
+
+#[test]
+fn revoking_commands_carry_their_templates_and_unknown_actors_block_export() {
+    use verona_model::control::{Grant, GrantEndReason, GrantEnded, GrantScope};
+    use verona_model::refs::ActorRef;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = store(&dir, "from");
+    let target = store(&dir, "to");
+    let permits = put(&source, &MediaType::JSON, b"{}");
+    let template = put(&source, &MediaType::TEXT_UTF8, b"revoke permission");
+    let id = create(&source, permits, "test".into());
+    let append_pair = |by: ActorRef| {
+        let mut given = source.read_events(&id, Seq::ZERO).unwrap().pop().unwrap();
+        let head = given.seq;
+        given.id = SystemIdGen.next_id();
+        given.seq = head.next().unwrap();
+        given.kind = EventKind::ControlGrantGiven;
+        let grant_id = SystemIdGen.next_id();
+        given.data = json!(Grant {
+            id: grant_id,
+            permits_ref: permits,
+            scope: GrantScope::Session,
+            granted_by: ActorRef::User,
+            defined_by: given.event_ref()
+        });
+        let mut revoked = given.clone();
+        revoked.id = SystemIdGen.next_id();
+        revoked.seq = given.seq.next().unwrap();
+        revoked.kind = EventKind::ControlGrantRevoked;
+        revoked.data = json!(GrantEnded {
+            grant_id,
+            reason: GrantEndReason::Revoked { by }
+        });
+        Projector::new()
+            .append_events(&source, &id, head, &[given, revoked])
+            .unwrap();
+    };
+    append_pair(ActorRef::Command {
+        template_ref: template,
+    });
+    let bytes = export(&source, id);
+    assert_eq!(
+        target.import_session(&bytes[..]).unwrap(),
+        source.load_session(id).unwrap()
+    );
+    assert_eq!(
+        target.objects().get(&digest(template)).unwrap().bytes,
+        b"revoke permission"
+    );
+    append_pair(serde_json::from_value(json!({"type":"future_host"})).unwrap());
+    let error = source.export_session(id, Vec::new()).unwrap_err();
+    assert!(
+        matches!(error, BundleError::Invalid(ref e) if e.contains("future_host")),
+        "{error}"
+    );
+}

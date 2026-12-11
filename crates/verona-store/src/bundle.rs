@@ -282,6 +282,9 @@ impl ProjectStore {
                     "destination media type differs for {reference}"
                 )));
             }
+            if !put.created {
+                self.objects().get(&put.meta.digest)?;
+            }
         }
         if previous.is_empty() {
             Projector::new().append_events(self, &session, Seq::ZERO, &events.rows)?;
