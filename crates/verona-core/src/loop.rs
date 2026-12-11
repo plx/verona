@@ -506,7 +506,7 @@ impl AgentLoop {
         if let Some(archive) = &session.archive {
             archive
                 .install(
-                    &mut setup.preamble.0,
+                    &mut setup.preamble.base,
                     &mut setup.tools,
                     session.epoch().is_none(),
                 )
