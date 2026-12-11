@@ -1,4 +1,4 @@
-//! Agent Skills.
-//!
-//! Part of the Verona coding-agent harness. See `AGENTS.md` at the repository
-//! root for the dependency-direction rule this crate follows.
+//! Discovery and validation of local Agent Skills (#179).
+
+pub mod discover;
+pub mod skill;
