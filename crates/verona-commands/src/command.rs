@@ -98,7 +98,7 @@ pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), Error> {
 }
 
 impl Command {
-    /// Parses a Markdown file with YAML frontmatter and a MiniJinja goal body.
+    /// Parses a Markdown file with YAML frontmatter and a `MiniJinja` goal body.
     /// The body has access to the positional argument list as `args`.
     ///
     /// # Errors
