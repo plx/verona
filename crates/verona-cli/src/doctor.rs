@@ -78,7 +78,11 @@ impl Report {
     }
 
     fn path(&mut self, name: &str, path: &Path) {
-        match probe_storage(path) {
+        self.storage(name, path, probe_storage(path));
+    }
+
+    fn storage(&mut self, name: &str, path: &Path, result: io::Result<()>) {
+        match result {
             Ok(()) => self.add(format!("storage.{name}"), Status::Ok, path.display(), None),
             Err(err) => self.failed(
                 format!("storage.{name}"),
@@ -160,7 +164,14 @@ fn diagnose(args: &DoctorArgs) -> Report {
         }
     };
     match ProjectIdentity::resolve(&cwd) {
-        Ok(project) => report.path("project", layout.project_data(&project).dir()),
+        Ok(project) => {
+            let paths = layout.project_data(&project);
+            report.path("project", paths.dir());
+            report.path("sessions", &paths.sessions_dir());
+            report.path("objects", &paths.objects_dir());
+            let catalog = paths.catalog_file();
+            report.storage("catalog", &catalog, probe_catalog(&catalog));
+        }
         Err(err) => report.failed(
             "storage.project",
             err,
@@ -223,6 +234,27 @@ fn probe_storage(path: &Path) -> io::Result<()> {
         io::ErrorKind::NotFound,
         "no existing ancestor directory",
     ))
+}
+
+// Never create a database while diagnosing it. The store needs both read
+// and write access to an existing catalog.
+fn probe_catalog(path: &Path) -> io::Result<()> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            fs::OpenOptions::new().read(true).write(true).open(path)?;
+            Ok(())
+        }
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular catalog file",
+        )),
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() =>
+        {
+            probe_storage(path.parent().expect("catalog path has a project parent"))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn check_config(report: &mut Report, config: &Config, host: &Config) {

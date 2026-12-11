@@ -187,3 +187,21 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
     assert_eq!(check(&checks, "servers.project")["status"], "failed");
 }
+
+#[test]
+fn broken_session_directories_and_catalog_are_reported_even_if_their_parent_is_writable() {
+    let setup = Setup::new();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let project = PathBuf::from(
+        check(&checks, "storage.project")["message"]
+            .as_str()
+            .expect("project data path"),
+    );
+    fs::create_dir_all(project.join("catalog.db")).expect("obstruct catalog");
+    fs::write(project.join("sessions"), "obstruction").expect("obstruct sessions");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    assert_eq!(check(&checks, "storage.project")["status"], "ok");
+    assert_eq!(check(&checks, "storage.sessions")["status"], "failed");
+    assert_eq!(check(&checks, "storage.catalog")["status"], "failed");
+    assert_eq!(check(&checks, "storage.objects")["status"], "ok");
+}
