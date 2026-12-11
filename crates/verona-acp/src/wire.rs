@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
-    sync::oneshot,
+    sync::{mpsc, oneshot},
     task::JoinSet,
 };
 use tokio_util::codec::{FramedRead, LinesCodec};
@@ -45,7 +45,7 @@ pub(super) type Result<T> = std::result::Result<T, Error>;
 type Questions = Mutex<BTreeMap<String, oneshot::Sender<Value>>>;
 #[derive(Clone)]
 pub(super) struct Peer {
-    output: Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>,
+    output: mpsc::Sender<Vec<u8>>,
     questions: Arc<Questions>,
 }
 
@@ -67,9 +67,10 @@ impl Peer {
     async fn write(&self, frame: &Value) -> io::Result<()> {
         let mut bytes = serde_json::to_vec(frame)?;
         bytes.push(b'\n');
-        let mut output = self.output.lock().await;
-        output.write_all(&bytes).await?;
-        output.flush().await
+        self.output
+            .send(bytes)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "ACP output closed"))
     }
     async fn reply(&self, id: Value, result: Result<Value>) -> io::Result<()> {
         let frame = match result {
@@ -119,10 +120,36 @@ pub(super) async fn serve<H: SessionHost>(
     input: impl AsyncRead + Unpin,
     output: impl AsyncWrite + Unpin + Send + 'static,
 ) -> io::Result<()> {
+    let (frames, receiver) = mpsc::channel(32);
     let peer = Peer {
-        output: Arc::new(tokio::sync::Mutex::new(Box::new(output))),
+        output: frames,
         questions: Arc::default(),
     };
+    tokio::try_join!(
+        read_frames(project, input, peer),
+        write_frames(output, receiver)
+    )?;
+    Ok(())
+}
+
+// A prompt may drop a pending permission future at any await. The connection
+// writer owns each complete line once queued, including while stdout is slow.
+async fn write_frames(
+    mut output: impl AsyncWrite + Unpin,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+) -> io::Result<()> {
+    while let Some(frame) = frames.recv().await {
+        output.write_all(&frame).await?;
+        output.flush().await?;
+    }
+    Ok(())
+}
+
+async fn read_frames<H: SessionHost>(
+    project: Arc<Project<H>>,
+    input: impl AsyncRead + Unpin,
+    peer: Peer,
+) -> io::Result<()> {
     let mut lines = FramedRead::new(input, LinesCodec::new_with_max_length(MAX_FRAME_LEN));
     let mut tasks = JoinSet::new();
     loop {
@@ -234,4 +261,42 @@ async fn dispatch<H: SessionHost>(
         _ => Err(Error::new(-32601, "method not found")),
     };
     peer.reply(id.clone(), result).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn withdrawing_a_permission_during_a_partial_write_preserves_both_frames() {
+        let (output, mut input) = tokio::io::duplex(1);
+        let (frames, receiver) = mpsc::channel(2);
+        let peer = Peer {
+            output: frames,
+            questions: Arc::default(),
+        };
+        let writer = tokio::spawn(write_frames(output, receiver));
+        let mut permission = Box::pin(peer.permission(json!({"question":"permission"})));
+        assert!(futures::poll!(&mut permission).is_pending());
+        let mut prefix = [0u8; 4];
+        input.read_exact(&mut prefix).await.unwrap();
+        drop(permission);
+        peer.reply(json!(3), Ok(json!({"stopReason":"cancelled"})))
+            .await
+            .unwrap();
+        drop(peer);
+        let mut bytes = prefix.to_vec();
+        input.read_to_end(&mut bytes).await.unwrap();
+        writer.await.unwrap().unwrap();
+        let decoded = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0]["method"], "session/request_permission");
+        assert_eq!(decoded[1]["result"]["stopReason"], "cancelled");
+    }
 }

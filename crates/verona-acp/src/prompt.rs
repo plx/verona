@@ -161,6 +161,8 @@ impl<H: SessionHost> Project<H> {
                 Some(answer) = answers.next(), if !answers.is_empty() => answer?,
             }
         };
+        // Withdraw outstanding dialogs before publishing committed terminal updates.
+        drop(answers);
         self.replay(peer, id, &mut events, false).await?;
         let finished = self.host.position(&handle).map_err(engine_error)?;
         if finished.revision != start.revision {
