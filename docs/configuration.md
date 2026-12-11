@@ -36,7 +36,7 @@ Set a command in your user configuration, personal project configuration, enviro
 after_edit = "cargo test --quiet"
 ```
 
-A nonzero exit opens a repair scope with the check output. Later edits rerun the same command. An exit code of zero closes the repair scope and leaves a one-line result in the conversation. Inspect the scope outcome to see the recorded command and result. With no command configured, edits proceed normally.
+A nonzero exit opens a repair scope with the check output. Later edits rerun the same command. An exit code of zero closes the repair scope and leaves a one-line result in the conversation. Inspect the scope outcome to see the recorded command and result. The command setting supplies standing approval for its repair scope in manual mode. In auto lifecycle mode, the engine records a request for reviewer intervention. With no command configured, edits proceed normally.
 
 ## Environment and storage
 

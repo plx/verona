@@ -80,14 +80,18 @@ fn policies(state: &SessionState) -> PolicySet {
     set
 }
 
+// The template distinguishes this host policy from arbitrary harness goals,
+// whose contracts can be other object formats.
+const CHECK_TEMPLATE: &[u8] = br#"{"template":"verona.after_edit_check","version":1}"#;
+
 pub(crate) fn contract(
     s: &Session,
     scope: &Scope,
 ) -> Result<Option<(ObjectRef, String)>, SettingsError> {
-    let Some(reference) = scope
-        .outcome_contract_ref()
-        .filter(|_| scope.goal_authority() == &ActorRef::Harness)
-    else {
+    let Some(reference) = scope.outcome_contract_ref().filter(|_| {
+        scope.goal_authority() == &ActorRef::Harness
+            && scope.template_ref() == Some(ObjectRef::of(CHECK_TEMPLATE))
+    }) else {
         return Ok(None);
     };
     let value: Value = read_object(s, reference)?;
@@ -173,25 +177,37 @@ impl Check {
         let mut tx = match (self.active, exit) {
             (None, Some(0)) => return Ok(events),
             (_, None) => check.notice(&format!("Check did not produce an exit code. {text}"))?,
-            (None, Some(_)) if mode != ApprovalMode::Auto => check.open(&self.command, &text)?,
+            (None, Some(_)) => check.open(&self.command, &text)?,
             (Some((attempt, contract)), Some(0))
-                if mode != ApprovalMode::Auto
-                    && state
-                        .operations
-                        .outstanding_anchored_to(attempt)
-                        .next()
-                        .is_none() =>
+                if state
+                    .operations
+                    .outstanding_anchored_to(attempt)
+                    .next()
+                    .is_none() =>
             {
                 check.close(attempt, contract, &self.command, &text)?
             }
             (_, _) => check.notice(&text)?,
         };
-        if mode == ApprovalMode::Manual
-            && let Some(LifecycleDecision::Embedded { proposal, verdict }) = tx.decision.take()
+        if mode != ApprovalMode::AcceptAll
+            && let Some(LifecycleDecision::Embedded {
+                proposal,
+                mut verdict,
+            }) = tx.decision.take()
         {
-            tx.decision = Some(LifecycleDecision::Recorded {
-                proposal_id: proposal.id,
-            });
+            if mode == ApprovalMode::Auto {
+                // The model reviewer is not available in the current engine.
+                // Record the escalated decision and keep the existing stack.
+                let reason =
+                    "The check needs a lifecycle review before the repair scope can change.";
+                verdict.decision = Decision::Escalate;
+                verdict.reason_ref = Some(s.put_json(&reason)?);
+                tx = check.notice(&format!("{reason} {text}"))?;
+            } else {
+                tx.decision = Some(LifecycleDecision::Recorded {
+                    proposal_id: proposal.id,
+                });
+            }
             events.extend(separate_decision(s, *proposal, *verdict));
         }
         events.push(EventDraft::new(
@@ -302,7 +318,7 @@ impl Evidence<'_> {
             goal_authority: ActorRef::Harness,
             declared: Declaration::Upfront,
             revises: None,
-            template_ref: None,
+            template_ref: Some(s.put(&verona_store::objects::MediaType::JSON, CHECK_TEMPLATE)?),
             defined_by: self.at,
         });
         let attempt = s.next_id();
