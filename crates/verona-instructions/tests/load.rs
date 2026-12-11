@@ -426,3 +426,92 @@ fn load_closest_reports_broken_files_once() {
         None
     );
 }
+
+#[test]
+fn claude_imports_recursively_track_sources_and_detect_cycles_through_aliases() {
+    let tmp = TempDir::new();
+    let root = tmp.write("CLAUDE.md", "See @docs/one.md and @docs/one.md.");
+    let first = tmp.write("docs/one.md", "From one @nested/two.md");
+    let second = tmp.write("docs/nested/two.md", "From two @../../CLAUDE.md");
+    let snapshot = InstructionLoader::new(tmp.path()).load().unwrap();
+    assert_eq!(paths(&snapshot), vec![root, first, second]);
+    assert_eq!(snapshot.skipped.len(), 1);
+    assert!(snapshot.skipped[0].reason.contains("cycle"));
+    assert!(snapshot.text.contains("From two"));
+}
+
+#[test]
+fn closer_instruction_discovery_respects_precedence_and_excludes_loaded_imports() {
+    use verona_instructions::imports::{InstructionSettings, Precedence};
+    let tmp = TempDir::new();
+    let root = tmp.write("CLAUDE.md", "@shared.md");
+    let shared = tmp.write("shared.md", "shared");
+    let agents = tmp.write("AGENTS.md", "root agents");
+    let sub_agents = tmp.write("sub/AGENTS.md", "sub agents");
+    let sub_claude = tmp.write("sub/CLAUDE.md", "sub @../shared.md");
+    let loader = InstructionLoader::new(tmp.path()).with_settings(InstructionSettings {
+        precedence: Precedence::AgentsLast,
+        ..InstructionSettings::default()
+    });
+    let startup = loader.load().unwrap();
+    assert_eq!(paths(&startup), [root, shared, agents]);
+    let later = loader
+        .load_closest(&tmp.path().join("sub/file.rs"), &startup)
+        .unwrap()
+        .unwrap();
+    assert_eq!(paths(&later), [sub_claude, sub_agents]);
+}
+
+#[test]
+fn shorter_paths_can_reach_descendants_previously_skipped_at_the_depth_limit() {
+    let tmp = TempDir::new();
+    tmp.write("CLAUDE.md", "@a.md @d.md");
+    tmp.write("a.md", "@b.md");
+    tmp.write("b.md", "@c.md");
+    tmp.write("c.md", "@d.md");
+    tmp.write("d.md", "@e.md");
+    tmp.write("e.md", "Reached by shorter path");
+    let snapshot = InstructionLoader::new(tmp.path()).load().unwrap();
+    assert_eq!(snapshot.files.len(), 6);
+    assert!(snapshot.text.contains("Reached by shorter path"));
+    assert!(snapshot.skipped.iter().any(|s| s.reason.contains("4 hops")));
+}
+
+#[cfg(unix)]
+#[test]
+fn external_files_require_host_authorization_after_symlink_resolution() {
+    use verona_instructions::imports::InstructionSettings;
+    let tmp = TempDir::new();
+    let root = tmp.write("repo/CLAUDE.md", "@personal.md @../other.md");
+    let approved = tmp.write("personal.md", "Allowed fixture");
+    tmp.write("other.md", "Private fixture");
+    std::os::unix::fs::symlink(&approved, tmp.path().join("repo/personal.md")).unwrap();
+    let loader = InstructionLoader::new(root.parent().unwrap());
+    let denied = loader.load().unwrap();
+    assert_eq!(denied.skipped.len(), 2);
+    assert!(!denied.text.contains("Allowed fixture"));
+    let allowed = loader
+        .with_settings(InstructionSettings {
+            external_imports: vec![approved],
+            ..InstructionSettings::default()
+        })
+        .load()
+        .unwrap();
+    assert!(allowed.text.contains("Allowed fixture"));
+    assert!(!allowed.text.contains("Private fixture"));
+    assert_eq!(allowed.skipped.len(), 1);
+}
+
+#[test]
+fn oversized_import_does_not_consume_the_budget_for_smaller_files() {
+    let tmp = TempDir::new();
+    tmp.write("CLAUDE.md", "@big @ok");
+    tmp.write("big", &"x".repeat(2048));
+    let ok = tmp.write("ok", "small");
+    let s = InstructionLoader::new(tmp.path())
+        .with_cap_bytes(30)
+        .load()
+        .unwrap();
+    assert!(s.contains(&ok));
+    assert!(s.skipped.iter().any(|f| f.reason.contains("byte budget")));
+}

@@ -11,6 +11,7 @@
 //! a path touched later in the session.
 
 pub mod discover;
+pub mod imports;
 pub mod snapshot;
 
 pub use discover::{

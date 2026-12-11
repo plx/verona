@@ -124,6 +124,7 @@ http-body-util = "0.1.5"
 secrecy = "0.10.3"
 
 # Prompt templates (#18).
+pulldown-cmark = { version = "0.13.6", default-features = false }
 minijinja = { version = "3.1.0", features = ["serde"] }
 
 # Tool framework (#21).

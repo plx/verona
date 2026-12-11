@@ -13,7 +13,7 @@
 //! `CLAUDE.md` second (see [`INSTRUCTION_FILE_NAMES`]). Because later text
 //! is read as more specific, `CLAUDE.md` takes precedence over `AGENTS.md`
 //! in the same directory, and a closer directory takes precedence over an
-//! outer one. Precedence rules beyond this order are tracked in #170.
+//! outer one. The loader can reverse the two names with its precedence setting.
 //!
 //! # Project root
 //!
@@ -36,6 +36,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::imports::Precedence;
 
 /// The cross-tool instruction file name.
 pub const AGENTS_MD: &str = "AGENTS.md";
@@ -173,13 +175,29 @@ impl SearchPlan {
     /// Finds the instruction files for this plan, in load order.
     #[must_use]
     pub fn discover(&self) -> Discovery {
+        self.discover_ordered(Precedence::default())
+    }
+
+    pub(crate) fn discover_ordered(&self, precedence: Precedence) -> Discovery {
         let mut seen = HashSet::new();
         let mut discovery = Discovery::default();
         if let Some(user_dir) = &self.user_dir {
-            probe_dir(user_dir, InstructionScope::User, &mut seen, &mut discovery);
+            probe_dir(
+                user_dir,
+                InstructionScope::User,
+                precedence,
+                &mut seen,
+                &mut discovery,
+            );
         }
         for dir in self.project_dirs() {
-            probe_dir(&dir, InstructionScope::Project, &mut seen, &mut discovery);
+            probe_dir(
+                &dir,
+                InstructionScope::Project,
+                precedence,
+                &mut seen,
+                &mut discovery,
+            );
         }
         discovery
     }
@@ -204,6 +222,15 @@ impl SearchPlan {
         path: &Path,
         exclude: &HashSet<PathBuf>,
     ) -> Result<Discovery, DiscoverError> {
+        self.closest_ordered(path, exclude, Precedence::default())
+    }
+
+    pub(crate) fn closest_ordered(
+        &self,
+        path: &Path,
+        exclude: &HashSet<PathBuf>,
+        precedence: Precedence,
+    ) -> Result<Discovery, DiscoverError> {
         let absolute = if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -224,7 +251,13 @@ impl SearchPlan {
             if !dir.starts_with(&self.root) {
                 break;
             }
-            if probe_dir(dir, InstructionScope::Project, &mut seen, &mut found) {
+            if probe_dir(
+                dir,
+                InstructionScope::Project,
+                precedence,
+                &mut seen,
+                &mut found,
+            ) {
                 break;
             }
         }
@@ -304,11 +337,12 @@ fn probe(path: &Path) -> Probe {
 fn probe_dir(
     dir: &Path,
     scope: InstructionScope,
+    precedence: Precedence,
     seen: &mut HashSet<PathBuf>,
     out: &mut Discovery,
 ) -> bool {
     let mut any = false;
-    for name in INSTRUCTION_FILE_NAMES {
+    for name in precedence.file_names() {
         let path = dir.join(name);
         match probe(&path) {
             Probe::Absent => {}

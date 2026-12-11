@@ -68,9 +68,23 @@ pub const LSP: SectionSpec = SectionSpec {
     summary: "Language server commands and file detection.",
 };
 
+/// Project instruction precedence and host-authorized import paths.
+pub const INSTRUCTIONS: SectionSpec = SectionSpec {
+    name: "instructions",
+    owner: "verona-instructions",
+    summary: "Instruction file precedence and external imports.",
+};
+
 /// The sections every [`Schema::builtin`] knows.
-pub const BUILTIN_SECTIONS: &[SectionSpec] =
-    &[ROLES, PROVIDERS, PERMISSIONS, CHECKS, DECISION, LSP];
+pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
+    ROLES,
+    PROVIDERS,
+    PERMISSIONS,
+    CHECKS,
+    DECISION,
+    LSP,
+    INSTRUCTIONS,
+];
 
 /// The set of known top-level sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,6 +186,8 @@ pub struct TopLevel {
     pub decision: Table,
     /// The `lsp` section.
     pub lsp: Table,
+    /// The `instructions` section.
+    pub instructions: Table,
 }
 
 #[cfg(test)]

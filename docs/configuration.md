@@ -55,6 +55,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[checks]` | `verona-core` | Check commands to run after file edits. |
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Language server commands and file detection. |
+| `[instructions]` | `verona-instructions` | Instruction file precedence and external imports. |
 
 <!-- END generated configuration sections -->
 
@@ -118,3 +119,17 @@ confidence = 0.9
 ```
 
 The configured confidence is between zero and one and is evaluated by the decision point's existing threshold policy. If no rule applies, the consultation escalates. A higher configuration layer can replace the rules array. This backend is available to consumers of the decision API.
+
+## Instruction files and imports
+
+Verona reads user instructions first, then project instructions from the repository root to the working directory. In a directory containing both files, `AGENTS.md` precedes `CLAUDE.md` by default. Set `precedence = "agents_last"` to place `AGENTS.md` last. The same order applies when Verona loads instructions for a newly touched directory.
+
+```toml
+[instructions]
+precedence = "agents_last"
+external_imports = ["/absolute/path/to/personal-instructions.md"]
+```
+
+In `CLAUDE.md`, use `@docs/conventions.md` to include another file. Relative imports start beside the file containing the reference. A backslash escapes a space in a filename. References inside Markdown code and quoted paths are literal. Nested imports are limited to four hops. Snapshots record each loaded file once, and report cycles, unreadable paths, and omitted imports. Imported files share an additional read budget equal to the configured instruction content cap. Oversized imports are recorded as skipped.
+
+Project imports can read files in the repository. User-level imports can read files in their instruction directory. List individual external files in the host configuration to allow other paths, including home-directory paths referenced from project instructions. The loader resolves symlinks before checking that boundary. [Claude Code import syntax](https://code.claude.com/docs/en/memory#import-additional-files)
