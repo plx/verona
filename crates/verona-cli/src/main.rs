@@ -27,6 +27,7 @@ mod models;
 mod run;
 mod settings;
 mod skills;
+mod trust;
 mod usage;
 
 use std::process::ExitCode;
@@ -132,6 +133,15 @@ where
             Ok(exit) => exit,
             Err(error) => {
                 eprintln!("verona config: {error:#}");
+                Exit::Failure
+            }
+        };
+    }
+    if let args::Command::Trust(args) = &cli.command {
+        return match trust::run(args) {
+            Ok(()) => Exit::Success,
+            Err(error) => {
+                eprintln!("verona trust: {error:#}");
                 Exit::Failure
             }
         };

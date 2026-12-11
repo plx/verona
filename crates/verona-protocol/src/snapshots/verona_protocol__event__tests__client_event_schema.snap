@@ -2103,6 +2103,34 @@ expression: event_schema()
             "data"
           ],
           "type": "object"
+        },
+        {
+          "description": "An inline document, base64-encoded.",
+          "properties": {
+            "data": {
+              "description": "The bytes of the returned document.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "document",
+              "type": "string"
+            },
+            "media_type": {
+              "description": "The document's media type.",
+              "type": "string"
+            },
+            "title": {
+              "description": "The display filename.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "media_type",
+            "data",
+            "title"
+          ],
+          "type": "object"
         }
       ]
     },

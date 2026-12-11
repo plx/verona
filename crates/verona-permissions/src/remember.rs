@@ -26,6 +26,7 @@ pub struct ApprovalFiles {
     personal: PathBuf,
     checkout: ProjectIdentity,
     profile: Option<String>,
+    workspace_trusted: bool,
     recent: Arc<Mutex<RuleSet>>,
 }
 
@@ -38,6 +39,7 @@ impl ApprovalFiles {
             personal: layout.personal_file(&checkout),
             checkout,
             profile: None,
+            workspace_trusted: false,
             recent: Arc::default(),
         }
     }
@@ -47,6 +49,14 @@ impl ApprovalFiles {
     #[must_use]
     pub fn with_profile(mut self, profile: Option<&str>) -> Self {
         self.profile = profile.map(str::to_owned);
+        self
+    }
+
+    /// Use the host's checkout decision when applying shared-project grants to
+    /// new sessions in this engine. User and personal grants always apply.
+    #[must_use]
+    pub fn with_workspace_trust(mut self, trusted: bool) -> Self {
+        self.workspace_trusted = trusted;
         self
     }
 
@@ -85,11 +95,9 @@ impl ApprovalFiles {
             header.as_deref().unwrap_or(""),
             self.profile.as_deref(),
         )?;
-        if matches!(approval.scope, RememberScope::User | RememberScope::Project) {
-            let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
-            if !recent.layer(approval.layer()).contains(&approval.rule) {
-                approval.apply(&mut recent);
-            }
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+        if !recent.layer(approval.layer()).contains(&approval.rule) {
+            approval.apply(&mut recent);
         }
         Ok(())
     }
@@ -108,7 +116,15 @@ impl ApprovalFiles {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        for (layer, path) in [(Layer::User, &self.user), (Layer::Personal, &self.personal)] {
+        let project = project_file(self.checkout.root());
+        for (layer, path) in [
+            (Layer::User, &self.user),
+            (Layer::Personal, &self.personal),
+            (Layer::Project, &project),
+        ] {
+            if layer == Layer::Project && !self.workspace_trusted {
+                continue;
+            }
             let issued = recent.layer(layer);
             if issued.is_empty() {
                 continue;

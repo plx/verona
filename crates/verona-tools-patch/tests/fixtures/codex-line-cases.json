@@ -1,0 +1,72 @@
+[
+  {
+    "name": "preserves_crlf_from_target_file",
+    "input": {
+      "crlf.txt": "one\r\ntwo\r\nthree\r\n"
+    },
+    "patch": "*** Begin Patch\n*** Update File: crlf.txt\n@@\n-one\n+uno\n@@\n two\n+\n+between\n three\n*** End Patch",
+    "expected": {
+      "crlf.txt": "uno\r\ntwo\r\n\r\nbetween\r\nthree\r\n"
+    }
+  },
+  {
+    "name": "appends_after_trailing_blank_crlf_line",
+    "input": {
+      "trailing_blank.txt": "a\r\n\r\n"
+    },
+    "patch": "*** Begin Patch\n*** Update File: trailing_blank.txt\n@@\n+new\n*** End Patch",
+    "expected": {
+      "trailing_blank.txt": "a\r\n\r\nnew\r\n"
+    }
+  },
+  {
+    "name": "preserves_cr_from_target_file",
+    "input": {
+      "cr.txt": "one\rtwo\rthree\r"
+    },
+    "patch": "*** Begin Patch\n*** Update File: cr.txt\n@@\n-one\n+uno\n@@\n two\n+\n+between\n three\n*** End Patch",
+    "expected": {
+      "cr.txt": "uno\rtwo\r\rbetween\rthree\r"
+    }
+  },
+  {
+    "name": "preserves_change_order_with_repeated_lines",
+    "input": {
+      "repeated.txt": "a\nb\n"
+    },
+    "patch": "*** Begin Patch\n*** Update File: repeated.txt\n@@\n-a\n-b\n+b\n+b\n+a\n*** End Patch",
+    "expected": {
+      "repeated.txt": "b\nb\na\n"
+    }
+  },
+  {
+    "name": "preserves_repeated_context_line_ending",
+    "input": {
+      "repeated_context.txt": "same\r\nsame\n"
+    },
+    "patch": "*** Begin Patch\n*** Update File: repeated_context.txt\n@@\n-same\n same\n*** End Patch",
+    "expected": {
+      "repeated_context.txt": "same\n"
+    }
+  },
+  {
+    "name": "preserves_untouched_mixed_line_endings",
+    "input": {
+      "mixed.txt": "one\r\ntwo\rthree\nfour\r\n"
+    },
+    "patch": "*** Begin Patch\n*** Update File: mixed.txt\n@@\n one\n two\n-three\n+THREE\n four\n*** End Patch",
+    "expected": {
+      "mixed.txt": "one\r\ntwo\rTHREE\r\nfour\r\n"
+    }
+  },
+  {
+    "name": "uses_crlf_for_new_trailing_newline",
+    "input": {
+      "no_trailing_newline.txt": "one\r\ntwo"
+    },
+    "patch": "*** Begin Patch\n*** Update File: no_trailing_newline.txt\n@@\n-one\n+ONE\n*** End Patch",
+    "expected": {
+      "no_trailing_newline.txt": "ONE\r\ntwo\r\n"
+    }
+  }
+]

@@ -4,6 +4,7 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod detect;
+pub mod documents;
 pub mod edit;
 pub mod glob;
 pub mod grep;

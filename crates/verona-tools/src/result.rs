@@ -34,6 +34,15 @@ pub enum ToolContent {
         /// The image bytes, base64-encoded.
         data: String,
     },
+    /// An inline document, base64-encoded.
+    Document {
+        /// The document's media type.
+        media_type: String,
+        /// The bytes of the returned document.
+        data: String,
+        /// The display filename.
+        title: String,
+    },
 }
 
 impl ToolContent {
@@ -57,7 +66,7 @@ impl ToolContent {
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text { text } => Some(text),
-            Self::Image { .. } => None,
+            Self::Image { .. } | Self::Document { .. } => None,
         }
     }
 }
