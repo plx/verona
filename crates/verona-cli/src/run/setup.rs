@@ -113,25 +113,8 @@ pub(super) fn engine(
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
     let assignment = assignment(&paths, &cwd)?;
-    let (store, opening, structured) = if let Some(recorded) = recorded {
-        let structured = recorded
-            .settings
-            .loop_config()
-            .is_ok_and(|c| c.output_contract.is_some());
-        (
-            recorded.store,
-            super::Opening::Resume(recorded.id),
-            structured,
-        )
-    } else {
-        let controls = controls(args, selection.provider.as_str());
-        let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
-        (
-            store,
-            super::Opening::New(controls),
-            args.output_schema.is_some(),
-        )
-    };
+    let (store, opening, structured) =
+        opening(recorded, args, selection.provider.as_str(), &paths)?;
     let scheduler = SchedulerConfig {
         file_tracker: Some(files),
         diagnostics,
@@ -156,6 +139,33 @@ pub(super) fn engine(
         opening,
         structured,
     ))
+}
+
+fn opening(
+    recorded: Option<Recorded>,
+    args: &RunArgs,
+    provider: &str,
+    paths: &ProjectDataPaths,
+) -> Result<(Arc<ProjectStore>, super::Opening, bool)> {
+    Ok(if let Some(recorded) = recorded {
+        let structured = recorded
+            .settings
+            .loop_config()
+            .is_ok_and(|c| c.output_contract.is_some());
+        (
+            recorded.store,
+            super::Opening::Resume(recorded.id),
+            structured,
+        )
+    } else {
+        let controls = controls(args, provider);
+        let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
+        (
+            store,
+            super::Opening::New(controls),
+            args.output_schema.is_some(),
+        )
+    })
 }
 
 fn assignment(paths: &ProjectDataPaths, cwd: &Path) -> Result<SessionProjectAssigned> {
