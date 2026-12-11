@@ -59,7 +59,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use verona_catalog::model::{Catalog, Model as CatalogModel};
-use verona_content::block::{ContentBlock, DocumentBlock, MediaSource, ToolResultBlock};
+use verona_content::block::{ContentBlock, DocumentBlock, MediaSource};
 use verona_content::item::Item;
 use verona_context::accounting::ModelLimits;
 use verona_context::cache::{CachePlan, CachePolicy, Placement};
@@ -80,13 +80,16 @@ use verona_prompt::system::SystemPrompt;
 use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAdapter};
 use verona_provider::error::LowerError;
 use verona_provider::request::{
-    CanonicalRequest, ModelId, OutputLimits, Preamble, ReasoningControls, RequestItem,
+    CanonicalRequest, ModelId, OutputLimits, Preamble, ReasoningControls,
     SourceRef as ProviderSourceRef, SystemBlock, ToolChoice, ToolDefinition, ToolSpec,
 };
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
 use verona_tokens::heuristic::{MESSAGE_OVERHEAD_TOKENS, REQUEST_OVERHEAD_TOKENS};
 use verona_tools::registry::ToolRegistry;
+
+pub(crate) mod sequence;
+pub use sequence::MaterializedItem;
 
 /// The request source reference for a context entry: the entry id's text
 /// form.
@@ -96,10 +99,10 @@ pub fn entry_source(id: EntryId) -> ProviderSourceRef {
 }
 
 /// The entry a request source reference names, if it names one. Preamble
-/// sources name no entry.
+/// sources name no entry. Repeated placements append an occurrence number.
 #[must_use]
 pub fn entry_of(source: &ProviderSourceRef) -> Option<EntryId> {
-    source.as_str().parse().ok()
+    source.as_str().split('#').next()?.parse().ok()
 }
 
 /// The preamble of an epoch, in request form: system blocks, then tool
@@ -271,23 +274,14 @@ pub enum ResultLowering {
     /// The scope has no call to answer (the harness or the user opened it,
     /// or it was proposed through inline markup), so policy chose this item.
     Placed(Item),
-}
-
-impl ResultLowering {
-    pub(crate) fn into_item(self) -> Item {
-        match self {
-            Self::AnswersCall {
-                call_id,
-                content,
-                is_error,
-            } => {
-                let mut result = ToolResultBlock::new(call_id, content);
-                result.is_error = is_error;
-                Item::user(vec![result.into()])
-            }
-            Self::Placed(item) => item,
-        }
-    }
+    /// Native trace items (including the entering answer or visible seam)
+    /// and a cached alternative for a placement that cannot retain the calls.
+    Trace {
+        /// The trace with its archived source identities and copy provenance.
+        native: Vec<MaterializedItem>,
+        /// The cached rendering, including any facts and visible elision.
+        cached: Option<Vec<MaterializedItem>>,
+    },
 }
 
 /// Why an entry could not be materialized.
@@ -772,7 +766,18 @@ impl<H: PrepareHooks> PrepareHooks for ContextFit<'_, H> {
         capabilities: &Capabilities,
     ) -> Result<(), FitFailure> {
         let measured = self.thresholds(request).map(|thresholds| {
-            let costs = RequestCosts::count(request, self.estimator);
+            let mut costs = RequestCosts::count(request, self.estimator);
+            // Archived trace sources can be outside the live path. Their
+            // bytes are still in the request and must count against its budget.
+            let live: BTreeSet<_> = path.iter_rev().map(ContextEntry::id).collect();
+            costs.entries.retain(|source, tokens| {
+                if live.contains(source) {
+                    true
+                } else {
+                    costs.fixed = costs.fixed.saturating_add(*tokens);
+                    false
+                }
+            });
             measure(path, &costs, thresholds)
         });
         *self.measurement.borrow_mut() = measured;
@@ -899,60 +904,22 @@ pub fn build_request(
     // How many items the path had produced after each entry.
     let mut items_through: BTreeMap<EntryId, usize> = BTreeMap::new();
 
-    for entry in input.path.entries() {
-        let failed = |error| PrepareError::Materialize {
-            entry: entry.id(),
-            error,
-        };
-        let item = match &entry.body {
-            EntryBody::ScopeOpen { .. } | EntryBody::ScopeSuccession { .. } => None,
-            EntryBody::Content {
-                content_ref,
-                source_refs,
-                ..
-            } => {
-                let item = materializer.content(entry, content_ref).map_err(failed)?;
-                Some((item, source_refs.as_slice()))
-            }
-            EntryBody::ScopeResult {
-                represented_attempt_id,
-                outcome_id,
-                projection_id,
-            } => {
-                let result = ScopeResultRef {
-                    represented_attempt_id: *represented_attempt_id,
-                    outcome_id: *outcome_id,
-                    projection_id: *projection_id,
-                };
-                let lowering = materializer.scope_result(entry, result).map_err(failed)?;
-                Some((lowering.into_item(), &[][..]))
-            }
-            EntryBody::Capability {
-                action,
-                capability_ref,
-            } => materializer
-                .capability(entry, *action, capability_ref)
-                .map_err(failed)?
-                .map(|item| (item, &[][..])),
-        };
-        if let Some((item, sources)) = item {
-            let source = entry_source(entry.id());
-            let copy = entry.base.is_copy() || entry.base.epoch_id != epoch_id;
-            request.items.push(if copy {
-                RequestItem::copy(source, item)
-            } else {
-                RequestItem::new(source, item)
-            });
-            item_entries.push(entry.id());
+    let entries = input.path.entries();
+    let items = sequence::materialize(&entries, epoch_id, materializer)
+        .map_err(|(entry, error)| PrepareError::Materialize { entry, error })?;
+    for (entry, items) in entries.into_iter().zip(items) {
+        for item in items {
             included.push(SourceRef::Entry {
                 entry: EntryRef {
                     session_id: input.session_id,
                     entry_id: entry.id(),
                 },
             });
-            for source in sources {
-                included.push(source.clone());
+            for source in item.sources {
+                included.push(source);
             }
+            item_entries.push(entry_of(&item.request.source).unwrap_or(entry.id()));
+            request.items.push(item.request);
         }
         items_through.insert(entry.id(), request.items.len());
     }
@@ -1353,7 +1320,11 @@ mod tests {
 
     fn ack() -> Item {
         Item::user(vec![
-            ToolResultBlock::new("call_enter", vec![ContentBlock::text("Scope s1 open.")]).into(),
+            verona_content::block::ToolResultBlock::new(
+                "call_enter",
+                vec![ContentBlock::text("Scope s1 open.")],
+            )
+            .into(),
         ])
     }
 
