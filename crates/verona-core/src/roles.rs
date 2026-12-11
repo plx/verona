@@ -155,7 +155,8 @@ impl RoleProviders {
         }
     }
 
-    pub(crate) fn register_secrets(&self, secrets: &verona_telemetry::init::SecretList) {
+    /// Registers every transport credential for output and diagnostic redaction.
+    pub fn register_secrets(&self, secrets: &verona_telemetry::init::SecretList) {
         for (role, _) in self.providers.values() {
             if let Credentials::ApiKey(key) | Credentials::BearerToken(key) = &role.credentials {
                 secrets.add_credential(key.expose());

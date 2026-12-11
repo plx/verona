@@ -86,13 +86,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         .visit_values(&verona_credentials::resolve::ProcessEnv, |value| {
             secrets.add_credential(value);
         });
-    for provider in settings::providers::SUPPORTED {
-        if let Some(registered) = providers.registry.get(&provider.into())
-            && let verona_provider::adapter::Credentials::ApiKey(key) = &registered.credentials
-        {
-            secrets.add_credential(key.expose());
-        }
-    }
+    providers.registry.register_secrets(&secrets);
     install_logging(logging, secrets.clone())?;
     let lsp = verona_lsp::registry::Registry::from_config(&config)?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
