@@ -3905,6 +3905,7 @@ dependencies = [
  "tokio",
  "url",
  "verona-config",
+ "verona-permissions",
 ]
 
 [[package]]

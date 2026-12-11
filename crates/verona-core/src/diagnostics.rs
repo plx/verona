@@ -29,6 +29,7 @@ pub struct DiagnosticFeedback {
     mode: Mode,
     root: PathBuf,
     monitor: tokio::sync::Mutex<EditDiagnostics>,
+    timeout: std::time::Duration,
     reports: Mutex<BTreeMap<(SessionId, PathBuf), Report>>,
 }
 
@@ -44,10 +45,12 @@ impl DiagnosticFeedback {
             return Ok(None);
         }
         let root = cwd.canonicalize()?;
+        let timeout = registry.diagnostics.deadline();
         let monitor = EditDiagnostics::new(registry, [root.clone()])?;
         Ok(Some(Arc::new(Self {
             mode,
             root,
+            timeout,
             monitor: tokio::sync::Mutex::new(monitor),
             reports: Mutex::default(),
         })))
@@ -61,20 +64,26 @@ impl DiagnosticFeedback {
 
     pub(crate) fn path(&self, args: &Value) -> Option<PathBuf> {
         let candidate = self.root.join(args.get("path")?.as_str()?);
-        let path = candidate.canonicalize().ok().or_else(|| {
-            Some(
-                candidate
-                    .parent()?
-                    .canonicalize()
-                    .ok()?
-                    .join(candidate.file_name()?),
-            )
-        })?;
+        let (path, _) = verona_permissions::paths::resolve(&candidate).ok()?;
         path.starts_with(&self.root).then_some(path)
     }
 
     pub(crate) async fn before(&self, path: PathBuf) -> Option<Baseline> {
-        self.monitor.lock().await.before(path).await
+        tokio::time::timeout(self.timeout, async {
+            self.monitor.lock().await.before(path).await
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    pub(crate) fn invalidate(&self, session: SessionId, path: &Path) {
+        if self.on_request() {
+            self.reports
+                .lock()
+                .expect("diagnostic reports lock")
+                .remove(&(session, path.to_owned()));
+        }
     }
 
     pub(crate) async fn finished(
@@ -84,13 +93,17 @@ impl DiagnosticFeedback {
         baseline: Option<Baseline>,
     ) -> Option<Report> {
         let report = match baseline {
-            Some(baseline) => self.monitor.lock().await.after(baseline).await,
+            Some(baseline) => tokio::time::timeout(self.timeout, async {
+                self.monitor.lock().await.after(baseline).await
+            })
+            .await
+            .ok()
+            .flatten(),
             None => None,
         };
         if self.on_request() {
             let mut reports = self.reports.lock().expect("diagnostic reports lock");
             let key = (session, path);
-            reports.remove(&key);
             if let Some(report) = report {
                 reports.insert(key, report);
             }
@@ -99,10 +112,11 @@ impl DiagnosticFeedback {
         report.filter(|r| !r.messages.is_empty())
     }
 
-    pub(crate) fn access(self: &Arc<Self>, session: SessionId) -> EnvironmentHandle {
+    pub(crate) fn access(self: &Arc<Self>, session: SessionId, path: PathBuf) -> EnvironmentHandle {
         EnvironmentHandle::new(ScopedReports {
             feedback: self.clone(),
             session,
+            path,
         })
     }
 }
@@ -111,6 +125,7 @@ impl DiagnosticFeedback {
 struct ScopedReports {
     feedback: Arc<DiagnosticFeedback>,
     session: SessionId,
+    path: PathBuf,
 }
 
 /// Read-only access to the last settled edit report for an authorized path.
@@ -131,27 +146,80 @@ impl Tool for DiagnosticsTool {
     fn meta(&self) -> ToolMeta {
         ToolMeta::read_only()
     }
-    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+    async fn call(&self, ctx: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
         let access = ctx.environment_as::<ScopedReports>()?;
-        let path = access.feedback.path(&args).ok_or_else(|| {
-            ToolError::invalid_arguments("expected a path under the working directory")
-        })?;
         let reports = access
             .feedback
             .reports
             .lock()
             .expect("diagnostic reports lock");
-        let text = reports.get(&(access.session, path)).map_or_else(
-            || "No settled edit report for this file in this session.".into(),
-            |r| {
-                if r.messages.is_empty() {
-                    "No new diagnostics from the last edit.".into()
-                } else {
-                    r.text()
-                }
+        let text = reports
+            .get(&(access.session, access.path.clone()))
+            .map_or_else(
+                || "No settled edit report for this file in this session.".into(),
+                |r| {
+                    if r.messages.is_empty() {
+                        "No new diagnostics from the last edit.".into()
+                    } else {
+                        r.text()
+                    }
+                },
+            );
+        Ok(ToolResult::text(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{num::NonZeroUsize, time::Duration};
+    use verona_model::id::{IdGen, SequentialIdGen};
+
+    #[tokio::test]
+    async fn locking_is_bounded_and_a_cancelled_collection_cannot_restore_old_findings() {
+        let definitions = serde_json::from_value(
+            json!({"test":{"command":"unused","languages":{"fixture":["diag"]}}}),
+        )
+        .expect("server definition");
+        let mut registry = Registry::new(definitions).expect("valid registry");
+        registry.diagnostics.mode = Mode::OnRequest;
+        registry.diagnostics.timeout_ms = NonZeroUsize::new(30).expect("nonzero");
+        let cwd = std::env::current_dir().expect("workspace");
+        let feedback = DiagnosticFeedback::configured(registry, &cwd)
+            .expect("configured")
+            .expect("active");
+        let path = cwd.join("nonexistent-diagnostics-test/nested/new.diag");
+        let baseline = feedback
+            .before(path.clone())
+            .await
+            .expect("new file starts empty");
+        let session = SequentialIdGen::new().next_id();
+        feedback.reports.lock().expect("reports").insert(
+            (session, path.clone()),
+            Report {
+                path: path.clone(),
+                messages: vec!["old edit".into()],
+                omitted: 0,
             },
         );
-        Ok(ToolResult::text(text))
+        let _busy = feedback.monitor.lock().await;
+        let guard = Duration::from_secs(2);
+        assert!(
+            tokio::time::timeout(guard, feedback.before(path.clone()))
+                .await
+                .expect("bounded baseline")
+                .is_none()
+        );
+        feedback.invalidate(session, &path);
+        let pending = feedback.finished(session, path.clone(), Some(baseline));
+        assert!(feedback.reports.lock().expect("reports").is_empty());
+        assert!(
+            tokio::time::timeout(guard, pending)
+                .await
+                .expect("bounded post-edit collection")
+                .is_none()
+        );
+        assert!(feedback.reports.lock().expect("reports").is_empty());
     }
 }

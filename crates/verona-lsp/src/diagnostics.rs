@@ -170,7 +170,9 @@ impl EditDiagnostics {
 }
 
 impl Settings {
-    fn deadline(&self) -> Duration {
+    /// Maximum duration of one collection, including any wait for shared resources.
+    #[must_use]
+    pub fn deadline(&self) -> Duration {
         Duration::from_millis(u64::try_from(self.timeout_ms.get()).unwrap_or(u64::MAX))
     }
 }

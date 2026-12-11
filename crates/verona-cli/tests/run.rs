@@ -1209,13 +1209,13 @@ async fn diagnostic_round(mode: &str, deny_read: bool) {
                 Some((
                     "write-fixture",
                     "write",
-                    json!({"path":"created.diag","content":"bad_type x\nbad_type y\n"}),
+                    json!({"path":"new/nested/created.diag","content":"bad_type x\nbad_type y\n"}),
                 ))
             } else if requested && !history.contains("query-fixture") {
                 Some((
                     "query-fixture",
                     "lsp_diagnostics",
-                    json!({"path":"created.diag"}),
+                    json!({"path":"new/nested/created.diag"}),
                 ))
             } else {
                 None

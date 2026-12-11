@@ -228,19 +228,8 @@ impl Manager {
         if !path.is_absolute() {
             return Err(Error::Unmanaged(path.to_owned()));
         }
-        let real = match path.canonicalize() {
-            Ok(real) => real,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let dir = path
-                    .parent()
-                    .ok_or_else(|| Error::Unmanaged(path.to_owned()))?;
-                dir.canonicalize()?.join(
-                    path.file_name()
-                        .ok_or_else(|| Error::Unmanaged(path.to_owned()))?,
-                )
-            }
-            Err(e) => return Err(e.into()),
-        };
+        let (real, _) = verona_permissions::paths::resolve(path)
+            .map_err(|_| Error::Unmanaged(path.to_owned()))?;
         let root = self
             .roots
             .iter()
