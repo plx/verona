@@ -79,7 +79,10 @@ pub(crate) fn read(
         import_budget: cap,
     };
     for (i, file) in discovery.files.into_iter().enumerate() {
-        let expand = file.path.file_name().is_some_and(|name| name == CLAUDE_MD);
+        let expand = file
+            .path
+            .canonicalize()
+            .is_ok_and(|p| discovery.claude_paths.contains(&p));
         reader.visit(file, i, expand, 0);
     }
     InstructionSnapshot::assemble(

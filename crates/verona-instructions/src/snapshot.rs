@@ -349,20 +349,29 @@ impl InstructionLoader {
         path: &Path,
         loaded: &InstructionSnapshot,
     ) -> Result<Option<InstructionSnapshot>, LoadError> {
-        let mut exclude = loaded.resolved_paths();
-        exclude.extend(loaded.skipped.iter().map(|skipped| skipped.path.clone()));
+        let loaded_paths = loaded.resolved_paths();
         let plan = self.plan()?;
-        let discovery = plan.closest_ordered(path, &exclude, self.import_settings.precedence)?;
+        let mut discovery =
+            plan.closest_ordered(path, &loaded_paths, self.import_settings.precedence)?;
+        discovery.skipped.retain(|s| !loaded.skipped.contains(s));
         if discovery.files.is_empty() && discovery.skipped.is_empty() {
             return Ok(None);
         }
-        Ok(Some(crate::imports::read(
+        // A previous failed import may be reachable at a shallower depth or
+        // with a fresh byte budget. Only successfully loaded paths are final.
+        let mut snapshot = crate::imports::read(
             &plan,
             discovery,
             &self.import_settings,
-            exclude,
+            loaded_paths,
             self.cap_bytes,
-        )))
+        );
+        let previous = snapshot.skipped.len();
+        snapshot.skipped.retain(|s| !loaded.skipped.contains(s));
+        if snapshot.skipped.len() != previous {
+            snapshot.digest = snapshot.compute_digest();
+        }
+        Ok((!snapshot.files.is_empty() || !snapshot.skipped.is_empty()).then_some(snapshot))
     }
 }
 

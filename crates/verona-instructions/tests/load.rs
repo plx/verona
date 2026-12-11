@@ -515,3 +515,52 @@ fn oversized_import_does_not_consume_the_budget_for_smaller_files() {
     assert!(s.contains(&ok));
     assert!(s.skipped.iter().any(|f| f.reason.contains("byte budget")));
 }
+
+#[cfg(unix)]
+#[test]
+fn aliased_claude_entry_expands_imports_in_both_precedence_orders() {
+    use verona_instructions::imports::{InstructionSettings, Precedence};
+    let tmp = TempDir::new();
+    tmp.write("AGENTS.md", "See @rules.md.");
+    tmp.write("rules.md", "Imported via the Claude alias.");
+    std::os::unix::fs::symlink("AGENTS.md", tmp.path().join("CLAUDE.md")).unwrap();
+    for precedence in [Precedence::ClaudeLast, Precedence::AgentsLast] {
+        let snapshot = InstructionLoader::new(tmp.path())
+            .with_settings(InstructionSettings {
+                precedence,
+                ..InstructionSettings::default()
+            })
+            .load()
+            .unwrap();
+        assert_eq!(snapshot.files.len(), 2);
+        assert!(snapshot.text.contains("Imported via the Claude alias."));
+    }
+}
+
+#[test]
+fn a_new_instruction_root_can_reach_previously_depth_or_budget_limited_imports() {
+    let tmp = TempDir::new();
+    tmp.write("CLAUDE.md", "@a @big");
+    tmp.write("a", "@b");
+    tmp.write("b", "@c");
+    tmp.write("c", "@d");
+    tmp.write("d", "@e");
+    let e = tmp.write("e", "ok");
+    let big = tmp.write("big", &"x".repeat(25));
+    tmp.write("sub/CLAUDE.md", "@../e @../big");
+    let loader = InstructionLoader::new(tmp.path()).with_cap_bytes(30);
+    let startup = loader.load().unwrap();
+    assert!(startup.skipped.iter().any(|s| s.reason.contains("4 hops")));
+    assert!(
+        startup
+            .skipped
+            .iter()
+            .any(|s| s.reason.contains("byte budget"))
+    );
+    let later = loader
+        .load_closest(&tmp.path().join("sub/file"), &startup)
+        .unwrap()
+        .unwrap();
+    assert!(later.contains(&e));
+    assert!(later.contains(&big));
+}
