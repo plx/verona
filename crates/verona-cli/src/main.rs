@@ -1,11 +1,9 @@
 //! Owned by #73: CLI skeleton.
-//! Stub owned by #114: Inspector: invocation input, context, and scope tree.
 //! The `verona` command-line binary.
 //!
 //! The `verona` binary: run, inspect, doctor.
 //!
-//! [`args`] declares the command surface. Each command is a stub until its
-//! issue lands, and exits with [`Exit::NotImplemented`].
+//! [`args`] declares the command surface. [`inspect`] reads stored sessions.
 //!
 //! # Exit codes
 //!
@@ -45,7 +43,6 @@ pub(crate) enum Exit {
     /// The command succeeded.
     Success,
     /// The command ran and failed.
-    #[allow(dead_code, reason = "returned once commands can fail (#118)")]
     Failure,
     /// The arguments did not parse.
     Usage,
@@ -97,6 +94,15 @@ where
             };
         }
     };
+    if let args::Command::Inspect(args) = &cli.command {
+        return match inspect::run(args, &mut std::io::stdout().lock()) {
+            Ok(()) => Exit::Success,
+            Err(error) => {
+                eprintln!("verona inspect: {error:#}");
+                Exit::Failure
+            }
+        };
+    }
     let name = cli.command.name();
     eprintln!("verona {name}: not implemented yet");
     Exit::NotImplemented
@@ -132,7 +138,7 @@ mod tests {
 
     #[test]
     fn stub_commands_exit_not_implemented() {
-        for name in ["run", "sessions", "inspect", "models", "doctor"] {
+        for name in ["run", "sessions", "models", "doctor"] {
             assert_eq!(dispatch(["verona", name]), Exit::NotImplemented, "{name}");
         }
     }

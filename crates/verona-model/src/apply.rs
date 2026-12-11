@@ -448,6 +448,11 @@ const fn advance<T>(state: &mut SessionState, event: &SessionEvent<T>) {
     state.last_recorded_at = Some(event.recorded_at);
 }
 
+fn apply_config(state: &mut SessionState, config: &ConfigApplied, at: EventRef) {
+    state.config.push(config.clone(), at);
+    state.controls.revision = Some(at);
+}
+
 /// Applies a payload. Every check comes before the first change.
 fn apply_payload(
     state: &mut SessionState,
@@ -463,7 +468,7 @@ fn apply_payload(
         }
         Payload::SessionSealed(sealed) => seal_session(state, sealed, at),
         Payload::SessionContinuedFrom(continued) => continue_session(state, continued)?,
-        Payload::ConfigApplied(config) => state.config.push(config.clone(), at),
+        Payload::ConfigApplied(config) => apply_config(state, config, at),
         Payload::PolicySelected(policies) => state.policies = Some(policies.clone()),
         Payload::ControlChanged(change) => state.controls.apply(change, at),
         Payload::CancellationRequested(request) => {

@@ -4,9 +4,24 @@ expression: "long_help(&[name])"
 ---
 Inspect a session's journal, context, and scope tree
 
-Usage: verona inspect [OPTIONS]
+Usage: verona inspect [OPTIONS] <COMMAND>
+
+Commands:
+  invocation  Show the exact frozen provider request and where its parts came from
+  context     Show entries and estimated token costs on the selected context path
+  scopes      Show the scope attempt tree and recorded outcomes
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
+      --session <ID>
+          Select this session. Context and scopes default to the most recently used session
+
+  -C, --cwd <DIR>
+          Resolve the project from this working directory
+
+      --json
+          Print a JSON object
+
   -h, --help
           Print help (see a summary with '-h')
 

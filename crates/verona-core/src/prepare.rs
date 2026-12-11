@@ -508,6 +508,16 @@ pub struct RequestCosts {
 }
 
 impl RequestCosts {
+    /// Estimates one materialized item's token cost including message
+    /// framing. Shared by preparation and the offline context inspector.
+    #[must_use]
+    pub fn item_tokens(item: &Item, estimator: &dyn TokenEstimator) -> u64 {
+        item.content
+            .iter()
+            .map(|block| block_tokens(block, estimator))
+            .fold(MESSAGE_OVERHEAD_TOKENS, u64::saturating_add)
+    }
+
     /// Counts `request` with `estimator`.
     #[must_use]
     pub fn count(request: &CanonicalRequest, estimator: &dyn TokenEstimator) -> Self {
@@ -534,12 +544,7 @@ impl RequestCosts {
         }
         let mut entries: BTreeMap<EntryId, u64> = BTreeMap::new();
         for item in &request.items {
-            let tokens = item
-                .item
-                .content
-                .iter()
-                .map(|block| block_tokens(block, estimator))
-                .fold(MESSAGE_OVERHEAD_TOKENS, u64::saturating_add);
+            let tokens = Self::item_tokens(&item.item, estimator);
             match entry_of(&item.source) {
                 Some(entry) => {
                     let total = entries.entry(entry).or_default();
