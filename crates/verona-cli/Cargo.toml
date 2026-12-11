@@ -19,19 +19,31 @@ verona-model = { workspace = true }
 verona-provider = { workspace = true }
 verona-store = { workspace = true }
 verona-tokens = { workspace = true }
+verona-catalog = { workspace = true }
+verona-roles = { workspace = true }
+verona-credentials = { workspace = true }
+verona-provider-anthropic = { workspace = true }
+verona-instructions = { workspace = true }
+verona-prompt = { workspace = true }
+verona-permissions = { workspace = true }
+verona-exec = { workspace = true }
+verona-tools = { workspace = true }
+verona-tools-fs = { workspace = true }
+httpdate = { workspace = true }
+futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 verona-config = { workspace = true }
 verona-telemetry = { workspace = true }
 verona-protocol = { workspace = true }
 clap = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["signal"] }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+wiremock = { workspace = true }
 verona-testkit = { workspace = true }
-verona-tools = { workspace = true }
 insta = { workspace = true }
 
 [lints]
