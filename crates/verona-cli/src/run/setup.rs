@@ -44,10 +44,8 @@ use verona_tools_fs::{
     write::WriteTool,
 };
 
-pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, Vec<Control>)> {
-    let cwd = settings::working_directory(args.cwd.as_deref())?;
-    let output_contract = args
-        .output_schema
+fn output_contract(args: &RunArgs, cwd: &Path) -> Result<Option<OutputContract>> {
+    args.output_schema
         .as_ref()
         .map(|file| -> Result<_> {
             let path = cwd.join(file);
@@ -62,7 +60,12 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
             contract.compile()?;
             Ok(contract)
         })
-        .transpose()?;
+        .transpose()
+}
+
+pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, Vec<Control>)> {
+    let cwd = settings::working_directory(args.cwd.as_deref())?;
+    let output_contract = output_contract(args, &cwd)?;
     let layout = StorageLayout::from_env()?;
     let project = ProjectIdentity::resolve(&cwd)?;
     let (config, host) = settings::load(&cwd, &layout, &args.config)?;

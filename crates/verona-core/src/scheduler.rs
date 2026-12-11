@@ -288,7 +288,6 @@ impl AgentLoop {
             for (op, (result, end, report)) in pending.into_iter().zip(results) {
                 edited |=
                     matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
-                let result = redact::result(&self.scheduler.secrets, result);
                 let source = self.session.archive.as_ref().and_then(|archive| {
                     archive.loaded_source(&self.setup.preamble.base, &op.call.name, &result)
                 });
@@ -386,7 +385,6 @@ impl AgentLoop {
             .await?
             .pop()
             .expect("one check");
-        let result = redact::result(&self.scheduler.secrets, result);
         let spill = self.visible_result(spiller, "shell", result)?;
         self.settle(
             &op,
@@ -405,6 +403,7 @@ impl AgentLoop {
         name: &str,
         result: ToolResult,
     ) -> Result<SpilledResult, ScheduleError> {
+        let result = redact::result(&self.scheduler.secrets, result);
         if spill_reader::advertised(&self.setup) && name != spill_reader::NAME {
             Ok(spill_output(spiller, name, result)?)
         } else {
