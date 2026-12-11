@@ -2,12 +2,12 @@
 
 use serde_json::{Value, json};
 use verona_content::block::{ContentBlock, ToolCallBlock, ToolResultBlock};
-use verona_content::item::{Item, Role};
+use verona_content::item::Item;
 use verona_model::apply::Payload;
 use verona_model::control::ApprovalMode;
 use verona_model::entry::EntryBody;
 use verona_model::id::{AttemptId, InvocationId, OperationId, PolicyId, ProtocolGroupId};
-use verona_model::outcome::{ContractCheck, ContractResult, Elided, Outcome, Projection, Rung};
+use verona_model::outcome::{ContractCheck, ContractResult};
 use verona_model::proposal::{
     Decision, InformedBy, Proposal, ProposalKind, ProposalSurface, Verdict,
 };
@@ -33,6 +33,7 @@ pub(crate) struct ScopeCall<'a> {
     pub(crate) invocation: InvocationId,
     pub(crate) operation: OperationId,
     pub(crate) group: Option<ProtocolGroupId>,
+    pub(crate) checkpoints: &'a [verona_model::revision::ContextCheckpoint],
 }
 
 /// A successful lifecycle transition supplies its own context result. Rejections
@@ -43,7 +44,7 @@ pub(crate) struct ScopeAction {
     pub(crate) replaces_result: bool,
 }
 
-enum DraftError {
+pub(super) enum DraftError {
     Refuse(String),
     Engine(Box<LoopError>),
 }
@@ -74,6 +75,9 @@ impl ScopeCall<'_> {
         refusal: Option<&str>,
         informed_by: Option<InformedBy>,
     ) -> Result<ScopeAction, LoopError> {
+        if !self.command.changes_context(&self.call.arguments) {
+            return self.record_or_offer(session, refusal);
+        }
         let at = session.event_ref(session.next_id());
         let author = ActorRef::Model {
             invocation_id: Some(self.invocation),
@@ -82,18 +86,31 @@ impl ScopeCall<'_> {
         let kind = match self.command {
             Command::Enter => ProposalKind::Enter,
             Command::Finish => ProposalKind::Finish,
+            Command::Retry => ProposalKind::Retry,
+            Command::Rewind => ProposalKind::Rewind,
+            Command::Fold => ProposalKind::Fold,
+            Command::Raise => ProposalKind::Raise,
+            Command::Note | Command::Export => unreachable!("records are handled directly"),
         };
         let proposal = Proposal {
             id: session.next_id(),
             kind,
             proposed_by: author.clone(),
             surface: ProposalSurface::ToolCall,
-            attempt_id: top,
+            attempt_id: if self.command == Command::Retry {
+                self.retry_target(session, top).ok()
+            } else {
+                top
+            },
             body_ref: session.put_json(&self.call.arguments)?,
             informed_by,
             defined_by: at,
         };
-        let mode = session.state().controls.approval.lifecycle_proposal;
+        let mode = if self.command == Command::Raise {
+            session.state().controls.approval.signal_resolution
+        } else {
+            session.state().controls.approval.lifecycle_proposal
+        };
         let policy_id = session.state().policies.as_ref().map_or_else(
             || PolicyId::new("scope.approval", 1).expect("valid static policy name"),
             |policies| policies.approval.clone(),
@@ -108,6 +125,13 @@ impl ScopeCall<'_> {
             defined_by: at,
         };
         let mut refusal = self.review(answer, &mut verdict, refusal);
+        if self.command == Command::Raise && refusal.is_none() {
+            match self.raise(session, &author, &verdict.decided_by, top) {
+                Ok(action) => return Ok(action),
+                Err(DraftError::Refuse(message)) => refusal = Some(message),
+                Err(DraftError::Engine(e)) => return Err(*e),
+            }
+        }
         if refusal.is_none() {
             let decision = LifecycleDecision::Embedded {
                 proposal: Box::new(proposal.clone()),
@@ -117,10 +141,15 @@ impl ScopeCall<'_> {
                 Ok((mut transition, result)) => {
                     let mut events = Vec::new();
                     if mode == ApprovalMode::Manual {
+                        let Some(LifecycleDecision::Embedded { proposal, verdict }) =
+                            transition.decision.take()
+                        else {
+                            unreachable!("the validated scope command has an embedded decision");
+                        };
                         transition.decision = Some(LifecycleDecision::Recorded {
                             proposal_id: proposal.id,
                         });
-                        events = separate_decision(session, proposal, verdict);
+                        events = separate_decision(session, *proposal, *verdict);
                     }
                     events.push(EventDraft::new(
                         at.event_id,
@@ -148,16 +177,22 @@ impl ScopeCall<'_> {
     }
 
     pub(crate) fn approval_request(&self, s: &Session) -> Option<ApprovalRequest> {
-        (s.state().controls.approval.lifecycle_proposal == ApprovalMode::Manual).then(|| {
-            ApprovalRequest {
+        if !self.command.changes_context(&self.call.arguments) {
+            return None;
+        }
+        ((if self.command == Command::Raise {
+            s.state().controls.approval.signal_resolution
+        } else {
+            s.state().controls.approval.lifecycle_proposal
+        }) == ApprovalMode::Manual)
+            .then(|| ApprovalRequest {
                 id: self.operation.to_string().into(),
                 tool: self.call.name.clone(),
                 summary: self.call.arguments.to_string(),
                 reason: Reason::NotReadOnly,
                 explanation: "The session requires manual approval for scope proposals.".into(),
                 suggested_rule: None,
-            }
-        })
+            })
     }
 
     fn review(
@@ -212,10 +247,13 @@ impl ScopeCall<'_> {
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
         match self.command {
             Command::Enter => self.enter(s, at, author, decision),
+            Command::Note | Command::Export => unreachable!("records are handled directly"),
+            Command::Raise => unreachable!("raises use a signal resolution"),
+            Command::Retry => self.retry(s, at, top, decision),
+            Command::Rewind | Command::Fold => self.cut(s, at, author, decision),
             Command::Finish => self.finish(
                 s,
                 at,
-                author,
                 top.ok_or_else(|| DraftError::Refuse("There is no open scope to finish.".into()))?,
                 decision,
             ),
@@ -254,7 +292,16 @@ impl ScopeCall<'_> {
                 .get("outcome_contract")
                 .map(|v| s.put_json(v))
                 .transpose()?,
-            signal_hints: Vec::new(),
+            signal_hints: args["signal_hints"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .map(|k| verona_model::proposal::SignalHint {
+                    kinds: vec![k.into()],
+                    note_ref: None,
+                })
+                .collect(),
             goal_authority: author.clone(),
             declared: Declaration::Upfront,
             revises: None,
@@ -292,7 +339,6 @@ impl ScopeCall<'_> {
         &self,
         s: &Session,
         at: EventRef,
-        author: &ActorRef,
         attempt_id: AttemptId,
         decision: LifecycleDecision,
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
@@ -328,43 +374,9 @@ impl ScopeCall<'_> {
                 checked_by: ActorRef::Harness,
             });
         }
-        let summary: Vec<_> = narrative
-            .map(ToOwned::to_owned)
-            .into_iter()
-            .chain(structured.map(Value::to_string))
-            .collect();
-        let projection_id = s.next_id();
-        let projection = Projection {
-            id: projection_id,
-            rung: Rung::RESULT,
-            content_ref: if summary.is_empty() {
-                None
-            } else {
-                Some(s.put_json(&Item::text(Role::User, summary.join("\n")))?)
-            },
-            selected_entries: Vec::new(),
-            stated_facts: Vec::new(),
-            elided: Elided::default(),
-            authored_by: author.clone(),
-            first_hand: true,
-            defined_by: at,
-        };
-        let outcome = Outcome {
-            id: s.next_id(),
-            attempt_id,
-            narrative_ref: narrative.map(|v| s.put_json(&v)).transpose()?,
-            structured_ref: structured.map(|v| s.put_json(v)).transpose()?,
-            projections: vec![projection],
-            exports: Vec::new(),
-            notes: Vec::new(),
-            source_refs: vec![SourceRef::Invocation {
-                invocation_id: self.invocation,
-            }],
-            signal_id: None,
-            contract_check,
-            template_ref: None,
-            defined_by: at,
-        };
+        let (mut outcome, projection_id) =
+            self.outcome(s, attempt_id, at, narrative, structured)?;
+        outcome.contract_check = contract_check;
         let disposition = ClosureDisposition::Completed;
         let rules = StoreMaterializer::new(s.store())
             .with_state(s.state())

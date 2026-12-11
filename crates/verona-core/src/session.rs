@@ -384,9 +384,39 @@ impl Session {
         drafts: Vec<EventDraft>,
     ) -> Result<Vec<RawEvent>, SessionError> {
         let expected = self.head();
+        let (state, epoch, stored) = self.stage(drafts)?;
+        if stored.is_empty() {
+            return Ok(stored);
+        }
+        match self.env.journal.append_events(&self.id, expected, &stored) {
+            Ok(_) => {}
+            Err(JournalError::HeadMismatch {
+                expected, actual, ..
+            }) => return Err(SessionError::HeadMoved { expected, actual }),
+            Err(error) => return Err(SessionError::Journal(error)),
+        }
+        self.state = state;
+        self.epoch = epoch;
+        let _ = self
+            .notices
+            .send(crate::api::Notice::Committed(self.head()));
+        Ok(stored)
+    }
+
+    /// Applies a small proposed batch to a private projection without publishing
+    /// it. A subsequent draft can then refer to records earlier in the same
+    /// eventual atomic append, such as a signal awaiting a resolution.
+    pub(crate) fn preview(&self, drafts: &[EventDraft]) -> Result<SessionState, SessionError> {
+        self.stage(drafts.to_vec()).map(|(state, _, _)| state)
+    }
+
+    fn stage(
+        &self,
+        drafts: Vec<EventDraft>,
+    ) -> Result<(SessionState, Option<Epoch>, Vec<RawEvent>), SessionError> {
         let mut state = self.state.clone();
         let mut epoch = self.epoch.clone();
-        let mut seq = expected;
+        let mut seq = self.head();
         let mut stored = Vec::with_capacity(drafts.len());
         for draft in drafts {
             seq = seq
@@ -423,20 +453,7 @@ impl Session {
             track_epoch(&mut epoch, &event);
             stored.push(event.to_raw().map_err(SessionError::Encode)?);
         }
-        if stored.is_empty() {
-            return Ok(stored);
-        }
-        match self.env.journal.append_events(&self.id, expected, &stored) {
-            Ok(_) => {}
-            Err(JournalError::HeadMismatch {
-                expected, actual, ..
-            }) => return Err(SessionError::HeadMoved { expected, actual }),
-            Err(error) => return Err(SessionError::Journal(error)),
-        }
-        self.state = state;
-        self.epoch = epoch;
-        let _ = self.notices.send(crate::api::Notice::Committed(seq));
-        Ok(stored)
+        Ok((state, epoch, stored))
     }
 
     /// Starts the session's first epoch with `preamble` (spec 4.3): stores
