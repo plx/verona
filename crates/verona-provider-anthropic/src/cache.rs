@@ -167,7 +167,12 @@ impl CacheHistory {
         {
             entry.expires = at.saturating_add(entry.lifetime);
         }
-        if usage.cache_write_tokens.is_some_and(|n| n > 0) {
+        // A first hit (or one after local expiry) may have read a cache
+        // populated outside this history. The actual endpoint is unknown;
+        // keep the current marks as candidates until they expire.
+        if usage.cache_write_tokens.is_some_and(|n| n > 0)
+            || (status == CacheStatus::Hit && expected.is_none())
+        {
             for (i, b) in marks {
                 if let Some(ms) = b.lifetime_ms {
                     entries.insert(
@@ -428,6 +433,25 @@ mod tests {
                 .status,
             CacheStatus::NoKnownPrefix
         );
+    }
+
+    #[test]
+    fn read_only_hits_establish_or_renew_evidence_after_local_expiry() {
+        let mut history = CacheHistory::default();
+        let body = body("externally cached", "5m");
+        for at in [0, 300_000] {
+            let hit = history.observe("p", &body, &usage(Some(4096), Some(0)), at);
+            assert_eq!(hit.status, CacheStatus::Hit);
+            assert_eq!(hit.expected_through, None);
+            let first = history.observe("p", &body, &usage(Some(0), Some(0)), at + 1);
+            assert_eq!(first.expected_through.as_deref(), Some("/system/0"));
+            assert_eq!(first.consecutive_misses, 1);
+            assert!(
+                history
+                    .observe("p", &body, &usage(Some(0), Some(0)), at + 2)
+                    .possible_silent_invalidator
+            );
+        }
     }
 
     #[test]
