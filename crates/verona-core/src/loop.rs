@@ -1100,6 +1100,21 @@ pub(crate) fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
                     data: data.clone(),
                 },
             })),
+            ToolContent::Document {
+                media_type,
+                data,
+                title,
+            } => Some(ContentBlock::Document(
+                verona_content::block::DocumentBlock {
+                    source: MediaSource::Base64 {
+                        media_type: media_type.clone(),
+                        data: data.clone(),
+                    },
+                    title: Some(title.clone()),
+                    context: None,
+                    enable_citations: false,
+                },
+            )),
             _ => None,
         })
         .collect();

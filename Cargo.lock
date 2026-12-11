@@ -4096,10 +4096,12 @@ name = "verona-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "clap",
  "futures",
  "httpdate",
  "insta",
+ "lopdf",
  "proptest",
  "serde",
  "serde_json",
@@ -4612,6 +4614,7 @@ dependencies = [
  "ignore",
  "image",
  "infer",
+ "lopdf",
  "notify",
  "proptest",
  "serde",
@@ -4627,6 +4630,16 @@ dependencies = [
 [[package]]
 name = "verona-tools-patch"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "verona-exec",
+ "verona-tools-fs",
+]
 
 [[package]]
 name = "verona-tools-session"

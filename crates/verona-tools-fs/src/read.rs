@@ -16,15 +16,13 @@
 //! that change files can refuse to edit a file the model has not seen as it
 //! is now.
 //!
-//! Raster images return a bounded native image preview (#201). Other binary
-//! files, directories, oversized inputs, PDFs and Jupyter notebooks return
-//! a diagnostic. PDF and notebook support is tracked in #227.
+//! Raster images return a bounded native image preview (#201). PDFs can be
+//! read by page and Jupyter notebooks by cell (#227).
 //!
 //! The tool expects the call's environment to be an
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
 //! [`EnvironmentHandle`](verona_tools::context::EnvironmentHandle).
 
-use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,9 +38,9 @@ use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::detect::{BinaryCategory, FileLimits};
-use crate::image;
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 use crate::text::{self, DecodeError, Decoded};
+use crate::{documents, image};
 
 /// The name the read tool registers under.
 pub const READ_TOOL_NAME: &str = "read";
@@ -168,8 +166,9 @@ fn describe(limits: &ReadLimits) -> String {
          - Read a file before you edit it, and read it again if it may have changed since.\n\
          - To find something in a large file, search for it first and then read the lines \
          around it, rather than reading the whole file.\n\
-         - This tool reads files only. List a directory to see what it contains. Binary files \
-         are refused except supported raster images, which return a native image block. PDFs and Jupyter notebooks are not supported yet.\n\
+         - This tool reads files only. List a directory to see what it contains. Raster images return a native image block. \
+         For PDFs, offset and limit select pages (up to 100 per call). For Jupyter notebooks, \
+         they select cells in file order, including recorded outputs.\n\
          - You can read several files at once by making several calls in parallel.",
         max_lines = limits.max_lines,
         max_bytes = Bytes(limits.max_bytes),
@@ -209,13 +208,13 @@ impl Tool for ReadTool {
                 "offset": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "The first line to return, counting from 1. Defaults to 1.",
+                    "description": "The first line, PDF page or notebook cell to return, counting from 1. Defaults to 1.",
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "description": format!(
-                        "How many lines to return. Defaults to, and is capped at, {}.",
+                        "How many lines, pages or cells to return. The line and cell cap is {}. The PDF page cap is 100.",
                         self.limits.max_lines
                     ),
                 },
@@ -274,7 +273,7 @@ impl Tool for ReadTool {
             ],
             "additionalProperties": false,
         });
-        Some(json!({"oneOf":[text,image::output_schema()]}))
+        Some(json!({"oneOf":[text,image::output_schema(),documents::schema()]}))
     }
 
     fn meta(&self) -> ToolMeta {
@@ -338,6 +337,7 @@ struct Loaded {
 
 /// What came of loading a file: the file, or a result to return instead.
 enum Load {
+    Document(documents::Input),
     Loaded(Box<Loaded>),
     Response(ToolResult),
 }
@@ -351,6 +351,17 @@ impl ReadTool {
         request: Request,
     ) -> Result<ToolResult, ToolError> {
         let loaded = match self.load(ctx, env, shown, false).await? {
+            Load::Document(document) => {
+                return document
+                    .render(
+                        ctx,
+                        request.offset,
+                        request.limit,
+                        self.limits.max_bytes,
+                        &self.tracker,
+                    )
+                    .await;
+            }
             Load::Loaded(loaded) => loaded,
             Load::Response(result) => return Ok(result),
         };
@@ -439,7 +450,9 @@ impl ReadTool {
         let env = ctx.environment_as::<Arc<dyn Environment>>()?;
         match self.load(ctx, env.as_ref(), shown, true).await? {
             Load::Response(result) => Ok(result),
-            Load::Loaded(_) => Err(ToolError::failed("expected a raster image")),
+            Load::Loaded(_) | Load::Document(_) => {
+                Err(ToolError::failed("expected a raster image"))
+            }
         }
     }
 
@@ -474,21 +487,28 @@ impl ReadTool {
                 )));
             }
         }
-        let large_image = !image_only
+        let prefix = if !image_only
             && self.limits.file.check(metadata.len).is_err()
             && metadata.len <= image::MAX_SOURCE_BYTES as u64
-            && env
-                .read_prefix(&path, 32)
-                .await
-                .is_ok_and(|prefix| image::recognized(&prefix));
-        if image_only || image::image_extension(&path) || large_image {
+        {
+            env.read_prefix(&path, 32).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if image_only || image::image_extension(&path) || image::recognized(&prefix) {
             let bytes = image::read_bytes(env, &path, metadata.len).await?;
             return Ok(Load::Response(
                 image::render(ctx, path, bytes, metadata.modified, &self.tracker).await?,
             ));
         }
-        if let Some(kind) = Unsupported::from_extension(&path) {
-            return refuse(kind.result(shown));
+        if let Some(kind) = documents::Kind::identify(&path, &prefix) {
+            let bytes = documents::read_bytes(env, &path, metadata.len).await?;
+            return Ok(Load::Document(documents::Input {
+                kind,
+                path,
+                bytes,
+                modified: metadata.modified,
+            }));
         }
         if let Err(too_large) = self.limits.file.check(metadata.len) {
             return refuse(ToolResult::error(format!(
@@ -505,39 +525,53 @@ impl ReadTool {
         };
         ctx.check_cancelled()?;
 
+        if let Some(kind) = documents::Kind::identify(&path, &bytes) {
+            return Ok(Load::Document(documents::Input {
+                kind,
+                path,
+                bytes,
+                modified: metadata.modified,
+            }));
+        }
         if image::recognized(&bytes) {
             return Ok(Load::Response(
                 image::render(ctx, path, bytes, metadata.modified, &self.tracker).await?,
             ));
         }
-        let decoded = match text::decode(&bytes) {
-            Ok(decoded) => decoded,
-            Err(DecodeError::Binary(info)) => {
-                return refuse(match info.category {
-                    BinaryCategory::Image => ToolResult::error(format!(
-                        "{shown} uses an unsupported raster image format."
-                    )),
-                    BinaryCategory::Pdf => Unsupported::Pdf.result(shown),
-                    _ => ToolResult::error(format!(
-                        "{shown} is a binary file ({info}), not text, so it cannot be read. \
+        Ok(decode_text(shown, path, bytes, metadata.modified))
+    }
+}
+
+fn decode_text(shown: &str, path: PathBuf, bytes: Vec<u8>, modified: Option<SystemTime>) -> Load {
+    let decoded = match text::decode(&bytes) {
+        Ok(decoded) => decoded,
+        Err(DecodeError::Binary(info)) => {
+            return Load::Response(match info.category {
+                BinaryCategory::Image => {
+                    ToolResult::error(format!("{shown} uses an unsupported raster image format."))
+                }
+                BinaryCategory::Pdf => {
+                    ToolResult::error(format!("{shown} has an invalid PDF header."))
+                }
+                _ => ToolResult::error(format!(
+                    "{shown} is a binary file ({info}), not text, so it cannot be read. \
                          Use a shell command that understands this format if you need to \
                          inspect it."
-                    )),
-                });
-            }
-            Err(error) => {
-                return refuse(ToolResult::error(format!(
-                    "{shown} cannot be read: {error}."
-                )));
-            }
-        };
-        Ok(Load::Loaded(Box::new(Loaded {
-            path,
-            bytes,
-            modified: metadata.modified,
-            decoded,
-        })))
-    }
+                )),
+            });
+        }
+        Err(error) => {
+            return Load::Response(ToolResult::error(format!(
+                "{shown} cannot be read: {error}."
+            )));
+        }
+    };
+    Load::Loaded(Box::new(Loaded {
+        path,
+        bytes,
+        modified,
+        decoded,
+    }))
 }
 
 /// The formatted lines of one read.
@@ -722,42 +756,6 @@ impl fmt::Display for Bytes {
             n if n >= 1024 && n % 1024 == 0 => write!(f, "{} KiB", n / 1024),
             n => write!(f, "{n} {}", plural(n, "byte", "bytes")),
         }
-    }
-}
-
-/// File kinds the tool recognizes but cannot read yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Unsupported {
-    Pdf,
-    Notebook,
-}
-
-impl Unsupported {
-    fn from_extension(path: &Path) -> Option<Self> {
-        let extension = path
-            .extension()
-            .and_then(OsStr::to_str)?
-            .to_ascii_lowercase();
-        match extension.as_str() {
-            "pdf" => Some(Self::Pdf),
-            "ipynb" => Some(Self::Notebook),
-            _ => None,
-        }
-    }
-
-    fn result(self, shown: &str) -> ToolResult {
-        let what = match self {
-            Self::Pdf => "a PDF",
-            Self::Notebook => "a Jupyter notebook",
-        };
-        let kind = match self {
-            Self::Pdf => "PDFs",
-            Self::Notebook => "notebooks",
-        };
-        ToolResult::error(format!(
-            "{shown} is {what}. This tool cannot read {kind} yet."
-        ))
-        .with_structured(json!({ "unsupported": kind }))
     }
 }
 
@@ -1253,6 +1251,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pdf_ranges_are_physical_pages_and_track_the_original_file() {
+        use base64::prelude::{BASE64_STANDARD, Engine as _};
+        use verona_tools::result::ToolContent;
+        let fx = Fixture::new();
+        let original = include_bytes!("../tests/fixtures/three-pages.pdf");
+        fx.dir.write("manual", original);
+        let out = fx.read(json!({"path":"manual","offset":2,"limit":1})).await;
+        assert!(!out.is_error, "{out:?}");
+        let [
+            _,
+            ToolContent::Document {
+                media_type, data, ..
+            },
+        ] = &out.content[..]
+        else {
+            panic!("expected a native PDF: {out:?}")
+        };
+        assert_eq!(media_type, "application/pdf");
+        let bytes = BASE64_STANDARD.decode(data).unwrap();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(pdf.get_pages().len(), 1);
+        assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "second page text");
+        let page = *pdf.get_pages().get(&1).unwrap();
+        let (resources, _) = pdf.get_page_resources(page).unwrap();
+        let drawings = resources
+            .unwrap()
+            .get_deref(b"XObject", &pdf)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert_eq!(drawings.len(), 1);
+        let form = drawings
+            .get_deref(b"SelectedForm", &pdf)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        let nested = form
+            .dict
+            .get_deref(b"Resources", &pdf)
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get_deref(b"XObject", &pdf)
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert_eq!(nested.len(), 1);
+        let image = nested
+            .get_deref(b"Visible", &pdf)
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert_eq!(image.content, b"ABCDEF>\n");
+        let colors = image
+            .dict
+            .get_deref(b"ColorSpace", &pdf)
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(colors[0].as_name().unwrap(), b"CalRGB");
+        assert!(!String::from_utf8_lossy(&bytes).contains("OmittedColors"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("private omitted form contents"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("DECADE>"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("third page text"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("first page text"));
+        assert_eq!(
+            crate::documents::extract_pdf_text(data).unwrap().trim(),
+            "second page text"
+        );
+        let tracked = fx.record("manual").unwrap();
+        assert!(
+            tracked
+                .snapshot
+                .same_contents(&FileSnapshot::new(original, None))
+        );
+        assert_eq!(tracked.range, ReadRange::DocumentView);
+        let whole = fx.read(json!({"path":"manual"})).await;
+        let ToolContent::Document { data, .. } = &whole.content[1] else {
+            panic!("expected a document")
+        };
+        assert_eq!(BASE64_STANDARD.decode(data).unwrap(), original.as_slice());
+        assert!(fx.read(json!({"path":"manual","offset":4})).await.is_error);
+    }
+
+    #[tokio::test]
+    async fn notebooks_preserve_order_outputs_and_page_by_cell() {
+        let fx = Fixture::new();
+        let book = json!({"nbformat":4,"nbformat_minor":5,"cells":[
+            {"cell_type":"markdown","source":["# Notes","\n"]},
+            {"cell_type":"code","source":"compute()","outputs":[
+                {"output_type":"stream","name":"stdout","text":["line"," two"]},
+                {"output_type":"execute_result","data":{"text/plain":["42"]}},
+                {"output_type":"error","ename":"ValueError","evalue":"fixture","traceback":["frame"]}
+            ]},
+            {"cell_type":"raw","source":"last"}
+        ]});
+        fx.dir.write("book.ipynb", book.to_string());
+        let actual = fx
+            .read(json!({"path":"book.ipynb","offset":2,"limit":1}))
+            .await;
+        assert!(!actual.is_error, "{actual:?}");
+        assert_eq!(actual.structured.unwrap()["first"], 2);
+        let text = actual.content[0].as_text().unwrap();
+        assert_eq!(
+            text,
+            "Cell 2 of 3 (code)\ncompute()\n[stdout] line two\n[execute_result] 42\n[error] ValueError: fixture\nframe"
+        );
+        let full = fx.read(json!({"path":"book.ipynb"})).await.joined_text();
+        assert!(full.find("# Notes").unwrap() < full.find("compute()").unwrap());
+        assert!(full.find("compute()").unwrap() < full.find("last").unwrap());
+        assert!(!fx.record("book.ipynb").unwrap().range.is_full());
+    }
+
+    #[tokio::test]
     async fn malformed_images_pdfs_and_notebooks_explain_the_failure() {
         let fx = Fixture::new();
         fx.dir
@@ -1269,20 +1381,12 @@ mod tests {
                 "{result:?}"
             );
         }
-        let cases = [
-            (
-                "paper.pdf",
-                "paper.pdf is a PDF. This tool cannot read PDFs yet.",
-            ),
-            (
-                "analysis.ipynb",
-                "analysis.ipynb is a Jupyter notebook. This tool cannot read notebooks yet.",
-            ),
-        ];
-        for (path, expected) in cases {
+        for (path, expected) in [("paper.pdf", "PDF"), ("analysis.ipynb", "notebook")] {
             let result = fx.read(json!({"path": path})).await;
-            assert!(result.is_error, "{path}");
-            assert_eq!(result.joined_text(), expected);
+            assert!(
+                result.is_error && result.joined_text().contains(expected),
+                "{result:?}"
+            );
         }
         // SVG is text.
         fx.dir.write("icon.svg", "<svg/>\n");

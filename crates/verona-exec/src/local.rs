@@ -309,6 +309,22 @@ impl Environment for LocalEnvironment {
         Ok(bytes)
     }
 
+    async fn physical_path(&self, path: &Path) -> EnvResult<PathBuf> {
+        self.locate(path).await.map(|(_, real)| real)
+    }
+
+    async fn remove_file(&self, path: &Path) -> EnvResult<()> {
+        let (resolved, _) = self.locate(path).await?;
+        let (Some(parent), Some(name)) = (resolved.parent(), resolved.file_name()) else {
+            return Err(EnvError::IsADirectory { path: resolved });
+        };
+        // Unlink the entry itself when its final component is a symlink.
+        let parent = self.confine(parent).await?;
+        tokio::fs::remove_file(parent.join(name))
+            .await
+            .map_err(|err| EnvError::from_io("remove file", &resolved, err))
+    }
+
     async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()> {
         let (resolved, real) = self.locate(path).await?;
         let fail = |operation, err| EnvError::from_io(operation, &resolved, err);
