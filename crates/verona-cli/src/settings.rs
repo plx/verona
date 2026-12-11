@@ -63,8 +63,7 @@ pub(crate) fn load(
     let mut config = loader(cwd, layout, overrides)?.load()?;
     let trust = workspace_trust(cwd, layout)?;
     config.set_workspace_trusted(trust.status()? == TrustStatus::Trusted);
-    // A project may contribute model preferences, but may not start
-    // credential helpers or grant its own tool permissions.
+    // Credential helpers and provider endpoints always come from the host.
     let host = config.host_settings()?;
     Ok((config, host))
 }
@@ -81,7 +80,8 @@ pub(crate) fn approval_files(
     let project = ProjectIdentity::resolve(config_root(cwd))?;
     Ok(
         verona_permissions::remember::ApprovalFiles::new(layout, project)
-            .with_profile(config.selected_profile()),
+            .with_profile(config.selected_profile())
+            .with_workspace_trust(config.workspace_trusted()),
     )
 }
 

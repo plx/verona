@@ -490,14 +490,16 @@ impl Config {
     ///
     /// Returns a configuration error if the remaining layers cannot be merged.
     pub fn host_settings(&self) -> Result<Self, ConfigError> {
-        Self::from_layers(
+        let mut host = Self::from_layers(
             self.schema.clone(),
             self.layers
                 .iter()
                 .filter(|layer| !matches!(layer.layer(), Layer::Project | Layer::Local))
                 .cloned()
                 .collect(),
-        )
+        )?;
+        host.selected_profile.clone_from(&self.selected_profile);
+        Ok(host)
     }
 
     /// View for executable settings such as hooks, MCP servers and language

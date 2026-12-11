@@ -364,12 +364,17 @@ async fn a_remembered_approval_authorizes_the_same_call_after_reopen() {
 }
 
 #[tokio::test]
-async fn personal_and_user_approvals_authorize_a_new_independent_session() {
+async fn persistent_grants_authorize_new_sessions_according_to_their_scope_and_checkout_trust() {
     use verona_config::{
         layer::KeyPath, load::Loader, paths::StorageLayout, personal::ProjectIdentity,
     };
     use verona_permissions::approval::RememberScope;
-    for scope in [RememberScope::User, RememberScope::Project] {
+    for (scope, trusted) in [
+        (RememberScope::User, false),
+        (RememberScope::Project, false),
+        (RememberScope::SharedProject, true),
+        (RememberScope::SharedProject, false),
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let home = StorageLayout::under_home(temp.path().join("home"));
         let root = temp.path().join("checkout");
@@ -380,7 +385,7 @@ async fn personal_and_user_approvals_authorize_a_new_independent_session() {
         let mut first = agent(call(), probes(&trace), None);
         first.scheduler.approvals =
             ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(Remember(scope)));
-        let files = ApprovalFiles::new(&home, project.clone());
+        let files = ApprovalFiles::new(&home, project.clone()).with_workspace_trust(trusted);
         first.scheduler.approval_files = Some(files.clone());
         first.run().await.unwrap();
         assert_eq!(first.session.state().grants.active().count(), 1);
@@ -389,11 +394,13 @@ async fn personal_and_user_approvals_authorize_a_new_independent_session() {
         let mut sibling = agent(call(), probes(&trace), None);
         sibling.scheduler.approval_files = Some(files);
         let outcome = sibling.run().await.unwrap();
-        assert!(
-            recorded(&sibling, outcome.operations[0])
-                .get("approval")
-                .is_none()
-        );
+        let result = recorded(&sibling, outcome.operations[0]);
+        if scope == RememberScope::SharedProject && !trusted {
+            assert_eq!(result["is_error"], true);
+            assert_eq!(trace.seen.lock().unwrap().len(), 2);
+            continue;
+        }
+        assert!(result.get("approval").is_none());
         let config = Loader::new()
             .user_file(home.config_dir().join("config.toml"))
             .personal_file(home.personal_file(&project))

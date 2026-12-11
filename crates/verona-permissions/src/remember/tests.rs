@@ -89,6 +89,31 @@ allow = ['Read']
 }
 
 #[test]
+fn running_hosts_recheck_shared_grants_against_checkout_trust_and_the_file() {
+    let (_dir, _, project, files) = fixture();
+    let shared = allow("shared", RememberScope::SharedProject);
+    files.persist(&shared).unwrap();
+    let path = project_file(project.root());
+    assert_eq!(stored(&path), std::slice::from_ref(&shared.rule));
+    for trusted in [false, true, false] {
+        let mut active = RuleSet::new();
+        files
+            .clone()
+            .with_workspace_trust(trusted)
+            .include_recent(&mut active)
+            .unwrap();
+        assert_eq!(active.layer(Layer::Project).contains(&shared.rule), trusted);
+    }
+    fs::remove_file(path).unwrap();
+    let mut active = RuleSet::new();
+    files
+        .with_workspace_trust(true)
+        .include_recent(&mut active)
+        .unwrap();
+    assert!(active.layer(Layer::Project).is_empty());
+}
+
+#[test]
 fn profile_overrides_receive_scoped_grants_and_are_rechecked_after_removal() {
     use verona_config::{layer::KeyPath, load::Loader};
     let (_dir, layout, _, files) = fixture();
