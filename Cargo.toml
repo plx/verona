@@ -35,6 +35,7 @@ unused_workspace_dependencies = "allow"
 # 2026). Heavy dependencies (cloud SDKs, tree-sitter grammars, rmcp, Monty)
 # are added by the issues that need them, not here.
 [workspace.dependencies]
+rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 # Parsing and grammar bindings.
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"

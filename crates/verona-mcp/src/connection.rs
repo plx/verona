@@ -1,0 +1,171 @@
+//! Connection ownership, handshake and catalogue invalidation (#206).
+
+use std::{process::Stdio, time::Duration};
+
+use rmcp::{
+    ClientHandler, ClientLifecycleMode, ClientServiceExt, Peer, RoleClient,
+    model::{ClientConfig, Implementation, ProtocolVersion, SubscriptionFilter},
+    service::{NotificationContext, RunningServiceCancellationToken},
+    transport::{
+        StreamableHttpClientTransport, TokioChildProcess,
+        streamable_http_client::StreamableHttpClientTransportConfig,
+    },
+};
+use tokio::{sync::watch, task::JoinHandle};
+use verona_tools::result::ToolError;
+
+use crate::{Endpoint, Lifecycle, failed};
+
+struct Handler(watch::Sender<()>);
+
+impl ClientHandler for Handler {
+    fn get_info(&self) -> ClientConfig {
+        let mut info = ClientConfig::default();
+        info.client_info = Implementation::new("verona", env!("CARGO_PKG_VERSION"));
+        info
+    }
+
+    async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        self.0.send_replace(());
+    }
+}
+
+impl From<Lifecycle> for ClientLifecycleMode {
+    fn from(value: Lifecycle) -> Self {
+        let preferred_versions = vec![ProtocolVersion::V_2026_07_28];
+        match value {
+            Lifecycle::Initialize => Self::Initialize,
+            Lifecycle::Discover => Self::Discover { preferred_versions },
+            Lifecycle::Auto => Self::Auto {
+                preferred_versions,
+                legacy_version: Some(ProtocolVersion::V_2025_11_25),
+            },
+        }
+    }
+}
+
+pub(super) struct Connection {
+    pub(super) peer: Peer<RoleClient>,
+    cancel: Option<RunningServiceCancellationToken>,
+    monitor: JoinHandle<()>,
+}
+
+impl Connection {
+    pub(super) async fn start(
+        endpoint: &Endpoint,
+        mode: Lifecycle,
+        changes: watch::Sender<()>,
+    ) -> Result<Self, ToolError> {
+        let handler = Handler(changes.clone());
+        let service = match endpoint {
+            Endpoint::Stdio {
+                program,
+                args,
+                cwd,
+                secrets,
+            } => {
+                let mut command = tokio::process::Command::new(program);
+                command.current_dir(cwd).args(args).kill_on_drop(true);
+                secrets.scrub(command.as_std_mut());
+                let (transport, _) = TokioChildProcess::builder(command)
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(failed)?;
+                handler.serve_with_lifecycle(transport, mode.into()).await
+            }
+            Endpoint::Http(url) => {
+                if !matches!(url.scheme(), "https" | "http") {
+                    return Err(ToolError::invalid_arguments(
+                        "MCP HTTP endpoint requires an http or https URL",
+                    ));
+                }
+                let client = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(failed)?;
+                let transport = StreamableHttpClientTransport::with_client(
+                    client,
+                    StreamableHttpClientTransportConfig::with_uri(url.as_str()),
+                );
+                handler.serve_with_lifecycle(transport, mode.into()).await
+            }
+        }
+        .map_err(failed)?;
+        let peer = service.peer().clone();
+        let listen = peer.peer_info().is_some_and(|info| {
+            info.protocol_version == ProtocolVersion::V_2026_07_28
+                && info
+                    .capabilities
+                    .tools
+                    .as_ref()
+                    .and_then(|tools| tools.list_changed)
+                    == Some(true)
+        });
+        let subscription = if listen {
+            let subscription = peer
+                .listen(SubscriptionFilter::builder().tools_list_changed().build())
+                .await
+                .map_err(failed)?;
+            if subscription.acknowledged().tools_list_changed != Some(true) {
+                return Err(ToolError::failed(
+                    "MCP server declined catalogue change notifications",
+                ));
+            }
+            Some(subscription)
+        } else {
+            None
+        };
+        let cancel = service.cancellation_token();
+        let subscription_closed = service.cancellation_token();
+        let monitor = tokio::spawn(async move {
+            let notifications = async {
+                if let Some(mut subscription) = subscription {
+                    while let Ok(Some(_)) = subscription.next().await {
+                        changes.send_replace(());
+                    }
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let waiting = service.waiting();
+            tokio::pin!(waiting);
+            tokio::select! {
+                _ = &mut waiting => {}
+                () = notifications => {
+                    subscription_closed.cancel();
+                    let _ = waiting.await;
+                }
+            }
+            changes.send_replace(());
+        });
+        Ok(Self {
+            peer,
+            cancel: Some(cancel),
+            monitor,
+        })
+    }
+
+    pub(super) fn live(&self) -> bool {
+        !self.monitor.is_finished() && !self.peer.is_transport_closed()
+    }
+
+    pub(super) async fn close(mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        if tokio::time::timeout(Duration::from_secs(5), &mut self.monitor)
+            .await
+            .is_err()
+        {
+            self.monitor.abort();
+        }
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+    }
+}
