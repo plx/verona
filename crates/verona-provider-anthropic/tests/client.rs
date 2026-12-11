@@ -652,10 +652,6 @@ async fn whole_request_count_posts_native_content_and_tools_without_generation_o
         .and(path("/gateway/v1/messages/count_tokens"))
         .and(header("x-api-key", SECRET))
         .and(header("anthropic-version", API_VERSION))
-        .and(header(
-            "anthropic-beta",
-            "fast-mode-2026-02-01,token-counting-2024-11-01",
-        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"input_tokens": 121})))
         .expect(1)
         .mount(&server)
@@ -710,7 +706,7 @@ async fn whole_request_count_posts_native_content_and_tools_without_generation_o
         .flat_map(|value| value.to_str().unwrap().split(','))
         .map(str::trim)
         .collect();
-    assert!(betas.contains(&"token-counting-2024-11-01"));
+    assert_eq!(betas, ["fast-mode-2026-02-01", "token-counting-2024-11-01"]);
     let actual: Value = sent.body_json().unwrap();
     let mut expected: Value = serde_json::from_slice(&lowered.body).unwrap();
     for name in ["max_tokens", "stream", "temperature"] {
