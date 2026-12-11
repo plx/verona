@@ -115,7 +115,36 @@ struct FailedTransport {
     reason: InvocationFailure,
     record: FailureRecord,
     error_ref: ObjectRef,
-    stop: GiveUpReason,
+    can_fallback: bool,
+}
+
+impl FailedTransport {
+    fn interrupted(session: &crate::session::Session) -> Result<Box<Self>, LoopError> {
+        let reason = InvocationFailure::Provider(ProviderError::Cancelled);
+        let mut record = FailureRecord::of(&reason, None);
+        record.interrupted = true;
+        Ok(Box::new(Self {
+            reason,
+            error_ref: session.put_json(&record)?,
+            record,
+            can_fallback: false,
+        }))
+    }
+}
+
+fn exhausted_resolution(error: &ResolveError, tried: &BTreeSet<ProviderId>) -> bool {
+    use verona_roles::resolve::SkipReason;
+    match error {
+        ResolveError::OverrideRejected {
+            provider,
+            reason: SkipReason::Unavailable { .. },
+            ..
+        } => tried.contains(provider),
+        ResolveError::Unresolved { trace, .. } => trace.skipped().any(|(_, id, reason)| {
+            tried.contains(id) && matches!(reason, SkipReason::Unavailable { .. })
+        }),
+        _ => false,
+    }
 }
 
 impl StreamFailure {
@@ -129,6 +158,9 @@ impl StreamFailure {
             // or tool calls already seen by the client.
             let delivered = self.partial.is_some()
                 || matches!(error, ProviderError::StreamInterrupted { decoded, .. } if **decoded != DecodedResponse::default());
+            if !delivered && crate::roles::HealthFailure::account_quota(error) {
+                return Err(GiveUpReason::NotRetryable);
+            }
             schedule.after_failure(error, delivered)
         } else {
             Err(GiveUpReason::NotRetryable)
@@ -159,9 +191,9 @@ impl AgentLoop {
                 &RoleId::from(settings.role.as_str()),
                 self.session.env().clock.now(),
             ) {
-                Err(RoleError::Resolve(
-                    ResolveError::Unresolved { .. } | ResolveError::OverrideRejected { .. },
-                )) if previous.is_some() => {
+                Err(RoleError::Resolve(error))
+                    if previous.is_some() && exhausted_resolution(&error, &unavailable) =>
+                {
                     return Err(previous.take().expect("previous failed dispatch").1);
                 }
                 result => result?,
@@ -197,7 +229,7 @@ impl AgentLoop {
                 reason,
                 record,
                 error_ref,
-                stop,
+                can_fallback,
             } = *failure;
             let failed = self.record_failure(invocation, &record, error_ref, observed)?;
             if !self.steering.interrupted()
@@ -215,17 +247,8 @@ impl AgentLoop {
                 }
                 return Ok(None);
             }
-            let fallback = matches!(
-                stop,
-                GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. }
-            ) || matches!(
-                reason,
-                InvocationFailure::Provider(ProviderError::Admission(
-                    verona_provider::ratelimit::RateLimitError::WaitExpired(_)
-                ))
-            );
             let error = LoopError::Invocation { invocation, reason };
-            if invocations.len() == limit || !fallback {
+            if invocations.len() == limit || !can_fallback {
                 return Err(error);
             }
             unavailable.insert(choice.provider);
@@ -354,20 +377,20 @@ impl AgentLoop {
                 decision.err(),
                 &record,
             );
+            let can_fallback = health.is_some()
+                || matches!(
+                    decision,
+                    Err(GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. })
+                );
             let observed = self.observe(invocation, intent, &attempt(outcome, check, health))?;
-            let delay = match decision {
-                Ok((delay, _)) => delay,
-                Err(stop) => {
-                    return Ok((
-                        observed,
-                        Err(Box::new(FailedTransport {
-                            reason,
-                            record,
-                            error_ref,
-                            stop,
-                        })),
-                    ));
-                }
+            let Ok((delay, _)) = decision else {
+                let failed = FailedTransport {
+                    reason,
+                    record,
+                    error_ref,
+                    can_fallback,
+                };
+                return Ok((observed, Err(Box::new(failed))));
             };
             if self
                 .steering
@@ -379,19 +402,7 @@ impl AgentLoop {
                 .await
                 .is_none()
             {
-                let reason = InvocationFailure::Provider(ProviderError::Cancelled);
-                let mut record = FailureRecord::of(&reason, None);
-                record.interrupted = true;
-                let error_ref = self.session.put_json(&record)?;
-                return Ok((
-                    observed,
-                    Err(Box::new(FailedTransport {
-                        reason,
-                        record,
-                        error_ref,
-                        stop: GiveUpReason::NotRetryable,
-                    })),
-                ));
+                return Ok((observed, Err(FailedTransport::interrupted(&self.session)?)));
             }
             intent = self.progress(invocation, observed, InvocationProgress::DispatchIntended)?;
         }

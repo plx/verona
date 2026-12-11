@@ -624,3 +624,70 @@ async fn a_user_pin_to_a_cooling_provider_is_explained_without_a_fallback_dispat
     assert_eq!(h.first.requests().len(), 1);
     assert_eq!(h.next.requests().len(), 1);
 }
+
+#[tokio::test]
+async fn concurrent_sessions_share_health_only_for_the_same_transport_registration() {
+    let clock = Arc::new(ManualClock::default());
+    let mut h = harness_with_clock(
+        vec![Turn::error(overload(Duration::from_secs(80)))],
+        vec![Turn::new().text("backup")],
+        clock,
+    );
+    let shared = h.agent.providers.clone();
+    let mut replacement = shared.clone();
+    replacement.register("one", h.first.clone(), Credentials::None);
+    h.agent.run().await.unwrap();
+    let settings = h.agent.session().settings().unwrap();
+    let now = h.agent.session().env().clock.now();
+    assert_eq!(
+        shared
+            .candidates_at(&settings, &"main".into(), now)
+            .unwrap()
+            .primary
+            .provider
+            .as_str(),
+        "two"
+    );
+    assert_eq!(
+        replacement
+            .candidates_at(&settings, &"main".into(), now)
+            .unwrap()
+            .primary
+            .provider
+            .as_str(),
+        "one"
+    );
+}
+
+#[tokio::test]
+async fn explicit_account_quota_failures_switch_provider_without_retrying_the_same_account() {
+    let detail = |status, code: &str| ErrorDetail {
+        status: Some(status),
+        code: Some(code.into()),
+        ..ErrorDetail::new("limit reached")
+    };
+    for error in [
+        ProviderError::InvalidRequest(detail(429, "insufficient_quota")),
+        ProviderError::Auth(detail(402, "enforced_spend_limit_reached")),
+        ProviderError::RateLimited {
+            detail: detail(429, "credit_balance_exhausted"),
+            retry_after: None,
+        },
+    ] {
+        let mut h = harness(vec![Turn::error(error)], vec![Turn::new().text("backup")]);
+        let outcome = h.agent.run().await.unwrap();
+        assert_eq!(outcome.invocations.len(), 2);
+        assert_eq!(h.first.requests().len(), 1);
+        let attempts = attempts(h.agent.session(), outcome.invocations[0]);
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            attempts[0]
+                .provider_health
+                .as_ref()
+                .unwrap()
+                .evidence()
+                .cause,
+            crate::roles::HealthFailure::AccountQuota
+        );
+    }
+}

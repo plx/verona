@@ -220,16 +220,26 @@ impl RoleProviders {
         }
         // Older captures and external diagnostics may have no health metadata.
         // Replaying the same observation is idempotent across shared registries.
-        for record in session.state().invocations.records() {
-            if let Some(reference) = record.transport_attempts.last() {
-                let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
-                let object = session.store().get(&digest)?;
-                if let Ok(Diagnostic {
-                    provider_health: Some(change),
-                }) = serde_json::from_slice(&object.bytes)
-                {
-                    self.observe_health(&change);
-                }
+        let mut observed: Vec<_> = session
+            .state()
+            .invocations
+            .records()
+            .filter_map(|record| {
+                Some((
+                    record.input.observed_through_seq,
+                    *record.transport_attempts.last()?,
+                ))
+            })
+            .collect();
+        observed.sort_unstable_by_key(|(seq, _)| *seq);
+        for (_, reference) in observed {
+            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
+            let object = session.store().get(&digest)?;
+            if let Ok(Diagnostic {
+                provider_health: Some(change),
+            }) = serde_json::from_slice(&object.bytes)
+            {
+                self.observe_health(&change);
             }
         }
         Ok(())

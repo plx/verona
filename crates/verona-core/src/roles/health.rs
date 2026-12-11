@@ -38,6 +38,8 @@ pub struct ProviderCooldown {
 pub enum HealthFailure {
     /// The provider or local admission queue exhausted its available quota.
     RateLimited,
+    /// The account's credits or spending limit have been exhausted.
+    AccountQuota,
     /// The provider reported that it was temporarily overloaded.
     Overloaded,
     /// The connection failed or timed out.
@@ -47,9 +49,30 @@ pub enum HealthFailure {
 }
 
 impl HealthFailure {
+    pub(crate) fn account_quota(error: &ProviderError) -> bool {
+        error.detail().is_some_and(|detail| {
+            detail.status == Some(402)
+                || matches!(
+                    detail.code.as_deref(),
+                    Some(
+                        "insufficient_quota"
+                            | "billing_hard_limit_reached"
+                            | "billing_not_active"
+                            | "billing_error"
+                            | "enforced_spend_limit_reached"
+                            | "credit_balance_exhausted"
+                            | "organization_spend_limit_exceeded"
+                            | "project_spend_limit_exceeded"
+                            | "api_key_spend_limit_exceeded"
+                    )
+                )
+        })
+    }
+
     fn description(self) -> &'static str {
         match self {
             Self::RateLimited => "rate limited",
+            Self::AccountQuota => "account quota exhausted",
             Self::Overloaded => "overloaded",
             Self::Network => "network failure",
             Self::Server => "server failure",
@@ -85,6 +108,7 @@ impl HealthChange {
             return None;
         };
         let cause = match error {
+            _ if HealthFailure::account_quota(error) => HealthFailure::AccountQuota,
             ProviderError::Admission(RateLimitError::WaitExpired(_)) => HealthFailure::RateLimited,
             _ if !matches!(
                 stop,
@@ -152,9 +176,7 @@ impl Health {
                     (known, change),
                     (HealthChange::CoolingDown(_), HealthChange::Recovered(_))
                 ) || (older && new.retry_at <= old.retry_at)
-                    || (matches!(known, HealthChange::CoolingDown(_))
-                        && new.observed_at < old.retry_at
-                        && new.retry_at < old.retry_at)
+                    || (new.observed_at < old.retry_at && new.retry_at < old.retry_at)
                 {
                     return;
                 }
@@ -216,6 +238,7 @@ mod tests {
                 prop_assert_eq!(health.last_outage(), Some(original.clone()));
                 health.observe(&HealthChange::Recovered(original.clone()));
                 health.observe(&longer);
+                health.observe(&shorter);
                 prop_assert_eq!(health.last_outage(), None);
             }
         }
