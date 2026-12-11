@@ -45,6 +45,15 @@ impl Fixture {
     }
 
     fn configured_builder(&self, provider: ScriptedProvider, scope_tools: bool) -> EngineBuilder {
+        self.builder_with_manuals(provider, scope_tools, &[])
+    }
+
+    fn builder_with_manuals(
+        &self,
+        provider: ScriptedProvider,
+        scope_tools: bool,
+        manuals: &[verona_model::capability::Manual],
+    ) -> EngineBuilder {
         let store = Arc::new(
             ProjectStore::open(self.0.join("data"), Arc::new(ModelIndexer)).expect("open project"),
         );
@@ -52,10 +61,16 @@ impl Fixture {
         tools
             .register(ToolOrigin::Builtin, Arc::new(Change(self.0.clone())))
             .expect("register tool");
+        let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools);
+        if !manuals.is_empty() {
+            preamble
+                .index_manuals(store.objects().as_ref(), manuals)
+                .expect("freeze fixture capability manuals");
+        }
         let setup = LoopSetup {
             adapter: Arc::new(provider),
             credentials: Credentials::None,
-            preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools),
+            preamble,
             tools: Arc::new(tools),
             environment: Some(verona_tools::context::EnvironmentHandle::new(Arc::new(
                 verona_exec::local::LocalEnvironment::new(&self.0).expect("open fixture workspace"),
@@ -859,3 +874,5 @@ mod archive;
 
 #[path = "engine_api/bundle.rs"]
 mod bundle;
+#[path = "engine_api/commands.rs"]
+mod commands;

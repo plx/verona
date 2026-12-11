@@ -173,6 +173,23 @@ pub(crate) struct RunArgs {
     #[arg(value_name = "PROMPT")]
     pub(crate) prompt: Option<String>,
 
+    /// Run a registered Markdown command.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["prompt", "attachments"])]
+    pub(crate) command: Option<String>,
+
+    /// Pass one command argument. Repeat to preserve argument boundaries.
+    #[arg(
+        long = "command-arg",
+        requires = "command",
+        value_name = "VALUE",
+        allow_hyphen_values = true
+    )]
+    pub(crate) command_arguments: Vec<String>,
+
+    /// Approve a tool requested by the command for this scope attempt. Repeatable.
+    #[arg(long = "command-grant", requires = "command", value_name = "TOOL")]
+    pub(crate) command_grants: Vec<String>,
+
     /// Run as this role instead of the configured default.
     #[arg(long, value_name = "ROLE")]
     pub(crate) role: Option<String>,

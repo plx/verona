@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
+use std::sync::Arc;
 use thiserror::Error;
 use verona_prompt::{
     registry::TemplateRegistry,
@@ -35,6 +36,7 @@ pub struct Metadata {
 #[derive(Debug, Clone)]
 pub struct Command {
     name: String,
+    source: Arc<str>,
     metadata: Metadata,
     reference: TemplateRef,
     body: Body,
@@ -157,24 +159,33 @@ impl Command {
         )?;
         Ok(Self {
             name: name.to_owned(),
+            source: source.into(),
             metadata,
             reference,
             body: Body::Native(templates),
         })
     }
 
-    pub(crate) const fn imported(
+    pub(crate) fn imported(
         name: String,
+        source: &str,
         metadata: Metadata,
         reference: TemplateRef,
         arguments: crate::claude::Arguments,
     ) -> Self {
         Self {
             name,
+            source: source.into(),
             metadata,
             reference,
             body: Body::Claude(arguments),
         }
+    }
+
+    /// Complete, original definition bytes as UTF-8, including its frontmatter.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.source
     }
 
     /// Name used after the leading slash.

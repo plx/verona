@@ -186,18 +186,20 @@ impl AgentLoop {
             }
             self.session.include_queued_messages()?;
             let settings = self.session.settings()?;
-            let candidates = match self.providers.candidates_at(
-                &settings,
-                &RoleId::from(settings.role.as_str()),
-                self.session.env().clock.now(),
-            ) {
-                Err(RoleError::Resolve(error))
-                    if previous.is_some() && exhausted_resolution(&error, &unavailable) =>
+            let role = crate::commands::scope_role(&self.session)?
+                .unwrap_or_else(|| RoleId::from(settings.role.as_str()));
+            let candidates =
+                match self
+                    .providers
+                    .candidates_at(&settings, &role, self.session.env().clock.now())
                 {
-                    return Err(previous.take().expect("previous failed dispatch").1);
-                }
-                result => result?,
-            };
+                    Err(RoleError::Resolve(error))
+                        if previous.is_some() && exhausted_resolution(&error, &unavailable) =>
+                    {
+                        return Err(previous.take().expect("previous failed dispatch").1);
+                    }
+                    result => result?,
+                };
             let choice = std::iter::once(candidates.primary)
                 .chain(candidates.fallbacks)
                 .find(|choice| !unavailable.contains(&choice.provider));
