@@ -29,7 +29,7 @@ For role definitions, model names and provider priority examples, see the [model
 
 ## Shell permission rules
 
-The `shell` tool checks each literal command joined by a pipe, newline, semicolon, `&&` or `||`. Every member needs an allowance. A deny rule on any member refuses the whole line, and an uncovered member normally requires approval. Patterns match program names and arguments after quote removal. A literal space between pattern words requires an argument boundary. A wildcard `*` can span multiple arguments.
+The `shell` tool checks each literal command joined by a pipe, newline, semicolon, `&&` or `||`. A newline after the last command of a pipeline starts a new command. A newline inside a quoted argument stays in that argument. Every member needs an allowance. A deny rule on any member refuses the whole line, and an uncovered member normally requires approval. Patterns match program names and arguments after quote removal. A literal space between pattern words requires an argument boundary. A wildcard `*` can span multiple arguments.
 
 The scheduler analyzes `bash -c`, `sh -c` and `dash -c`. Other interpreters and unsupported constructs, including substitutions and redirection to ordinary files, are opaque. Opaque calls cannot match an allow rule. Bypass mode still honors explicit deny and ask rules.
 
