@@ -19,7 +19,7 @@ use verona_core::{
     structured::OutputContract,
 };
 use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTool};
-use verona_instructions::{InstructionLoader, find_git_root};
+use verona_instructions::{find_git_root, layouts::HarnessHomes};
 use verona_model::session::{ProjectBasis, SessionProjectAssigned};
 use verona_prompt::system::{
     self, EnvironmentFacts, GitState, ModelFamily, SystemPromptInput, ToolGuidance,
@@ -226,10 +226,8 @@ fn preamble(
         },
     )?;
     let mut preamble = RequestPreamble::assemble(&prompt, tools);
-    let instructions = InstructionLoader::new(cwd)
-        .with_settings(instructions)
-        .with_user_dir(layout.config_dir())
-        .load()?;
+    let instructions =
+        settings::instruction_loader(cwd, layout, instructions, HarnessHomes::from_env()).load()?;
     if !instructions.text.is_empty() {
         preamble.0.system.push(SystemBlock::new(
             "preamble:project-instructions",

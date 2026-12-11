@@ -340,16 +340,27 @@ impl Session {
         Ok(self.commit(drafts)?)
     }
 
-    pub(crate) fn inherit_child_mode(
+    pub(crate) fn inherit_child_settings(
         &mut self,
         parent: PermissionMode,
+        allowance: crate::budgets::Quota,
         cause: EventRef,
     ) -> Result<(), SettingsError> {
-        let initial = self.settings()?.permission_mode;
-        let mode = initial.limited_by(parent);
-        if mode != initial {
-            let layer =
-                toml::Table::try_from(serde_json::json!({"permissions": {"default_mode": mode}}))?;
+        let settings = self.settings()?;
+        let mode = settings.permission_mode.limited_by(parent);
+        let mut layer = toml::Table::new();
+        if mode != settings.permission_mode {
+            layer =
+                toml::Table::try_from(serde_json::json!({"permissions": {"default_mode":mode}}))?;
+        }
+        let limits = crate::budgets::Limits::parse(settings.ambient.get("budgets"))?;
+        let quota = limits.session.tightened(allowance);
+        if quota != limits.session {
+            let mut budgets = toml::Table::new();
+            budgets.insert("session".into(), toml::Value::try_from(quota)?);
+            layer.insert("budgets".into(), budgets.into());
+        }
+        if !layer.is_empty() {
             let draft = self
                 .settings_draft(
                     &Values::Layer {
@@ -358,7 +369,7 @@ impl Session {
                     },
                     ConfigLayer::Invocation,
                     ActorRef::Harness,
-                    "parent permission mode".into(),
+                    "parent session limits".into(),
                 )?
                 .caused_by(cause);
             self.commit(vec![draft])?;

@@ -338,7 +338,7 @@ impl Engine {
         if let Some(child) = child {
             agent
                 .session_mut()
-                .inherit_child_mode(child.mode, child.parent.cause)
+                .inherit_child_settings(child.mode, child.allowance, child.parent.cause)
                 .map_err(storage)?;
             children::receive(agent.session_mut(), &child.task)?;
         }
@@ -367,6 +367,7 @@ impl Engine {
         mut agent: AgentLoop,
         lease: File,
     ) -> SessionHandle {
+        agent.family.directory = Some(self.builder.store.dir().to_path_buf());
         let approvals = Arc::new(Approvals::default());
         let mut scheduler = self.builder.permissions.clone();
         if self.builder.interactive {
