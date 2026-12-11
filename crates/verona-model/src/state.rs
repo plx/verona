@@ -27,7 +27,7 @@
 //! [`SessionInfo`], the session's own project, title, and status derived
 //! from the `session.*` events (spec 3.8), comes from #368.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::control::{ConfigApplied, ConfigLayer, CurrentControlState, Grant, GrantEnded};
 use crate::id::{
@@ -36,7 +36,9 @@ use crate::id::{
 };
 use crate::invocation::InvocationRecord;
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
-use crate::operation::{OperationAnchor, OperationRecord};
+use crate::operation::{
+    OperationAdopted, OperationAnchor, OperationRecord, OperationState, OperationTransfer,
+};
 use crate::policy::PolicySet;
 use crate::pressure::PressureMeasured;
 use crate::refs::{EventRef, Timestamp};
@@ -452,9 +454,42 @@ impl Outbox {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct OperationProjection {
     records: BTreeMap<OperationId, OperationRecord>,
+    pub(crate) transfers: BTreeMap<OperationId, OperationTransfer>,
+    pub(crate) adoptions: BTreeSet<EventRef>,
 }
 
 impl OperationProjection {
+    /// The latest outgoing transfer of this operation, including the snapshot
+    /// needed by its recipient. Replaying the donor reconstructs this receipt.
+    #[must_use]
+    pub fn transfer(&self, id: OperationId) -> Option<&OperationTransfer> {
+        self.transfers.get(&id)
+    }
+
+    /// Whether this recipient already committed the adoption of the specified
+    /// donor event, even if the operation has since settled or moved again.
+    #[must_use]
+    pub fn has_adopted(&self, transfer: EventRef) -> bool {
+        self.adoptions.contains(&transfer)
+    }
+
+    /// Builds the adoption authorized by this donor's committed transfer.
+    /// The receiver cites its `transferred_by` reference as an envelope cause.
+    #[must_use]
+    pub fn adoption_for(
+        &self,
+        id: OperationId,
+        recipient: SessionId,
+        anchor: OperationAnchor,
+    ) -> Option<OperationAdopted> {
+        let transfer = self.transfer(id)?;
+        (self.get(id)?.state == OperationState::Transferred && transfer.recipient == recipient)
+            .then(|| OperationAdopted {
+                transfer: transfer.clone(),
+                anchor,
+            })
+    }
+
     /// Every operation, by id.
     pub fn records(&self) -> impl Iterator<Item = &OperationRecord> {
         self.records.values()
@@ -466,7 +501,7 @@ impl OperationProjection {
         self.records.get(&id)
     }
 
-    /// The operations that have not settled.
+    /// The operations whose outcomes this session still tracks.
     pub fn outstanding(&self) -> impl Iterator<Item = &OperationRecord> {
         self.records.values().filter(|r| r.state.is_outstanding())
     }

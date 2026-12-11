@@ -10,13 +10,14 @@
 //! closure and unwind records of #87 need it. The payloads of the operation
 //! events ([`OperationStarted`], [`OperationSettled`],
 //! [`OperationCancellationRequested`], [`OperationOutcomeUnknown`]) come
-//! from #368.
+//! from #368. Cross-session transfer and adoption are owned by #515.
 
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::id::{AttemptId, InvocationId, ObjectRef, OperationId, SessionId};
+use crate::refs::EventRef;
 
 /// Whose closure must settle an operation. Spec 12.2.
 ///
@@ -101,6 +102,8 @@ pub enum OperationState {
     /// The outcome is not known, for example after a crash while the
     /// operation was in flight. It may have had external effects.
     Unknown,
+    /// Another session owns the operation. Its eventual outcome is recorded there.
+    Transferred,
 }
 
 impl OperationState {
@@ -117,7 +120,7 @@ impl OperationState {
     /// may still be happening, and only reconciliation settles it.
     #[must_use]
     pub const fn is_outstanding(self) -> bool {
-        !self.is_settled()
+        !self.is_settled() && !matches!(self, Self::Transferred)
     }
 }
 
@@ -217,6 +220,29 @@ pub enum OperationDispositionKind {
     CancellationRequested,
     /// The operation now belongs to another attempt or session.
     Transferred,
+}
+
+/// A transfer recorded by the donating session. The immutable snapshot
+/// retains the actual outstanding state for adoption after a crash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationTransfer {
+    /// Operation immediately before the donor relinquished ownership.
+    pub operation: OperationRecord,
+    /// Session named by the donor's disposition.
+    pub recipient: SessionId,
+    /// Donor's committed `operation.transferred` event.
+    pub transferred_by: EventRef,
+}
+
+/// Payload of `operation.adopted` in the recipient (spec 12.2).
+/// The envelope cites `transfer.transferred_by` in its causes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationAdopted {
+    /// Evidence from the donor, including the original operation.
+    #[serde(flatten)]
+    pub transfer: OperationTransfer,
+    /// Session or open attempt responsible for the adopted operation.
+    pub anchor: OperationAnchor,
 }
 
 /// The new owner of a retained or transferred operation (spec 12.2).
@@ -415,6 +441,9 @@ mod record_tests {
             assert_eq!(state.is_settled(), settled, "{name}");
             assert_eq!(state.is_outstanding(), !settled, "{name}");
         }
+        assert_eq!(round_trip(&OperationState::Transferred), "transferred");
+        assert!(!OperationState::Transferred.is_settled());
+        assert!(!OperationState::Transferred.is_outstanding());
     }
 
     #[test]
