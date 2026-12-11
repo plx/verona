@@ -108,6 +108,7 @@ pub(crate) fn contract(
 
 /// Process status used for policy transitions, captured before text and
 /// structured output are redacted for persistence.
+#[derive(Clone, Copy)]
 pub(crate) enum CheckStatus {
     Unknown,
     Known { exit: Option<i64> },
