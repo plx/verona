@@ -7,10 +7,9 @@ use serde_json::Value;
 use verona_content::{block::ContentBlock, item::Item};
 use verona_model::{
     apply::{AnyEvent, Event, Payload},
-    entry::{ContextEntry, EntryBody},
     event::JournalEvent,
     id::{AttemptId, Id, ObjectRef, Seq, SessionId},
-    refs::{ExportRef, SourceRef},
+    refs::ExportRef,
     state::InboxProjection,
 };
 
@@ -18,6 +17,8 @@ use crate::{
     objects::{Digest, Object, ObjectError, ObjectStore},
     projections::{ProjectionError, from_sql_seq, read_events, to_sql_seq},
 };
+
+mod lineage;
 
 const SCHEMA: &str = include_str!("schema.sql");
 
@@ -27,6 +28,8 @@ pub(crate) fn reset_schema(conn: &Connection) -> rusqlite::Result<()> {
         DROP TABLE IF EXISTS archive_records;
         DROP TABLE IF EXISTS archive_owners;
         DROP TABLE IF EXISTS archive_pending;
+        DROP TABLE IF EXISTS archive_entries;
+        DROP TABLE IF EXISTS archive_entry_records;
         DROP TABLE IF EXISTS archive_frontiers;",
     )?;
     conn.execute_batch(SCHEMA)
@@ -71,6 +74,8 @@ pub(crate) fn update(
             "archive_owners",
             "archive_pending",
             "archive_frontiers",
+            "archive_entries",
+            "archive_entry_records",
         ] {
             conn.execute(&format!("DELETE FROM {table} WHERE session=?1"), [&key])?;
         }
@@ -140,39 +145,6 @@ impl Record {
             label: String::new(),
             parts: Vec::new(),
         }
-    }
-
-    fn content(
-        entry: &ContextEntry,
-        inbox: &InboxProjection,
-        seq: Seq,
-        attributed: Option<AttemptId>,
-    ) -> Option<Self> {
-        let EntryBody::Content {
-            content_ref,
-            source_refs,
-            origin_attempt_id,
-            ..
-        } = &entry.body
-        else {
-            return None;
-        };
-        // A normal user submission records the same bytes twice. Only suppress
-        // that exact mirror. A reference can also accompany new or edited text.
-        let mirrors_message = source_refs.iter().any(|source| match source {
-            SourceRef::Message { message_id } => inbox
-                .get(*message_id)
-                .is_some_and(|m| m.received_seq <= seq && m.received.content_ref == *content_ref),
-            _ => false,
-        });
-        (!entry.base.is_copy() && !mirrors_message).then(|| {
-            Self::message(
-                "content",
-                entry.id(),
-                origin_attempt_id.or(attributed),
-                *content_ref,
-            )
-        })
     }
 
     fn export(export: &ExportRef, attempt: Option<AttemptId>) -> Self {
@@ -301,12 +273,16 @@ fn index_event(
         }
         Payload::ExportRecorded(export) => records.push(Record::export(export, attributed)),
         Payload::ContextTransitionCommitted(transition) => {
-            records.extend(
-                transition
-                    .entries
-                    .iter()
-                    .filter_map(|entry| Record::content(entry, inbox, event.seq, attributed)),
-            );
+            for entry in &transition.entries {
+                if let Some(record) = lineage::record(conn, key, event, entry, inbox, attributed)? {
+                    records.push(record);
+                }
+            }
+            for attempt in &transition.opened {
+                if let Some(range) = &attempt.covers {
+                    lineage::cover(conn, key, attempt.id, range)?;
+                }
+            }
             for outcome in &transition.outcomes {
                 let mut record = Record::new("outcome", outcome.id, Some(outcome.attempt_id));
                 record.parts.extend(
@@ -314,8 +290,14 @@ fn index_event(
                         .narrative_ref
                         .into_iter()
                         .chain(outcome.structured_ref)
-                        .chain(outcome.projections.iter().filter_map(|p| p.content_ref))
                         .map(|r| (r, Format::Text)),
+                );
+                record.parts.extend(
+                    outcome
+                        .projections
+                        .iter()
+                        .filter_map(|p| p.content_ref)
+                        .map(|r| (r, Format::Message)),
                 );
                 records.push(record);
                 for note in &outcome.notes {

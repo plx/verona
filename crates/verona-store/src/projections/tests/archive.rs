@@ -11,7 +11,7 @@ use verona_content::{
 use verona_model::{
     apply::Payload,
     event::Attribution,
-    id::{AttemptId, IdGen, NoteId, ObjectRef, Seq, SequentialIdGen},
+    id::{AttemptId, EntryId, IdGen, NoteId, ObjectRef, ScopeId, Seq, SequentialIdGen},
     message::{MessageReceived, MessageSent},
     outcome::Note,
     refs::{ActorRef, ExportRef},
@@ -353,6 +353,194 @@ fn message_mirrors_are_deduplicated_only_when_the_content_matches() {
         kinds(&store.search(&ArchiveQuery::new("sensor")).unwrap()),
         ["message_received"]
     );
+}
+
+fn append_text(b: &mut Builder, body: ObjectRef, mirror: bool) -> EntryId {
+    use verona_model::{
+        entry::EntryBody,
+        refs::SourceRef,
+        transition::{self, Append, NewEntry},
+    };
+
+    let mut sources = Vec::new();
+    if mirror {
+        let message = b.ids.next_id();
+        b.commit(Payload::MessageReceived(MessageReceived {
+            message_id: message,
+            from: ActorRef::User,
+            target_session_id: b.session,
+            target_attempt_id: None,
+            origin: None,
+            in_reply_to: None,
+            content_ref: body,
+        }));
+        sources.push(SourceRef::Message {
+            message_id: message,
+        });
+    }
+    let (event, at) = b.next_ref();
+    let id = b.ids.next_id();
+    let transition = transition::append(
+        &b.state,
+        Append {
+            expected_head: b.state.head_revision_id,
+            revision_id: b.ids.next_id(),
+            defined_by: at,
+            added: vec![NewEntry::new(
+                id,
+                EntryBody::Content {
+                    content_ref: body,
+                    source_refs: sources,
+                    origin_attempt_id: None,
+                    protocol_group_id: None,
+                },
+            )],
+        },
+    )
+    .expect("append fixture entry");
+    b.transition(event, transition);
+    id
+}
+
+fn fold_range(
+    b: &mut Builder,
+    after: EntryId,
+    through: Option<EntryId>,
+    body: ObjectRef,
+) -> ScopeId {
+    use verona_model::{
+        fold::{Fold, fold},
+        outcome::{Elided, Outcome, Projection, Rung},
+        proposal::ProposalKind,
+        revision::{Trigger, TriggerKind},
+        scope::{ClosureDisposition, Declaration, Scope, ScopeDraft},
+    };
+
+    let (event, at) = b.next_ref();
+    let id = b.ids.next_id();
+    let attempt = b.ids.next_id();
+    let projection = b.ids.next_id();
+    let transition = fold(
+        &b.state,
+        Fold {
+            expected_head: b.state.head_revision_id,
+            revision_id: b.ids.next_id(),
+            after,
+            through,
+            checkpoint: None,
+            scope: Scope::new(ScopeDraft {
+                id,
+                goal_ref: body,
+                goal_brief_ref: None,
+                outcome_contract_ref: None,
+                signal_hints: vec![],
+                goal_authority: ActorRef::Harness,
+                declared: Declaration::Retroactive,
+                revises: None,
+                template_ref: None,
+                defined_by: at,
+            }),
+            attempt_id: attempt,
+            disposition: ClosureDisposition::Completed,
+            reason_ref: None,
+            outcome: Outcome {
+                id: b.ids.next_id(),
+                attempt_id: attempt,
+                narrative_ref: None,
+                structured_ref: None,
+                projections: vec![Projection {
+                    id: projection,
+                    rung: Rung::new("result"),
+                    content_ref: Some(body),
+                    selected_entries: vec![],
+                    stated_facts: vec![],
+                    elided: Elided::default(),
+                    authored_by: ActorRef::Harness,
+                    first_hand: true,
+                    defined_by: at,
+                }],
+                exports: vec![],
+                notes: vec![],
+                source_refs: vec![],
+                signal_id: None,
+                contract_check: None,
+                template_ref: None,
+                defined_by: at,
+            },
+            projection_id: projection,
+            result_entry_id: b.ids.next_id(),
+            decision: b.accept(ProposalKind::Fold, None, at),
+            trigger: Trigger {
+                kind: TriggerKind::Manual,
+                evidence: vec![],
+            },
+            cost: None,
+            defined_by: at,
+        },
+        &super::NoGroups,
+        &b.ids,
+    )
+    .expect("fold fixture");
+    b.transition(event, transition);
+    id
+}
+
+#[test]
+fn a_fold_finds_only_covered_work_including_message_mirrors_prior_results_and_copies() {
+    let dir = TempDir::new();
+    let store = open(&dir);
+    let mut b = Builder::new();
+    let text = |value: &str| put(&store, &MediaType::TEXT_UTF8, value.as_bytes());
+    let result = Item::text(Role::User, "Folded measurements");
+    let projection = put(
+        &store,
+        &MediaType::JSON,
+        &serde_json::to_vec(&result).unwrap(),
+    );
+    let after = append_text(&mut b, text("entry before"), false);
+    append_text(&mut b, text("entry sensor"), true);
+    let through = append_text(&mut b, text("entry assay"), false);
+    append_text(&mut b, text("entry tail"), false);
+    let inner = fold_range(&mut b, after, Some(through), projection);
+    let outer = fold_range(&mut b, after, None, projection);
+    let projector = Projector::new();
+    let mut head = Seq::ZERO;
+    for event in &b.events {
+        head = projector
+            .append_events(&store, &b.session, head, std::slice::from_ref(event))
+            .unwrap()
+            .head;
+    }
+    for rebuild in [false, true] {
+        if rebuild {
+            projector.rebuild(&store, &b.session).unwrap();
+        }
+        let query = |term, scope| {
+            store
+                .search(&ArchiveQuery {
+                    scope: Some(scope),
+                    ..ArchiveQuery::new(term)
+                })
+                .unwrap()
+        };
+        for scope in [inner, outer] {
+            assert_eq!(kinds(&query("sensor", scope)), ["message_received"]);
+            assert_eq!(kinds(&query("assay", scope)), ["content"]);
+            assert_eq!(query("before", scope).hits, Vec::new());
+            assert_eq!(query("user", scope).hits, Vec::new());
+            assert_eq!(query("content", scope).hits, Vec::new());
+        }
+        assert_eq!(query("tail", inner).hits, Vec::new());
+        assert_eq!(kinds(&query("tail", outer)), ["content"]);
+        let folded = query("measurements", outer);
+        assert_eq!(kinds(&folded), ["outcome", "outcome"]);
+        assert!(
+            folded
+                .hits
+                .iter()
+                .all(|hit| hit.snippet == "Folded measurements")
+        );
+    }
 }
 
 #[test]
