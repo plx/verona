@@ -95,7 +95,7 @@ fn event_feed(
         .map_err(super::storage)?
         .map(|item| {
             item.map(|frame| match frame {
-                crate::api::CursorUpdate::Event(event) => FeedItem::Event(Box::new(event)),
+                crate::api::CursorUpdate::Event(event) => FeedItem::Event(event),
                 crate::api::CursorUpdate::PreviewGap => FeedItem::PreviewGap,
             })
             .map_err(super::storage)

@@ -126,7 +126,7 @@ impl<H: SessionHost> Project<H> {
         let result = loop {
             tokio::select! {
                 biased;
-                _ = async { let _ = cancelled.wait_for(|cancel| *cancel).await; }, if !interrupted => {
+                () = async { let _ = cancelled.wait_for(|cancel| *cancel).await; }, if !interrupted => {
                     interrupted = true;
                     // The submit completed before we interrupt the writer. If the turn
                     // already settled in the meantime, the outcome below is authoritative.

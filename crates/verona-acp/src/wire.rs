@@ -180,15 +180,13 @@ async fn dispatch<H: SessionHost>(
     if method == "session/cancel" && id.is_none() {
         if let Some(id) = params["sessionId"].as_str()
             && let Ok(session) = project.get(id)
-        {
-            if let Some(cancelled) = session
+            && let Some(cancelled) = session
                 .active_prompt
                 .lock()
                 .expect("active prompt")
                 .as_ref()
-            {
-                cancelled.send_replace(true);
-            }
+        {
+            cancelled.send_replace(true);
         }
         return Ok(());
     }

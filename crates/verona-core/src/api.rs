@@ -178,7 +178,7 @@ impl SessionReader {
             .subscribe_frames(after)?
             .filter_map(|frame| async move {
                 match frame {
-                    Ok(CursorUpdate::Event(event)) => Some(Ok(event)),
+                    Ok(CursorUpdate::Event(event)) => Some(Ok(*event)),
                     Ok(CursorUpdate::PreviewGap) => None,
                     Err(error) => Some(Err(error)),
                 }
@@ -214,7 +214,7 @@ impl SessionReader {
 }
 
 enum CursorUpdate {
-    Event(ClientEvent),
+    Event(Box<ClientEvent>),
     PreviewGap,
 }
 
@@ -250,7 +250,7 @@ impl Cursor {
                     row,
                     visible,
                 )? {
-                    return Ok(Some(CursorUpdate::Event(event)));
+                    return Ok(Some(CursorUpdate::Event(Box::new(event))));
                 }
                 continue;
             }
@@ -260,7 +260,7 @@ impl Cursor {
             match live.recv().await {
                 Ok(Notice::Committed(head)) => self.target = self.target.max(head),
                 Ok(Notice::Preview { at, event }) if at >= self.target && at >= self.after => {
-                    return Ok(Some(CursorUpdate::Event((*event).clone())));
+                    return Ok(Some(CursorUpdate::Event(Box::new((*event).clone()))));
                 }
                 Ok(Notice::Preview { .. }) => return Ok(Some(CursorUpdate::PreviewGap)),
                 Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -332,9 +332,10 @@ mod preview_tests {
             Some(Ok(CursorUpdate::PreviewGap))
         ));
         send("after the gap");
-        assert!(
-            matches!(frames.next().await, Some(Ok(CursorUpdate::Event(ClientEvent::Ephemeral(event))))
-            if matches!(&event.event,Ephemeral::TextDelta {text,..} if text=="after the gap"))
-        );
+        let Some(Ok(CursorUpdate::Event(event))) = frames.next().await else {
+            panic!("expected a later preview");
+        };
+        assert!(matches!(*event,ClientEvent::Ephemeral(frame)
+            if matches!(&frame.event, Ephemeral::TextDelta {text,..} if text=="after the gap")));
     }
 }
