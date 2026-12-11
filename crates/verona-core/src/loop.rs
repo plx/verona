@@ -945,7 +945,7 @@ impl AgentLoop {
 
 /// Whether an invocation in this status may still produce output: it was
 /// prepared or dispatched and has neither responded nor failed.
-const fn is_active(status: DispatchStatus) -> bool {
+pub(crate) const fn is_active(status: DispatchStatus) -> bool {
     matches!(
         status,
         DispatchStatus::Prepared

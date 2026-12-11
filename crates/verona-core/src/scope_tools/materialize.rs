@@ -142,7 +142,7 @@ impl<'a> StoreMaterializer<'a> {
     /// point. A retroactive scope has no opening call. A retry takes its own
     /// acknowledgment: its relationship to the old attempt does not select
     /// the earlier attempt's call.
-    pub(super) fn opening_answer(
+    pub(crate) fn opening_answer(
         self,
         mut id: AttemptId,
     ) -> Result<Option<(String, ProtocolGroupId)>, MaterializeError> {
