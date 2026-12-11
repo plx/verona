@@ -12,6 +12,7 @@ use verona_config::{
     personal::ProjectIdentity,
 };
 use verona_instructions::find_git_root;
+use verona_permissions::claude::{SettingsSource, import_rules};
 use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
 use verona_protocol::command::PermissionMode;
 
@@ -84,13 +85,31 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
             Layer::Local => RuleLayer::Local,
             Layer::Env | Layer::Flags => RuleLayer::Flags,
         };
-        let Some(raw) = KeyPath::new(["permissions", "rules"]).lookup(layer.values()) else {
-            continue;
+        let mut entries: Vec<Rule> = KeyPath::new(["permissions", "rules"])
+            .lookup(layer.values())
+            .map(|raw| raw.clone().try_into())
+            .transpose()
+            .context("reading permissions.rules")?
+            .unwrap_or_default();
+        let anchors = if layer.layer() == Layer::User {
+            SettingsSource::User
+        } else {
+            SettingsSource::Workspace
         };
-        let entries: Vec<Rule> = raw
-            .clone()
-            .try_into()
-            .context("reading permissions.rules")?;
+        for effect in [Effect::Deny, Effect::Ask, Effect::Allow] {
+            let key = KeyPath::new(["permissions", effect.as_str()]);
+            if let Some(raw) = key.lookup(layer.values()) {
+                let strings: Vec<String> = raw
+                    .clone()
+                    .try_into()
+                    .with_context(|| format!("reading {key} in the {} layer", layer.layer()))?;
+                let imported = import_rules(effect, anchors, strings.iter().map(String::as_str))
+                    .with_context(|| {
+                        format!("importing permissions in the {} layer", layer.layer())
+                    })?;
+                entries.extend(imported);
+            }
+        }
         for rule in entries {
             // Workspace trust is tracked in #184. A project file may restrict
             // a headless run, but widening its own permissions requires trust.

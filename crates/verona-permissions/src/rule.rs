@@ -7,11 +7,9 @@
 //! configuration and the journal, and [`crate::matcher::Matcher`] compiles
 //! them for matching.
 //!
-//! The model is meant to carry Claude Code's rule syntax, which a later issue
-//! parses. For example `Bash(git:*)` and `Bash(git *)` become a rule on the
-//! tool named `Bash` with the command pattern `git *`, `Edit(/src/**)`
-//! becomes a path pattern anchored at the workspace, and `mcp__github__*`
-//! becomes a tool-name glob.
+//! [`crate::claude`] imports supported Claude Code strings. For example,
+//! `Bash(git:*)` names Verona's `shell` tool with the command pattern
+//! `git *`, and `mcp__github__*` selects the server's registered tools.
 
 use std::collections::BTreeMap;
 use std::fmt;

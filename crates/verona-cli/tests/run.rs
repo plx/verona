@@ -1323,3 +1323,74 @@ async fn post_edit_diagnostics_deliver_one_capped_notice_or_wait_for_the_model_r
         diagnostic_round(mode, true).await;
     }
 }
+
+#[tokio::test]
+async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/v1/messages"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = req.body_json().unwrap();
+            let messages = body["messages"].as_array().unwrap();
+            let text = if messages.len() == 1 {
+                response_with(
+                    &json!({"type":"tool_use","id":"shell-case","name":"shell","input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":r#"{"command":"printf 'fixture allowed'"}"#}),
+                    "tool_use",
+                )
+            } else {
+                response()
+            };
+            ResponseTemplate::new(200).set_body_raw(text, "text/event-stream")
+        }).expect(8).mount(&server).await;
+    for (user, project, permitted) in [
+        ("allow", "ask", false),
+        ("ask", "allow", false),
+        ("absent", "allow", false),
+        ("allow", "unrelated", true),
+    ] {
+        let fixture = Fixture::new();
+        let host = fixture.0.join("home/config");
+        let workspace = fixture.0.join(".verona");
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(
+            host.join("config.toml"),
+            if user == "absent" {
+                String::new()
+            } else {
+                format!("[permissions]\n{user} = ['Bash(printf:*)']\n")
+            },
+        )
+        .unwrap();
+        let rule = if project == "unrelated" {
+            "[permissions]\ndeny=['Bash(git status)']\n".to_owned()
+        } else {
+            format!("[permissions]\n{project}=['Bash(printf:*)']\n")
+        };
+        std::fs::write(workspace.join("config.toml"), rule).unwrap();
+        let run = fixture
+            .command(&server.uri())
+            .env("SHELL", "/bin/sh")
+            .args(["Call the fixture shell.", "--output-format", "json"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let requests = server.received_requests().await.unwrap();
+        let sent: Value = requests.last().unwrap().body_json().unwrap();
+        let block = &sent["messages"].as_array().unwrap().last().unwrap()["content"][0];
+        assert_eq!(block["type"], "tool_result", "{block}");
+        assert_eq!(
+            !block["is_error"].as_bool().unwrap_or(false),
+            permitted,
+            "{user}/{project}: {block}"
+        );
+        if permitted {
+            assert!(block["content"].to_string().contains("fixture allowed"));
+        }
+    }
+}

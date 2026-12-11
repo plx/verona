@@ -4,6 +4,7 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod approval;
+pub mod claude;
 pub mod matcher;
 pub mod mode;
 pub mod paths;
