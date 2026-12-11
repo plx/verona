@@ -61,7 +61,7 @@ async fn project_server_starts_only_in_the_approved_checkout() {
         if decision == Some("--yes") {
             assert_eq!(names, ["mcp__local__echo"]);
         } else {
-            assert!(names.is_empty());
+            assert_eq!(names, Vec::<&str>::new());
         }
         let launches = std::fs::read_to_string(f.0.join("starts")).unwrap_or_default();
         assert_eq!(launches.lines().count(), usize::from(decision.is_some()));

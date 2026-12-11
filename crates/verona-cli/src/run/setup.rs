@@ -78,17 +78,7 @@ async fn builder(
     let catalog = catalog(&layout, &paths, recorded.as_ref())?;
     let aliases = super::profiles::aliases(&catalog);
     let providers = settings::providers::HeadlessProviders::load(&host, catalog)?;
-    let role = verona_roles::role::RoleId::from(args.role.as_deref().unwrap_or("main"));
-    let selection = if let Some(recorded) = &recorded
-        && recorded.settings.loop_config().is_ok()
-    {
-        providers
-            .registry
-            .candidates(&recorded.settings, &recorded.settings.role.as_str().into())?
-            .primary
-    } else {
-        providers.select(&config, &role, args.model.as_deref())?
-    };
+    let selection = startup_model(&providers, &config, args, recorded.as_ref())?;
     let selected = providers
         .registry
         .get(&selection.provider)
@@ -167,6 +157,24 @@ async fn builder(
         opening,
         structured,
     ))
+}
+
+fn startup_model(
+    providers: &settings::providers::HeadlessProviders,
+    config: &verona_config::load::Config,
+    args: &RunArgs,
+    recorded: Option<&Recorded>,
+) -> Result<verona_roles::resolve::Resolution> {
+    if let Some(recorded) = recorded
+        && recorded.settings.loop_config().is_ok()
+    {
+        return Ok(providers
+            .registry
+            .candidates(&recorded.settings, &recorded.settings.role.as_str().into())?
+            .primary);
+    }
+    let role = verona_roles::role::RoleId::from(args.role.as_deref().unwrap_or("main"));
+    providers.select(config, &role, args.model.as_deref())
 }
 
 async fn mount_mcp(

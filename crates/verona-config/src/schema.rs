@@ -203,6 +203,8 @@ pub trait Section: DeserializeOwned {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TopLevel {
+    /// The `mcp` section.
+    pub mcp: Table,
     /// The `editing` section.
     pub editing: Table,
     /// The `roles` section.
