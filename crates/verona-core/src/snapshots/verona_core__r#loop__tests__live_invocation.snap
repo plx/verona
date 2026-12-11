@@ -1,0 +1,128 @@
+---
+source: crates/verona-core/src/loop.rs
+description: golden(payloads)
+---
+[
+  {
+    "invocation": "[inv_1]",
+    "model": "scripted-model",
+    "provider": "scripted",
+    "role": "main",
+    "type": "invocation_started"
+  },
+  {
+    "index": 0,
+    "invocation": "[inv_1]",
+    "part": {
+      "kind": "reasoning",
+      "text": ""
+    },
+    "type": "block_started"
+  },
+  {
+    "index": 0,
+    "invocation": "[inv_1]",
+    "text": "why",
+    "type": "reasoning_delta"
+  },
+  {
+    "index": 0,
+    "invocation": "[inv_1]",
+    "type": "block_stopped"
+  },
+  {
+    "index": 1,
+    "invocation": "[inv_1]",
+    "part": {
+      "kind": "text",
+      "text": ""
+    },
+    "type": "block_started"
+  },
+  {
+    "index": 1,
+    "invocation": "[inv_1]",
+    "text": "Hi",
+    "type": "text_delta"
+  },
+  {
+    "index": 1,
+    "invocation": "[inv_1]",
+    "type": "block_stopped"
+  },
+  {
+    "index": 2,
+    "invocation": "[inv_1]",
+    "part": {
+      "arguments": {},
+      "call": "c1",
+      "kind": "tool_call",
+      "tool": "read"
+    },
+    "type": "block_started"
+  },
+  {
+    "index": 2,
+    "invocation": "[inv_1]",
+    "json": "{\"path\":",
+    "type": "tool_arguments_delta"
+  },
+  {
+    "index": 2,
+    "invocation": "[inv_1]",
+    "json": "\"a\"}",
+    "type": "tool_arguments_delta"
+  },
+  {
+    "index": 2,
+    "invocation": "[inv_1]",
+    "type": "block_stopped"
+  },
+  {
+    "invocation": "[inv_1]",
+    "type": "usage_updated",
+    "usage": {
+      "input_tokens": 5
+    }
+  },
+  {
+    "invocation": "[inv_1]",
+    "type": "usage_updated",
+    "usage": {
+      "input_tokens": 5,
+      "output_tokens": 2
+    }
+  },
+  {
+    "invocation": "[inv_1]",
+    "outcome": {
+      "kind": "completed",
+      "stop": {
+        "kind": "tool_use"
+      }
+    },
+    "output": [
+      {
+        "kind": "reasoning",
+        "text": "why"
+      },
+      {
+        "kind": "text",
+        "text": "Hi"
+      },
+      {
+        "arguments": {
+          "path": "a"
+        },
+        "call": "c1",
+        "kind": "tool_call",
+        "tool": "read"
+      }
+    ],
+    "type": "invocation_finished",
+    "usage": {
+      "input_tokens": 5,
+      "output_tokens": 2
+    }
+  }
+]

@@ -611,6 +611,47 @@ impl Durable {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Ephemeral {
+    /// An output block opened. The part carries any initial content, such
+    /// as a tool call's id and name, before its first delta.
+    BlockStarted {
+        /// The invocation producing the block.
+        #[schemars(with = "InvocationIdSchema")]
+        invocation: InvocationId,
+        /// The block's position in the finished output.
+        index: u32,
+        /// The block as it arrived.
+        part: OutputPart,
+    },
+    /// An output block closed. Other blocks can still be open.
+    BlockStopped {
+        /// The invocation producing the block.
+        #[schemars(with = "InvocationIdSchema")]
+        invocation: InvocationId,
+        /// The block's position in the finished output.
+        index: u32,
+    },
+    /// A fragment of the JSON arguments for a tool call.
+    ToolArgumentsDelta {
+        /// The invocation producing the call.
+        #[schemars(with = "InvocationIdSchema")]
+        invocation: InvocationId,
+        /// The tool call's block.
+        index: u32,
+        /// The fragment, which can end in the middle of a JSON token.
+        json: String,
+    },
+    /// More text for a numbered part of a provider's reasoning summary.
+    ReasoningSummaryDelta {
+        /// The invocation producing the summary.
+        #[schemars(with = "InvocationIdSchema")]
+        invocation: InvocationId,
+        /// The reasoning block.
+        index: u32,
+        /// The summary part in that block.
+        part: usize,
+        /// The new text.
+        text: String,
+    },
     /// More text for an output part.
     TextDelta {
         /// The invocation producing it.
@@ -673,6 +714,10 @@ impl Ephemeral {
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
+            Self::BlockStarted { .. } => "block_started",
+            Self::BlockStopped { .. } => "block_stopped",
+            Self::ToolArgumentsDelta { .. } => "tool_arguments_delta",
+            Self::ReasoningSummaryDelta { .. } => "reasoning_summary_delta",
             Self::TextDelta { .. } => "text_delta",
             Self::ReasoningDelta { .. } => "reasoning_delta",
             Self::ToolCallProgress { .. } => "tool_call_progress",
@@ -1397,15 +1442,38 @@ mod tests {
                     effort: Some(Effort::High),
                 },
             ),
+            ids.ephemeral(Ephemeral::BlockStarted {
+                invocation: ids.invocation,
+                index: 0,
+                part: OutputPart::Reasoning {
+                    text: String::new(),
+                    redacted: false,
+                },
+            }),
+            ids.ephemeral(Ephemeral::ReasoningSummaryDelta {
+                invocation: ids.invocation,
+                index: 0,
+                part: 0,
+                text: "Planning the check.".into(),
+            }),
             ids.ephemeral(Ephemeral::ReasoningDelta {
                 invocation: ids.invocation,
                 index: 0,
                 text: "The user wants".into(),
             }),
+            ids.ephemeral(Ephemeral::BlockStopped {
+                invocation: ids.invocation,
+                index: 0,
+            }),
             ids.ephemeral(Ephemeral::TextDelta {
                 invocation: ids.invocation,
                 index: 1,
                 text: "Running".into(),
+            }),
+            ids.ephemeral(Ephemeral::ToolArgumentsDelta {
+                invocation: ids.invocation,
+                index: 2,
+                json: "{".into(),
             }),
             ids.ephemeral(Ephemeral::UsageUpdated {
                 invocation: ids.invocation,
