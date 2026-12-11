@@ -291,6 +291,8 @@ impl CommandSpec {
                     None => command.env_remove(key),
                 };
             }
+            verona_credentials::environment::SecretEnvironment::default()
+                .scrub(command.as_std_mut());
             command.stdin(match self.stdin {
                 Stdin::Null => Stdio::null(),
                 Stdin::Bytes(_) => Stdio::piped(),
@@ -670,6 +672,22 @@ mod tests {
         assert_eq!(lines.next(), Some("unset"));
         assert_eq!(lines.next(), Some("from stdin"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn explicit_process_environment_overrides_cannot_reintroduce_provider_keys() {
+        let spec = CommandSpec::program("/usr/bin/env", Vec::<OsString>::new())
+            .env_clear()
+            .env("OPENAI_API_KEY", "fixture-only")
+            .env("ANTHROPIC_API_KEY", "fixture-only")
+            .env("OPENROUTER_API_KEY", "fixture-only")
+            .env("VERONA_FIXTURE_NORMAL", "retained");
+        let output = run(&spec, pending()).await.unwrap();
+        assert!(output.success());
+        assert_eq!(
+            stdout_text(&output).trim(),
+            "VERONA_FIXTURE_NORMAL=retained"
+        );
     }
 
     #[tokio::test]

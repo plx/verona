@@ -447,7 +447,14 @@ impl<E: EnvSource> CredentialResolver<E> {
                     provider: provider.to_owned(),
                 });
             };
-            let output = run_helper(provider, program, args, settings.helper_timeout())?;
+            let environment = crate::environment::SecretEnvironment::from_config(&self.config);
+            let output = run_helper(
+                provider,
+                program,
+                args,
+                settings.helper_timeout(),
+                &environment,
+            )?;
             let source = KeySource::Helper(program.clone());
             if let Some(key) = non_blank(output) {
                 return Ok(ResolvedKey { key, source });
@@ -509,6 +516,7 @@ fn run_helper(
     program: &str,
     args: &[String],
     timeout: Duration,
+    environment: &crate::environment::SecretEnvironment,
 ) -> Result<String, CredentialError> {
     let io_err = |source| CredentialError::HelperIo {
         provider: provider.to_owned(),
@@ -517,7 +525,9 @@ fn run_helper(
     };
     let deadline = Instant::now() + timeout;
 
-    let mut child = Command::new(program)
+    let mut cmd = Command::new(program);
+    environment.scrub(&mut cmd);
+    let mut child = cmd
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

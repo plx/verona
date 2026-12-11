@@ -47,16 +47,19 @@ pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
 pub(crate) struct HeadlessProviders {
     pub(crate) registry: RoleProviders,
+    pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     unavailable: BTreeMap<ProviderId, String>,
 }
 
 impl HeadlessProviders {
     pub(crate) fn load(host: &Config, catalog: Catalog) -> Result<Self> {
-        let resolver = CredentialResolver::new(
-            host.section::<CredentialsConfig>("credentials")
-                .map_err(|_| anyhow!("invalid host credential configuration"))?
-                .unwrap_or_default(),
-        );
+        let credentials = host
+            .section::<CredentialsConfig>("credentials")
+            .map_err(|_| anyhow!("invalid host credential configuration"))?
+            .unwrap_or_default();
+        let secret_env =
+            verona_credentials::environment::SecretEnvironment::from_config(&credentials);
+        let resolver = CredentialResolver::new(credentials);
         let mut registry = RoleProviders::new(catalog);
         let mut unavailable = BTreeMap::new();
         for provider in SUPPORTED {
@@ -78,6 +81,7 @@ impl HeadlessProviders {
             registry.register(provider, transport, credentials);
         }
         Ok(Self {
+            secret_env,
             registry,
             unavailable,
         })

@@ -477,6 +477,32 @@ async fn a_failed_config_write_keeps_the_recorded_decision_and_does_not_execute(
 }
 
 #[tokio::test]
+async fn spill_objects_and_journal_results_contain_only_redacted_output() {
+    let trace = Arc::new(Timeline::default());
+    let original = "0123456789".repeat(1000);
+    let scrubbed = original.replace("3456", "[REDACTED]");
+    let handle = SpillHandle::from_digest(Digest::of(scrubbed.as_bytes()));
+    let script = Script::new()
+        .turn(Turn::new().tool_call("a", "probe", json!({"label":"large"})))
+        .turn(
+            Turn::new()
+                .expect(RequestMatcher::contains_text(handle.to_string()))
+                .text("done"),
+        );
+    let mut agent = agent(script, probes(&trace), None);
+    agent.scheduler.secrets.add_credential("3456");
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(400, 200));
+    let outcome = agent.run().await.unwrap();
+    let store = agent.session.store();
+    assert!(!store.exists(&Digest::of(original.as_bytes())).unwrap());
+    let bytes = store.get(&Digest::of(scrubbed.as_bytes())).unwrap();
+    assert_eq!(bytes.bytes.as_slice(), scrubbed.as_bytes());
+    let stored = recorded(&agent, outcome.operations[0]);
+    assert!(!stored.to_string().contains("0123456789"));
+    assert!(stored.to_string().contains("[REDACTED]"));
+}
+
+#[tokio::test]
 async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
     let trace = Arc::new(Timeline::default());
     let output = "0123456789".repeat(1000);

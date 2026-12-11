@@ -79,14 +79,19 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         .get(&selection.provider)
         .context("resolved transport is unavailable")?;
     let secrets = Arc::new(SecretList::new());
+    providers
+        .secret_env
+        .visit_values(&verona_credentials::resolve::ProcessEnv, |value| {
+            secrets.add_credential(value);
+        });
     for provider in settings::providers::SUPPORTED {
         if let Some(registered) = providers.registry.get(&provider.into())
             && let verona_provider::adapter::Credentials::ApiKey(key) = &registered.credentials
         {
-            secrets.add(key.expose());
+            secrets.add_credential(key.expose());
         }
     }
-    install_logging(logging, secrets)?;
+    install_logging(logging, secrets.clone())?;
     let lsp = verona_lsp::registry::Registry::from_config(&host)?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
     let tools = tools(diagnostics.as_deref())?;
@@ -96,8 +101,16 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         "claude"
     };
     let instructions = settings::instruction_settings(&config, &host)?;
-    let preamble = preamble(&cwd, &layout, &tools, family, instructions)?;
-    let environment: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&cwd)?);
+    let preamble = preamble(
+        &cwd,
+        &layout,
+        &tools,
+        family,
+        instructions,
+        &providers.secret_env,
+    )?;
+    let environment: Arc<dyn Environment> =
+        Arc::new(LocalEnvironment::new(&cwd)?.with_secret_environment(providers.secret_env));
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
     let setup = LoopSetup {
@@ -127,6 +140,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     };
     let controls = controls(args, &config, &host, selection.provider.as_str())?;
     let scheduler = SchedulerConfig {
+        secrets,
         diagnostics,
         rules: settings::rules(&config)?,
         approval_files: Some(settings::approval_files(&cwd, &layout, &config)?),
@@ -219,6 +233,7 @@ fn preamble(
     tools: &ToolRegistry,
     family: &str,
     instructions: verona_instructions::imports::InstructionSettings,
+    secret_env: &verona_credentials::environment::SecretEnvironment,
 ) -> Result<RequestPreamble> {
     let prompt = system::assemble(
         &system::system_registry()?,
@@ -239,7 +254,7 @@ fn preamble(
                 working_directory: cwd.to_owned(),
                 platform: std::env::consts::OS.into(),
                 date: httpdate::fmt_http_date(SystemTime::now()),
-                git: git_state(cwd),
+                git: git_state(cwd, secret_env),
             },
         },
     )?;
@@ -255,9 +270,14 @@ fn preamble(
     Ok(preamble)
 }
 
-fn git_state(cwd: &Path) -> Option<GitState> {
+fn git_state(
+    cwd: &Path,
+    secret_env: &verona_credentials::environment::SecretEnvironment,
+) -> Option<GitState> {
     find_git_root(cwd)?;
-    let result = Command::new("git")
+    let mut git = Command::new("git");
+    secret_env.scrub(&mut git);
+    let result = git
         .args([
             "--no-optional-locks",
             "-c",

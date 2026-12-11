@@ -4,6 +4,7 @@
 //! the authorization before execution. Only allowed calls get a started event.
 //! Results are appended in model call order even if reads finish out of order.
 
+mod redact;
 mod spill_reader;
 
 pub(crate) use spill_reader::install_spill_reader;
@@ -55,6 +56,8 @@ use crate::session::{EventDraft, SessionError};
 pub struct SchedulerConfig {
     /// Optional local language servers for post-edit diagnostics.
     pub diagnostics: Option<Arc<crate::diagnostics::DiagnosticFeedback>>,
+    /// Known credentials removed from tool output before storage and projection.
+    pub secrets: Arc<verona_telemetry::init::SecretList>,
     /// The layered rules and managed ceiling.
     pub rules: RuleSet,
     /// The approver for calls that require a decision.
@@ -78,6 +81,7 @@ impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
             diagnostics: None,
+            secrets: Arc::default(),
             rules: RuleSet::new(),
             approvals: ApprovalFlow::headless(ApprovalConfig::default()),
             approval_files: None,
@@ -204,6 +208,7 @@ struct RecordedResult<'a> {
 impl AgentLoop {
     /// Sets the rules, approver and limits for subsequent tool batches.
     pub fn set_scheduler(&mut self, config: SchedulerConfig) {
+        self.providers.register_secrets(&config.secrets);
         self.scheduler = config;
     }
 
@@ -283,6 +288,7 @@ impl AgentLoop {
             for (op, (result, end, report)) in pending.into_iter().zip(results) {
                 edited |=
                     matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
+                let result = redact::result(&self.scheduler.secrets, result);
                 let source = self.session.archive.as_ref().and_then(|archive| {
                     archive.loaded_source(&self.setup.preamble.base, &op.call.name, &result)
                 });
@@ -321,7 +327,11 @@ impl AgentLoop {
         if let Some(report) = report {
             let notice =
                 crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
-                    report: report.text(),
+                    report: verona_telemetry::init::Redact::redact(
+                        self.scheduler.secrets.as_ref(),
+                        &report.text(),
+                    )
+                    .into_owned(),
                 })
                 .map_err(ScheduleError::DiagnosticNotice)?;
             self.session.queue_input(&notice)?;
@@ -376,6 +386,7 @@ impl AgentLoop {
             .await?
             .pop()
             .expect("one check");
+        let result = redact::result(&self.scheduler.secrets, result);
         let spill = self.visible_result(spiller, "shell", result)?;
         self.settle(
             &op,
@@ -486,7 +497,7 @@ impl AgentLoop {
         self.settle(
             op,
             group,
-            &action.result,
+            &redact::result(&self.scheduler.secrets, action.result),
             None,
             End::Known,
             ResultContext::Scope(action.events, action.replaces_result),

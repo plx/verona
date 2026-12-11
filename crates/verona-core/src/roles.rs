@@ -155,6 +155,14 @@ impl RoleProviders {
         }
     }
 
+    pub(crate) fn register_secrets(&self, secrets: &verona_telemetry::init::SecretList) {
+        for (role, _) in self.providers.values() {
+            if let Credentials::ApiKey(key) | Credentials::BearerToken(key) = &role.credentials {
+                secrets.add_credential(key.expose());
+            }
+        }
+    }
+
     pub(crate) fn supports_structured_output(&self, choice: &Resolution) -> bool {
         self.catalog
             .get(choice.provider.as_str(), choice.model.as_str())

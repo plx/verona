@@ -518,6 +518,8 @@ impl AgentLoop {
         if session.epoch().is_none() {
             session.start_epoch(&setup.preamble)?;
         }
+        let scheduler = SchedulerConfig::default();
+        providers.register_secrets(&scheduler.secrets);
         Ok(Self {
             session,
             setup,
@@ -526,7 +528,7 @@ impl AgentLoop {
             output_schema,
             cache_plan: None,
             events: InvocationEvents::new(),
-            scheduler: SchedulerConfig::default(),
+            scheduler,
             steering: RunInput::default(),
             budgets: crate::budgets::Meter::default(),
             family: crate::budgets::family::Family::default(),

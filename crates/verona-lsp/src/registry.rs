@@ -54,6 +54,7 @@ pub enum RegistryError {
 /// Validated definitions indexed by file extension.
 #[derive(Debug)]
 pub struct Registry {
+    pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     pub(crate) definitions: BTreeMap<String, Definition>,
     /// Host policy for diagnostic feedback after an edit.
     pub diagnostics: crate::diagnostics::Settings,
@@ -76,6 +77,9 @@ impl Registry {
                 .cloned()
                 .collect(),
         )?;
+        let credentials = host
+            .section::<verona_credentials::resolve::CredentialsConfig>("credentials")?
+            .unwrap_or_default();
         let custom = host.section::<Section>("lsp")?.unwrap_or_default();
         let mut definitions = BTreeMap::new();
         for (server, languages) in [
@@ -107,6 +111,8 @@ impl Registry {
         definitions.extend(custom.servers);
         let mut registry = Self::new(definitions)?;
         registry.diagnostics = custom.diagnostics;
+        registry.secret_env =
+            verona_credentials::environment::SecretEnvironment::from_config(&credentials);
         Ok(registry)
     }
 
@@ -151,6 +157,7 @@ impl Registry {
             }
         }
         Ok(Self {
+            secret_env: verona_credentials::environment::SecretEnvironment::default(),
             definitions,
             diagnostics: crate::diagnostics::Settings::default(),
             extensions,
