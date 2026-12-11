@@ -3,6 +3,8 @@
 mod documents;
 #[path = "run/file_changes.rs"]
 mod file_changes;
+#[path = "run/serve.rs"]
+mod serve;
 
 use serde_json::{Value, json};
 use std::{

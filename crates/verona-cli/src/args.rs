@@ -47,6 +47,8 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Run the agent once on a prompt, without an interactive UI.
     Run(RunArgs),
+    /// Serve the session JSON-RPC protocol over stdio or a local socket.
+    Serve(crate::serve::ServeArgs),
     /// List, show, and resume sessions.
     Sessions(crate::sessions::SessionsArgs),
     /// Discover and invoke user-facing slash commands.
@@ -72,6 +74,7 @@ impl Command {
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Run(_) => "run",
+            Self::Serve(_) => "serve",
             Self::Sessions(_) => "sessions",
             Self::Commands(_) => "commands",
             Self::Inspect(_) => "inspect",
@@ -173,7 +176,7 @@ impl fmt::Display for LogFormat {
 }
 
 /// Arguments for `verona run`.
-#[derive(Debug, Clone, Args)]
+#[derive(Debug, Clone, Default, Args)]
 pub(crate) struct RunArgs {
     /// The prompt. Omit it, or pass `-`, to read the prompt from standard input.
     #[arg(value_name = "PROMPT")]
@@ -259,9 +262,10 @@ pub(crate) enum PromptSource<'a> {
 }
 
 /// How `verona run` writes its output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum OutputFormat {
     /// The final response as plain text.
+    #[default]
     Text,
     /// One JSON object with the final result, written when the run ends.
     Json,
@@ -633,6 +637,7 @@ mod tests {
     fn help_snapshot_for_each_command() {
         for name in [
             "run",
+            "serve",
             "sessions",
             "commands",
             "inspect",

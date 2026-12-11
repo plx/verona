@@ -2,7 +2,7 @@
 
 ## Out-of-process clients
 
-Verona protocol version 1 uses JSON-RPC 2.0. Each UTF-8 line contains one frame and ends in a newline. A host can serve one client on process stdin and stdout with `wire::serve_stdio`, or accept Unix filesystem socket connections with `wire::LocalListener` and pass each stream to `wire::serve`. The socket listener accepts clients with the server’s effective user ID. Reserve stdout for protocol frames when using stdio. The CLI launcher is tracked in [#295](https://github.com/plx/verona/issues/295).
+Verona protocol version 1 uses JSON-RPC 2.0. Each UTF-8 line contains one frame and ends in a newline. A host can serve one client on process stdin and stdout with `wire::serve_stdio`, or accept Unix filesystem socket connections with `wire::LocalListener` and pass each stream to `wire::serve`. The socket listener accepts clients with the server’s effective user ID. Reserve stdout for protocol frames when using stdio. Launch `verona serve --stdio` as a subprocess, or use `verona serve --socket PATH` to share a Unix listener between local clients.
 
 Initialize each connection and inspect the returned `commands` and `capabilities` arrays. Version 1 offers optional `live_previews` for ephemeral events and `pending_approvals` for interactive hosts. The following exchange uses one JSON object per line. Send the first two requests, then use the returned session ID in the remaining requests.
 
