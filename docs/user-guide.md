@@ -136,6 +136,12 @@ Use the other scope tools when the next step changes the direction of the work.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
+### Continue under hard context pressure
+
+Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. Attempt-scoped grants expire at their original boundary.
+
+The journal records the pressure measurement, policy version, estimated rebill and entry IDs behind each summary. Use `verona inspect --session <id> diff revisions <before> <after>` to see which entries an authored summary replaced. An input too large to carry, or a compaction role that cannot produce a fitting text handoff, stops the turn and leaves the previous working context available.
+
 ### Load capability manuals in an embedding
 
 At startup, headless runs discover local Agent Skills in the active project and user layouts. The closest project directory wins a name collision, and a native `.verona/skills` package takes precedence within its directory. `instructions.sources.agents`, `.claude` and `.codex` control their respective compatibility layouts. The model receives skill names and one-line descriptions in a listing capped at 8,192 UTF-8 bytes. The journal's epoch preamble identifies a snapshot of all valid manifests, including the sources omitted by the cap or shadowed by another package. The frozen invocation request shows which text reached that provider. [Skill discovery and snapshots](../crates/verona-skills/README.md)

@@ -9,7 +9,7 @@ use verona_model::{
     cut::ProtocolRules,
     entry::{EntryBody, Retention},
     epoch::EpochReason,
-    id::{EntryId, IdGen, InvocationId, ObjectRef, PolicyId},
+    id::{EntryId, IdGen, InvocationId, ObjectRef, PolicyId, RevisionId},
     operation::{OperationDisposition, OperationDispositionKind, OperationOwner},
     policy::TransitionCost,
     rebuild::{Disposition, Dropped, Method, Rebuild, Style, rebuild},
@@ -49,6 +49,8 @@ pub fn sources(path: &Path) -> Vec<EntryId> {
 /// actually represented by the summary. Omitted detail remains in the prior epoch.
 #[derive(Debug)]
 pub struct Handoff {
+    /// Revision whose working entries were selected before the role was called.
+    pub from_revision: RevisionId,
     /// Immutable summary as a model-visible content item.
     pub summary: ObjectRef,
     /// The invocation that authored it.
@@ -83,7 +85,6 @@ impl Handoff {
         rules: &dyn ProtocolRules,
     ) -> Result<ContextTransition, TransitionError> {
         let path = state.context.head().ok_or(TransitionError::NoEpoch)?;
-        let from_revision = state.head_revision_id.ok_or(TransitionError::NoEpoch)?;
         let revision_id = ids.next_id();
         let session = self.at.session_id;
         let reference = |entry_id| EntryRef {
@@ -156,7 +157,7 @@ impl Handoff {
         rebuild(
             state,
             Rebuild {
-                from_revision,
+                from_revision: self.from_revision,
                 to_epoch: ids.next_id(),
                 revision_id,
                 preamble_ref: self.preamble,

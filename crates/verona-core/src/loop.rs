@@ -845,7 +845,7 @@ impl AgentLoop {
                         "the selected compaction model has no catalog limits".into(),
                     )
                 })?;
-            let selection = pending.selection(session, &input, choice, catalog_model)?;
+            let selection = pending.selection(session, &input, &adapter_id, catalog_model)?;
             let prepared = crate::prepare::freeze_selection(
                 &input,
                 selection,

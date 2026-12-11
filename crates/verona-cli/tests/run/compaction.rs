@@ -79,36 +79,8 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
         })
         .mount(&server)
         .await;
-    let out = f
-        .command(&server.uri())
-        .args([
-            "--command",
-            "review",
-            "--command-grant",
-            "scope_finish",
-            "--output-format",
-            "json",
-        ])
-        .output()
-        .await
-        .unwrap();
-    // The first turn ends with the user's command scope still open. The next
-    // user message supplies a focus for relief, after a real process restart.
-    let first: Value = serde_json::from_slice(&out.stdout).expect("first headless result");
-    assert_eq!(first["status"], "incomplete");
-    let id: SessionId = first["session"].as_str().unwrap().parse().unwrap();
-    let continued = f
-        .subcommand(&server.uri(), "sessions")
-        .args([
-            "resume",
-            &id.to_string(),
-            "--prompt",
-            "Continue the checks.",
-            "--json",
-        ])
-        .output()
-        .await
-        .unwrap();
+    let id = open_scope(&f, &server.uri()).await;
+    let continued = resume(&f, &server.uri(), id).await;
     assert!(
         continued.status.success(),
         "{}",
@@ -128,6 +100,46 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
     assert!(continued.contains("The historical checks passed"));
     assert!(!continued.contains("observed test output"));
     assert_history(&f, &server.uri(), id).await;
+}
+
+async fn open_scope(f: &Fixture, url: &str) -> SessionId {
+    let out = f
+        .command(url)
+        .args([
+            "--command",
+            "review",
+            "--command-grant",
+            "scope_finish",
+            "--output-format",
+            "json",
+        ])
+        .output()
+        .await
+        .expect("create open command session");
+    // The first turn ends with the user's command scope still open. The next
+    // user message supplies a focus for relief, after a real process restart.
+    let first: Value = serde_json::from_slice(&out.stdout).expect("first headless result");
+    assert_eq!(first["status"], "incomplete");
+    let id: SessionId = first["session"]
+        .as_str()
+        .expect("create open command session")
+        .parse()
+        .expect("create open command session");
+    id
+}
+
+async fn resume(f: &Fixture, url: &str, id: SessionId) -> Output {
+    f.subcommand(url, "sessions")
+        .args([
+            "resume",
+            &id.to_string(),
+            "--prompt",
+            "Continue the checks.",
+            "--json",
+        ])
+        .output()
+        .await
+        .expect("resume the recorded scope")
 }
 
 async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
@@ -204,27 +216,7 @@ async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
         .expect("inspect recorded compaction history")
         .to_string();
     let after = t.revision.id.to_string();
-    let inspection = f
-        .subcommand(url, "inspect")
-        .args([
-            "--json",
-            "--session",
-            &id.to_string(),
-            "diff",
-            "revisions",
-            &before,
-            &after,
-        ])
-        .output()
-        .await
-        .expect("inspect recorded compaction history");
-    assert!(
-        inspection.status.success(),
-        "{}",
-        String::from_utf8_lossy(&inspection.stderr)
-    );
-    let diff: Value =
-        serde_json::from_slice(&inspection.stdout).expect("inspect recorded compaction history");
+    let diff = inspect_diff(f, url, id, &before, &after).await;
     let replaced = diff["replacements"]
         .as_array()
         .expect("inspect recorded compaction history")
@@ -236,4 +228,105 @@ async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
         json!(summary.from.iter().map(|r| r.entry_id).collect::<Vec<_>>())
     );
     assert_eq!(replaced["after"], json!([summary.entry]));
+}
+
+async fn inspect_diff(f: &Fixture, url: &str, id: SessionId, before: &str, after: &str) -> Value {
+    let inspection = f
+        .subcommand(url, "inspect")
+        .args([
+            "--json",
+            "--session",
+            &id.to_string(),
+            "diff",
+            "revisions",
+            before,
+            after,
+        ])
+        .output()
+        .await
+        .expect("inspect recorded compaction history");
+    assert!(
+        inspection.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspection.stderr)
+    );
+    serde_json::from_slice(&inspection.stdout).expect("valid inspector JSON")
+}
+
+#[tokio::test]
+async fn an_oversized_user_input_is_kept_without_invoking_the_summarizer() {
+    let f = fixture();
+    let server = MockServer::start().await;
+    let mut child = f
+        .command(&server.uri())
+        .args(["-", "--output-format", "json"])
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input
+        .write_all("standing user instruction. ".repeat(20_000).as_bytes())
+        .await
+        .unwrap();
+    drop(input);
+    let result = child.wait_with_output().await.unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("retained inputs"));
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
+    let f = fixture();
+    let server = MockServer::start().await;
+    let turn = AtomicUsize::new(0);
+    Mock::given(method("POST")).respond_with(move|_:&wiremock::Request|{
+        let n=turn.fetch_add(1,Ordering::SeqCst);
+        let s=match n {
+            1 => response_with(&json!({"type":"tool_use","id":"unexpected","name":"shell","input":{}}),
+                &json!({"type":"input_json_delta","partial_json":r#"{"command":"touch unexpected-effect"}"#}),"tool_use"),
+            2 => scripted_turn(1),
+            n=>scripted_turn(n),
+        };
+        ResponseTemplate::new(200).set_body_raw(s,"text/event-stream")
+    }).mount(&server).await;
+    let id = open_scope(&f, &server.uri()).await;
+    let failed = resume(&f, &server.uri(), id).await;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("completed text handoff"));
+    let layout = StorageLayout::under_home(f.0.join("home"));
+    let store = ProjectStore::open(
+        layout
+            .project_data(&ProjectIdentity::resolve(&f.0).unwrap())
+            .dir(),
+        Arc::new(ModelIndexer),
+    )
+    .unwrap();
+    let events = store.read_events(&id, Seq::ZERO).unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|event| event.data.get("rebuild").is_none())
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.kind.as_str() == "invocation.completed")
+            .count(),
+        2
+    );
+    assert!(!f.0.join("unexpected-effect").exists());
+    let continued = resume(&f, &server.uri(), id).await;
+    assert!(
+        continued.status.success(),
+        "{}",
+        String::from_utf8_lossy(&continued.stderr)
+    );
+    let events = store.read_events(&id, Seq::ZERO).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.data.get("rebuild").is_some())
+            .count(),
+        1
+    );
 }

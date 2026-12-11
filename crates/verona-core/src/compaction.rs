@@ -29,7 +29,7 @@ use verona_model::{
 };
 use verona_provider::{
     event::{DecodedResponse, StopReason},
-    request::{CanonicalRequest, RequestItem, ToolChoice},
+    request::{CanonicalRequest, RequestItem, SystemBlock, ToolChoice},
 };
 use verona_roles::resolve::Resolution;
 use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator, fit_to_budget};
@@ -45,7 +45,7 @@ pub(crate) struct Pending {
     retained: u64,
     bound: Vec<EntryRef>,
     focus: ObjectRef,
-    prompt: String,
+    focus_excerpt: Option<(EntryId, String)>,
     excerpts: Vec<(EntryId, String)>,
     estimator: std::sync::Arc<dyn TokenEstimator>,
 }
@@ -162,7 +162,7 @@ impl Pending {
                             .iter()
                             .any(|r| matches!(r, SourceRef::Message { .. }))
                     {
-                        focus = Some((*content_ref, visible(&item.request.item.content)));
+                        focus = Some((*content_ref, e.id(), visible(&item.request.item.content)));
                     }
                     kept.items.push(item.request);
                 }
@@ -175,14 +175,16 @@ impl Pending {
         if retained >= budget || excerpts.is_empty() {
             return Err(LoopError::Compaction("the immutable preamble and retained inputs leave no room for a handoff, or there are no working entries to summarize".into()));
         }
-        let (focus, goal) = match focus {
-            Some(focus) => focus,
-            None => (
-                s.put_json(&"continue the active task")?,
-                "Continue the active task.".into(),
+        let (focus, focus_excerpt) = match focus {
+            Some((object, entry, goal)) => (
+                object,
+                Some((
+                    entry,
+                    fit_to_budget(estimator.as_ref(), &goal, 256).to_owned(),
+                )),
             ),
+            None => (s.put_json(&"continue the active task")?, None),
         };
-        let goal = fit_to_budget(estimator.as_ref(), &goal, 256);
         Ok(Self {
             revision: input.context_revision_id,
             pressure,
@@ -191,7 +193,7 @@ impl Pending {
             retained,
             bound,
             focus,
-            prompt: format!("{INSTRUCTION}\n\nCurrent focus: {goal}"),
+            focus_excerpt,
             excerpts,
             estimator,
         })
@@ -247,7 +249,7 @@ impl Pending {
         &self,
         s: &Session,
         input: &PrepareInput<'_>,
-        choice: &Resolution,
+        adapter: &str,
         model: &verona_catalog::model::Model,
     ) -> Result<BuiltRequest, LoopError> {
         let mut request = CanonicalRequest::new(input.config.model.clone());
@@ -256,52 +258,41 @@ impl Pending {
         let limit = fit_thresholds(model, &request.output, crate::prepare::DEFAULT_SOFT_PERCENT)
             .expect("valid percentage")
             .budget_tokens();
-        let est = EstimatorRegistry::default()
-            .estimator_for(choice.provider.as_str(), request.model.as_str());
-        let prompt_ref = s.put_json(&self.prompt)?;
-        let prompt = RequestItem::new(prompt_ref.to_string(), Item::text(Role::User, &self.prompt));
-        request.items.push(prompt);
-        let mut remaining =
-            limit.saturating_sub(RequestCosts::count(&request, est.as_ref()).total_tokens());
-        let mut inputs = Vec::new();
+        let est = EstimatorRegistry::default().estimator_for(adapter, request.model.as_str());
+        let prompt_ref = s.put_json(&INSTRUCTION)?;
+        request
+            .preamble
+            .system
+            .push(SystemBlock::new(prompt_ref.to_string(), INSTRUCTION));
+        let mut entries = Vec::new();
         let mut refs = vec![
             SourceRef::Object { object: prompt_ref },
             SourceRef::Event {
                 event: self.pressure,
             },
         ];
-        for (index, (entry, text)) in self.excerpts.iter().enumerate().rev() {
-            let share = remaining
-                .checked_div((index + 1) as u64)
-                .unwrap_or(remaining)
-                .max(96)
-                .min(remaining);
-            let part = fit_to_budget(est.as_ref(), text, share.saturating_sub(24));
-            if part.is_empty() {
-                continue;
-            }
-            let suffix = if part.len() == text.len() {
-                ""
-            } else {
-                "\n[remaining text in session archive]"
-            };
-            let item = RequestItem::new(
+        if let Some((entry, goal)) = &self.focus_excerpt {
+            request.items.push(RequestItem::new(
                 entry_source(*entry),
-                Item::text(Role::User, format!("{part}{suffix}")),
-            );
-            let cost = RequestCosts::item_tokens(&item.item, est.as_ref());
-            if cost <= remaining {
-                remaining -= cost;
-                inputs.push((*entry, item));
-            }
+                Item::text(Role::User, format!("Current focus: {goal}")),
+            ));
+            refs.push(SourceRef::Entry {
+                entry: EntryRef {
+                    session_id: s.id(),
+                    entry_id: *entry,
+                },
+            });
+            entries.push(*entry);
         }
+        let remaining =
+            limit.saturating_sub(RequestCosts::count(&request, est.as_ref()).total_tokens());
+        let inputs = fit_excerpts(&self.excerpts, remaining, est.as_ref());
         if inputs.is_empty() {
             return Err(LoopError::Compaction(
                 "the selected compaction role cannot fit any source excerpt".into(),
             ));
         }
-        let mut entries = Vec::new();
-        for (entry, item) in inputs.into_iter().rev() {
+        for (entry, item) in inputs {
             entries.push(entry);
             refs.push(SourceRef::Entry {
                 entry: EntryRef {
@@ -311,8 +302,6 @@ impl Pending {
             });
             request.items.push(item);
         }
-        // The instruction is object-sourced; no cache marks are placed for this auxiliary invocation.
-        entries.insert(0, entries[0]);
         Ok(BuiltRequest {
             request,
             tool_variants: BTreeMap::new(),
@@ -440,13 +429,20 @@ impl AgentLoop {
             }
         });
         let facts = Handoff {
+            from_revision: plan.revision,
             summary,
             invocation: input.invocation_id,
             sources: input
                 .included_source_refs
                 .iter()
                 .filter_map(|r| match r {
-                    SourceRef::Entry { entry } if entry.session_id == s.id() => {
+                    SourceRef::Entry { entry }
+                        if entry.session_id == s.id()
+                            && plan
+                                .focus_excerpt
+                                .as_ref()
+                                .is_none_or(|(focus, _)| *focus != entry.entry_id) =>
+                    {
                         Some(entry.entry_id)
                     }
                     _ => None,
@@ -467,5 +463,70 @@ impl AgentLoop {
             .with_adapter(&plan.adapter)
             .cut_rules();
         Ok(facts.transition(s.state(), s.env().ids.as_ref(), &rules)?)
+    }
+}
+
+fn fit_excerpts(
+    excerpts: &[(EntryId, String)],
+    mut remaining: u64,
+    est: &dyn TokenEstimator,
+) -> Vec<(EntryId, RequestItem)> {
+    let mut inputs = Vec::new();
+    for (index, (entry, text)) in excerpts.iter().enumerate().rev() {
+        let share = remaining
+            .checked_div((index + 1) as u64)
+            .unwrap_or(remaining)
+            .max(96)
+            .min(remaining);
+        let part = fit_to_budget(est, text, share.saturating_sub(24));
+        if part.is_empty() {
+            continue;
+        }
+        let suffix = if part.len() == text.len() {
+            ""
+        } else {
+            "\n[remaining text in session archive]"
+        };
+        let item = RequestItem::new(
+            entry_source(*entry),
+            Item::text(Role::User, format!("{part}{suffix}")),
+        );
+        let cost = RequestCosts::item_tokens(&item.item, est);
+        if cost <= remaining {
+            remaining -= cost;
+            inputs.push((*entry, item));
+        }
+    }
+    inputs.reverse();
+    inputs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_tokens::heuristic::HeuristicEstimator;
+
+    proptest! {
+        #[test]
+        fn selected_excerpts_fit_the_budget_and_keep_source_order(texts in prop::collection::vec(".{1,90}", 0..25), budget in 0..450u64) {
+            let ids=SequentialIdGen::new();
+            let texts:Vec<_>=texts.into_iter().map(|t|(ids.next_id(),t)).collect();
+            let estimator=HeuristicEstimator::default();
+            let selected=fit_excerpts(&texts,budget,&estimator);
+            let total:u64=selected.iter().map(|(_,it)|RequestCosts::item_tokens(&it.item,&estimator)).sum();
+            prop_assert!(total<=budget);
+            let mut previous=None;
+            for (id,item) in selected {
+                let index=texts.iter().position(|(source,_)|source==&id).expect("named source");
+                prop_assert!(previous.is_none_or(|p| p<index));
+                previous=Some(index);
+                prop_assert_eq!(item.source,entry_source(id));
+                let [ContentBlock::Text(t)]=item.item.content.as_slice() else {prop_assert!(false);continue};
+                let full=&texts[index].1;
+                prop_assert!(t.text==*full || t.text.strip_suffix("\n[remaining text in session archive]").is_some_and(|p|!p.is_empty() && full.starts_with(p)));
+            }
+        }
     }
 }
