@@ -70,7 +70,7 @@ fn a_running_host_rechecks_only_its_own_current_personal_or_user_grants() {
     let mut current = RuleSet::new();
     files.clone().include_recent(&mut current).unwrap();
     assert_eq!(current.layer(Layer::User), &[personal.rule]);
-    assert!(current.layer(Layer::Project).is_empty());
+    assert_eq!(current.layer(Layer::Project), []);
     let path = layout.config_dir().join("config.toml");
     fs::write(
         &path,
@@ -82,10 +82,10 @@ allow = ['Read']
     .unwrap();
     let mut after = RuleSet::new();
     files.include_recent(&mut after).unwrap();
-    assert!(after.layer(Layer::User).is_empty());
+    assert_eq!(after.layer(Layer::User), []);
     fs::remove_file(path).unwrap();
     files.include_recent(&mut after).unwrap();
-    assert!(after.layer(Layer::User).is_empty());
+    assert_eq!(after.layer(Layer::User), []);
 }
 
 #[test]
