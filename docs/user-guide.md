@@ -109,6 +109,12 @@ Tokens include input, output and cache usage. Cost uses each contributing sessio
 
 The engine records a warning at 80% of each limit, rounded down. Time warnings arrive during a running request or tool. Token and cost checks use the provider's reported usage, so a single response can cross the limit in one step. If a required price or token count is unknown, the engine stops before spending more. A budget stop cancels pending tool calls, records the reason in the session transcript, and returns `budget_limit` in headless JSON with exit code 1.
 
+## Activate an installed skill
+
+The model can call `load_skill` with a skill's exact name. Verona appends its frozen manual once to the current region and reports the package directory. A repeated activation in the same live context reuses the manual. Closing the region removes its loads. When several skills are requested in one response, the engine settles their native tool results before presenting their manuals.
+
+Use the ordinary `read` tool with a path such as `skill://guide/references/checklist.md` to read a file relative to an active package. Verona resolves the physical file within the frozen package and applies the environment's normal read permissions. Run a bundled script using its recorded package directory and the usual `shell` tool. Skill metadata and activation confer no file or shell permission. [Installed skill activation](../crates/verona-skills/README.md#activation-and-bundled-files)
+
 ## Work inside a scope
 
 Engine clients can call `LoopSetup::with_scope_tools` before creating a session to advertise scope operations to the model. Pass a setup with the same tools when reopening the session. Tool permission rules and the session's lifecycle approval mode both apply. Under manual approval the client must answer the lifecycle request.
@@ -216,6 +222,18 @@ Context inspection uses the last received invocation’s model in the displayed 
 In a headless session, ask the model to find a note or outcome from earlier work. The model can call `archive_search` with a literal phrase such as `{"query":"migration plan"}`. Each hit includes a short excerpt and a handle. Passing the handle to `archive_load` brings the indexed text into the current conversation as a fresh tool result. The result entry and the next invocation record the source event. A closed scope stays closed.
 
 Each load returns up to 8 KiB of UTF-8 text. Pass the page’s `next_offset` as `offset` with the same handle to continue. Both tools read only the current session in its assigned project. Engine clients can enable them with `EngineBuilder::with_archive_tools()` when building or reopening the engine. Existing sessions retain their frozen tool list.
+
+### Connect a JSON-RPC client
+
+Run `verona serve` or `verona serve --stdio` as a subprocess for one client. Send one JSON-RPC frame per line on stdin and read replies and notifications on stdout. Use `-C DIR` to select the project. The following command negotiates protocol version 1 and then closes the input pipe.
+
+```sh
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version":1}}' | verona serve
+```
+
+Use `verona serve --socket "$XDG_RUNTIME_DIR/verona.sock"` on Unix for multiple same-user connections. Supply an existing parent directory. Each client initializes its own connection. A running turn continues when a socket client disconnects, and another client can subscribe, catch up, and answer a pending approval. Initialization and read-only replay work without provider credentials. The first request to open a writer loads the project's host configuration, registered commands, tools and configured provider credentials. Restart the server to reload them. [Wire methods and frame examples](protocol.md)
+
+Closing stdio, sending SIGTERM on Unix, or pressing Ctrl-C stops the server. It interrupts active turns, waits for their writers, and releases the socket. A later server can replay or resume the sessions. Normal EOF and SIGTERM exit with code 0, Ctrl-C with code 130, and a transport or startup failure with code 1.
 
 ### Manage and transfer sessions from Rust
 

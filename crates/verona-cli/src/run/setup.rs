@@ -48,6 +48,21 @@ pub(super) fn engine(
     logging: &LoggingArgs,
     existing: Option<verona_model::id::SessionId>,
 ) -> Result<(Engine, super::Opening, bool)> {
+    let (builder, opening, structured) = builder(args, logging, existing, false)?;
+    Ok((builder.build(), opening, structured))
+}
+
+pub(crate) fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
+    let (builder, _, _) = builder(args, logging, None, true)?;
+    Ok(builder.interactive_approvals().build())
+}
+
+fn builder(
+    args: &RunArgs,
+    logging: &LoggingArgs,
+    existing: Option<verona_model::id::SessionId>,
+    server: bool,
+) -> Result<(EngineBuilder, super::Opening, bool)> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let output_contract = output_contract(args, &cwd)?;
     let layout = StorageLayout::from_env()?;
@@ -126,7 +141,7 @@ pub(super) fn engine(
         ..SchedulerConfig::default()
     };
     let mut builder = EngineBuilder::new(store, assignment, setup);
-    if args.command.is_some() {
+    if server || args.command.is_some() {
         builder = builder.with_commands(crate::commands::registry(&layout, &cwd, claude));
     }
     Ok((
@@ -135,8 +150,7 @@ pub(super) fn engine(
             .with_child_tools(profiles)
             .roles(providers.registry)
             .config(config)
-            .permissions(scheduler)
-            .build(),
+            .permissions(scheduler),
         opening,
         structured,
     ))

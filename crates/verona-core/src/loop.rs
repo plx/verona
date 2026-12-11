@@ -389,6 +389,7 @@ struct Accepted {
 /// The agent loop for one session (#105).
 #[derive(Debug)]
 pub struct AgentLoop {
+    pub(crate) skill_catalog: Option<Arc<verona_skills::snapshot::Snapshot>>,
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
@@ -515,6 +516,7 @@ impl AgentLoop {
         }
         crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
             .map_err(ScheduleError::from)?;
+        let skill_catalog = crate::scheduler::install_skill_tool(&session, &mut setup)?;
         crate::api::apply_child_profile(&session, &mut setup)?;
         if session.epoch().is_none() {
             session.start_epoch(&setup.preamble)?;
@@ -522,6 +524,7 @@ impl AgentLoop {
         let scheduler = SchedulerConfig::default();
         providers.register_secrets(&scheduler.secrets);
         Ok(Self {
+            skill_catalog,
             session,
             setup,
             providers,

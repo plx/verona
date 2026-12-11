@@ -223,7 +223,8 @@ impl Settings {
             }
         }
         let choice = &body["tool_choice"];
-        let model = crate::lower::base_model_id(body["model"].as_str().unwrap_or_default());
+        let model =
+            verona_catalog::anthropic::base_model_id(body["model"].as_str().unwrap_or_default());
         let default_effort = match model {
             "claude-opus-5-5" | "claude-haiku-5-5" => Some("medium"),
             name if name.starts_with("claude-") => Some("high"),

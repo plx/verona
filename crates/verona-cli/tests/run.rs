@@ -25,6 +25,8 @@ use wiremock::{
 
 struct Fixture(PathBuf);
 
+#[path = "run/activate_skill.rs"]
+mod activate_skill;
 #[path = "run/commands.rs"]
 mod commands;
 #[path = "run/skill_catalog.rs"]
@@ -1711,3 +1713,6 @@ mod cache;
 
 #[path = "run/sessions.rs"]
 mod sessions;
+
+#[path = "run/serve.rs"]
+mod serve;

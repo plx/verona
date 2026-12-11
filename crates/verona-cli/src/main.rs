@@ -26,6 +26,7 @@ mod doctor;
 mod inspect;
 mod models;
 mod run;
+mod serve;
 mod sessions;
 mod settings;
 mod skills;
@@ -103,6 +104,7 @@ where
     let mut out = std::io::stdout();
     let result = match &cli.command {
         args::Command::Run(args) => run::run(args, &cli.logging),
+        args::Command::Serve(args) => serve::run(args, &cli.logging),
         args::Command::Trust(args) => trust::run(args).map(|()| Exit::Success),
         args::Command::Sessions(args) => sessions::run(args, &cli.logging),
         args::Command::Credentials(args) => {
