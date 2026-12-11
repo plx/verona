@@ -628,3 +628,148 @@ async fn grandchildren_are_billed_once_at_every_ancestor() {
     assert_eq!(stop.spent, Some(7));
     assert_eq!(p.canonical_requests().len(), 2);
 }
+
+async fn pin_child_model(parent: &SessionHandle, role: &str, model: &str) {
+    parent
+        .submit(ClientCommand::new(
+            format!("pin/{role}/{model}"),
+            Command::SetControl {
+                session: parent.id(),
+                control: Control::ModelOverride {
+                    role: role.into(),
+                    provider: "scripted".into(),
+                    model: model.into(),
+                    effort: None,
+                },
+            },
+        ))
+        .await
+        .unwrap();
+}
+
+fn child_resolutions(handle: &SessionHandle) -> Vec<(String, String)> {
+    let reader = handle.reader();
+    let state = reader.state().unwrap();
+    state
+        .invocations
+        .records()
+        .map(|record| {
+            let get = |reference| reader.object(reference).unwrap().bytes;
+            let frozen: verona_core::prepare::FrozenModelConfig =
+                serde_json::from_slice(&get(record.input.model_config_ref)).unwrap();
+            let selection: verona_core::roles::RecordedResolution =
+                serde_json::from_slice(&get(frozen.role_resolution_ref.unwrap())).unwrap();
+            let trace: verona_roles::resolve::Trace =
+                serde_json::from_slice(&get(selection.trace_ref)).unwrap();
+            assert!(!trace.steps().is_empty());
+            assert_eq!(selection.model.as_str(), frozen.config.model.as_str());
+            (selection.role.to_string(), selection.model.to_string())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn children_freeze_their_role_and_parent_pins_across_retries_and_restart() {
+    let f = Fixture::new();
+    let task = SystemIdGen.next_id();
+    let (parent_id, child_id) = {
+        let p = ScriptedProvider::new(Script::new().turn(Turn::new().text("done")));
+        let engine = f.builder_with_provider(p.clone()).build();
+        let parent = engine.open(start()).unwrap();
+        pin_child_model(&parent, "child", "original").await;
+        let child = engine
+            .spawn_child(&parent, task, "investigate")
+            .await
+            .unwrap();
+        child.join().await.unwrap();
+        assert_eq!(p.canonical_requests()[0].model.as_str(), "original");
+        assert_eq!(
+            child_resolutions(child.handle()),
+            [("child".into(), "original".into())]
+        );
+        pin_child_model(&parent, "child", "later").await;
+        (parent.id(), child.handle().id())
+    };
+    let p = ScriptedProvider::new(Script::new().turn(Turn::new().text("again")));
+    let engine = f.builder_with_provider(p.clone()).build();
+    let parent = engine
+        .open(ClientCommand::new(
+            "resume",
+            Command::ResumeSession { session: parent_id },
+        ))
+        .unwrap();
+    let child = engine
+        .spawn_child(&parent, task, "investigate")
+        .await
+        .unwrap();
+    assert_eq!(child.handle().id(), child_id);
+    assert!(
+        engine
+            .spawn_child_with_role(
+                &parent,
+                task,
+                "investigate",
+                verona_core::api::ChildRole {
+                    role: "reviewer".into(),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err()
+    );
+    child
+        .handle()
+        .submit(message(child.handle()))
+        .await
+        .unwrap();
+    child.handle().wait_idle().await.unwrap();
+    assert_eq!(
+        child_resolutions(child.handle()),
+        vec![("child".into(), "original".into()); 2]
+    );
+    assert_eq!(p.canonical_requests().len(), 1);
+    assert_eq!(p.canonical_requests()[0].model.as_str(), "original");
+}
+
+#[tokio::test]
+async fn agent_role_can_replace_one_inherited_pin_or_opt_out_of_inheritance() {
+    use verona_core::{api::ChildRole, controls::ModelOverride};
+    let f = Fixture::new();
+    let p = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().text("inherited"))
+            .turn(Turn::new().text("pinned"))
+            .turn(Turn::new().text("own preferences")),
+    );
+    let engine = f.builder_with_provider(p.clone()).build();
+    let parent = engine.open(start()).unwrap();
+    pin_child_model(&parent, "reviewer", "parent-review-model").await;
+    for (model, inherit, expected) in [
+        (None, true, "parent-review-model"),
+        (Some("agent-model"), true, "agent-model"),
+        (None, false, "scripted"),
+    ] {
+        let role = ChildRole {
+            role: "reviewer".into(),
+            model: model.map(|model| ModelOverride {
+                provider: "scripted".into(),
+                model: model.into(),
+                effort: None,
+            }),
+            inherit_overrides: inherit,
+        };
+        let child = engine
+            .spawn_child_with_role(&parent, SystemIdGen.next_id(), "review", role)
+            .await
+            .unwrap();
+        child.join().await.unwrap();
+        assert_eq!(
+            child_resolutions(child.handle()),
+            [("reviewer".into(), expected.into())]
+        );
+        assert_eq!(
+            p.canonical_requests().last().unwrap().model.as_str(),
+            expected
+        );
+    }
+}
