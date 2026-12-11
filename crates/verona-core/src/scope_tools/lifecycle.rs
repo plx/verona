@@ -16,7 +16,7 @@ use verona_model::scope::{ClosureDisposition, Declaration, Scope, ScopeDraft};
 use verona_model::transition::{
     ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, enter, finish,
 };
-use verona_permissions::approval::{ApprovalFlow, ApprovalRequest};
+use verona_permissions::approval::{ApprovalOutcome, ApprovalRequest};
 use verona_permissions::matcher::Reason;
 use verona_tools::result::ToolResult;
 use verona_tools::tool::Tool;
@@ -67,10 +67,10 @@ impl From<verona_model::transition::TransitionError> for DraftError {
 }
 
 impl ScopeCall<'_> {
-    pub(crate) async fn propose(
+    pub(crate) fn propose(
         &self,
         session: &Session,
-        approvals: &ApprovalFlow,
+        answer: Option<&ApprovalOutcome>,
         refusal: Option<&str>,
         informed_by: Option<InformedBy>,
     ) -> Result<ScopeAction, LoopError> {
@@ -107,7 +107,7 @@ impl ScopeCall<'_> {
             reason_ref: None,
             defined_by: at,
         };
-        let mut refusal = self.review(approvals, &mut verdict, refusal).await;
+        let mut refusal = self.review(answer, &mut verdict, refusal);
         if refusal.is_none() {
             let decision = LifecycleDecision::Embedded {
                 proposal: Box::new(proposal.clone()),
@@ -147,9 +147,22 @@ impl ScopeCall<'_> {
         })
     }
 
-    async fn review(
+    pub(crate) fn approval_request(&self, s: &Session) -> Option<ApprovalRequest> {
+        (s.state().controls.approval.lifecycle_proposal == ApprovalMode::Manual).then(|| {
+            ApprovalRequest {
+                id: self.operation.to_string().into(),
+                tool: self.call.name.clone(),
+                summary: self.call.arguments.to_string(),
+                reason: Reason::NotReadOnly,
+                explanation: "The session requires manual approval for scope proposals.".into(),
+                suggested_rule: None,
+            }
+        })
+    }
+
+    fn review(
         &self,
-        approvals: &ApprovalFlow,
+        answer: Option<&ApprovalOutcome>,
         verdict: &mut Verdict,
         refusal: Option<&str>,
     ) -> Option<String> {
@@ -167,15 +180,9 @@ impl ScopeCall<'_> {
                 Some("This session requires a reviewing model for lifecycle proposals.".into())
             }
             ApprovalMode::Manual => {
-                let request = ApprovalRequest {
-                    id: verdict.proposal_id.to_string().into(),
-                    tool: self.call.name.clone(),
-                    summary: self.call.arguments.to_string(),
-                    reason: Reason::NotReadOnly,
-                    explanation: "The session requires manual approval for scope proposals.".into(),
-                    suggested_rule: None,
+                let Some(answer) = answer else {
+                    return Some("Manual scope approval needs a user decision.".into());
                 };
-                let answer = approvals.ask(&request).await;
                 if answer.source.is_fallback() {
                     return Some(
                         answer

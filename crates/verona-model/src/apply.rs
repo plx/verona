@@ -363,7 +363,7 @@ pub fn apply_event(state: &mut SessionState, event: &Event) -> Result<(), ApplyE
             payload,
         });
     }
-    apply_payload(state, &event.data, event.event_ref())?;
+    apply_payload(state, &event.data, event.event_ref(), event.seq)?;
     advance(state, event);
     Ok(())
 }
@@ -458,6 +458,7 @@ fn apply_payload(
     state: &mut SessionState,
     payload: &Payload,
     at: EventRef,
+    seq: Seq,
 ) -> Result<(), ApplyError> {
     match payload {
         Payload::SessionCreated(SessionCreated {}) => create_session(state, at)?,
@@ -489,7 +490,7 @@ fn apply_payload(
             if state.inbox.get(received.message_id).is_some() {
                 return Err(ApplyError::DuplicateMessage(received.message_id));
             }
-            state.inbox.receive(received.clone(), at);
+            state.inbox.receive(received.clone(), at, seq);
         }
         Payload::MessageSent(sent) => {
             if state.outbox.contains(sent.message_id) {

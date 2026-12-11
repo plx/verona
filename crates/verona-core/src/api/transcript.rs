@@ -20,8 +20,7 @@ use verona_model::{
 use verona_protocol::{
     command::{CommandId, InputPart},
     event::{
-        ClientEvent, Disposition, Durable, DurableEvent, ErrorInfo, InvocationOutcome,
-        ToolCallStatus, ToolContent, ToolOutput,
+        ClientEvent, Disposition, Durable, DurableEvent, ToolCallStatus, ToolContent, ToolOutput,
     },
 };
 use verona_provider::event::DecodedResponse;
@@ -145,14 +144,11 @@ pub(super) fn project(
                 return Ok(None);
             };
             let failure: FailureRecord = read_object(store, error_ref)?;
-            let outcome = InvocationOutcome::Failed {
-                error: ErrorInfo {
-                    kind: failure.kind,
-                    message: failure.message,
-                    request_id: failure.request_id,
-                },
-            };
-            stream::finished(step.invocation_id, outcome, failure.partial.as_ref())
+            stream::finished(
+                step.invocation_id,
+                failure.outcome(),
+                failure.partial.as_ref(),
+            )
         }
         Payload::OperationRequested(op) => {
             let Some(invocation) = op.origin_invocation_id else {

@@ -247,3 +247,73 @@ async fn manual_acceptance_records_the_user_and_exact_pressure_measurement() {
     );
     assert_eq!(s.state().context.stack().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn interrupt_before_scope_dispatch_or_during_lifecycle_approval_cannot_open_an_attempt() {
+    use verona_model::operation::OperationState;
+    use verona_permissions::approval::{
+        ApprovalConfig, ApprovalDecision, ApprovalFlow, ApprovalRequest, Approver,
+        ApproverUnavailable,
+    };
+    #[derive(Default, Debug)]
+    struct Waiting(tokio::sync::Notify);
+    #[async_trait]
+    impl Approver for Waiting {
+        async fn approve(
+            &self,
+            _: &ApprovalRequest,
+        ) -> Result<ApprovalDecision, ApproverUnavailable> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+    for during_lifecycle in [true, false] {
+        let mut turn =
+            Turn::new().tool_call("opening", "scope_enter", json!({"goal":"Check the build"}));
+        let mode = if during_lifecycle {
+            ApprovalMode::Manual
+        } else {
+            turn = turn.tool_call("other", "lookup", json!({"text":"sibling"}));
+            ApprovalMode::AcceptAll
+        };
+        let (mut agent, _) = engine(Script::new().turn(turn), mode);
+        if !during_lifecycle {
+            agent
+                .scheduler
+                .rules
+                .push(Layer::Session, Rule::ask(ToolSelector::name("lookup")));
+        }
+        let waiting = Arc::new(Waiting::default());
+        agent.scheduler.approvals =
+            ApprovalFlow::interactive(ApprovalConfig::default(), waiting.clone());
+        let steer = agent.steering();
+        let (run, ()) = tokio::join!(agent.run(), async {
+            waiting.0.notified().await;
+            steer.interrupt(None).await.unwrap();
+        });
+        let result = run.unwrap();
+        assert_eq!(result.stop, LoopStop::Interrupted);
+        let s = agent.session();
+        assert_eq!(s.state().attempts.attempts().count(), 0);
+        assert_eq!(
+            s.state()
+                .operations
+                .get(result.operations[0])
+                .unwrap()
+                .state,
+            OperationState::Cancelled
+        );
+        let starts = s
+            .env()
+            .journal
+            .read_events(&s.id(), Seq::ZERO)
+            .unwrap()
+            .into_iter()
+            .filter(|e| {
+                e.kind.as_str() == "operation.started"
+                    && e.data["operation_id"] == result.operations[0].to_string()
+            })
+            .count();
+        assert_eq!(starts, usize::from(during_lifecycle));
+    }
+}

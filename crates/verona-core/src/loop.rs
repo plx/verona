@@ -43,8 +43,8 @@
 //!
 //! # Not yet here
 //!
-//! Retry and fallback (#112), the scope tools (#113),
-//! and interrupts and cancellation are later work. Preparation places cache
+//! Retry and fallback (#112) and the scope tools (#113)
+//! are later work. Preparation places cache
 //! breakpoints with [`CachePlacement`] but does not yet run the fit check
 //! ([`crate::prepare::ContextFit`]), which needs the model's limits from the
 //! catalog.
@@ -79,6 +79,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
 
 use crate::controls::{SessionSettings, SettingsError, read_object};
+use crate::interrupt::RunInput;
 use crate::prepare::{
     CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
     prepare_resolved,
@@ -172,6 +173,8 @@ impl std::fmt::Debug for LoopSetup {
 pub enum LoopStop {
     /// The model ended its turn.
     EndTurn,
+    /// The client interrupted this run. Any accepted calls have results.
+    Interrupted,
     /// The model stopped for another reason, such as its output limit or a
     /// refusal, and made no tool call.
     Stopped(StopReason),
@@ -274,6 +277,9 @@ pub struct FailureRecord {
     /// The provider request id, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// A user interruption ended this invocation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
     /// What was decoded before the failure, if anything was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial: Option<DecodedResponse>,
@@ -284,6 +290,20 @@ const fn provider_failure_kind() -> ErrorKind {
 }
 
 impl FailureRecord {
+    pub(crate) fn outcome(&self) -> InvocationOutcome {
+        if self.interrupted {
+            InvocationOutcome::Interrupted
+        } else {
+            InvocationOutcome::Failed {
+                error: ErrorInfo {
+                    kind: self.kind,
+                    message: self.message.clone(),
+                    request_id: self.request_id.clone(),
+                },
+            }
+        }
+    }
+
     fn of(failure: &InvocationFailure, partial: Option<DecodedResponse>) -> Self {
         let partial = match failure {
             InvocationFailure::Provider(ProviderError::StreamInterrupted { decoded, .. }) => {
@@ -302,6 +322,7 @@ impl FailureRecord {
             message,
             kind,
             request_id,
+            interrupted: false,
             partial,
         }
     }
@@ -338,6 +359,7 @@ pub struct AgentLoop {
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
     providers: RoleProviders,
+    pub(crate) steering: RunInput,
     state: LoopState,
     cache_plan: Option<(
         verona_roles::prefs::ProviderId,
@@ -428,6 +450,7 @@ impl AgentLoop {
             cache_plan: None,
             events: InvocationEvents::new(),
             scheduler: SchedulerConfig::default(),
+            steering: RunInput::default(),
         })
     }
 
@@ -487,6 +510,7 @@ impl AgentLoop {
         let mut invocations = Vec::new();
         let mut operations = Vec::new();
         let stop = self.iterate(&mut invocations, &mut operations).await;
+        self.steering = RunInput::default();
         self.enter(LoopState::Idle);
         if let Err(LoopError::Role(error)) = &stop {
             self.events.role_error(&self.session, error);
@@ -504,6 +528,11 @@ impl AgentLoop {
         operations: &mut Vec<OperationId>,
     ) -> Result<LoopStop, LoopError> {
         for _ in 0..self.session.settings()?.loop_config()?.max_iterations.get() {
+            self.steering.drain(&mut self.session, None);
+            if self.steering.interrupted() {
+                return Ok(LoopStop::Interrupted);
+            }
+            self.session.include_queued_messages()?;
             self.enter(LoopState::Preparing);
             let settings = self.session.settings()?;
             let role = RoleId::from(settings.role.as_str());
@@ -522,7 +551,18 @@ impl AgentLoop {
                 Ok(response) => response,
                 Err(failure) => {
                     let StreamFailure { reason, partial } = *failure;
-                    self.record_failure(invocation_id, &reason, partial, intent)?;
+                    let (failed, partial) =
+                        self.record_failure(invocation_id, &reason, partial, intent)?;
+                    if self.steering.interrupted() {
+                        if let Some(partial) = partial {
+                            operations.extend(self.balance_interrupted_calls(
+                                &prepared.input,
+                                &partial,
+                                failed,
+                            )?);
+                        }
+                        return Ok(LoopStop::Interrupted);
+                    }
                     return Err(LoopError::Invocation {
                         invocation: invocation_id,
                         reason,
@@ -542,9 +582,18 @@ impl AgentLoop {
                     )
                     .await?,
                 );
+                if self.steering.interrupted() {
+                    return Ok(LoopStop::Interrupted);
+                }
                 continue;
             }
+            self.steering.drain(&mut self.session, Some(invocation_id));
+            if self.steering.interrupted() {
+                return Ok(LoopStop::Interrupted);
+            }
+            let pending = self.session.include_queued_messages()?;
             match response.stop {
+                Some(StopReason::EndTurn) if pending => {}
                 Some(StopReason::EndTurn) => return Ok(LoopStop::EndTurn),
                 Some(StopReason::Pause) => {}
                 Some(reason) => return Ok(LoopStop::Stopped(reason)),
@@ -694,21 +743,34 @@ impl AgentLoop {
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
     async fn stream(
-        &self,
+        &mut self,
         invocation: InvocationId,
         lowered: LoweredRequest,
         provider: &RoleProvider,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
+        let cancel = CancelToken::new();
         let mut events =
             provider
                 .adapter
-                .stream(lowered, provider.credentials.clone(), CancelToken::new());
+                .stream(lowered, provider.credentials.clone(), cancel.clone());
         let mut accumulator = ResponseAccumulator::new();
-        while let Some(event) = events.next().await {
+        loop {
             let decoded = |accumulator: &ResponseAccumulator| {
                 let snapshot = accumulator.snapshot();
                 (snapshot != DecodedResponse::default()).then_some(snapshot)
             };
+            let Some(event) = self
+                .steering
+                .wait(&mut self.session, Some(invocation), events.next())
+                .await
+            else {
+                cancel.cancel();
+                return Err(StreamFailure::new(
+                    InvocationFailure::Provider(ProviderError::Cancelled),
+                    decoded(&accumulator),
+                ));
+            };
+            let Some(event) = event else { break };
             let event = match event {
                 Ok(event) => event,
                 Err(error) => {
@@ -750,8 +812,9 @@ impl AgentLoop {
         reason: &InvocationFailure,
         partial: Option<DecodedResponse>,
         intent: EventRef,
-    ) -> Result<(), LoopError> {
-        let record = FailureRecord::of(reason, partial);
+    ) -> Result<(EventRef, Option<DecodedResponse>), LoopError> {
+        let mut record = FailureRecord::of(reason, partial);
+        record.interrupted = self.steering.interrupted();
         let started = record
             .partial
             .as_ref()
@@ -791,19 +854,9 @@ impl AgentLoop {
         );
         let rows = self.session.commit_recorded(drafts)?;
         self.events.durable(&rows[rows.len() - 1], || {
-            stream::finished(
-                invocation_id,
-                InvocationOutcome::Failed {
-                    error: ErrorInfo {
-                        kind: record.kind,
-                        message: record.message,
-                        request_id: record.request_id,
-                    },
-                },
-                record.partial.as_ref(),
-            )
+            stream::finished(invocation_id, record.outcome(), record.partial.as_ref())
         });
-        Ok(())
+        Ok((self.session.event_ref(failed), record.partial))
     }
 
     /// Records the response against its invocation and accepts its output
@@ -1508,6 +1561,128 @@ mod tests {
             .map(|event| json!(event)["event"].clone())
             .collect();
         verona_testkit::assert_golden!("live_invocation", payloads);
+    }
+
+    #[tokio::test]
+    async fn steering_receives_now_and_presents_in_order_after_the_turn() {
+        let script = Script::new()
+            .turn(
+                Turn::new()
+                    .text("First answer")
+                    .delay(std::time::Duration::from_millis(80)),
+            )
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text("Revise the plan"))
+                    .text("Revised."),
+            );
+        let mut h = Harness::new(script, 4);
+        let steering = h.agent.steering();
+        let env = h.env.clone();
+        let session = h.agent.session.id();
+        let (run, message) = tokio::join!(h.agent.run(), async {
+            let id = steering
+                .send(
+                    Item::text(Role::User, "Revise the plan"),
+                    Some("revision".into()),
+                )
+                .await
+                .unwrap();
+            let observing = Session::open(env, session).unwrap();
+            let queued = observing.state().inbox.get(id).unwrap();
+            assert_eq!(queued.presented_in, []);
+            assert!(queued.handled.is_none());
+            assert!(
+                observing
+                    .state()
+                    .invocations
+                    .records()
+                    .any(|r| is_active(r.status))
+            );
+            id
+        });
+        let outcome = run.unwrap();
+        assert_eq!(outcome.stop, LoopStop::EndTurn);
+        assert_eq!(outcome.invocations.len(), 2);
+        let message = h.state().inbox.get(message).unwrap();
+        assert_eq!(message.presented_in, outcome.invocations[1..]);
+        assert!(message.handled.is_none());
+        let row = h
+            .env
+            .journal
+            .read_events(&session, Seq::ZERO)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == message.received_by.event_id)
+            .unwrap();
+        assert!(row.command_id.is_some());
+        assert_eq!(row.unknown_fields["client_command_id"], "revision");
+        h.provider.assert_finished();
+    }
+
+    #[tokio::test]
+    async fn interrupt_balances_finished_calls_and_retains_only_historical_unfinished_arguments() {
+        use verona_provider::event::{Delta, ProviderEvent};
+        let turn = Turn::new()
+            .text("So far")
+            .tool_call("completed", "read", json!({"path":"a"}))
+            .event(ProviderEvent::BlockStart {
+                index: 2,
+                block: ToolCallBlock::new("unfinished", "read", json!({})).into(),
+            })
+            .event(ProviderEvent::BlockDelta {
+                index: 2,
+                delta: Delta::ToolArguments {
+                    json: r#"{"path":"#.into(),
+                },
+            })
+            .delay(std::time::Duration::from_secs(30));
+        let mut h = Harness::new(Script::new().turn(turn), 4);
+        let steering = h.agent.steering();
+        let mut events = h.agent.subscribe();
+        let (run, _) = tokio::join!(h.agent.run(), async {
+            while events.recv().await.unwrap().kind() != "tool_arguments_delta" {}
+            steering.interrupt(Some("stop".into())).await.unwrap()
+        });
+        let outcome = run.unwrap();
+        assert_eq!(outcome.stop, LoopStop::Interrupted);
+        assert_eq!(outcome.operations.len(), 1);
+        let invocation = h.state().invocations.get(outcome.invocations[0]).unwrap();
+        let record: FailureRecord =
+            read_object(h.agent.session(), invocation.error_ref.unwrap()).unwrap();
+        let reader = crate::api::SessionReader::open(&h.env, h.agent.session().id()).unwrap();
+        let mut history = reader.subscribe(Seq::ZERO).unwrap();
+        let mut finished = Vec::new();
+        while let Some(event) = history.next().await {
+            let event = event.unwrap();
+            if let ClientEvent::Durable(row) = event
+                && let verona_protocol::event::Durable::InvocationFinished { outcome, .. } =
+                    row.event
+            {
+                finished.push(outcome);
+            }
+        }
+        assert_eq!(finished, [InvocationOutcome::Interrupted]);
+        assert!(record.interrupted);
+        assert_eq!(record.partial.unwrap().incomplete, [2]);
+        assert!(!h.kinds().iter().any(|k| k == "operation.started"));
+        assert!(matches!(
+            steering.interrupt(None).await,
+            Err(crate::interrupt::SteeringError::RunEnded)
+        ));
+        h.provider.push(
+            Turn::new()
+                .expect(Matcher::tool_result("completed"))
+                .expect(Matcher::new("unfinished call never entered context", |r| {
+                    r.items
+                        .iter()
+                        .flat_map(|i| i.item.tool_calls())
+                        .all(|c| c.id != "unfinished")
+                }))
+                .text("Continuing."),
+        );
+        assert_eq!(h.agent.run().await.unwrap().stop, LoopStop::EndTurn);
+        h.provider.assert_finished();
     }
 
     #[tokio::test]
