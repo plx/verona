@@ -128,6 +128,10 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let scheduler = SchedulerConfig {
         diagnostics,
         rules: settings::rules(&config)?,
+        approval_files: Some(verona_permissions::remember::ApprovalFiles::new(
+            &layout,
+            ProjectIdentity::resolve(settings::config_root(&cwd))?,
+        )),
         home: settings::permission_home(),
         ..SchedulerConfig::default()
     };

@@ -34,7 +34,7 @@
 //!
 //! When the person allows and remembers, the outcome carries a
 //! [`RememberedRule`]. The flow does not store it. The caller adds it to its
-//! [`RuleSet`], persists it and records it.
+//! [`RuleSet`], persists it with [`crate::remember::ApprovalFiles`] and records it.
 //!
 //! "Remember for this project", [`RememberScope::Project`], keeps the rule in
 //! the person's own settings for the project ([`Layer::Personal`]), which

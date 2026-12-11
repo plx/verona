@@ -1,0 +1,219 @@
+//! Writes explicitly remembered approvals to their selected settings layer (#214).
+
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use serde::Deserialize;
+use tempfile::NamedTempFile;
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table};
+use verona_config::{load::project_file, paths::StorageLayout, personal::ProjectIdentity};
+
+use crate::{
+    approval::{RememberScope, RememberedRule},
+    rule::Rule,
+};
+
+/// The settings files used by the host which collected an approval. Project
+/// scope uses private settings shared across a person's linked worktrees.
+/// Shared-project scope writes the selected checkout's project configuration.
+#[derive(Debug, Clone)]
+pub struct ApprovalFiles {
+    user: PathBuf,
+    personal: PathBuf,
+    checkout: ProjectIdentity,
+}
+
+impl ApprovalFiles {
+    /// Use the same storage layout and project root as the configuration loader.
+    #[must_use]
+    pub fn new(layout: &StorageLayout, checkout: ProjectIdentity) -> Self {
+        Self {
+            user: layout.config_dir().join("config.toml"),
+            personal: layout.personal_file(&checkout),
+            checkout,
+        }
+    }
+
+    /// Add this approval to its file, retaining existing comments and rules.
+    /// Identical existing grants are left alone. Session grants live in their
+    /// journal, so writing one here performs no filesystem operation.
+    ///
+    /// # Errors
+    ///
+    /// Reports inaccessible paths, invalid existing policy, and failed writes.
+    /// Shared checkout settings cannot redirect writes through a symlink.
+    pub fn persist(&self, approval: &RememberedRule) -> Result<(), RememberError> {
+        let mut path = match approval.scope {
+            RememberScope::Session => return Ok(()),
+            RememberScope::User => self.user.clone(),
+            RememberScope::Project => self.personal.clone(),
+            RememberScope::SharedProject => project_file(self.checkout.root()),
+        };
+        let shared = approval.scope == RememberScope::SharedProject;
+        if shared && let Some(parent) = path.parent().filter(|p| p.is_symlink()) {
+            return Err(RememberError::SharedLink(parent.to_owned()));
+        }
+        if path.is_symlink() {
+            if shared {
+                return Err(RememberError::SharedLink(path));
+            }
+            path = path.canonicalize().map_err(|source| RememberError::Io {
+                path: path.clone(),
+                source,
+            })?;
+        }
+        let header = (approval.scope == RememberScope::Project).then(|| self.checkout.header());
+        write_rule(&path, &approval.rule, header.as_deref().unwrap_or(""))
+    }
+}
+
+/// Error persisting an approved permission rule.
+#[derive(Debug, thiserror::Error)]
+pub enum RememberError {
+    /// File access, locking, or atomic replacement failed.
+    #[error("could not update remembered approvals at {path}: {source}")]
+    Io {
+        /// Target configuration.
+        path: PathBuf,
+        /// Filesystem error.
+        source: io::Error,
+    },
+    /// A symlink would change the destination of a shared-project grant.
+    #[error("shared-project settings must point to the checkout's own file: {0}")]
+    SharedLink(PathBuf),
+    /// Existing TOML or an existing rule could not be read.
+    #[error("invalid permission configuration in {path}: {detail}")]
+    Config {
+        /// Target configuration.
+        path: PathBuf,
+        /// Diagnostic from the TOML parser.
+        detail: String,
+    },
+    /// A persistent choice requires a host-provided destination.
+    #[error("the host has no settings files for remembering an approval in {0:?} scope")]
+    NoDestination(RememberScope),
+}
+
+fn write_rule(path: &Path, rule: &Rule, header: &str) -> Result<(), RememberError> {
+    let io = |source| RememberError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let parent = path.parent().ok_or_else(|| {
+        io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a settings file",
+        ))
+    })?;
+    fs::create_dir_all(parent).map_err(io)?;
+    // A separate lock remains valid across atomic replacements of the data file.
+    let lock_path = path.with_file_name(format!(
+        ".{}.lock",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(io)?;
+    lock.lock().map_err(io)?;
+    let (text, permissions) = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => (
+            fs::read_to_string(path).map_err(io)?,
+            Some(metadata.permissions()),
+        ),
+        Ok(_) => {
+            return Err(io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular settings file",
+            )));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (header.to_owned(), None),
+        Err(error) => return Err(io(error)),
+    };
+    let Some(updated) = append(&text, rule).map_err(|detail| RememberError::Config {
+        path: path.to_owned(),
+        detail,
+    })?
+    else {
+        return Ok(());
+    };
+    let mut temp = NamedTempFile::new_in(parent).map_err(io)?;
+    temp.write_all(updated.as_bytes()).map_err(io)?;
+    if let Some(permissions) = permissions {
+        temp.as_file().set_permissions(permissions).map_err(io)?;
+    }
+    temp.as_file().sync_all().map_err(io)?;
+    temp.persist(path).map_err(|err| io(err.error))?;
+    #[cfg(unix)]
+    fs::File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(io)?;
+    Ok(())
+}
+
+#[derive(Default, Deserialize)]
+struct PermissionConfig {
+    #[serde(default)]
+    permissions: Rules,
+}
+
+#[derive(Default, Deserialize)]
+struct Rules {
+    #[serde(default)]
+    rules: Vec<Rule>,
+}
+
+fn append(text: &str, rule: &Rule) -> Result<Option<String>, String> {
+    let mut doc = text.parse::<DocumentMut>().map_err(|err| err.to_string())?;
+    let existing: PermissionConfig =
+        toml_edit::de::from_document(doc.clone()).map_err(|err| err.to_string())?;
+    if existing.permissions.rules.contains(rule) {
+        return Ok(None);
+    }
+    // TOML stores a comment-only file as trailing trivia. Keep it above the
+    // first rule, including the project identity header in a new personal file.
+    let mut prefix = String::new();
+    if doc.is_empty() && !text.is_empty() {
+        prefix.push_str(text);
+        if !prefix.ends_with('\n') {
+            prefix.push('\n');
+        }
+        doc.set_trailing("");
+    }
+    let table = toml_edit::ser::to_document(rule)
+        .map_err(|err| err.to_string())?
+        .into_table();
+    let permissions = doc
+        .entry("permissions")
+        .or_insert_with(|| Item::Table(Table::new()));
+    let inline = permissions.is_inline_table();
+    let rules = permissions
+        .as_table_like_mut()
+        .ok_or("permissions must be a table")?
+        .entry("rules")
+        .or_insert_with(|| {
+            if inline {
+                Item::Value(Array::new().into())
+            } else {
+                Item::ArrayOfTables(ArrayOfTables::new())
+            }
+        });
+    if let Some(tables) = rules.as_array_of_tables_mut() {
+        tables.push(table);
+    } else if let Some(array) = rules.as_array_mut() {
+        array.push(table.into_inline_table());
+    } else {
+        return Err("permissions.rules must be an array".into());
+    }
+    prefix.push_str(&doc.to_string());
+    Ok(Some(prefix))
+}
+
+#[cfg(test)]
+mod tests;
