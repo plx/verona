@@ -263,12 +263,17 @@ fn scope_change(
             return Ok(None);
         };
         let object = store.get(&Digest::from_bytes(*scope.shown_goal_ref().digest()))?;
+        let goal = if object.meta.media_type == verona_store::objects::MediaType::JSON {
+            serde_json::from_slice(&object.bytes)?
+        } else {
+            String::from_utf8(object.bytes)?
+        };
         Ok(Some(Durable::ScopeEntered {
             scope: scope.id(),
             attempt: attempt.id,
             parent_attempt: attempt.parent_attempt_id,
             retry_of: attempt.retry_of,
-            goal: String::from_utf8(object.bytes)?,
+            goal,
         }))
     } else if let ([], [closure]) = (t.opened.as_slice(), t.closed.as_slice()) {
         let Some(attempt) = state.attempts.get(closure.attempt_id) else {

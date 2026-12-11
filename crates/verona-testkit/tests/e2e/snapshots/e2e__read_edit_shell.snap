@@ -111,7 +111,7 @@ description: golden(events)
           "lines_cut": 0,
           "lines_returned": 1,
           "lossy": false,
-          "path": "/private/var/folders/zy/3w7lshrj21g28n9g1v9d89nw0000gn/T/verona-e2e-[ses_2]/work/answer.txt",
+          "path": "[workspace]/answer.txt",
           "total_lines": 1
         }
       },

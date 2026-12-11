@@ -128,7 +128,22 @@ impl Scenario {
             .try_collect()
             .await
             .unwrap();
-        events.into_iter().map(|e| json!(e)).collect()
+        let work = self.files.0.join("work").canonicalize().unwrap();
+        events
+            .into_iter()
+            .map(|event| {
+                let mut event = json!(event);
+                if let Some(path) = event.pointer_mut("/event/result/structured/path")
+                    && Path::new(path.as_str().unwrap()).is_absolute()
+                {
+                    let relative = Path::new(path.as_str().unwrap())
+                        .strip_prefix(&work)
+                        .unwrap();
+                    *path = json!(format!("[workspace]/{}", relative.display()));
+                }
+                event
+            })
+            .collect()
     }
 }
 
@@ -408,5 +423,11 @@ async fn closing_a_scope_replaces_its_acknowledgement_with_the_outcome() {
         .count();
     assert_eq!(results, 1);
     let events = s.replay().await;
+    assert!(
+        events
+            .iter()
+            .any(|row| row["event"]["type"] == "scope_entered"
+                && row["event"]["goal"] == "Inspect fixture")
+    );
     assert_golden!("enter_and_finish", events);
 }
