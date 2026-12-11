@@ -115,6 +115,28 @@ impl Manager {
         self
     }
 
+    /// Whether a path belongs to a configured root and has a recognized language.
+    #[must_use]
+    pub fn handles(&self, path: &Path) -> bool {
+        self.route(path).is_ok()
+    }
+
+    pub(crate) async fn synchronize(&mut self, path: &Path, text: String) -> Result<Uri, Error> {
+        let route = self.route(path)?;
+        if let Some(previous) = self
+            .instances
+            .get(&route.key)
+            .and_then(|i| i.documents.get(&route.uri))
+        {
+            if previous.text != text {
+                self.replace(path, text).await?;
+            }
+        } else {
+            self.open(path, text).await?;
+        }
+        Ok(route.uri)
+    }
+
     /// Obtain the live server for a file; an open document is not required.
     /// A request that lost its connection is left to the caller to retry.
     ///
@@ -206,19 +228,8 @@ impl Manager {
         if !path.is_absolute() {
             return Err(Error::Unmanaged(path.to_owned()));
         }
-        let real = match path.canonicalize() {
-            Ok(real) => real,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let dir = path
-                    .parent()
-                    .ok_or_else(|| Error::Unmanaged(path.to_owned()))?;
-                dir.canonicalize()?.join(
-                    path.file_name()
-                        .ok_or_else(|| Error::Unmanaged(path.to_owned()))?,
-                )
-            }
-            Err(e) => return Err(e.into()),
-        };
+        let (real, _) = verona_permissions::paths::resolve(path)
+            .map_err(|_| Error::Unmanaged(path.to_owned()))?;
         let root = self
             .roots
             .iter()
