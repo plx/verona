@@ -124,10 +124,7 @@ fn live_update(
                     index,
                     json: json.clone(),
                 },
-                Delta::Citation { .. }
-                | Delta::Signature { .. }
-                | Delta::Encrypted { .. }
-                | Delta::ReasoningNative { .. } => {
+                Delta::Citation { .. } | Delta::Signature { .. } | Delta::Encrypted { .. } => {
                     return None;
                 }
             }
@@ -137,6 +134,7 @@ fn live_update(
             usage: usage(counts),
         },
         ProviderEvent::ResponseStart { .. }
+        | ProviderEvent::ReasoningMetadata { .. }
         | ProviderEvent::Stop { .. }
         | ProviderEvent::Passthrough(_) => return None,
     })

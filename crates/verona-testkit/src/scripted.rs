@@ -755,12 +755,11 @@ fn block_events(index: usize, block: ContentBlock, chunking: Chunking) -> Vec<Pr
                     .into_iter()
                     .map(|data| Delta::Encrypted { data }),
             );
-            if let Some(payload) = &reasoning.native {
-                deltas.push(Delta::ReasoningNative {
-                    payload: payload.clone(),
-                });
+            let mut events = streamed(index, start.into(), deltas);
+            if let Some(payload) = reasoning.native {
+                events.push(ProviderEvent::ReasoningMetadata { index, payload });
             }
-            streamed(index, start.into(), deltas)
+            events
         }
         ContentBlock::ToolCall(call) => {
             let text = call.arguments.to_string();

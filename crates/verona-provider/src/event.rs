@@ -66,6 +66,15 @@ pub enum ProviderEvent {
         /// The block's index.
         index: usize,
     },
+    /// A finalized provider snapshot for stateless replay. It may enrich a
+    /// completed reasoning block before the response stops. It never reopens
+    /// the block or changes the canonical text, ciphertext or completion state.
+    ReasoningMetadata {
+        /// Index of the reasoning block.
+        index: usize,
+        /// Complete provider-tagged native item.
+        payload: NativePayload,
+    },
     /// Token counts so far.
     Usage(Usage),
     /// The response is complete.
@@ -86,6 +95,7 @@ impl ProviderEvent {
             Self::BlockStart { .. } => "block_start",
             Self::BlockDelta { .. } => "block_delta",
             Self::BlockStop { .. } => "block_stop",
+            Self::ReasoningMetadata { .. } => "reasoning_metadata",
             Self::Usage(_) => "usage",
             Self::Stop { .. } => "stop",
             Self::Passthrough(_) => "passthrough",
@@ -130,11 +140,6 @@ pub enum Delta {
         /// The encrypted text.
         data: String,
     },
-    /// A finalized native reasoning item retained for stateless replay.
-    ReasoningNative {
-        /// Provider-tagged wire item.
-        payload: NativePayload,
-    },
     /// A fragment of a tool call's JSON arguments, or of a server-tool call's
     /// input. Fragments join into the complete JSON text.
     ToolArguments {
@@ -154,7 +159,6 @@ impl Delta {
             Self::ReasoningSummary { .. } => "reasoning_summary",
             Self::Signature { .. } => "signature",
             Self::Encrypted { .. } => "encrypted",
-            Self::ReasoningNative { .. } => "reasoning_native",
             Self::ToolArguments { .. } => "tool_arguments",
         }
     }
@@ -441,6 +445,21 @@ impl ResponseAccumulator {
                 finish_block(block, slot);
                 slot.stopped = true;
             }
+            ProviderEvent::ReasoningMetadata { index, payload } => {
+                let block = self
+                    .response
+                    .blocks
+                    .get_mut(*index)
+                    .ok_or(EventSequenceError::UnknownBlock { index: *index })?;
+                let ContentBlock::Reasoning(reasoning) = block else {
+                    return Err(EventSequenceError::DeltaMismatch {
+                        index: *index,
+                        delta: event.kind(),
+                        block: block.kind(),
+                    });
+                };
+                reasoning.native = Some(payload.clone());
+            }
             ProviderEvent::Usage(usage) => self.response.usage.merge(usage),
             ProviderEvent::Stop { reason } => {
                 if !self.response.started {
@@ -543,9 +562,6 @@ fn apply_delta(
                 .signature
                 .get_or_insert_with(String::new)
                 .push_str(signature);
-        }
-        (ContentBlock::Reasoning(reasoning), Delta::ReasoningNative { payload }) => {
-            reasoning.native = Some(payload.clone());
         }
         (ContentBlock::Reasoning(reasoning), Delta::Encrypted { data }) => {
             reasoning

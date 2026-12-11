@@ -530,12 +530,7 @@ impl StreamDecoder {
         }
         if done {
             for (_, block) in self.blocks.range_mut((i, None)..=(i, Some(u32::MAX))) {
-                // The terminal response may enrich the final native reasoning item.
-                // Keep its canonical block open for that snapshot. Item-level deltas
-                // are already rejected as soon as this output item is marked done.
-                if block.kind != BlockKind::Reasoning {
-                    block.stop(out);
-                }
+                block.stop(out);
             }
             self.items.get_mut(&i).expect("item exists").done = true;
         }
@@ -626,11 +621,6 @@ impl StreamDecoder {
                 true,
                 out,
             )?;
-        }
-        for ((i, _), block) in &mut self.blocks {
-            if block.kind == BlockKind::Reasoning && self.items[i].done {
-                block.stop(out);
-            }
         }
         Ok(())
     }
@@ -748,13 +738,11 @@ impl Block {
             self.update(Field::Encrypted, text, true, out)?;
             if self.native_reasoning.as_ref() != Some(value) {
                 self.native_reasoning = Some(value.clone());
-                out.push(ProviderEvent::BlockDelta {
+                out.push(ProviderEvent::ReasoningMetadata {
                     index: self.index,
-                    delta: Delta::ReasoningNative {
-                        payload: NativePayload {
-                            provider: PROVIDER.into(),
-                            value: value.clone(),
-                        },
+                    payload: NativePayload {
+                        provider: PROVIDER.into(),
+                        value: value.clone(),
                     },
                 });
             }
