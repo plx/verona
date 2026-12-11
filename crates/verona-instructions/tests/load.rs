@@ -648,3 +648,30 @@ fn aliased_user_and_project_discovery_roots_keep_both_scopes_and_order() {
             .any(|s| s.path == rules && s.reason.contains("authorization"))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_new_claude_alias_can_expand_previously_loaded_agents_content() {
+    use std::os::unix::fs::symlink;
+    let tmp = TempDir::new();
+    let old = tmp.write("AGENTS.md", "@rules.md");
+    let rules = tmp.write("rules.md", "Instructions behind a new alias.");
+    tmp.mkdir("sub");
+    symlink(old, tmp.path().join("sub/CLAUDE.md")).unwrap();
+    let loader = InstructionLoader::new(tmp.path());
+    let mut startup = loader.load().unwrap();
+    assert!(startup.skipped.is_empty());
+    assert!(!startup.contains(&rules));
+    let fresh = loader
+        .load_closest(Path::new("sub/touched.rs"), &startup)
+        .unwrap()
+        .unwrap();
+    assert_eq!(paths(&fresh), [rules]);
+    startup.files.extend(fresh.files);
+    assert!(
+        loader
+            .load_closest(Path::new("sub/second.rs"), &startup)
+            .unwrap()
+            .is_none()
+    );
+}

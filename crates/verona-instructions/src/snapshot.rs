@@ -351,29 +351,31 @@ impl InstructionLoader {
     ) -> Result<Option<InstructionSnapshot>, LoadError> {
         let loaded_paths = loaded.resolved_paths();
         let plan = self.plan()?;
-        // A CLAUDE file first reached as an import can become a discovery
-        // root when its directory is touched. Revisit such roots when the
-        // old snapshot recorded omissions. Track searched roots separately
-        // from the content already presented to the model.
-        let mut visited = if loaded.skipped.is_empty() {
-            loaded_paths.clone()
-        } else {
-            HashSet::new()
-        };
+        // Discovery operates on directories and spellings. A new CLAUDE.md
+        // alias may expand previously presented AGENTS.md bytes for the first
+        // time. Canonical identities deduplicate content only in the reader.
+        let mut searched_dirs = HashSet::new();
         loop {
-            let mut discovery =
-                plan.closest_ordered(path, &visited, self.import_settings.precedence)?;
+            let mut discovery = plan.closest_ordered(
+                path,
+                &HashSet::new(),
+                self.import_settings.precedence,
+                &searched_dirs,
+            )?;
             discovery.skipped.retain(|s| !loaded.skipped.contains(s));
-            if discovery.files.is_empty() && discovery.skipped.is_empty() {
-                return Ok(None);
+            let next_dir = discovery
+                .files
+                .first()
+                .and_then(|f| f.path.parent())
+                .map(Path::to_owned);
+            if loaded.skipped.is_empty() {
+                discovery.roots.retain(|candidate| {
+                    !loaded
+                        .files
+                        .iter()
+                        .any(|f| f.scope == candidate.scope && f.path == candidate.path)
+                });
             }
-            let previous_count = visited.len();
-            visited.extend(
-                discovery
-                    .files
-                    .iter()
-                    .filter_map(|f| f.path.canonicalize().ok()),
-            );
             let mut snapshot = crate::imports::read(
                 &plan,
                 discovery,
@@ -389,7 +391,7 @@ impl InstructionLoader {
             if !snapshot.files.is_empty() || !snapshot.skipped.is_empty() {
                 return Ok(Some(snapshot));
             }
-            if visited.len() == previous_count {
+            if !next_dir.is_some_and(|dir| searched_dirs.insert(dir)) {
                 return Ok(None);
             }
         }

@@ -225,7 +225,7 @@ impl SearchPlan {
         path: &Path,
         exclude: &HashSet<PathBuf>,
     ) -> Result<Discovery, DiscoverError> {
-        self.closest_ordered(path, exclude, Precedence::default())
+        self.closest_ordered(path, exclude, Precedence::default(), &HashSet::new())
     }
 
     pub(crate) fn closest_ordered(
@@ -233,6 +233,7 @@ impl SearchPlan {
         path: &Path,
         exclude: &HashSet<PathBuf>,
         precedence: Precedence,
+        searched_dirs: &HashSet<PathBuf>,
     ) -> Result<Discovery, DiscoverError> {
         let absolute = if path.is_absolute() {
             path.to_path_buf()
@@ -253,6 +254,9 @@ impl SearchPlan {
         for dir in start.ancestors() {
             if !dir.starts_with(&self.root) {
                 break;
+            }
+            if searched_dirs.contains(dir) {
+                continue;
             }
             if probe_dir(
                 dir,
