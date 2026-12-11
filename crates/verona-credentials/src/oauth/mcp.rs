@@ -142,6 +142,18 @@ impl TokenStore {
         Ok(self.account(target).access_token()?)
     }
 
+    /// Reads the scopes granted by the issuer so a scope upgrade can retain earlier access.
+    /// Older records and absent grants return an empty list.
+    ///
+    /// # Errors
+    /// Reports an invalid credential record or native storage failure.
+    pub fn granted_scopes(&self, target: &Target) -> Result<Vec<String>, McpError> {
+        Ok(self
+            .account(target)
+            .read()?
+            .map_or_else(Vec::new, |record| record.scopes.clone()))
+    }
+
     /// Removes the selected grant. Registrations shared by other resources remain usable.
     ///
     /// # Errors

@@ -247,6 +247,7 @@ impl OAuthAccount {
         // by a synchronous host or from within an existing async runtime.
         let mut client = OAuthClient::new(&record.client_id, &record.token_url)?;
         client.resource.clone_from(&record.resource);
+        client.scopes.clone_from(&record.scopes);
         let token = RefreshToken::new(record.refresh_token.clone().ok_or(OAuthError::Expired)?);
         let tokens = thread::scope(|scope| {
             scope
@@ -324,6 +325,8 @@ struct Record {
     token_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scopes: Vec<String>,
     access_token: String,
     refresh_token: Option<String>,
     expires_at: Option<u64>,
@@ -358,6 +361,15 @@ impl Record {
             client_id: client.client_id.clone(),
             token_url: client.token_url.to_string(),
             resource: client.resource.clone(),
+            scopes: response.scopes().map_or_else(
+                || client.scopes.clone(),
+                |scopes| {
+                    scopes
+                        .iter()
+                        .map(|scope| scope.as_str().to_owned())
+                        .collect()
+                },
+            ),
             access_token: access.clone(),
             refresh_token: response
                 .refresh_token()

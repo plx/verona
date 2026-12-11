@@ -79,13 +79,17 @@ impl Connection {
                         "MCP HTTP endpoint requires an http or https URL",
                     ));
                 }
-                let client = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .map_err(failed)?;
+                let transport = StreamableHttpClientTransport::with_client(
+                    http_client()?,
+                    StreamableHttpClientTransportConfig::with_uri(url.as_str()),
+                );
+                handler.serve_with_lifecycle(transport, mode.into()).await
+            }
+            Endpoint::AuthorizedHttp(endpoint) => {
+                let client = crate::authorization::Client::new(http_client()?, endpoint.clone());
                 let transport = StreamableHttpClientTransport::with_client(
                     client,
-                    StreamableHttpClientTransportConfig::with_uri(url.as_str()),
+                    StreamableHttpClientTransportConfig::with_uri(endpoint.url().as_str()),
                 );
                 handler.serve_with_lifecycle(transport, mode.into()).await
             }
@@ -168,4 +172,11 @@ impl Drop for Connection {
             cancel.cancel();
         }
     }
+}
+
+fn http_client() -> Result<reqwest::Client, ToolError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(failed)
 }

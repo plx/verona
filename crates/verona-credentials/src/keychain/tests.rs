@@ -4,10 +4,7 @@ use std::{
     collections::BTreeMap,
     fs,
     os::unix::fs::{PermissionsExt, symlink},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+    sync::atomic::Ordering,
 };
 
 use super::*;
@@ -15,60 +12,7 @@ use crate::resolve::{CredentialResolver, CredentialsConfig, KeySource, ProviderC
 use proptest::prelude::*;
 use tempfile::TempDir;
 
-#[derive(Default)]
-pub(super) struct Memory {
-    entries: Mutex<BTreeMap<(String, String), ApiKey>>,
-    reads: AtomicUsize,
-    locked: AtomicBool,
-    service_absent: AtomicBool,
-}
-
-impl Native for Memory {
-    fn service_available(&self) -> bool {
-        !self.service_absent.load(Ordering::SeqCst)
-    }
-
-    fn set(&self, service: &str, name: &str, value: &str) -> Result<(), StoreError> {
-        if self.locked.load(Ordering::SeqCst) {
-            return Err(StoreError::Keychain);
-        }
-        self.entries
-            .lock()
-            .unwrap()
-            .insert((service.into(), name.into()), ApiKey::new(value));
-        Ok(())
-    }
-
-    fn get(&self, service: &str, name: &str) -> Result<Option<ApiKey>, StoreError> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        Ok(self
-            .entries
-            .lock()
-            .unwrap()
-            .get(&(service.into(), name.into()))
-            .cloned())
-    }
-
-    fn names(&self, service: &str) -> Result<Vec<String>, StoreError> {
-        Ok(self
-            .entries
-            .lock()
-            .unwrap()
-            .keys()
-            .filter(|(s, _)| s == service)
-            .map(|(_, n)| n.clone())
-            .collect())
-    }
-
-    fn remove(&self, service: &str, name: &str) -> Result<bool, StoreError> {
-        Ok(self
-            .entries
-            .lock()
-            .unwrap()
-            .remove(&(service.into(), name.into()))
-            .is_some())
-    }
-}
+use super::memory::Memory;
 
 fn store(temp: &TempDir, native: &Arc<Memory>, files: bool) -> CredentialStore {
     CredentialStore {
