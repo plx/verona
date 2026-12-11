@@ -92,7 +92,7 @@ pub(super) fn engine(
             &cwd,
             &layout,
             &tools,
-            family,
+            selection.provider.as_str(),
             instructions,
             &providers.secret_env,
             &store,
