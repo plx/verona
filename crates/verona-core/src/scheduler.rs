@@ -284,7 +284,7 @@ impl AgentLoop {
                 edited |=
                     matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
                 let source = self.session.archive.as_ref().and_then(|archive| {
-                    archive.loaded_source(&self.setup.preamble.0, &op.call.name, &result)
+                    archive.loaded_source(&self.setup.preamble.base, &op.call.name, &result)
                 });
                 let spill = self.visible_result(&spiller, &op.call.name, result)?;
                 cause = self.settle(

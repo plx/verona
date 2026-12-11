@@ -58,6 +58,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use verona_catalog::family::ModelFamily;
 use verona_catalog::model::{Catalog, Model as CatalogModel};
 use verona_content::block::{ContentBlock, DocumentBlock, MediaSource};
 use verona_content::item::Item;
@@ -86,7 +87,7 @@ use verona_provider::request::{
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
 use verona_tokens::heuristic::{MESSAGE_OVERHEAD_TOKENS, REQUEST_OVERHEAD_TOKENS};
-use verona_tools::registry::ToolRegistry;
+use verona_tools::{registry::ToolRegistry, tool::ToolVariant};
 
 pub(crate) mod sequence;
 pub use sequence::MaterializedItem;
@@ -109,11 +110,26 @@ pub fn entry_of(source: &ProviderSourceRef) -> Option<EntryId> {
 /// definitions in registry order (spec 4.3).
 ///
 /// It is fixed for the life of an epoch. Its stored form, the JSON of the
-/// inner [`Preamble`], is the object the epoch's `preamble_ref` names, and
-/// [`prepare`] checks the two agree.
+/// base [`Preamble`] and its family alternatives, is the object named by
+/// the epoch's `preamble_ref`. [`prepare`] verifies this reference.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct RequestPreamble(pub Preamble);
+pub struct RequestPreamble {
+    /// Ordered base system blocks and tool definitions.
+    #[serde(flatten)]
+    pub base: Preamble,
+    /// Alternative presentations snapshotted under each qualified tool name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    variants: BTreeMap<String, BTreeMap<ModelFamily, ToolVariant>>,
+}
+
+impl From<Preamble> for RequestPreamble {
+    fn from(base: Preamble) -> Self {
+        Self {
+            base,
+            variants: BTreeMap::new(),
+        }
+    }
+}
 
 impl RequestPreamble {
     /// The preamble for an assembled system prompt and a tool registry.
@@ -130,10 +146,14 @@ impl RequestPreamble {
                 SystemBlock::new(format!("preamble:system:{index}"), block.text.clone())
             })
             .collect();
+        let mut variants = BTreeMap::new();
         let tools = tools
             .definitions()
             .into_iter()
             .map(|tool| {
+                if !tool.variants.is_empty() {
+                    variants.insert(tool.name.clone(), tool.variants);
+                }
                 ToolDefinition::function(
                     format!("preamble:tool:{}", tool.name),
                     tool.name,
@@ -142,7 +162,34 @@ impl RequestPreamble {
                 )
             })
             .collect();
-        Self(Preamble { system, tools })
+        Self {
+            base: Preamble { system, tools },
+            variants,
+        }
+    }
+
+    /// Lower only the presentations declared in this frozen epoch. A tool keeps
+    /// its registered name, source identity and position for every family.
+    fn for_model(&self, model: &ModelId) -> (Preamble, BTreeMap<String, Option<ModelFamily>>) {
+        let mut preamble = self.base.clone();
+        let mut selected = BTreeMap::new();
+        for tool in &mut preamble.tools {
+            if let ToolSpec::Function {
+                name,
+                description,
+                input_schema,
+            } = &mut tool.spec
+                && let Some(variants) = self.variants.get(name)
+            {
+                let variant = ToolVariant::select(variants, model.as_str());
+                if let Some((_, variant)) = variant {
+                    description.clone_from(&variant.description);
+                    input_schema.clone_from(&variant.input_schema);
+                }
+                selected.insert(name.clone(), variant.map(|(key, _)| key.clone()));
+            }
+        }
+        (preamble, selected)
     }
 
     /// The bytes the preamble is stored as.
@@ -151,7 +198,7 @@ impl RequestPreamble {
     ///
     /// When the preamble cannot be encoded.
     pub fn to_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
-        serde_json::to_vec(&self.0)
+        serde_json::to_vec(self)
     }
 
     /// The reference of the stored preamble: what an epoch's `preamble_ref`
@@ -176,7 +223,7 @@ impl RequestPreamble {
 
     /// The names of the declared tools, in order.
     pub fn tool_names(&self) -> impl Iterator<Item = &str> {
-        self.0.tools.iter().map(|tool| tool.spec.name())
+        self.base.tools.iter().map(|tool| tool.spec.name())
     }
 }
 
@@ -241,6 +288,10 @@ pub struct FrozenModelConfig {
     /// The configuration the request was built with.
     #[serde(flatten)]
     pub config: ModelConfig,
+    /// Family used for each tool with registered alternatives. A null value
+    /// records that the default definition was sent for this model.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_variants: BTreeMap<String, Option<ModelFamily>>,
     /// The recorded role resolution for an engine invocation (#109).
     /// Older frozen inputs and standalone preparation have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -882,6 +933,8 @@ pub struct PrepareInput<'a> {
 pub struct BuiltRequest {
     /// The canonical request.
     pub request: CanonicalRequest,
+    /// The variant selected for each tool with family-specific definitions.
+    pub tool_variants: BTreeMap<String, Option<ModelFamily>>,
     /// The entries that produced items, in order, one per item.
     pub item_entries: Vec<EntryId>,
     /// The sources of the included content, in order, without repeats.
@@ -910,7 +963,8 @@ pub fn build_request(
     let stack = input.path.stack()?;
 
     let mut request = CanonicalRequest::new(input.config.model.clone());
-    request.preamble = input.preamble.0.clone();
+    let (preamble, tool_variants) = input.preamble.for_model(&input.config.model);
+    request.preamble = preamble;
     input.config.apply_to(&mut request);
 
     let mut item_entries = Vec::new();
@@ -948,6 +1002,7 @@ pub fn build_request(
 
     Ok(BuiltRequest {
         request,
+        tool_variants,
         item_entries,
         included_source_refs: included.refs,
         resume_points,
@@ -1037,6 +1092,7 @@ pub(crate) fn prepare_resolved(
 
     let BuiltRequest {
         mut request,
+        tool_variants,
         item_entries,
         included_source_refs,
         resume_points,
@@ -1082,6 +1138,7 @@ pub(crate) fn prepare_resolved(
         store,
         &FrozenModelConfig {
             config: input.config.clone(),
+            tool_variants,
             role_resolution_ref,
             headers: lowered.headers.clone(),
         },
@@ -1133,6 +1190,8 @@ fn put_json(store: &dyn ObjectStore, value: &impl Serialize) -> Result<ObjectRef
 
 #[cfg(test)]
 mod tests {
+    mod variants;
+
     use std::collections::HashMap;
 
     use serde_json::json;
@@ -1192,10 +1251,10 @@ mod tests {
             let epoch_id: EpochId = ids.next_id();
             let mut preamble = RequestPreamble::default();
             preamble
-                .0
+                .base
                 .system
                 .push(SystemBlock::new("preamble:system:0", "You are terse."));
-            preamble.0.tools.push(ToolDefinition::function(
+            preamble.base.tools.push(ToolDefinition::function(
                 "preamble:tool:enter",
                 "enter",
                 "Open a scope.",
@@ -1306,11 +1365,20 @@ mod tests {
             hooks: &dyn PrepareHooks,
             adapter: &dyn ProviderAdapter,
         ) -> Result<PreparedInvocation, PrepareError> {
+            self.prepare_for("scripted-model", hooks, adapter)
+        }
+
+        fn prepare_for(
+            &self,
+            model: &str,
+            hooks: &dyn PrepareHooks,
+            adapter: &dyn ProviderAdapter,
+        ) -> Result<PreparedInvocation, PrepareError> {
             let control = EventRef {
                 session_id: self.session_id,
                 event_id: self.ids.next_id(),
             };
-            let config = ModelConfig::new("scripted-model");
+            let config = ModelConfig::new(model);
             let input = PrepareInput {
                 session_id: self.session_id,
                 invocation_id: self.ids.next_id(),
@@ -1399,7 +1467,7 @@ mod tests {
             [Role::User, Role::Assistant, Role::User, Role::Assistant]
         );
         assert_eq!(prepared.request.validate(), Ok(()));
-        assert_eq!(prepared.request.preamble, fixture.preamble.0);
+        assert_eq!(prepared.request.preamble, fixture.preamble.base);
         assert_eq!(fixture.path.len(), 5);
     }
 
@@ -1674,7 +1742,7 @@ mod tests {
     #[test]
     fn a_different_preamble_is_refused() {
         let (mut fixture, _, _) = open_scope();
-        fixture.preamble.0.system[0].text = "You are verbose.".into();
+        fixture.preamble.base.system[0].text = "You are verbose.".into();
         let error = fixture
             .prepare_with(&NoHooks, &scripted())
             .expect_err("preamble changed");
