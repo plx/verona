@@ -122,7 +122,11 @@ pub enum InvocationProgress {
     /// The harness is about to send the request.
     DispatchIntended,
     /// A dispatch attempt was observed.
-    DispatchAttempted,
+    DispatchAttempted {
+        /// The transport outcome and retry decision, when recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attempt_ref: Option<ObjectRef>,
+    },
     /// The provider acknowledged the request.
     Acknowledged,
     /// The model's output, as an immutable object.
@@ -145,7 +149,7 @@ impl InvocationProgress {
     pub const fn status(&self) -> DispatchStatus {
         match self {
             Self::DispatchIntended => DispatchStatus::DispatchIntended,
-            Self::DispatchAttempted => DispatchStatus::DispatchAttempted,
+            Self::DispatchAttempted { .. } => DispatchStatus::DispatchAttempted,
             Self::Acknowledged => DispatchStatus::Acknowledged,
             Self::OutputReceived { .. } => DispatchStatus::Responded,
             Self::Failed { .. } => DispatchStatus::Failed,
@@ -213,6 +217,9 @@ pub struct InvocationRecord {
     /// survives whatever happens after it.
     #[serde(default)]
     pub accepted: bool,
+    /// Observed transport attempts with detail objects, in dispatch order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transport_attempts: Vec<ObjectRef>,
     /// The model's output, once received.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_ref: Option<ObjectRef>,
@@ -229,6 +236,7 @@ impl InvocationRecord {
             input,
             status: DispatchStatus::Prepared,
             accepted: false,
+            transport_attempts: Vec::new(),
             output_ref: None,
             error_ref: None,
         }
@@ -261,8 +269,10 @@ impl InvocationRecord {
                 self.output_ref = Some(*output_ref);
             }
             InvocationProgress::Failed { error_ref } => self.error_ref = Some(*error_ref),
+            InvocationProgress::DispatchAttempted { attempt_ref } => {
+                self.transport_attempts.extend(*attempt_ref);
+            }
             InvocationProgress::DispatchIntended
-            | InvocationProgress::DispatchAttempted
             | InvocationProgress::Acknowledged
             | InvocationProgress::OutcomeUnknown => {}
         }
@@ -374,12 +384,44 @@ mod tests {
     }
 
     #[test]
+    fn historical_dispatches_without_attempt_objects_remain_readable() {
+        let old = serde_json::json!({"type":"dispatch_attempted"});
+        let step: InvocationProgress = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(round_trip(&step), old);
+        let mut record = InvocationRecord::prepared(input(&SequentialIdGen::new()));
+        record.record(&step);
+        assert_eq!(record.status, DispatchStatus::DispatchAttempted);
+        assert_eq!(record.transport_attempts, []);
+        assert!(round_trip(&record).get("transport_attempts").is_none());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn dispatch_history_retains_observed_references_in_order(
+            observations in proptest::collection::vec(proptest::option::of(proptest::prelude::any::<u64>()), 0..64)
+        ) {
+            let mut record = InvocationRecord::prepared(input(&SequentialIdGen::new()));
+            let mut expected = Vec::new();
+            for sample in observations {
+                let attempt_ref = sample.map(|value| ObjectRef::of(&value.to_le_bytes()));
+                record.record(&InvocationProgress::DispatchIntended);
+                record.record(&InvocationProgress::DispatchAttempted { attempt_ref });
+                expected.extend(attempt_ref);
+            }
+            record.record(&InvocationProgress::OutcomeUnknown);
+            proptest::prop_assert_eq!(&record.transport_attempts, &expected);
+            proptest::prop_assert!(!record.model_received());
+            round_trip(&record);
+        }
+    }
+
+    #[test]
     fn progress_round_trips_and_maps_to_status() {
         let ids = SequentialIdGen::new();
         let invocation_id: InvocationId = ids.next_id();
         for progress in [
             InvocationProgress::DispatchIntended,
-            InvocationProgress::DispatchAttempted,
+            InvocationProgress::DispatchAttempted { attempt_ref: None },
             InvocationProgress::Acknowledged,
             InvocationProgress::OutputReceived {
                 output_ref: ObjectRef::of(b"out"),
@@ -437,7 +479,7 @@ mod tests {
                 InvocationProgress::OutcomeUnknown,
             ] {
                 let mut record = InvocationRecord::prepared(input(&ids));
-                record.record(&InvocationProgress::DispatchAttempted);
+                record.record(&InvocationProgress::DispatchAttempted { attempt_ref: None });
                 assert!(!record.model_received());
                 record.record(&accepted_by);
                 record.record(&later);

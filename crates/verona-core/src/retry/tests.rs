@@ -1,0 +1,302 @@
+//! Scripted transport retry, provider selection, steering, and replay. Owned by #112.
+
+use std::sync::Arc;
+
+use verona_catalog::model::Catalog;
+use verona_config::load::Loader;
+use verona_content::item::{Item, Role};
+use verona_model::id::Seq;
+use verona_model::invocation::DispatchStatus;
+use verona_protocol::command::Control;
+use verona_provider::adapter::{AdapterInfo, Credentials};
+use verona_provider::error::ErrorDetail;
+use verona_store::journal::SqliteJournal;
+use verona_store::objects::MemoryObjectStore;
+use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
+use verona_tools::registry::ToolRegistry;
+
+use super::*;
+use crate::controls::read_object;
+use crate::r#loop::{LoopConfig, LoopSetup, LoopStop};
+use crate::prepare::{FrozenModelConfig, ModelConfig, RequestPreamble};
+use crate::roles::{RecordedResolution, RoleProviders};
+use crate::session::{Session, SessionEnv};
+
+struct Harness {
+    agent: AgentLoop,
+    first: Arc<ScriptedProvider>,
+    next: Arc<ScriptedProvider>,
+}
+
+fn harness(first: Vec<Turn>, next: Vec<Turn>) -> Harness {
+    let provider = |name, turns| {
+        Arc::new(ScriptedProvider::new(
+            Script::new()
+                .adapter_info(AdapterInfo::new(name, "test"))
+                .turns(turns),
+        ))
+    };
+    let first = provider("adapter-one", first);
+    let next = provider("adapter-two", next);
+    let mut providers = RoleProviders::new(Catalog::default());
+    providers.register("one", first.clone(), Credentials::None);
+    providers.register("two", next.clone(), Credentials::None);
+    let config = Loader::new()
+        .defaults(toml::toml! {
+            [roles.main]
+            [providers.priority]
+            global = ["one", "two"]
+            [providers.one.roles.main]
+            model = "alpha"
+            [providers.two.roles.main]
+            model = "beta"
+        })
+        .load()
+        .unwrap();
+    let session = Session::create(SessionEnv::new(
+        Arc::new(SqliteJournal::open_in_memory().unwrap()),
+        Arc::new(MemoryObjectStore::new()),
+    ))
+    .unwrap();
+    let mut agent = AgentLoop::start_with_providers(
+        session,
+        LoopSetup {
+            adapter: first.clone(),
+            credentials: Credentials::None,
+            tools: Arc::new(ToolRegistry::new()),
+            preamble: RequestPreamble::default(),
+            environment: None,
+            config: LoopConfig::new(ModelConfig::new("legacy")),
+        },
+        Some(&config),
+        providers,
+    )
+    .unwrap();
+    agent.submit(&Item::text(Role::User, "go")).unwrap();
+    Harness { agent, first, next }
+}
+
+fn overload(delay: Duration) -> ProviderError {
+    ProviderError::Overloaded {
+        detail: ErrorDetail::new("busy"),
+        retry_after: Some(delay),
+    }
+}
+
+fn attempts(session: &Session, invocation: InvocationId) -> Vec<TransportAttempt> {
+    session
+        .state()
+        .invocations
+        .get(invocation)
+        .unwrap()
+        .transport_attempts
+        .iter()
+        .map(|r| read_object(session, *r).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn overload_then_success_reuses_exact_bytes_and_journals_the_server_delay() {
+    let delay = Duration::from_millis(12);
+    let mut h = harness(
+        vec![Turn::error(overload(delay)), Turn::new().text("done")],
+        vec![],
+    );
+    let start = Instant::now();
+    let outcome = h.agent.run().await.unwrap();
+    assert!(start.elapsed() >= delay);
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    let [id] = outcome.invocations[..] else {
+        panic!("expected one invocation")
+    };
+    assert_eq!(outcome.operations, []);
+    let requests = h.first.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    assert_eq!(h.next.requests(), []);
+
+    let live = h.agent.session();
+    let replay = Session::open(live.env().clone(), live.id()).unwrap();
+    assert_eq!(live.state(), replay.state());
+    let record = replay.state().invocations.get(id).unwrap();
+    let history = attempts(&replay, id);
+    assert_eq!(history.len(), 2);
+    assert_eq!(
+        (
+            history[0].number,
+            history[1].number,
+            history[0].max_attempts
+        ),
+        (1, 2, 3)
+    );
+    let TransportOutcome::RetryScheduled {
+        error_ref,
+        delay: actual,
+        source: DelaySource::RetryAfter,
+    } = history[0].outcome
+    else {
+        panic!("expected retry-after")
+    };
+    let failure: FailureRecord = read_object(&replay, error_ref).unwrap();
+    assert!(failure.message.contains("busy"));
+    assert_eq!(actual, delay);
+    assert_eq!(
+        history[1].outcome,
+        TransportOutcome::Succeeded {
+            output_ref: record.output_ref.unwrap()
+        }
+    );
+    let rows = live
+        .env()
+        .journal
+        .read_events(&live.id(), Seq::ZERO)
+        .unwrap();
+    let invocation: Vec<_> = rows
+        .iter()
+        .filter(|row| row.kind.as_str().starts_with("invocation."))
+        .collect();
+    assert_eq!(invocation.len(), 6); // prepared, intent, observed, intent, observed, output
+    for pair in invocation.windows(2) {
+        assert!(pair[1].caused_by.contains(&live.event_ref(pair[0].id)));
+    }
+}
+
+#[tokio::test]
+async fn persistent_overload_changes_provider_and_records_two_linked_frozen_inputs() {
+    let mut h = harness(
+        (0..3)
+            .map(|_| Turn::error(overload(Duration::ZERO)))
+            .collect(),
+        vec![Turn::new().text("fallback")],
+    );
+    let outcome = h.agent.run().await.unwrap();
+    let [primary, fallback] = outcome.invocations[..] else {
+        panic!("two providers")
+    };
+    assert_eq!(h.first.requests().len(), 3);
+    assert_eq!(h.next.requests().len(), 1);
+    assert_eq!(h.next.requests()[0].model.as_str(), "beta");
+    let session = h.agent.session();
+    let first = session.state().invocations.get(primary).unwrap();
+    let second = session.state().invocations.get(fallback).unwrap();
+    assert_eq!(first.status, DispatchStatus::Failed);
+    assert_eq!(second.status, DispatchStatus::Responded);
+    assert_eq!(
+        first.input.context_revision_id,
+        second.input.context_revision_id
+    );
+    assert_ne!(first.input.request_ref, second.input.request_ref);
+    let cfg: FrozenModelConfig = read_object(session, second.input.model_config_ref).unwrap();
+    let choice: RecordedResolution =
+        read_object(session, cfg.role_resolution_ref.unwrap()).unwrap();
+    assert_eq!(choice.provider.as_str(), "two");
+    assert_eq!(
+        attempts(session, primary)[2].outcome,
+        TransportOutcome::GaveUp {
+            reason: GiveUpReason::AttemptsExhausted,
+            error_ref: first.error_ref.unwrap()
+        }
+    );
+    assert_eq!(attempts(session, fallback)[0].number, 1);
+    let rows = session
+        .env()
+        .journal
+        .read_events(&session.id(), Seq::ZERO)
+        .unwrap();
+    let failed = rows
+        .iter()
+        .find(|r| r.kind.as_str() == "invocation.failed")
+        .unwrap();
+    let second = rows
+        .iter()
+        .rfind(|r| r.kind.as_str() == "invocation.prepared")
+        .unwrap();
+    assert_eq!(second.caused_by, [session.event_ref(failed.id)]);
+    assert!(rows.iter().all(|r| !r.kind.as_str().starts_with("scope.")));
+}
+
+#[tokio::test]
+async fn a_hard_pin_does_not_fall_back_and_partial_output_is_never_replayed() {
+    let mut pinned = harness(vec![Turn::error(overload(Duration::from_secs(61)))], vec![]);
+    pinned
+        .agent
+        .session_mut()
+        .set_control(Control::ModelOverride {
+            role: "main".into(),
+            provider: "one".into(),
+            model: "pinned".into(),
+            effort: None,
+        })
+        .unwrap();
+    let err = pinned.agent.run().await.unwrap_err();
+    let LoopError::Invocation { invocation, .. } = err else {
+        panic!("pinned request failed")
+    };
+    assert!(matches!(
+        attempts(pinned.agent.session(), invocation)[0].outcome,
+        TransportOutcome::GaveUp {
+            reason: GiveUpReason::RetryAfterTooLong { .. },
+            ..
+        }
+    ));
+    assert_eq!(pinned.next.requests(), []);
+
+    let mut h = harness(
+        vec![
+            Turn::new()
+                .text("already shown")
+                .fail(overload(Duration::ZERO)),
+        ],
+        vec![],
+    );
+    let err = h.agent.run().await.unwrap_err();
+    let LoopError::Invocation { invocation, .. } = err else {
+        panic!("interrupted stream")
+    };
+    let history = attempts(h.agent.session(), invocation);
+    assert_eq!(history.len(), 1);
+    assert!(matches!(
+        history[0].outcome,
+        TransportOutcome::GaveUp {
+            reason: GiveUpReason::OutputDelivered,
+            ..
+        }
+    ));
+    assert_eq!(h.next.requests(), []);
+}
+
+#[tokio::test]
+async fn user_interrupt_during_retry_after_leaves_one_observed_send() {
+    let mut h = harness(vec![Turn::error(overload(Duration::from_secs(25)))], vec![]);
+    let steering = h.agent.steering();
+    let reader = h.agent.session().reader();
+    let (run, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(h.agent.run(), async {
+            while !reader
+                .state()
+                .unwrap()
+                .invocations
+                .records()
+                .any(|r| !r.transport_attempts.is_empty())
+            {
+                tokio::task::yield_now().await;
+            }
+            steering.interrupt(None).await.unwrap();
+        })
+    })
+    .await
+    .unwrap();
+    let outcome = run.unwrap();
+    assert_eq!(outcome.stop, LoopStop::Interrupted);
+    let session = h.agent.session();
+    let record = session
+        .state()
+        .invocations
+        .get(outcome.invocations[0])
+        .unwrap();
+    assert_eq!(record.transport_attempts.len(), 1);
+    let failure: FailureRecord = read_object(session, record.error_ref.unwrap()).unwrap();
+    assert!(failure.interrupted);
+    assert_eq!(h.first.requests().len(), 1);
+    assert_eq!(h.next.requests(), []);
+}
