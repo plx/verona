@@ -3031,12 +3031,21 @@ dependencies = [
  "anyhow",
  "clap",
  "insta",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "verona-config",
+ "verona-content",
  "verona-core",
+ "verona-model",
  "verona-protocol",
+ "verona-provider",
+ "verona-store",
  "verona-telemetry",
+ "verona-testkit",
+ "verona-tokens",
+ "verona-tools",
 ]
 
 [[package]]

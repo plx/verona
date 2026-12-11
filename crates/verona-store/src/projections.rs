@@ -574,13 +574,13 @@ fn project(
         Some(state) if !rewrite && through(state) == previous_head => Cow::Borrowed(state),
         Some(state) if !rewrite && through(state) < previous_head => {
             let mut state = state.clone();
-            let missing = read_events(tx, &key, through(&state), previous_head)?;
+            let missing = read_events(tx, &key, through(&state), to_sql_seq(previous_head)?)?;
             apply_events(&mut state, &key, &missing)?;
             Cow::Owned(state)
         }
         _ => {
             let mut state = SessionState::default();
-            let all = read_events(tx, &key, Seq::ZERO, previous_head)?;
+            let all = read_events(tx, &key, Seq::ZERO, to_sql_seq(previous_head)?)?;
             apply_events(&mut state, &key, &all)?;
             Cow::Owned(state)
         }
@@ -615,13 +615,27 @@ fn frontier(conn: &Connection, session: &str) -> Result<Seq, ProjectionError> {
     })
 }
 
+/// Reads all committed events in sequence order from an existing connection.
+/// A single SQLite query observes a consistent journal snapshot, including
+/// events written by clients that did not update the SQL projections.
+///
+/// # Errors
+///
+/// Returns [`ProjectionError`] when the journal cannot be read or decoded.
+pub fn session_events(
+    conn: &Connection,
+    session: &SessionId,
+) -> Result<Vec<AnyEvent>, ProjectionError> {
+    read_events(conn, &session.to_string(), Seq::ZERO, i64::MAX)
+}
+
 /// Reads and decodes a session's events in `(after, through]`, from the
 /// journal table in the same database.
 fn read_events(
     conn: &Connection,
     session: &str,
     after: Seq,
-    through: Seq,
+    through: i64,
 ) -> Result<Vec<AnyEvent>, ProjectionError> {
     let mut stmt = conn.prepare_cached(
         "SELECT seq, event_id, kind, schema_version, recorded_at, payload
@@ -629,7 +643,7 @@ fn read_events(
          WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3
          ORDER BY seq",
     )?;
-    let rows = stmt.query_map((session, to_sql_seq(after)?, to_sql_seq(through)?), |row| {
+    let rows = stmt.query_map((session, to_sql_seq(after)?, through), |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,

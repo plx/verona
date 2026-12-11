@@ -502,7 +502,16 @@ impl Catalog {
     ///
     /// Returns [`CatalogError`] if the catalog cannot be read.
     pub fn sessions(&self) -> Result<Vec<SessionRecord>, CatalogError> {
-        let conn = self.conn();
+        Self::read_sessions(&self.conn())
+    }
+
+    /// Lists the sessions from an existing catalog connection, including a
+    /// read-only one. Reads no journal files and performs no migrations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError`] if the catalog cannot be queried or decoded.
+    pub fn read_sessions(conn: &Connection) -> Result<Vec<SessionRecord>, CatalogError> {
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT {SESSION_COLUMNS} FROM sessions ORDER BY session_id"
         ))?;

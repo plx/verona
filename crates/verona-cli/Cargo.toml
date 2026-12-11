@@ -14,6 +14,13 @@ path = "src/main.rs"
 
 [dependencies]
 verona-core = { workspace = true }
+verona-content = { workspace = true }
+verona-model = { workspace = true }
+verona-provider = { workspace = true }
+verona-store = { workspace = true }
+verona-tokens = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 verona-config = { workspace = true }
 verona-telemetry = { workspace = true }
 verona-protocol = { workspace = true }
@@ -23,6 +30,8 @@ anyhow = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+verona-testkit = { workspace = true }
+verona-tools = { workspace = true }
 insta = { workspace = true }
 
 [lints]
