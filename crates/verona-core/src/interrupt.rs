@@ -227,7 +227,7 @@ impl AgentLoop {
         partial: &verona_provider::event::DecodedResponse,
         cause: EventRef,
     ) -> Result<Vec<verona_model::id::OperationId>, crate::r#loop::LoopError> {
-        use verona_content::block::{ContentBlock, ToolResultBlock};
+        use verona_content::block::ToolResultBlock;
         use verona_model::entry::EntryBody;
         use verona_model::operation::{OperationRecord, OperationSettled};
         use verona_model::refs::SourceRef;
@@ -235,22 +235,7 @@ impl AgentLoop {
         use verona_tools::result::ToolError;
 
         let invocation_id = input.invocation_id;
-        let blocks: Vec<_> = partial
-            .blocks
-            .iter()
-            .enumerate()
-            .filter(|(i, block)| {
-                !partial.incomplete.contains(i)
-                    && matches!(
-                        block,
-                        ContentBlock::ToolCall(_)
-                            | ContentBlock::Reasoning(_)
-                            | ContentBlock::Text(_)
-                    )
-            })
-            .map(|(_, block)| block.clone())
-            .collect();
-        let output = Item::assistant(blocks);
+        let output = finished_output(partial);
         if output.tool_calls().next().is_none() {
             return Ok(Vec::new());
         }
@@ -336,4 +321,22 @@ impl AgentLoop {
         self.session.commit(drafts)?;
         Ok(operations)
     }
+}
+
+fn finished_output(partial: &verona_provider::event::DecodedResponse) -> Item {
+    use verona_content::block::ContentBlock;
+    let blocks: Vec<_> = partial
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(i, block)| {
+            !partial.incomplete.contains(i)
+                && matches!(
+                    block,
+                    ContentBlock::ToolCall(_) | ContentBlock::Reasoning(_) | ContentBlock::Text(_)
+                )
+        })
+        .map(|(_, block)| block.clone())
+        .collect();
+    Item::assistant(blocks)
 }

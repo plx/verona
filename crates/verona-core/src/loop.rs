@@ -79,6 +79,7 @@ use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
 
 use crate::controls::{SessionSettings, SettingsError, read_object};
+use crate::interrupt::RunInput;
 use crate::prepare::{
     CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
     prepare_resolved,
@@ -289,6 +290,20 @@ const fn provider_failure_kind() -> ErrorKind {
 }
 
 impl FailureRecord {
+    pub(crate) fn outcome(&self) -> InvocationOutcome {
+        if self.interrupted {
+            InvocationOutcome::Interrupted
+        } else {
+            InvocationOutcome::Failed {
+                error: ErrorInfo {
+                    kind: self.kind,
+                    message: self.message.clone(),
+                    request_id: self.request_id.clone(),
+                },
+            }
+        }
+    }
+
     fn of(failure: &InvocationFailure, partial: Option<DecodedResponse>) -> Self {
         let partial = match failure {
             InvocationFailure::Provider(ProviderError::StreamInterrupted { decoded, .. }) => {
@@ -344,7 +359,7 @@ pub struct AgentLoop {
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
     providers: RoleProviders,
-    pub(crate) steering: crate::interrupt::RunInput,
+    pub(crate) steering: RunInput,
     state: LoopState,
     cache_plan: Option<(
         verona_roles::prefs::ProviderId,
@@ -435,7 +450,7 @@ impl AgentLoop {
             cache_plan: None,
             events: InvocationEvents::new(),
             scheduler: SchedulerConfig::default(),
-            steering: Default::default(),
+            steering: RunInput::default(),
         })
     }
 
@@ -495,7 +510,7 @@ impl AgentLoop {
         let mut invocations = Vec::new();
         let mut operations = Vec::new();
         let stop = self.iterate(&mut invocations, &mut operations).await;
-        self.steering = Default::default();
+        self.steering = RunInput::default();
         self.enter(LoopState::Idle);
         if let Err(LoopError::Role(error)) = &stop {
             self.events.role_error(&self.session, error);
@@ -834,21 +849,7 @@ impl AgentLoop {
         );
         let rows = self.session.commit_recorded(drafts)?;
         self.events.durable(&rows[rows.len() - 1], || {
-            stream::finished(
-                invocation_id,
-                if record.interrupted {
-                    InvocationOutcome::Interrupted
-                } else {
-                    InvocationOutcome::Failed {
-                        error: ErrorInfo {
-                            kind: record.kind,
-                            message: record.message,
-                            request_id: record.request_id,
-                        },
-                    }
-                },
-                record.partial.as_ref(),
-            )
+            stream::finished(invocation_id, record.outcome(), record.partial.as_ref())
         });
         Ok((self.session.event_ref(failed), record.partial))
     }
@@ -1584,7 +1585,7 @@ mod tests {
                 .unwrap();
             let observing = Session::open(env, session).unwrap();
             let queued = observing.state().inbox.get(id).unwrap();
-            assert!(queued.presented_in.is_empty());
+            assert_eq!(queued.presented_in, []);
             assert!(queued.handled.is_none());
             assert!(
                 observing
@@ -1644,6 +1645,19 @@ mod tests {
         let invocation = h.state().invocations.get(outcome.invocations[0]).unwrap();
         let record: FailureRecord =
             read_object(h.agent.session(), invocation.error_ref.unwrap()).unwrap();
+        let reader = crate::api::SessionReader::open(&h.env, h.agent.session().id()).unwrap();
+        let mut history = reader.subscribe(Seq::ZERO).unwrap();
+        let mut finished = Vec::new();
+        while let Some(event) = history.next().await {
+            let event = event.unwrap();
+            if let ClientEvent::Durable(row) = event
+                && let verona_protocol::event::Durable::InvocationFinished { outcome, .. } =
+                    row.event
+            {
+                finished.push(outcome);
+            }
+        }
+        assert_eq!(finished, [InvocationOutcome::Interrupted]);
         assert!(record.interrupted);
         assert_eq!(record.partial.unwrap().incomplete, [2]);
         assert!(!h.kinds().iter().any(|k| k == "operation.started"));

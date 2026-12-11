@@ -399,29 +399,7 @@ impl AgentLoop {
                 Effect::Ask => {
                     let request =
                         ApprovalRequest::new(id.to_string(), &info, &args, &decision, matcher);
-                    if let Some(outcome) = self
-                        .steering
-                        .wait(
-                            &mut self.session,
-                            Some(invocation),
-                            self.scheduler.approvals.ask(&request),
-                        )
-                        .await
-                    {
-                        if self.permission_mode()? != mode {
-                            denied = Some("permission mode changed during approval".into());
-                        } else {
-                            if !outcome.is_allowed() {
-                                denied = Some(
-                                    outcome
-                                        .deny_message()
-                                        .unwrap_or("approval denied")
-                                        .to_owned(),
-                                );
-                            }
-                            approval = Some(outcome);
-                        }
-                    }
+                    (approval, denied) = self.ask_for_call(invocation, &request, mode).await?;
                 }
                 Effect::Allow => {}
             }
@@ -466,6 +444,30 @@ impl AgentLoop {
             denied,
             context,
         })
+    }
+
+    async fn ask_for_call(
+        &mut self,
+        invocation: InvocationId,
+        request: &ApprovalRequest,
+        mode: Mode,
+    ) -> Result<(Option<ApprovalOutcome>, Option<String>), LoopError> {
+        let outcome = self
+            .steering
+            .wait(
+                &mut self.session,
+                Some(invocation),
+                self.scheduler.approvals.ask(request),
+            )
+            .await;
+        if self.permission_mode()? != mode {
+            return Ok((None, Some("permission mode changed during approval".into())));
+        }
+        let denial = outcome
+            .as_ref()
+            .filter(|o| !o.is_allowed())
+            .map(|o| o.deny_message().unwrap_or("approval denied").to_owned());
+        Ok((outcome, denial))
     }
 
     fn record_authorization(

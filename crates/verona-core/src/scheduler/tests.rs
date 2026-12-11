@@ -496,15 +496,15 @@ async fn interrupt_during_tools_preserves_completed_results_and_answers_unstarte
     let setup = agent.setup.clone();
     drop(agent);
     let mut agent = AgentLoop::start(Session::open(env, id).unwrap(), setup).unwrap();
-    assert!(
+    assert_eq!(
         agent
             .session
             .state()
             .inbox
             .get(message)
             .unwrap()
-            .presented_in
-            .is_empty()
+            .presented_in,
+        []
     );
     let later = agent.submit(&Item::text(Role::User, "Then stop")).unwrap();
     let messages: Vec<_> = agent
