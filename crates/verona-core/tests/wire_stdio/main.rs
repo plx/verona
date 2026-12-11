@@ -8,7 +8,7 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 use verona_core::{
-    api::EngineBuilder,
+    api::{Engine, EngineBuilder},
     r#loop::{LoopConfig, LoopSetup},
     prepare::{ModelConfig, RequestPreamble},
 };
@@ -44,7 +44,7 @@ impl Tool for ExampleTool {
     }
 }
 
-async fn peer(dir: &Path) {
+fn engine(dir: &Path) -> Engine {
     let script = Script::new()
         .turn(Turn::new().tool_call("fixture-call", "example", json!({})))
         .turn(Turn::new().text("wire complete"));
@@ -60,7 +60,7 @@ async fn peer(dir: &Path) {
         environment: None,
         config: LoopConfig::new(ModelConfig::new("scripted")),
     };
-    let engine = EngineBuilder::new(
+    EngineBuilder::new(
         Arc::new(ProjectStore::open(dir, Arc::new(ModelIndexer)).expect("project store")),
         SessionProjectAssigned {
             project_id: "wire".into(),
@@ -71,8 +71,11 @@ async fn peer(dir: &Path) {
         setup,
     )
     .interactive_approvals()
-    .build();
-    verona_protocol::wire::serve_stdio(&engine)
+    .build()
+}
+
+async fn peer(dir: &Path) {
+    verona_protocol::wire::serve_stdio(&engine(dir))
         .await
         .expect("serve real pipes");
 }
@@ -201,6 +204,25 @@ async fn scenario() {
 
     let mut second = Client::new(dir.path());
     second.initialize().await;
+    // Replay without creating a new writer or appending a resume receipt.
+    second
+        .call(
+            9,
+            "session/subscribe",
+            json!({"session":session,"after":cursor}),
+        )
+        .await;
+    second
+        .until(|n| n["method"] == "session/subscription_closed")
+        .await;
+    assert!(second.seen.contains(&final_event));
+    assert!(
+        second
+            .seen
+            .iter()
+            .all(|n| n["params"]["event"]["type"] != "session_resumed")
+    );
+    second.seen.clear();
     second
         .call(
             6,
@@ -234,14 +256,88 @@ async fn scenario() {
     second.close().await;
 }
 
+async fn reconnect_during_approval() {
+    use futures::StreamExt;
+    use verona_protocol::{
+        command::{ApprovalAnswer, ClientCommand, Command as Action, InputPart},
+        wire::{FeedItem, Subscribe, WireEngine},
+    };
+    let dir = tempfile::tempdir().expect("project directory");
+    let engine = engine(dir.path());
+    let original = engine
+        .open(ClientCommand::new(
+            "start",
+            Action::StartSession {
+                cwd: None,
+                controls: vec![],
+            },
+        ))
+        .expect("create session");
+    let session = original.id();
+    let mut pending = original.approvals();
+    original
+        .submit(ClientCommand::new(
+            "prompt",
+            Action::SendMessage {
+                session,
+                content: vec![InputPart::text("run the example")],
+            },
+        ))
+        .await
+        .expect("receive prompt");
+    pending
+        .wait_for(|questions| !questions.is_empty())
+        .await
+        .expect("wait for approval");
+    drop(pending);
+    let head = original.reader().head().expect("journal head");
+    drop(original);
+    let mut subscribed = engine
+        .subscribe(
+            Subscribe {
+                session,
+                after: head,
+            },
+            true,
+        )
+        .expect("reattach to waiting writer");
+    let handle = subscribed.active.expect("active writer");
+    assert_eq!(handle.reader().head().expect("journal head"), head);
+    let Some(Ok(FeedItem::Approvals(snapshot))) = subscribed.feed.next().await else {
+        panic!("reconnected client should receive the already pending question");
+    };
+    let approval = snapshot
+        .pending
+        .first()
+        .expect("pending approval")
+        .approval
+        .clone();
+    handle
+        .submit(ClientCommand::new(
+            "allow",
+            Action::AnswerApproval {
+                session,
+                approval,
+                answer: ApprovalAnswer::AllowOnce,
+            },
+        ))
+        .await
+        .expect("answer pending approval");
+    handle.wait_idle().await.expect("finish the turn");
+    assert!(handle.reader().head().expect("advanced journal") > head);
+}
+
 #[tokio::main]
 async fn main() {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--wire-test-peer")) {
         peer(Path::new(&args.next().expect("fixture directory"))).await;
     } else {
-        tokio::time::timeout(Duration::from_secs(30), scenario())
-            .await
-            .expect("stdio integration timed out");
+        tokio::time::timeout(Duration::from_secs(30), async {
+            scenario().await;
+            reconnect_during_approval().await;
+        })
+        .await
+        .expect("stdio integration timed out");
     }
 }

@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 use verona_model::id::SessionId;
 
-use super::{FeedItem, Initialized, MAX_FRAME_LEN, Subscribe, WireEngine, WireSession, rpc};
+use super::{FeedItem, Initialized, MAX_FRAME_LEN, Subscribe, WireEngine, rpc};
 
 pub(super) struct Connection<'a, E: WireEngine> {
     pub(super) engine: &'a E,
@@ -34,24 +34,29 @@ impl<E: WireEngine> Connection<'_, E> {
     }
 
     pub(super) fn follow(&mut self, sub: Subscribe) -> Result<(), ErrorObjectOwned> {
-        let handle = self.sessions.get(&sub.session).ok_or_else(|| {
-            ErrorObjectOwned::owned(
-                -32004,
-                "Open the session on this connection first",
-                Some(sub.session),
-            )
-        })?;
         let negotiated = |cap| {
             self.initialized
                 .as_ref()
                 .is_some_and(|h| h.capabilities.iter().any(|name| name == cap))
         };
         let previews = negotiated("live_previews");
-        let feed = handle
-            .subscribe(sub.after, negotiated("pending_approvals"))
+        let subscription = self
+            .engine
+            .subscribe(sub, negotiated("pending_approvals"))
             .map_err(|e| ErrorObjectOwned::owned(-32004, &e.message, Some(&e)))?;
         let session = sub.session;
-        let frames = feed
+        if let Some(handle) = subscription.active {
+            self.sessions.insert(session, handle);
+        }
+        // An error ends this subscription even if another source (such as
+        // pending approvals) would otherwise keep the merged stream alive.
+        let until_error = stream::unfold(Some(subscription.feed), |feed| async move {
+            let mut feed = feed?;
+            let item = feed.next().await?;
+            let next = item.is_ok().then_some(feed);
+            Some((item, next))
+        });
+        let frames = until_error
             .filter_map(move |item| {
                 let frame = match item {
                     Ok(FeedItem::Event(event)) if event.is_durable() || previews => {

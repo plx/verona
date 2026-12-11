@@ -1,16 +1,16 @@
 //! Framing, negotiation and transport contracts for JSON-RPC clients (#286).
 
 use async_trait::async_trait;
-use futures::stream::{self, BoxStream, StreamExt};
+use futures::stream::{self, StreamExt};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::io;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use verona_model::id::{IdGen, Seq, SequentialIdGen, SessionId};
+use verona_model::id::{IdGen, SequentialIdGen, SessionId};
 use verona_protocol::{
     command::ClientCommand,
     event::{ErrorInfo, ErrorKind, Rejection},
-    wire::{self, FeedItem, WireEngine, WireSession},
+    wire::{self, Subscribe, Subscription, WireEngine, WireSession},
 };
 
 struct Example;
@@ -21,6 +21,19 @@ impl WireEngine for Example {
     }
     fn open(&self, _: ClientCommand) -> Result<Self, Rejection> {
         Ok(Self)
+    }
+    fn subscribe(&self, request: Subscribe, _: bool) -> Result<Subscription<Self>, ErrorInfo> {
+        let feed = if request.after.get() == 99 {
+            stream::iter(["first", "another"])
+                .map(|message| Err(ErrorInfo::new(ErrorKind::Storage, message)))
+                .boxed()
+        } else {
+            stream::empty().boxed()
+        };
+        Ok(Subscription {
+            active: Some(Self),
+            feed,
+        })
     }
 }
 
@@ -35,13 +48,6 @@ impl WireSession for Example {
             cmd.command.session(),
             ErrorInfo::new(ErrorKind::InvalidCommand, "fixture rejection"),
         ))
-    }
-    fn subscribe(
-        &self,
-        _: Seq,
-        _: bool,
-    ) -> Result<BoxStream<'static, Result<FeedItem, ErrorInfo>>, ErrorInfo> {
-        Ok(stream::empty().boxed())
     }
 }
 
@@ -179,4 +185,44 @@ async fn local_socket_accepts_the_current_user_and_preserves_existing_paths() {
     result.unwrap();
     drop(listener);
     assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn a_subscription_read_error_closes_that_feed_and_keeps_the_connection_available() {
+    use tokio::io::AsyncBufReadExt;
+    let (client, server) = tokio::io::duplex(1024);
+    let (incoming, outgoing) = tokio::io::split(server);
+    let host = wire::serve(&Example, incoming, outgoing);
+    let talk = async {
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = tokio::io::BufReader::new(read).lines();
+        let init = request(1, "initialize", json!({"version":1}));
+        let follow = request(
+            2,
+            "session/subscribe",
+            json!({"session":Example.id(),"after":99}),
+        );
+        write
+            .write_all(format!("{init}\n{follow}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut frames = Vec::new();
+        for _ in 0..4 {
+            let line = lines.next_line().await.unwrap().unwrap();
+            frames.push(serde_json::from_str::<Value>(&line).unwrap());
+        }
+        assert_eq!(frames[2]["method"], "session/subscription_error");
+        assert_eq!(frames[2]["params"]["error"]["message"], "first");
+        assert_eq!(frames[3]["method"], "session/subscription_closed");
+        let stop = request(3, "session/unsubscribe", json!({"session":Example.id()}));
+        write
+            .write_all(format!("{stop}\n").as_bytes())
+            .await
+            .unwrap();
+        let result: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(result["id"], 3);
+    };
+    let (result, ()) = tokio::join!(host, talk);
+    result.unwrap();
 }

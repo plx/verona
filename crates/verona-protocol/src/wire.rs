@@ -12,10 +12,12 @@
 //! A successful command returns its session. A rejected command returns a
 //! JSON-RPC error with the correlated rejection in `error.data`.
 //!
-//! After starting or resuming a session, call `session/subscribe` with
+//! Call `session/subscribe` with
 //! `{session, after}` to follow its events strictly after a journal cursor.
 //! `session/event` notifications carry canonical client events. Re-subscribing
-//! replaces the session's previous cursor. `session/unsubscribe` with
+//! replaces the session's previous cursor. A new connection can subscribe by
+//! ID to an active writer, including a writer waiting for approval. A session
+//! without an active writer replays its durable history and closes the feed. `session/unsubscribe` with
 //! `{session}` stops that feed. Handles and subscriptions are connection-local.
 //!
 //! Optional `live_previews` enables ephemeral events. Optional
@@ -106,7 +108,7 @@ pub struct SessionRef {
 /// Begins a durable catch-up and live subscription.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 pub struct Subscribe {
-    /// A session opened on this connection.
+    /// The session in this project.
     #[schemars(with = "SessionIdSchema")]
     pub session: SessionId,
     /// Last durable sequence already received. Zero replays from the beginning.
@@ -150,6 +152,22 @@ pub enum FeedItem {
     Approvals(Approvals),
 }
 
+/// A session's catch-up stream and its live command handle, if a writer exists.
+pub struct Subscription<S> {
+    /// Attached live writer. A read-only replay leaves this absent.
+    pub active: Option<S>,
+    /// Durable events after the cursor, followed by any live updates.
+    pub feed: BoxStream<'static, Result<FeedItem, ErrorInfo>>,
+}
+
+impl<S: std::fmt::Debug> std::fmt::Debug for Subscription<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Subscription")
+            .field("active", &self.active)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The engine operations used by a local wire connection.
 pub trait WireEngine: Send + Sync {
     /// The host's handle to a session opened on this connection.
@@ -164,6 +182,17 @@ pub trait WireEngine: Send + Sync {
     ///
     /// Returns the original correlated engine rejection.
     fn open(&self, command: ClientCommand) -> Result<Self::Session, Rejection>;
+
+    /// Subscribes to a running writer or replays the project journal without opening one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error for a missing session or inaccessible history.
+    fn subscribe(
+        &self,
+        request: Subscribe,
+        approvals: bool,
+    ) -> Result<Subscription<Self::Session>, ErrorInfo>;
 }
 
 /// A session attached to the wire connection.
@@ -178,15 +207,4 @@ pub trait WireSession: Send + Sync {
     ///
     /// Returns the original correlated engine rejection.
     async fn submit(&self, command: ClientCommand) -> Result<(), Rejection>;
-
-    /// Catches up from the supplied cursor, then follows the live writer.
-    ///
-    /// # Errors
-    ///
-    /// Returns a read error when this session cannot be followed.
-    fn subscribe(
-        &self,
-        after: Seq,
-        approvals: bool,
-    ) -> Result<BoxStream<'static, Result<FeedItem, ErrorInfo>>, ErrorInfo>;
 }
