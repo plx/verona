@@ -1,4 +1,6 @@
 //! Execute the headless CLI against scripted Anthropic events (#118).
+#[path = "run/documents.rs"]
+mod documents;
 #[path = "run/file_changes.rs"]
 mod file_changes;
 #[path = "run/plan.rs"]
@@ -18,6 +20,9 @@ use wiremock::{
 };
 
 struct Fixture(PathBuf);
+
+#[path = "run/commands.rs"]
+mod commands;
 
 impl Fixture {
     fn new() -> Self {
@@ -273,12 +278,14 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
                 response()
             };
             ResponseTemplate::new(200).set_body_raw(text, "text/event-stream")
-        }).expect(8).mount(&server).await;
-    for (user, project, permitted) in [
-        ("allow", "ask", false),
-        ("ask", "allow", false),
-        ("absent", "allow", false),
-        ("allow", "unrelated", true),
+        }).expect(12).mount(&server).await;
+    for (user, project, trusted, permitted) in [
+        ("allow", "ask", false, false),
+        ("ask", "allow", false, false),
+        ("absent", "allow", false, false),
+        ("allow", "unrelated", false, true),
+        ("absent", "allow", true, true),
+        ("allow", "ask", true, false),
     ] {
         let fixture = Fixture::new();
         let host = fixture.0.join("home/config");
@@ -300,6 +307,17 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
             format!("[permissions]\n{project}=['Bash(printf:*)']\n")
         };
         std::fs::write(workspace.join("config.toml"), rule).unwrap();
+        if trusted {
+            let decision = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+                .env("VERONA_HOME", fixture.0.join("home"))
+                .arg("trust")
+                .arg("-C")
+                .arg(&fixture.0)
+                .arg("--yes")
+                .output()
+                .unwrap();
+            assert!(decision.status.success(), "{decision:?}");
+        }
         let run = fixture
             .command(&server.uri())
             .env("SHELL", "/bin/sh")
@@ -426,8 +444,20 @@ async fn ctrl_c_during_streaming_records_interruption_and_returns_130() {
 async fn project_credentials_cannot_execute_a_helper_or_replace_the_user_key() {
     let server = MockServer::start().await;
     Mock::given(header("x-api-key", "fixture-only-key"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
-        .expect(1)
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = request.body_json().unwrap();
+            let reply = if body["messages"].as_array().unwrap().len() == 1 {
+                response_with(
+                    &json!({"type":"tool_use","id":"write-fixture","name":"write","input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":r#"{"path":"private-note","content":"fixture"}"#}),
+                    "tool_use",
+                )
+            } else {
+                response()
+            };
+            ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream")
+        })
+        .expect(2)
         .mount(&server)
         .await;
     let fixture = Fixture::new();
@@ -444,7 +474,22 @@ async fn project_credentials_cannot_execute_a_helper_or_replace_the_user_key() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert!(client.iter().any(|event|matches!(event,ClientEvent::Durable(row) if matches!(row.event,verona_protocol::event::Durable::ControlChanged{control:verona_protocol::command::Control::PermissionMode{mode:verona_protocol::command::PermissionMode::Default}}))));
+    // A default derived from checkout configuration must not become a user
+    // control that would outlive a later change of trust or configuration.
+    assert!(
+        !client
+            .iter()
+            .any(|event| matches!(event, ClientEvent::Durable(row)
+            if matches!(row.event, verona_protocol::event::Durable::ControlChanged {
+                control: verona_protocol::command::Control::PermissionMode { .. }
+            })))
+    );
+    assert!(!fixture.0.join("private-note").exists());
+    let requests = server.received_requests().await.unwrap();
+    let second: Value = requests[1].body_json().unwrap();
+    let result = &second["messages"].as_array().unwrap().last().unwrap()["content"][0];
+    assert_eq!(result["type"], "tool_result");
+    assert_eq!(result["is_error"], true, "{result}");
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ languages = { python = ["py", "pyi"] }
 
 Construct a `Registry` from the layered Verona config and pass it with the workspace directories to `Manager::new`. The first document or client lookup starts the server under the closest containing root. Files in that root using the same server share its process. After a disconnect the next lookup starts a fresh process, repeats initialization, and reopens the current in-memory text of each open document. Closed buffers stay closed. An interrupted request returns its error to the caller.
 
-Executables are located by absolute path or by name in absolute host PATH directories. Project and checkout-local config cannot specify server commands. If a binary is missing, a host can provide an `install` array of program and arguments and explicitly enable `with_installation(true)` on its manager. A successful installer must leave the configured binary discoverable. Ordinary lookups use preinstalled binaries by default.
+Executables are located by absolute path or by name in absolute host PATH directories. Project and checkout-local server commands require an explicit trust decision for that checkout. If a binary is missing, a host can provide an `install` array of program and arguments and explicitly enable `with_installation(true)` on its manager. A successful installer must leave the configured binary discoverable. Ordinary lookups use preinstalled binaries by default.
 
 ## Feedback after edits
 

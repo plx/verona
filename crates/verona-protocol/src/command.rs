@@ -106,6 +106,23 @@ pub enum Command {
         /// The message, in order.
         content: Vec<InputPart>,
     },
+    /// Run a named local command as a plain expansion or contracted scope.
+    InvokeCommand {
+        /// The session that will run a registered local command.
+        #[schemars(with = "SessionIdSchema")]
+        session: SessionId,
+        /// Exact registered name, optionally prefixed with a slash.
+        name: String,
+        /// Positional arguments after tokenization.
+        #[serde(default)]
+        arguments: Vec<String>,
+        /// Original argument text when available for whole-input substitutions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        /// Requested tool grants the invoking client explicitly authorizes for this attempt.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        grants: Vec<String>,
+    },
     /// Stop the current model request and cancel running tool calls. The
     /// session stays open and waits for the next message.
     Interrupt {
@@ -149,6 +166,7 @@ impl Command {
             Self::StartSession { .. } => "start_session",
             Self::ResumeSession { .. } => "resume_session",
             Self::SendMessage { .. } => "send_message",
+            Self::InvokeCommand { .. } => "invoke_command",
             Self::Interrupt { .. } => "interrupt",
             Self::AnswerApproval { .. } => "answer_approval",
             Self::SetControl { .. } => "set_control",
@@ -165,6 +183,7 @@ impl Command {
             Self::Shutdown { session } => *session,
             Self::ResumeSession { session }
             | Self::SendMessage { session, .. }
+            | Self::InvokeCommand { session, .. }
             | Self::Interrupt { session }
             | Self::AnswerApproval { session, .. }
             | Self::SetControl { session, .. } => Some(*session),
@@ -413,6 +432,16 @@ mod tests {
                 "cmd-7",
                 Command::Shutdown {
                     session: Some(session),
+                },
+            ),
+            ClientCommand::new(
+                "cmd-8",
+                Command::InvokeCommand {
+                    session,
+                    name: "review".into(),
+                    arguments: vec!["main".into()],
+                    input: None,
+                    grants: vec!["read".into()],
                 },
             ),
         ]

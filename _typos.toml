@@ -1,2 +1,6 @@
 [files]
 extend-exclude = ["target/", "Cargo.lock"]
+
+# Proper name preserved verbatim in the upstream Codex notice.
+[default.extend-words]
+Ratatui = "Ratatui"

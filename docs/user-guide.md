@@ -13,6 +13,10 @@ Run `verona commands list` to see available slash commands with their names, arg
 
 Use `verona commands invoke /review main` to print the rendered goal for a local `review.md` command. `verona commands invoke /review main --json` also prints its template identity, requested capabilities, tool grants, role and result contract. Listing and local invocation work without provider credentials. Embedded clients can register a connected MCP server's prompts in this registry and invoke them by qualified name. [Slash command definitions and runtime](../crates/verona-commands/README.md#list-and-invoke-commands)
 
+Run a template with `verona run --command review --command-arg main`. Repeat `--command-arg` for each argument. A definition without a result contract submits its rendered goal as a user message. A contracted command opens a scope, loads its indexed manuals and uses its optional role while the scope is active. Embedding applications can supply manuals through `RequestPreamble::index_manuals`. A missing manual rejects the command before the scope opens.
+
+Pass `--command-grant TOOL` for each declared tool you approve in this attempt. For a command that requests `scope_finish`, `--command-grant scope_finish` gives standing approval for its own schema-validated finish. Nested scopes still require their own lifecycle approval. Host denials apply, and the grant expires when the attempt closes. With `--output-format json`, a completed command includes its validated `command_result`. A turn that ends before validation exits with status 1 and reports `incomplete`.
+
 ## Diagnose a setup
 
 Run `verona doctor` before the first model call or when a run fails during setup. To check a particular project's configuration and storage, pass its working directory. Use the same `-c KEY=VALUE` overrides you would pass to `run`. A named profile can supply the same settings across commands with `VERONA_PROFILE=careful`. Use `verona config watch --json` to follow file edits and see which effective keys changed. [Configuration profiles](configuration.md#named-profiles-and-live-changes)
@@ -66,6 +70,10 @@ Use `verona models resolve main --explain` to see why the headless runtime selec
 
 
 Use `read` or `view_image` to inspect a local screenshot. Both accept a file path and return a native image in the next model request. Verona recognizes PNG, JPEG, GIF, WebP, BMP, TIFF and ICO, including extensionless images with a recognized signature. It displays the first frame, applies the recorded orientation, and resizes oversized images proportionally. The preview has a longest side of at most 1,568 pixels and at most 3.5 MB of encoded image bytes before base64. Source files are limited to 64 MiB and decoded pixels to 192 MiB. `view_image` checks both its named permissions and the file's read permissions.
+
+For PDFs, `read` interprets `offset` as the first page (counting from one) and `limit` as the page count. For example, `{"path":"guide.pdf","offset":4,"limit":2}` returns pages four and five as a PDF. A call can return up to 100 pages from a source up to 32 MiB and 4,096 pages. A partial PDF contains the selected page artwork and the fonts, forms and images it uses. Interactive annotations, attachments and document metadata are omitted from partial reads. When the provider limits the total media in a request, Verona reserves space for user attachments, then keeps the newest tool results native. Older PDF results that exceed the remaining budget become extracted text for that invocation. Older images beyond the limit become text notices. The saved tool results keep their original media. A provider without native PDF input gets extracted text from the selected pages. A scan without a text layer reports that no extractable text is available.
+
+For Jupyter notebooks, `offset` and `limit` select cells. The tool returns source and recorded outputs in file order, including stream text, errors, display results and PNG or JPEG images. Each read includes up to 20 image previews within a shared 3.5 MB budget. When images are omitted, the result gives the count and includes their plain-text captions when available. Notebook reads support nbformat 3 and 4. They display saved results without executing cells.
 
 ### Model-specific tool definitions
 

@@ -14,6 +14,7 @@ use verona_config::{
 use verona_instructions::find_git_root;
 use verona_permissions::claude::{SettingsSource, import_rules};
 use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
+use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
 use verona_protocol::command::PermissionMode;
 
 pub(crate) fn instruction_settings(
@@ -59,19 +60,16 @@ pub(crate) fn load(
     layout: &StorageLayout,
     overrides: &[ConfigOverride],
 ) -> Result<(Config, Config)> {
-    let config = loader(cwd, layout, overrides)?.load()?;
-    // A project may contribute model preferences, but may not start
-    // credential helpers or grant its own tool permissions.
-    let host = Config::from_layers(
-        config.schema().clone(),
-        config
-            .layers()
-            .iter()
-            .filter(|l| !matches!(l.layer(), Layer::Project | Layer::Local))
-            .cloned()
-            .collect(),
-    )?;
+    let mut config = loader(cwd, layout, overrides)?.load()?;
+    let trust = workspace_trust(cwd, layout)?;
+    config.set_workspace_trusted(trust.status()? == TrustStatus::Trusted);
+    // Credential helpers and provider endpoints always come from the host.
+    let host = config.host_settings()?;
     Ok((config, host))
+}
+
+pub(crate) fn workspace_trust(cwd: &Path, layout: &StorageLayout) -> Result<WorkspaceTrust> {
+    Ok(WorkspaceTrust::new(layout, &config_root(cwd))?)
 }
 
 pub(crate) fn approval_files(
@@ -82,7 +80,8 @@ pub(crate) fn approval_files(
     let project = ProjectIdentity::resolve(config_root(cwd))?;
     Ok(
         verona_permissions::remember::ApprovalFiles::new(layout, project)
-            .with_profile(config.selected_profile()),
+            .with_profile(config.selected_profile())
+            .with_workspace_trust(config.workspace_trusted()),
     )
 }
 
@@ -154,9 +153,8 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
             }
         }
         for rule in entries {
-            // Workspace trust is tracked in #184. A project file may restrict
-            // a headless run, but widening its own permissions requires trust.
-            if !matches!(source, RuleLayer::Project | RuleLayer::Local)
+            if config.workspace_trusted()
+                || !matches!(source, RuleLayer::Project | RuleLayer::Local)
                 || rule.effect != Effect::Allow
             {
                 rules.push(source, rule);
@@ -164,4 +162,64 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
         }
     }
     Ok(rules)
+}
+
+#[cfg(test)]
+mod trust_tests {
+    use super::*;
+    use verona_config::{layer::LayerData, schema::Schema};
+    #[test]
+    fn only_trusted_checkout_settings_supply_programs_and_grants() {
+        let layer = |authority, tool: &str| {
+            LayerData::from_toml(authority, "config.toml",
+            &format!("[hooks]\ncommand='{tool}'\n[mcp.servers.{tool}]\ncommand='fixture'\n[permissions]\nallow=['mcp__{tool}__read']\ndeny=['mcp__{tool}__write']\n")).unwrap()
+        };
+        let personal = layer(Layer::Personal, "private");
+        let mut all = Config::from_layers(
+            Schema::builtin(),
+            vec![
+                layer(Layer::Project, "shared"),
+                personal,
+                layer(Layer::Local, "local"),
+            ],
+        )
+        .unwrap();
+        for approved in [false, true] {
+            all.set_workspace_trusted(approved);
+            let policy = all.execution_settings().unwrap();
+            for server in ["shared", "local"] {
+                assert_eq!(
+                    policy
+                        .get(&KeyPath::new(["mcp", "servers", server]))
+                        .is_some(),
+                    approved
+                );
+            }
+            assert!(
+                policy
+                    .get(&KeyPath::new(["mcp", "servers", "private"]))
+                    .is_some()
+            );
+            assert_eq!(
+                policy
+                    .get(&KeyPath::new(["hooks", "command"]))
+                    .unwrap()
+                    .as_str(),
+                Some(if approved { "local" } else { "private" })
+            );
+            let set = rules(&all).unwrap();
+            for which in [RuleLayer::Project, RuleLayer::Local] {
+                assert_eq!(
+                    set.layer(which).iter().any(|r| r.effect == Effect::Allow),
+                    approved
+                );
+                assert!(set.layer(which).iter().any(|r| r.effect == Effect::Deny));
+            }
+            assert!(
+                set.layer(RuleLayer::Personal)
+                    .iter()
+                    .any(|r| r.effect == Effect::Allow)
+            );
+        }
+    }
 }

@@ -476,6 +476,20 @@ pub trait Environment: Send + Sync + fmt::Debug {
     /// parent directories.
     async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()>;
 
+    /// Resolve the physical target used for path policy and alias checks before a mutation.
+    /// Backends without filesystem aliases can use the lexical default.
+    async fn physical_path(&self, path: &Path) -> EnvResult<PathBuf> {
+        self.resolve(path)
+    }
+
+    /// Unlink a file inside the environment. Directory removal is outside this operation.
+    async fn remove_file(&self, _path: &Path) -> EnvResult<()> {
+        Err(EnvError::Unsupported {
+            backend: self.kind(),
+            operation: "file removal",
+        })
+    }
+
     /// Reports metadata about a path, following symbolic links.
     async fn metadata(&self, path: &Path) -> EnvResult<Metadata>;
 

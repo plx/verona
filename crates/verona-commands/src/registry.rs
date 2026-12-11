@@ -264,6 +264,16 @@ impl Registry {
         Ok(())
     }
 
+    /// The active local definition a session can invoke as a scope template.
+    #[must_use]
+    pub fn template(&self, name: &str) -> Option<&Command> {
+        let key = name.strip_prefix('/').unwrap_or(name);
+        match &self.entries.get(key)?.handler {
+            Handler::Template(command) => Some(command),
+            _ => None,
+        }
+    }
+
     /// Lists active names and their provenance in deterministic order.
     pub fn list(&self) -> impl Iterator<Item = &CommandInfo> {
         self.entries.values().map(|e| &e.info)

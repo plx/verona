@@ -190,6 +190,30 @@ fn host_config_selects_server_definitions_and_project_commands_cannot_replace_th
     ));
 }
 
+#[tokio::test]
+async fn only_a_trusted_checkout_can_start_its_language_server() {
+    let space = Workspace::new();
+    let project = space.0.join(".verona");
+    fs::create_dir(&project).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/server.py");
+    fs::write(project.join("config.toml"), format!(
+        "[lsp.servers.peer]\ncommand='python3'\nargs=['{}']\nlanguages={{plaintext=['fixture']}}\n",
+        script.display(),
+    )).unwrap();
+    let mut config = Loader::new().project_root(&space.0).load().unwrap();
+    let path = space.0.join("example.fixture");
+    fs::write(&path, "sample").unwrap();
+    let untrusted = Registry::from_config(&config).unwrap();
+    assert!(untrusted.detect(&path).is_none());
+    config.set_workspace_trusted(true);
+    let mut manager =
+        Manager::new(Registry::from_config(&config).unwrap(), [space.0.clone()]).unwrap();
+    manager.open(&path, "sample".into()).await.unwrap();
+    let response = probe(&mut manager, &path, "fixture").await;
+    assert!(response.is_object(), "{response}");
+    manager.shutdown().await.unwrap();
+}
+
 proptest! {
     #[test]
     fn extension_detection_is_case_insensitive_and_filename_local(
