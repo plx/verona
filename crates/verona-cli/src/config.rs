@@ -104,6 +104,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
         }
         View::Validate => {
             let roles = load_roles(&config)?;
+            verona_decision::rules::RulesBackend::from_config(&config)?;
             settings::permission_mode(&config)?;
             settings::permission_mode(&host)?;
             let mut bases = PathBases::new(cwd);

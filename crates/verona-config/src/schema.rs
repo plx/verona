@@ -160,6 +160,8 @@ pub struct TopLevel {
     pub permissions: Table,
     /// The `checks` section.
     pub checks: Table,
+    /// The `decision` section.
+    pub decision: Table,
 }
 
 #[cfg(test)]

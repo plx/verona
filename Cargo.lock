@@ -3257,6 +3257,7 @@ dependencies = [
  "verona-content",
  "verona-core",
  "verona-credentials",
+ "verona-decision",
  "verona-exec",
  "verona-instructions",
  "verona-model",
