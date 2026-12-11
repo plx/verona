@@ -1,5 +1,7 @@
 //! Offline setup diagnostics for the headless CLI (#293).
 
+mod layouts;
+
 use crate::{Exit, args::DoctorArgs, settings};
 use serde::Serialize;
 use std::{
@@ -17,7 +19,6 @@ use verona_config::{
 };
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
-use verona_instructions::find_git_root;
 use verona_model::id::{EventId, IdGen, SystemIdGen};
 use verona_roles::{
     config::{RolesConfig, load_roles},
@@ -180,11 +181,17 @@ fn diagnose(args: &DoctorArgs) -> Report {
             "Check that the project and its Git metadata are readable.",
         ),
     }
-    let root = find_git_root(&cwd).unwrap_or_else(|| cwd.clone());
-    let manifest = root.join(".mcp.json");
-    check_manifest(&mut report, &manifest);
     match settings::load(&cwd, &layout, &args.config) {
-        Ok((config, host)) => check_config(&mut report, &config, &host, &layout),
+        Ok((config, host)) => {
+            check_config(&mut report, &config, &host, &layout);
+            if layouts::check(&mut report, &cwd, &layout, &config, &host).is_err() {
+                report.failed(
+                    "layouts",
+                    "Cannot resolve instruction settings or filesystem roots.",
+                    "Check the working directory and [instructions] configuration.",
+                );
+            }
+        }
         Err(err) => {
             // A parser's diagnostic can include the literal input. Retain its
             // location and omit values that might refer to credentials.

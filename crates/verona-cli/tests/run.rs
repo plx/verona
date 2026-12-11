@@ -31,6 +31,9 @@ impl Fixture {
             .current_dir(&self.0)
             .arg("run")
             .env("VERONA_HOME", self.0.join("home"))
+            .env("HOME", self.0.join("user"))
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("ANTHROPIC_API_KEY", "fixture-only-key")
             .env_remove("OPENAI_API_KEY")
             .env("ANTHROPIC_BASE_URL", url)
@@ -1384,5 +1387,46 @@ async fn instruction_imports_reach_the_frozen_request_under_host_authority() {
                 < system.find("Use the fixture greeting.").unwrap()
         );
         assert_eq!(system.contains("Outside import fixture."), allow);
+    }
+}
+
+#[tokio::test]
+async fn a_claude_only_project_loads_its_instructions_and_can_disable_that_source() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let fixture = Fixture::new();
+    std::fs::create_dir(fixture.0.join(".claude")).unwrap();
+    std::fs::rename(
+        fixture.0.join("AGENTS.md"),
+        fixture.0.join(".claude/CLAUDE.md"),
+    )
+    .unwrap();
+    for enabled in [true, false] {
+        let output = fixture
+            .command(&server.uri())
+            .args([
+                "fixture prompt",
+                "-c",
+                &format!("instructions.sources.claude={enabled}"),
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let requests = server.received_requests().await.unwrap();
+    for (request, enabled) in requests.iter().zip([true, false]) {
+        let body: Value = request.body_json().unwrap();
+        assert_eq!(
+            body["system"]
+                .to_string()
+                .contains("Use the fixture greeting."),
+            enabled
+        );
     }
 }

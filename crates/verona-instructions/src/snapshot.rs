@@ -249,6 +249,7 @@ pub struct InstructionLoader {
     user_dir: Option<PathBuf>,
     cap_bytes: u64,
     import_settings: crate::imports::InstructionSettings,
+    harness_homes: crate::layouts::HarnessHomes,
 }
 
 impl InstructionLoader {
@@ -262,6 +263,7 @@ impl InstructionLoader {
             user_dir: None,
             cap_bytes: DEFAULT_CAP_BYTES,
             import_settings: crate::imports::InstructionSettings::default(),
+            harness_homes: crate::layouts::HarnessHomes::default(),
         }
     }
 
@@ -286,6 +288,25 @@ impl InstructionLoader {
     pub fn with_settings(mut self, settings: crate::imports::InstructionSettings) -> Self {
         self.import_settings = settings;
         self
+    }
+
+    /// Include the supplied host-level Claude and Codex instruction roots.
+    #[must_use]
+    pub fn with_harness_homes(mut self, homes: crate::layouts::HarnessHomes) -> Self {
+        self.harness_homes = homes;
+        self
+    }
+
+    /// Describe the external paths visible to this loader, including
+    /// disabled sources. The list includes skill and MCP configuration paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the working directory cannot be resolved.
+    pub fn harness_layouts(&self) -> Result<crate::layouts::LayoutReport, LoadError> {
+        Ok(self
+            .plan()?
+            .harness_layouts(&self.harness_homes, self.import_settings.sources))
     }
 
     /// Sets the cap on instruction content, in bytes.
@@ -318,7 +339,7 @@ impl InstructionLoader {
     /// Returns an error if the working directory cannot be resolved.
     pub fn load(&self) -> Result<InstructionSnapshot, LoadError> {
         let plan = self.plan()?;
-        let discovery = plan.discover_ordered(self.import_settings.precedence);
+        let discovery = plan.discover_ordered(&self.import_settings, &self.harness_homes);
         Ok(crate::imports::read(
             &plan,
             discovery,
@@ -356,18 +377,10 @@ impl InstructionLoader {
         // time. Canonical identities deduplicate content only in the reader.
         let mut searched_dirs = HashSet::new();
         loop {
-            let mut discovery = plan.closest_ordered(
-                path,
-                &HashSet::new(),
-                self.import_settings.precedence,
-                &searched_dirs,
-            )?;
+            let mut discovery =
+                plan.closest_ordered(path, &HashSet::new(), &self.import_settings, &searched_dirs)?;
             discovery.skipped.retain(|s| !loaded.skipped.contains(s));
-            let next_dir = discovery
-                .files
-                .first()
-                .and_then(|f| f.path.parent())
-                .map(Path::to_owned);
+            let next_dir = discovery.matched_dir.take();
             if loaded.skipped.is_empty() {
                 discovery.roots.retain(|candidate| {
                     !loaded
