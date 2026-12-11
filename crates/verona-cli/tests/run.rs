@@ -1,6 +1,8 @@
 //! Execute the headless CLI against scripted Anthropic events (#118).
 #[path = "run/documents.rs"]
 mod documents;
+#[path = "run/file_changes.rs"]
+mod file_changes;
 
 use serde_json::{Value, json};
 use std::{

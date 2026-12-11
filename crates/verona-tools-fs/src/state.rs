@@ -138,6 +138,8 @@ pub struct ReadRecord {
     pub range: ReadRange,
     /// Whether that came from a read or a write.
     pub origin: RecordOrigin,
+    /// An external content change has been confirmed since this observation.
+    pub stale: bool,
 }
 
 /// The result of a successful [`FileStateTracker::check_write`].
@@ -233,6 +235,7 @@ impl FileStateTracker {
                 snapshot,
                 range,
                 origin: RecordOrigin::Read,
+                stale: false,
             },
         );
     }
@@ -247,6 +250,7 @@ impl FileStateTracker {
                 snapshot,
                 range: ReadRange::Full,
                 origin: RecordOrigin::Write,
+                stale: false,
             },
         );
     }
@@ -255,6 +259,15 @@ impl FileStateTracker {
     #[must_use]
     pub fn get(&self, path: &Path) -> Option<ReadRecord> {
         self.lock().get(&key(path)).cloned()
+    }
+
+    /// Mark the observed revision stale without invalidating a newer read or write.
+    pub fn mark_stale(&self, path: &Path, observed: &FileSnapshot) {
+        if let Some(record) = self.lock().get_mut(&key(path))
+            && record.snapshot == *observed
+        {
+            record.stale = true;
+        }
     }
 
     /// Drops the record for `path`, returning it.
@@ -302,7 +315,9 @@ impl FileStateTracker {
             (None, None) => Ok(WriteCheck::NewFile),
             (None, Some(_)) => Err(StaleFile::NotRead { path }),
             (Some(_), None) => Err(StaleFile::Deleted { path }),
-            (Some(record), Some(current)) if record.snapshot.same_contents(current) => {
+            (Some(record), Some(current))
+                if !record.stale && record.snapshot.same_contents(current) =>
+            {
                 Ok(WriteCheck::Unchanged(record))
             }
             (Some(_), Some(_)) => Err(StaleFile::Modified { path }),
@@ -316,7 +331,9 @@ impl FileStateTracker {
     pub fn check_metadata(&self, path: &Path, modified: Option<SystemTime>, len: u64) -> Freshness {
         match self.lock().get(&key(path)) {
             None => Freshness::Untracked,
-            Some(record) if record.snapshot.metadata_matches(modified, len) => Freshness::Unchanged,
+            Some(record) if !record.stale && record.snapshot.metadata_matches(modified, len) => {
+                Freshness::Unchanged
+            }
             Some(_) => Freshness::Changed,
         }
     }
