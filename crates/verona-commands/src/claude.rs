@@ -1,0 +1,296 @@
+//! Import Claude Code command files and subagent profiles into Verona definitions (#238).
+
+mod arguments;
+mod discovery;
+mod tools;
+pub(crate) use arguments::Arguments;
+pub use discovery::{Report, Warning, discover_agents, discover_commands};
+
+use crate::{
+    agent::{self, Agent, ModelPin},
+    command::{self, Command, definition_name, frontmatter},
+};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Component, Path},
+};
+use thiserror::Error;
+use verona_prompt::template::{TemplateDigest, TemplateRef};
+
+/// Host information for resolving tool complements, MCP server selections and model aliases.
+/// Populate this with the host's available tools and locally configured model choices.
+#[derive(Debug, Default)]
+pub struct Sources {
+    /// Available Verona tool names used when importing a deny-list without an allow-list.
+    pub tools: BTreeSet<String>,
+    /// Claude model aliases that this host can resolve to concrete models.
+    pub models: BTreeMap<String, ModelPin>,
+}
+
+/// A command or profile and fields that could only be partially imported.
+#[derive(Debug)]
+pub struct Imported<T> {
+    /// Ordinary Verona definition, ready to render or delegate.
+    pub value: T,
+    /// Unsupported field names and semantic differences in deterministic order.
+    pub warnings: BTreeSet<String>,
+}
+
+/// Invalid metadata or a restriction that could not be represented.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// Invalid filename, delimiters, or empty required text.
+    #[error(transparent)]
+    Format(#[from] command::Error),
+    /// Frontmatter was not a YAML mapping.
+    #[error("invalid Claude frontmatter: {0}")]
+    Yaml(#[source] Box<serde_saphyr::Error>),
+    /// A field had the wrong type, an empty required value, or malformed content.
+    #[error("invalid Claude definition field {0}")]
+    Field(&'static str),
+    /// Loading the file would silently drop a requested runtime restriction or model selection.
+    #[error("cannot import Claude definition with unsupported {0}")]
+    Unsupported(String),
+}
+
+type Header = BTreeMap<String, Value>;
+
+fn header(source: &str) -> Result<(Header, &str), Error> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let (yaml, body) = if source
+        .lines()
+        .next()
+        .is_some_and(|line| line.trim_end() == "---")
+    {
+        frontmatter(source)?
+    } else {
+        ("", source)
+    };
+    if body.trim().is_empty() {
+        return Err(command::Error::Empty("body").into());
+    }
+    if yaml.trim().is_empty() {
+        Ok((Header::new(), body))
+    } else {
+        Ok((
+            serde_saphyr::from_str(yaml).map_err(|e| Error::Yaml(Box::new(e)))?,
+            body,
+        ))
+    }
+}
+
+fn string(fields: &mut Header, key: &'static str) -> Result<Option<String>, Error> {
+    fields
+        .remove(key)
+        .map(|v| match v {
+            Value::String(s) if !s.trim().is_empty() => Ok(s),
+            _ => Err(Error::Field(key)),
+        })
+        .transpose()
+}
+
+fn list(fields: &mut Header, key: &'static str) -> Result<Option<Vec<String>>, Error> {
+    fields
+        .remove(key)
+        .map(|v| match v {
+            Value::String(s) => Ok(vec![s]),
+            Value::Array(items) => items
+                .into_iter()
+                .map(|v| match v {
+                    Value::String(s) => Ok(s),
+                    _ => Err(Error::Field(key)),
+                })
+                .collect(),
+            _ => Err(Error::Field(key)),
+        })
+        .transpose()
+}
+
+fn unsupported(fields: &Header, restricted: &[&str]) -> Result<BTreeSet<String>, Error> {
+    let restrictions = restricted
+        .iter()
+        .filter(|field| fields.contains_key(**field))
+        .copied()
+        .collect::<Vec<_>>();
+    if restrictions.is_empty() {
+        Ok(fields.keys().cloned().collect())
+    } else {
+        Err(Error::Unsupported(restrictions.join(", ")))
+    }
+}
+
+fn command_name(relative: &Path) -> Result<String, Error> {
+    let mut parts = Vec::new();
+    for component in relative.parent().into_iter().flat_map(Path::components) {
+        let Component::Normal(s) = component else {
+            return Err(command::Error::Name.into());
+        };
+        let s = s.to_str().ok_or(command::Error::Name)?;
+        if s.contains([':', '\\']) || s.chars().any(char::is_whitespace) {
+            return Err(command::Error::Name.into());
+        }
+        parts.push(s);
+    }
+    let leaf = definition_name(relative)?;
+    if leaf.contains(':') {
+        return Err(command::Error::Name.into());
+    }
+    parts.push(leaf);
+    Ok(parts.join(":"))
+}
+
+/// Reads a file relative to a Claude `commands/` directory. Subdirectories
+/// form colon-separated namespaces. Imported Markdown uses Claude argument
+/// substitutions and preserves literal template syntax.
+///
+/// # Errors
+///
+/// Reports malformed metadata and restrictions unavailable to a Verona command.
+pub fn command(
+    relative: &Path,
+    source: &str,
+    sources: &Sources,
+) -> Result<Imported<Command>, Error> {
+    let name = command_name(relative)?;
+    let (mut fields, body) = header(source)?;
+    let description = string(&mut fields, "description")?.unwrap_or_else(|| {
+        body.lines()
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_owned()
+    });
+    let hint = string(&mut fields, "argument-hint")?;
+    let names: Vec<String> = list(&mut fields, "arguments")?
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|s| s.split_whitespace().map(str::to_owned))
+        .collect();
+    if names.iter().any(|s| {
+        !s.as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+            || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            || s == "ARGUMENTS"
+    }) || names.iter().collect::<BTreeSet<_>>().len() != names.len()
+    {
+        return Err(Error::Field("arguments"));
+    }
+    let allow = list(&mut fields, "allowed-tools")?.unwrap_or_default();
+    let mut warnings = unsupported(
+        &fields,
+        &[
+            "disallowed-tools",
+            "context",
+            "agent",
+            "hooks",
+            "user-invocable",
+            "paths",
+        ],
+    )?;
+    let grants = tools::names("allowed-tools", &allow, sources, &mut warnings)?;
+    if body.contains("!`")
+        || body
+            .lines()
+            .any(|line| line.trim_start().starts_with("```!"))
+    {
+        return Err(Error::Unsupported("dynamic shell injection".into()));
+    }
+    if body.contains("${CLAUDE_") {
+        warnings.insert("Claude runtime variables remain literal".into());
+    }
+    let reference = TemplateRef {
+        id: format!("claude/commands/{name}.md"),
+        digest: TemplateDigest::of(source),
+    };
+    let metadata = command::Metadata {
+        description,
+        argument_hint: hint,
+        capabilities: Vec::new(),
+        tool_grants: grants.into_iter().collect(),
+        role: None,
+        result_contract: None,
+    };
+    Ok(Imported {
+        value: Command::imported(
+            name,
+            metadata,
+            reference,
+            Arguments {
+                body: body.to_owned(),
+                names,
+            },
+        ),
+        warnings,
+    })
+}
+
+/// Reads a Claude subagent profile. The declared name selects the profile.
+/// Explicit allow/deny lists become a frozen, exact Verona tool ceiling.
+///
+/// # Errors
+///
+/// Reports missing required fields, unresolvable model names, or an unrepresentable restriction.
+pub fn agent(path: &Path, source: &str, sources: &Sources) -> Result<Imported<Agent>, Error> {
+    let filename = definition_name(path)?;
+    let (mut fields, body) = header(source)?;
+    let name = string(&mut fields, "name")?.ok_or(Error::Field("name"))?;
+    if !name
+        .bytes()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    {
+        return Err(Error::Field("name"));
+    }
+    let description = string(&mut fields, "description")?.ok_or(Error::Field("description"))?;
+    let model = string(&mut fields, "model")?;
+    let allow = list(&mut fields, "tools")?;
+    let deny = list(&mut fields, "disallowedTools")?;
+    let mut warnings = unsupported(
+        &fields,
+        &[
+            "permissionMode",
+            "isolation",
+            "hooks",
+            "maxTurns",
+            "mcpServers",
+            "skills",
+        ],
+    )?;
+    let model = match model {
+        None => None,
+        Some(key) if sources.models.contains_key(&key) => sources.models.get(&key).cloned(),
+        Some(key) if key.starts_with("claude-") => Some(ModelPin {
+            provider: "anthropic".into(),
+            model: key.into(),
+        }),
+        Some(key) => return Err(Error::Unsupported(format!("model {key}"))),
+    };
+    let mut allowed = allow
+        .map(|r| tools::names("tools", &r, sources, &mut warnings))
+        .transpose()?;
+    if let Some(deny) = deny {
+        let denied = tools::names("disallowedTools", &deny, sources, &mut warnings)?;
+        allowed
+            .get_or_insert_with(|| sources.tools.clone())
+            .retain(|t| !denied.contains(t));
+    }
+    Ok(Imported {
+        value: Agent {
+            name,
+            metadata: agent::Metadata {
+                description,
+                role: "child".into(),
+                model,
+                inherit_overrides: true,
+                tools: allowed,
+            },
+            prompt: body.to_owned(),
+            reference: TemplateRef {
+                id: format!("claude/agents/{filename}.md"),
+                digest: TemplateDigest::of(source),
+            },
+        },
+        warnings,
+    })
+}

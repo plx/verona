@@ -1,0 +1,89 @@
+//! Translate common Claude tool declarations to Verona's exact tool names (#238).
+
+use super::{Error, Sources};
+use std::collections::BTreeSet;
+
+pub(super) fn names(
+    field: &'static str,
+    raw: &[String],
+    sources: &Sources,
+    warnings: &mut BTreeSet<String>,
+) -> Result<BTreeSet<String>, Error> {
+    let mut result = BTreeSet::new();
+    for line in raw {
+        // Delimit rules only at top level. A shell command or file specifier can contain spaces.
+        let mut depth = 0_i32;
+        let parts = line.split(|c: char| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            depth == 0 && (c.is_whitespace() || c == ',')
+        });
+        for rule in parts.filter(|s| !s.is_empty()) {
+            let (name, qualifier) = rule
+                .split_once('(')
+                .map_or((rule, None), |(n, q)| (n, Some(q)));
+            let denied = field == "disallowedTools";
+            if let Some(qualifier) = qualifier {
+                if !qualifier.ends_with(')') {
+                    return Err(Error::Field(field));
+                }
+                if !denied {
+                    warnings.insert(format!("{field}: skipped qualified {name} allowance"));
+                    continue;
+                }
+            }
+            if let Some(qualified) = name.strip_prefix("mcp__") {
+                if let Some(prefix) = name
+                    .strip_suffix('*')
+                    .filter(|p| p.ends_with("__") && !p.contains('*'))
+                {
+                    result.extend(
+                        sources
+                            .tools
+                            .iter()
+                            .filter(|tool| tool.starts_with(prefix))
+                            .cloned(),
+                    );
+                    continue;
+                }
+                if !name.contains('*') {
+                    if qualified.contains("__") {
+                        result.insert(name.to_owned());
+                    } else {
+                        let prefix = format!("{name}__");
+                        result.extend(
+                            sources
+                                .tools
+                                .iter()
+                                .filter(|tool| tool.starts_with(&prefix))
+                                .cloned(),
+                        );
+                    }
+                    continue;
+                }
+            }
+            if name == "Agent" || name == "Task" {
+                result.extend(["child_spawn", "child_send", "child_wait"].map(str::to_owned));
+            } else if let Some(tool) = verona_permissions::claude::builtin_name(name) {
+                result.insert(tool.to_owned());
+                if denied && name == "Edit" {
+                    result.insert("multi_edit".into());
+                }
+                if denied && name == "Read" {
+                    result.insert("view_image".into());
+                }
+            } else if denied {
+                return Err(Error::Unsupported(format!("{field}: {name}")));
+            } else {
+                warnings.insert(format!("{field}: unknown tool {name}"));
+            }
+        }
+        if depth != 0 {
+            return Err(Error::Field(field));
+        }
+    }
+    Ok(result)
+}

@@ -3978,6 +3978,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "verona-config",
+ "verona-permissions",
  "verona-prompt",
  "verona-roles",
  "verona-tools",

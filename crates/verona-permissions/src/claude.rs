@@ -124,16 +124,8 @@ fn translate(
         }
         return Ok(vec![Rule::new(effect, mcp_selector(effect, name)?)]);
     }
-    let tool = match name {
-        "Bash" => "shell",
-        "Read" => "read",
-        "Edit" => "edit",
-        "MultiEdit" => "multi_edit",
-        "Write" => "write",
-        "Glob" => "glob",
-        "Grep" => "grep",
-        _ => return Err("no corresponding Verona built-in or supported tool-name pattern"),
-    };
+    let tool = builtin_name(name)
+        .ok_or("no corresponding Verona built-in or supported tool-name pattern")?;
     let bare = || Rule::new(effect, ToolSelector::name(tool));
     let Some(spec) = spec else {
         return Ok(vec![bare()]);
@@ -171,6 +163,21 @@ fn translate(
             })
         })
         .collect())
+}
+
+/// Maps a Claude file or shell tool name to its Verona registration.
+#[must_use]
+pub fn builtin_name(name: &str) -> Option<&'static str> {
+    match name {
+        "Bash" => Some("shell"),
+        "Read" => Some("read"),
+        "Edit" => Some("edit"),
+        "MultiEdit" => Some("multi_edit"),
+        "Write" => Some("write"),
+        "Glob" => Some("glob"),
+        "Grep" => Some("grep"),
+        _ => None,
+    }
 }
 
 fn mcp_selector(effect: Effect, name: &str) -> Result<ToolSelector, Unsupported> {
