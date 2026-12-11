@@ -441,56 +441,27 @@ impl Session {
         // This keeps credentials, unknown sections and shadowed values out
         // of the journal, including an overridden secret from a lower layer.
         load_roles(config)?;
-        let mode_path = KeyPath::new(["permissions", "default_mode"]);
-        if let Some(value) = config.get(&mode_path) {
-            parse_mode(value)?;
-        }
         let layers = config.layers();
-        let mut contributions = vec![toml::Table::new(); layers.len()];
-        // Only the host controls spending limits. A checkout cannot raise a
-        // ceiling chosen by the caller. Keep provenance for the winning leaves.
         let host = config.host_settings()?;
-        let requested = trust::mode(config)?;
-        let clipped =
-            !config.workspace_trusted() && requested.limited_by(trust::mode(&host)?) != requested;
+        let mut contributions = trust::policy(config, &host)?;
+        // Spending limits remain host-controlled even in trusted checkouts.
         let budget = KeyPath::new(["budgets"]);
         crate::budgets::Limits::parse(host.get(&budget))?;
         let root = KeyPath::root();
         let effective = config.provenance_under(&root).filter(|(key, _)| {
-            (*key != &mode_path || !clipped)
-                && matches!(
-                    key.segments().first().map(String::as_str),
-                    Some("roles" | "providers" | "permissions")
-                )
+            matches!(
+                key.segments().first().map(String::as_str),
+                Some("roles" | "providers")
+            )
         });
-        let host_mode = host.provenance_under(&mode_path).filter(|_| clipped);
-        for (key, provenance) in effective
-            .chain(host.provenance_under(&budget))
-            .chain(host_mode)
-        {
-            // Only the latest contributing layer with this source owns it.
-            if let Some((index, value)) =
-                layers.iter().enumerate().rev().find_map(|(index, layer)| {
-                    let value = key.lookup(layer.values())?;
-                    (layer.source_of(key) == provenance.effective).then_some((index, value))
-                })
-            {
-                insert(&mut contributions[index], key.segments(), value.clone());
-            }
-        }
-        // A checkout may supply its automatic shell check after the host
-        // records trust for this exact working tree.
-        for (index, layer) in layers.iter().enumerate().rev().filter(|(_, layer)| {
-            config.workspace_trusted() || !matches!(layer.layer(), Layer::Project | Layer::Local)
-        }) {
-            if let Some(command) = crate::checks::command(layer.values())? {
-                insert(
-                    &mut contributions[index],
-                    KeyPath::new(["checks", "after_edit"]).segments(),
-                    toml::Value::String(command.to_owned()),
-                );
-                break;
-            }
+        for (key, provenance) in effective.chain(host.provenance_under(&budget)) {
+            trust::record_leaf(
+                layers,
+                &mut contributions,
+                key,
+                &provenance.effective,
+                false,
+            );
         }
         let mut drafts = Vec::new();
         for (layer, values) in layers.iter().zip(contributions) {
@@ -630,10 +601,10 @@ mod tests {
         let host = LayerData::from_toml(
             Layer::User,
             "host.toml",
-            "[checks]\nafter_edit='printf private'\n[budgets.session]\ntokens=100",
+            "[permissions]\nallow=['Read']\n[checks]\nafter_edit='printf private'\n[budgets.session]\ntokens=100",
         )
         .unwrap();
-        let project = LayerData::from_toml(Layer::Local,"project.toml", "[permissions]\ndefault_mode='bypass'\n[checks]\nafter_edit='printf checkout'\n[budgets.session]\ntokens=999").unwrap();
+        let project = LayerData::from_toml(Layer::Local,"project.toml", "[permissions]\ndefault_mode='bypass'\nallow=['Write']\nrules=[{effect='allow', tool={name='write'}}, {effect='deny', tool={name='stop'}}]\n[checks]\nafter_edit='printf checkout'\n[budgets.session]\ntokens=999").unwrap();
         let mut config = Config::from_layers(
             verona_config::schema::Schema::builtin(),
             vec![host, project],
@@ -652,6 +623,14 @@ mod tests {
                 .unwrap();
             let state = session.settings().unwrap();
             assert_eq!(state.permission_mode, mode);
+            let permissions = &state.ambient["permissions"];
+            assert_eq!(
+                permissions["allow"][0].as_str(),
+                Some(if approved { "Write" } else { "Read" })
+            );
+            let rules = permissions["rules"].as_array().unwrap();
+            assert_eq!(rules.len(), if approved { 2 } else { 1 });
+            assert_eq!(rules.last().unwrap()["effect"].as_str(), Some("deny"));
             assert_eq!(crate::checks::command(&state.ambient).unwrap(), Some(check));
             assert_eq!(
                 state.ambient["budgets"]["session"]["tokens"].as_integer(),

@@ -64,6 +64,7 @@ pub(crate) fn before_run(
     cwd: &Path,
     layout: &StorageLayout,
     config: &mut Config,
+    host: &Config,
     args: &RunArgs,
 ) -> Result<()> {
     if config.workspace_trusted()
@@ -75,7 +76,9 @@ pub(crate) fn before_run(
         return Ok(());
     }
     let workspace = settings::workspace_trust(cwd, layout)?;
-    if (requests_authority(config) || workspace.root().join(".mcp.json").is_file())
+    let requested = settings::permission_mode(config)?;
+    let widens_mode = requested.limited_by(settings::permission_mode(host)?) != requested;
+    if (widens_mode || requests_authority(config) || workspace.root().join(".mcp.json").is_file())
         && workspace.status()? == TrustStatus::Unknown
         && let Some(answer) = ask(
             &workspace,
@@ -106,13 +109,9 @@ fn requests_authority(config: &Config) -> bool {
                 return false;
             };
             permissions
-                .get("default_mode")
-                .and_then(toml::Value::as_str)
-                .is_some_and(|mode| matches!(mode, "bypass" | "accept-edits"))
-                || permissions
-                    .get("allow")
-                    .and_then(toml::Value::as_array)
-                    .is_some_and(|rules| !rules.is_empty())
+                .get("allow")
+                .and_then(toml::Value::as_array)
+                .is_some_and(|rules| !rules.is_empty())
                 || permissions
                     .get("rules")
                     .and_then(toml::Value::as_array)

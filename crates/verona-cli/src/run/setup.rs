@@ -65,7 +65,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let layout = StorageLayout::from_env()?;
     let project = ProjectIdentity::resolve(&cwd)?;
     let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
-    crate::trust::before_run(&cwd, &layout, &mut config, args)?;
+    crate::trust::before_run(&cwd, &layout, &mut config, &host, args)?;
     let providers = settings::providers::HeadlessProviders::load(
         &host,
         verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
