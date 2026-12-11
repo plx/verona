@@ -1,5 +1,7 @@
 //! Host-approved HTTP OAuth and bounded reauthorization for remote MCP servers (#233).
 
+#[cfg(test)]
+mod tests;
 mod transport;
 pub(crate) use transport::Client;
 
@@ -142,19 +144,23 @@ impl AuthorizedEndpoint {
         extra_scopes: Vec<String>,
     ) -> Result<ApiKey, Failure> {
         let mut current = self.0.generation.clone().lock_owned().await;
-        if let Some(token) = self.stored().await?
-            && (*current != generation
-                || Some(token.expose_secret()) != rejected.map(ExposeSecret::expose_secret))
-        {
-            return Ok(token);
-        }
+        let replacement = self.stored().await?.filter(|token| {
+            *current != generation
+                || Some(token.expose_secret()) != rejected.map(ExposeSecret::expose_secret)
+        });
         let settings = self.0.clone();
         let (active, lifetime) = oneshot::channel::<()>();
         let token = tokio::task::spawn_blocking(move || {
             let mut scopes = settings.store.granted_scopes(&settings.target)?;
-            for scope in settings.scopes.iter().cloned().chain(extra_scopes) {
-                if !scopes.contains(&scope) {
-                    scopes.push(scope);
+            let required = settings.scopes.iter().chain(&extra_scopes);
+            if let Some(token) = replacement
+                && required.clone().all(|scope| scopes.contains(scope))
+            {
+                return Ok(Some(token));
+            }
+            for scope in required {
+                if !scopes.contains(scope) {
+                    scopes.push(scope.clone());
                 }
             }
             settings.store.sign_in_while(

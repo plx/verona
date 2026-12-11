@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use crate::{Endpoint, Lifecycle, McpSource, authorization::AuthorizedEndpoint};
 use serde_json::{Value, json};
 use url::Url;
 use verona_config::paths::StorageLayout;
@@ -19,7 +20,6 @@ use verona_credentials::{
         mcp::{ClientMetadata, ServerMetadata, Target, TokenStore},
     },
 };
-use verona_mcp::{Endpoint, Lifecycle, McpSource, authorization::AuthorizedEndpoint};
 use verona_tools::{context::ToolContext, source::ToolSource};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
@@ -80,7 +80,8 @@ impl Host {
     }
 }
 
-async fn issuer(resource: &str, grants: u64) -> MockServer {
+async fn issuer(resource: &str, requested: &'static [&'static str]) -> MockServer {
+    let grants = requested.len() as u64;
     let web = MockServer::start().await;
     let name = web.uri();
     let resource = resource.to_owned();
@@ -92,11 +93,7 @@ async fn issuer(resource: &str, grants: u64) -> MockServer {
             assert_eq!(fields["client_id"], CLIENT);
             assert_eq!(fields["resource"], resource);
             assert_eq!(fields["code_challenge_method"], "S256");
-            let expected = if visits.fetch_add(1, Ordering::SeqCst) == 0 {
-                "tools"
-            } else {
-                "tools extra"
-            };
+            let expected = requested[visits.fetch_add(1, Ordering::SeqCst)];
             assert_eq!(fields["scope"], expected);
             let mut redirect = Url::parse(&fields["redirect_uri"]).expect("loopback redirect");
             redirect
@@ -180,7 +177,7 @@ fn browser(prompts: Arc<AtomicUsize>) -> impl Fn(&Url) -> Result<(), OAuthError>
 #[tokio::test]
 async fn approved_remote_source_signs_in_reuses_the_grant_and_reauthorizes_a_rejected_tool_call() {
     let web = MockServer::start().await;
-    let issuer = issuer(&format!("{}/mcp", web.uri()), 2).await;
+    let issuer = issuer(&format!("{}/mcp", web.uri()), &["tools", "tools extra"]).await;
     let host = Host::new(&issuer.uri(), &web.uri());
     let prompts = Arc::new(AtomicUsize::new(0));
     let rejected = Arc::new(AtomicUsize::new(0));
@@ -263,14 +260,14 @@ async fn published_resource_metadata_must_resolve_to_the_host_approved_issuer() 
         .mount(&web)
         .await;
     let approved = Target::new(&name, url.as_str()).unwrap();
-    let (metadata, scopes) = verona_mcp::authorization::discover(&url, &approved, None)
+    let (metadata, scopes) = crate::authorization::discover(&url, &approved, None)
         .await
         .unwrap();
     assert_eq!(metadata.issuer, name);
     assert_eq!(scopes, ["tools.read"]);
     let other = Target::new("https://another.example", url.as_str()).unwrap();
     assert!(
-        verona_mcp::authorization::discover(&url, &other, None)
+        crate::authorization::discover(&url, &other, None)
             .await
             .is_err()
     );
@@ -318,7 +315,7 @@ fn audience_comparison_requires_the_approved_origin_path_segment_and_query() {
 #[tokio::test]
 async fn a_second_unauthorized_response_stops_without_a_second_login_or_replay() {
     let web = MockServer::start().await;
-    let issuer = issuer(&format!("{}/mcp", web.uri()), 1).await;
+    let issuer = issuer(&format!("{}/mcp", web.uri()), &["tools"]).await;
     Mock::given(path("/mcp"))
         .respond_with(
             ResponseTemplate::new(401)
@@ -364,4 +361,55 @@ fn abandoning_a_browser_login_drops_its_callback_without_writing_a_grant() {
         ))
     ));
     assert!(host.store.access_token(&target).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn concurrent_challenges_reuse_only_a_grant_with_all_required_scopes() {
+    use rmcp::transport::streamable_http_client::{AuthRequiredError, StreamableHttpError};
+    use tokio::sync::{Barrier, Notify};
+
+    for (scope, expected_requests, expected_token) in [
+        ("read", &["tools read"][..], "mock-access-0"),
+        (
+            "write",
+            &["tools read", "tools read write"][..],
+            "mock-access-1",
+        ),
+    ] {
+        let resource = "https://resource.example";
+        let issuer = issuer("https://resource.example/mcp", expected_requests).await;
+        let host = Host::new(&issuer.uri(), resource);
+        let Endpoint::AuthorizedHttp(endpoint) = host.endpoint(browser(Arc::default())) else {
+            unreachable!("authorized endpoint fixture")
+        };
+        let both_in_flight = Barrier::new(2);
+        let first_replayed = Notify::new();
+        let uri = host.url.as_str();
+        let challenge = |scope: &str| {
+            StreamableHttpError::AuthRequired(AuthRequiredError::new(format!(
+                "Bearer scope=\"{scope}\""
+            )))
+        };
+        let first = endpoint.send(uri, |token| async {
+            if let Some(token) = token {
+                first_replayed.notify_one();
+                return Ok(token);
+            }
+            both_in_flight.wait().await;
+            Err(challenge("read"))
+        });
+        let second = endpoint.send(uri, |token| async {
+            if let Some(token) = token {
+                return Ok(token);
+            }
+            both_in_flight.wait().await;
+            first_replayed.notified().await;
+            Err(challenge(scope))
+        });
+        let (a, b) = tokio::time::timeout(LIMIT, async { tokio::join!(first, second) })
+            .await
+            .unwrap();
+        assert_eq!(a.unwrap(), "mock-access-0");
+        assert_eq!(b.unwrap(), expected_token);
+    }
 }
