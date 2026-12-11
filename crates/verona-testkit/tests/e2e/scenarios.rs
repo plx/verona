@@ -1,0 +1,212 @@
+//! Full-engine scripted scenarios (#119). Each runs through the normal
+//! loop, checks its effects, and reopens the journal and objects from disk.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use futures::TryStreamExt;
+use serde_json::{Value, json};
+use verona_content::item::{Item, Role};
+use verona_core::api::SessionReader;
+use verona_core::r#loop::{AgentLoop, LoopConfig, LoopSetup, LoopStop};
+use verona_core::prepare::{ModelConfig, RequestPreamble};
+use verona_core::scheduler::SchedulerConfig;
+use verona_core::session::{Clock, Session, SessionEnv};
+use verona_exec::local::LocalEnvironment;
+use verona_exec::process::Shell;
+use verona_exec::shell_tool::{SharedEnvironment, ShellTool};
+use verona_model::id::{IdGen, Seq, SessionId, SystemIdGen};
+use verona_model::refs::Timestamp;
+use verona_permissions::rule::{Layer, Rule, ToolSelector};
+use verona_prompt::system::SystemPrompt;
+use verona_protocol::event::ClientEvent;
+use verona_provider::adapter::Credentials;
+use verona_store::journal::SqliteJournal;
+use verona_store::objects::FsObjectStore;
+use verona_testkit::assert_golden;
+use verona_testkit::golden::Fixtures;
+use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
+use verona_tools::context::EnvironmentHandle;
+use verona_tools::registry::{ToolOrigin, ToolRegistry};
+use verona_tools::tool::Tool;
+use verona_tools_fs::{edit::EditTool, read::ReadTool, state::FileStateTracker};
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new() -> Self {
+        let unique: SessionId = SystemIdGen.next_id();
+        let path = std::env::temp_dir().join(format!("verona-e2e-{unique}"));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Debug)]
+struct FixtureClock(verona_testkit::golden::TestClock);
+
+impl Clock for FixtureClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_millis(i64::try_from(self.0.now_millis()).unwrap())
+    }
+}
+
+fn storage(path: &Path) -> SessionEnv {
+    SessionEnv::new(
+        Arc::new(SqliteJournal::open(&path.join("journal.sqlite")).unwrap()),
+        Arc::new(FsObjectStore::open(path.join("objects")).unwrap()),
+    )
+}
+
+struct Scenario {
+    files: Workspace,
+    model: Arc<ScriptedProvider>,
+    agent: AgentLoop,
+}
+
+impl Scenario {
+    fn start(script: Script, tools: Vec<Arc<dyn Tool>>) -> Self {
+        let files = Workspace::new();
+        let work = files.0.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let environment: SharedEnvironment = Arc::new(
+            LocalEnvironment::new(&work)
+                .unwrap()
+                .with_shell(Shell::system()),
+        );
+        let fixtures = Fixtures::new();
+        let env = storage(&files.0)
+            .with_ids(Arc::new(fixtures.ids))
+            .with_clock(Arc::new(FixtureClock(fixtures.clock)));
+        let session = Session::create(env).unwrap();
+        let model = Arc::new(ScriptedProvider::new(script));
+        let mut registry = ToolRegistry::new();
+        for tool in tools {
+            registry.register(ToolOrigin::Builtin, tool).unwrap();
+        }
+        let setup = LoopSetup {
+            adapter: model.clone(),
+            credentials: Credentials::None,
+            preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry),
+            tools: Arc::new(registry),
+            environment: Some(EnvironmentHandle::new(environment)),
+            config: LoopConfig::new(ModelConfig::new("scripted")),
+        };
+        let mut agent = AgentLoop::start(session, setup).unwrap();
+        let mut scheduler = SchedulerConfig::default();
+        for name in ["edit", "shell"] {
+            scheduler
+                .rules
+                .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
+        }
+        agent.set_scheduler(scheduler);
+        Self {
+            files,
+            model,
+            agent,
+        }
+    }
+
+    async fn replay(self) -> Vec<Value> {
+        self.model.assert_finished();
+        let id = self.agent.session().id();
+        let live = self.agent.session().state().clone();
+        drop(self.agent);
+        let env = storage(&self.files.0);
+        let reopened = Session::open(env.clone(), id).unwrap();
+        assert_eq!(*reopened.state(), live);
+        let reader = SessionReader::open(&env, id).unwrap();
+        let events: Vec<ClientEvent> = reader
+            .subscribe(Seq::ZERO)
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        events.into_iter().map(|e| json!(e)).collect()
+    }
+}
+
+// ShellTool includes elapsed runtime in its structured and text results.
+// Keep the exit status, bytes, and output, which the scenario can reproduce.
+fn normalize_duration(events: &mut [Value]) {
+    for row in events {
+        let Some(result) = row["event"].get_mut("result") else {
+            continue;
+        };
+        let Some(structured) = result["structured"].as_object_mut() else {
+            continue;
+        };
+        if structured.contains_key("duration_ms") {
+            structured.insert("duration_ms".into(), json!("[duration]"));
+            for part in result["content"].as_array_mut().unwrap() {
+                if let Some(text) = part["text"].as_str() {
+                    part["text"] = json!(
+                        text.lines()
+                            .map(|line| if line.starts_with("Duration: ") {
+                                "Duration: [duration]"
+                            } else {
+                                line
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn read_edit_shell_and_finish() {
+    let script = Script::new()
+        .turn(Turn::new().tool_call("read-file", "read", json!({"path":"answer.txt"})))
+        .turn(
+            Turn::new()
+                .expect(Matcher::tool_result("read-file"))
+                .expect(Matcher::contains_text("before"))
+                .tool_call(
+                    "edit-file",
+                    "edit",
+                    json!({"path":"answer.txt","old_string":"before","new_string":"after"}),
+                ),
+        )
+        .turn(
+            Turn::new()
+                .expect(Matcher::tool_result("edit-file"))
+                .tool_call("verify", "shell", json!({"command":"cat answer.txt"})),
+        )
+        .turn(
+            Turn::new()
+                .expect(Matcher::tool_result("verify"))
+                .expect(Matcher::contains_text("Output:\nafter"))
+                .text("Changed and verified."),
+        );
+    let tracker = Arc::new(FileStateTracker::new());
+    let mut s = Scenario::start(
+        script,
+        vec![
+            Arc::new(ReadTool::new(tracker.clone())),
+            Arc::new(EditTool::new(tracker)),
+            Arc::new(ShellTool::new()),
+        ],
+    );
+    let file = s.files.0.join("work/answer.txt");
+    std::fs::write(&file, "before\n").unwrap();
+    s.agent
+        .submit(&Item::text(Role::User, "Change the answer and verify it."))
+        .unwrap();
+    let run = s.agent.run().await.unwrap();
+    assert_eq!(run.stop, LoopStop::EndTurn);
+    assert_eq!(run.invocations.len(), 4);
+    assert_eq!(run.operations.len(), 3);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "after\n");
+    let mut events = s.replay().await;
+    normalize_duration(&mut events);
+    assert_golden!("read_edit_shell", events);
+}
