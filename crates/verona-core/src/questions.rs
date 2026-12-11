@@ -273,6 +273,8 @@ mod tests {
         let listener = first.subscribe();
         let (lease, _reply) = first.register(operation, question);
         assert_eq!(listener.borrow().len(), 1);
+        let late_observer = first.subscribe();
+        assert_eq!(late_observer.borrow()[0].operation, operation);
         let choice = Answer::Option { number: 1 };
         assert!(
             second

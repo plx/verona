@@ -375,40 +375,63 @@ async fn native_clients_receive_and_answer_structured_questions_or_take_the_time
         drop(client);
         assert!(child.wait().await.unwrap().success());
         if let Some(text) = answer {
-            let (mut resumed, mut client) = stdio(&fixture, &provider.uri(), true);
-            client
-                .send(
-                    1,
-                    "initialize",
-                    json!({"version":1,"capabilities":["structured_questions"]}),
-                )
-                .await;
-            client.until(|frame| frame["id"] == 1).await;
-            client
-                .send(
-                    2,
-                    "session/resume_session",
-                    json!({"command_id":"resume","session":session}),
-                )
-                .await;
-            client.until(|frame| frame["id"] == 2).await;
-            client
-                .send(
-                    3,
-                    "session/answer_question",
-                    json!({"command_id":"choice","session":session,
-                "operation":form["operation"],"answer":{"kind":"text","text":text}}),
-                )
-                .await;
-            client.until(|frame| frame["id"] == 3).await;
-            drop(client);
-            assert!(resumed.wait().await.unwrap().success());
+            retry_recorded_answer(
+                &fixture,
+                &provider.uri(),
+                &session,
+                &form["operation"],
+                text,
+            )
+            .await;
         }
         let actor = if answer.is_some() {
             verona_model::refs::ActorRef::User
         } else {
             verona_model::refs::ActorRef::Harness
         };
-        super::ask_user::assert_recorded(&fixture, actor, answer.unwrap_or("Forest"));
+        super::ask_user::assert_recorded(&fixture, &actor, answer.unwrap_or("Forest"));
     }
+}
+
+async fn retry_recorded_answer(
+    fixture: &Fixture,
+    url: &str,
+    session: &Value,
+    operation: &Value,
+    text: &str,
+) {
+    let (mut resumed, mut client) = stdio(fixture, url, true);
+    client
+        .send(
+            1,
+            "initialize",
+            json!({"version":1,"capabilities":["structured_questions"]}),
+        )
+        .await;
+    client.until(|frame| frame["id"] == 1).await;
+    client
+        .send(
+            2,
+            "session/resume_session",
+            json!({"command_id":"resume","session":session}),
+        )
+        .await;
+    client.until(|frame| frame["id"] == 2).await;
+    client
+        .send(
+            3,
+            "session/answer_question",
+            json!({"command_id":"choice","session":session,
+                "operation":operation,"answer":{"kind":"text","text":text}}),
+        )
+        .await;
+    client.until(|frame| frame["id"] == 3).await;
+    drop(client);
+    assert!(
+        resumed
+            .wait()
+            .await
+            .expect("resumed server exits")
+            .success()
+    );
 }

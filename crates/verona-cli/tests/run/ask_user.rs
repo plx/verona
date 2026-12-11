@@ -7,7 +7,7 @@ use verona_model::refs::ActorRef;
 pub(super) async fn provider() -> MockServer {
     let provider = MockServer::start().await;
     Mock::given(method("POST")).respond_with(|req:&wiremock::Request|{
-        let body:Value=req.body_json().unwrap();
+        let body:Value=req.body_json().expect("provider JSON");
         let sse=if body["messages"].to_string().contains("tool_result") {response()} else {
             let args=json!({"question":"Which color?","options":["Ocean","Forest"],"allow_free_text":true});
             response_with(&json!({"type":"tool_use","id":"choose","name":"ask_user","input":{}}),
@@ -18,7 +18,7 @@ pub(super) async fn provider() -> MockServer {
     provider
 }
 
-pub(super) fn assert_recorded(fixture: &Fixture, actor: ActorRef, expected: &str) {
+pub(super) fn assert_recorded(fixture: &Fixture, actor: &ActorRef, expected: &str) {
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_model::{id::Seq, message::MessageReceived};
     use verona_store::{
@@ -28,19 +28,24 @@ pub(super) fn assert_recorded(fixture: &Fixture, actor: ActorRef, expected: &str
         objects::{Digest, ObjectStore},
     };
     let layout = StorageLayout::under_home(fixture.0.join("home"));
-    let project = layout.project_data(&ProjectIdentity::resolve(&fixture.0).unwrap());
-    let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).unwrap();
-    let sessions = store.session_ids().unwrap();
+    let project =
+        layout.project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture identity"));
+    let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("project store");
+    let sessions = store.session_ids().expect("open session IDs");
     let mut receipts = vec![];
     for session in sessions {
-        for row in store.read_events(&session, Seq::ZERO).unwrap() {
+        for row in store
+            .read_events(&session, Seq::ZERO)
+            .expect("read journal")
+        {
             if row.kind.as_str() == "message.received" {
-                let receipt: MessageReceived = serde_json::from_value(row.data).unwrap();
+                let receipt: MessageReceived =
+                    serde_json::from_value(row.data).expect("typed message receipt");
                 let object = store
                     .objects()
                     .get(&Digest::from_bytes(*receipt.content_ref.digest()))
-                    .unwrap();
-                let value = String::from_utf8(object.bytes).unwrap();
+                    .expect("read message object");
+                let value = String::from_utf8(object.bytes).expect("UTF-8 content object");
                 if value.contains("answer to ask_user") {
                     receipts.push((receipt.from, value));
                 }
@@ -48,7 +53,7 @@ pub(super) fn assert_recorded(fixture: &Fixture, actor: ActorRef, expected: &str
         }
     }
     assert_eq!(receipts.len(), 1, "{receipts:?}");
-    assert_eq!(receipts[0].0, actor);
+    assert_eq!(&receipts[0].0, actor);
     assert!(receipts[0].1.contains(expected), "{receipts:?}");
 }
 
@@ -81,5 +86,5 @@ async fn headless_default_reaches_the_model_and_is_recorded_as_a_harness_message
             .to_string()
             .contains("Forest")
     );
-    assert_recorded(&fixture, ActorRef::Harness, "Forest");
+    assert_recorded(&fixture, &ActorRef::Harness, "Forest");
 }

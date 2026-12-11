@@ -814,14 +814,11 @@ impl AgentLoop {
         initial: Option<String>,
         readable: bool,
     ) -> Option<String> {
-        if matches!(
-            name,
-            verona_tools_session::plan::NAME | verona_tools_session::ask_user::NAME
-        ) && !self.has_frozen_builtin(name)
-        {
-            return Some(format!(
-                "the session tool {name} is unavailable in this epoch"
-            ));
+        if name == verona_tools_session::plan::NAME && !self.has_plan(name) {
+            return Some("the session plan tool is unavailable in this epoch".into());
+        }
+        if name == verona_tools_session::ask_user::NAME && !self.has_frozen_builtin(name) {
+            return Some("the ask-user tool is unavailable in this epoch".into());
         }
         if !self.setup.tools.contains(name) {
             return Some(format!("unknown tool {name}"));
