@@ -6,10 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
-use verona_config::{
-    layer::Layer,
-    load::{Config, ConfigError},
-};
+use verona_config::load::{Config, ConfigError};
 
 /// A server command and the file extensions handled by each LSP language ID.
 #[derive(Clone, Debug, Deserialize)]
@@ -62,25 +59,20 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// Load built-in Rust and C-family definitions plus host overrides. Project
-    /// and checkout-local layers cannot supply a command or installer.
+    /// Load built-ins and host definitions. An explicitly trusted checkout may
+    /// also supply server definitions. Installation requires manager opt-in.
     ///
     /// # Errors
     /// Reports invalid host configuration or overlapping file extensions.
     pub fn from_config(config: &Config) -> Result<Self, RegistryError> {
-        let host = Config::from_layers(
-            config.schema().clone(),
-            config
-                .layers()
-                .iter()
-                .filter(|layer| !matches!(layer.layer(), Layer::Project | Layer::Local))
-                .cloned()
-                .collect(),
-        )?;
-        let credentials = host
+        let credentials = config
+            .host_settings()?
             .section::<verona_credentials::resolve::CredentialsConfig>("credentials")?
             .unwrap_or_default();
-        let custom = host.section::<Section>("lsp")?.unwrap_or_default();
+        let custom = config
+            .execution_settings()?
+            .section::<Section>("lsp")?
+            .unwrap_or_default();
         let mut definitions = BTreeMap::new();
         for (server, languages) in [
             ("rust-analyzer", vec![("rust", vec!["rs"])]),

@@ -120,6 +120,12 @@ pub struct RequestPreamble {
     /// Alternative presentations snapshotted under each qualified tool name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     variants: BTreeMap<String, BTreeMap<ModelFamily, ToolVariant>>,
+    /// Named immutable manuals advertised at this epoch's start.
+    #[serde(
+        default,
+        skip_serializing_if = "verona_model::capability::Index::is_empty"
+    )]
+    pub(crate) capability_index: verona_model::capability::Index,
 }
 
 impl From<Preamble> for RequestPreamble {
@@ -127,6 +133,7 @@ impl From<Preamble> for RequestPreamble {
         Self {
             base,
             variants: BTreeMap::new(),
+            capability_index: verona_model::capability::Index::default(),
         }
     }
 }
@@ -165,6 +172,7 @@ impl RequestPreamble {
         Self {
             base: Preamble { system, tools },
             variants,
+            capability_index: verona_model::capability::Index::default(),
         }
     }
 

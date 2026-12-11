@@ -7,7 +7,6 @@ use crate::{
 use anyhow::{Context, Result};
 use std::{path::Path, process::Command, sync::Arc, time::SystemTime};
 use verona_config::{
-    load::Config,
     paths::{ProjectSource, StorageLayout},
     personal::ProjectIdentity,
 };
@@ -68,7 +67,8 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let output_contract = output_contract(args, &cwd)?;
     let layout = StorageLayout::from_env()?;
     let project = ProjectIdentity::resolve(&cwd)?;
-    let (config, host) = settings::load(&cwd, &layout, &args.config)?;
+    let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
+    crate::trust::before_run(&cwd, &layout, &mut config, &host, args)?;
     let catalog = verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
         .load()?
         .catalog;
@@ -94,7 +94,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         }
     }
     install_logging(logging, secrets.clone())?;
-    let lsp = verona_lsp::registry::Registry::from_config(&host)?;
+    let lsp = verona_lsp::registry::Registry::from_config(&config)?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
     let (tools, files) = tools(diagnostics.as_deref())?;
     let family = if selection.provider.as_str() == "openai" {
@@ -142,7 +142,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         ),
         source: None,
     };
-    let controls = controls(args, &config, &host, selection.provider.as_str())?;
+    let controls = controls(args, selection.provider.as_str());
     let scheduler = SchedulerConfig {
         file_tracker: Some(files),
         diagnostics,
@@ -153,8 +153,12 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         ..SchedulerConfig::default()
     };
     let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
+    let mut builder = EngineBuilder::new(store, assignment, setup);
+    if args.command.is_some() {
+        builder = builder.with_commands(crate::commands::registry(&layout, &cwd, claude));
+    }
     Ok((
-        EngineBuilder::new(store, assignment, setup)
+        builder
             .with_archive_tools()
             .with_child_tools(profiles)
             .roles(providers.registry)
@@ -300,12 +304,7 @@ fn git_state(
     Some(state)
 }
 
-fn controls(
-    args: &RunArgs,
-    config: &Config,
-    host: &Config,
-    provider: &str,
-) -> Result<Vec<Control>> {
+fn controls(args: &RunArgs, provider: &str) -> Vec<Control> {
     let mut controls = Vec::new();
     let role = args.role.as_deref().unwrap_or("main");
     if args.role.is_some() {
@@ -325,12 +324,8 @@ fn controls(
         args::PermissionMode::Plan => PermissionMode::Plan,
         args::PermissionMode::Bypass => PermissionMode::Bypass,
     });
-    let effective = settings::permission_mode(config)?;
-    let host_mode = settings::permission_mode(host)?;
-    let mode =
-        explicit.or_else(|| (effective.limited_by(host_mode) != effective).then_some(host_mode));
-    if let Some(mode) = mode {
+    if let Some(mode) = explicit {
         controls.push(Control::PermissionMode { mode });
     }
-    Ok(controls)
+    controls
 }

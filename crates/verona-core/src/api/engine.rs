@@ -2,8 +2,8 @@
 
 mod child_tools;
 mod children;
-pub(crate) use children::apply_child_profile;
 pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
+pub(crate) use children::{apply_child_profile, child_permission_ceiling};
 
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;
@@ -69,6 +69,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// credentials, tool registry, system preamble and execution environment.
 #[derive(Debug, Clone)]
 pub struct EngineBuilder {
+    commands: Arc<verona_commands::registry::Registry>,
     child_limits: ChildLimits,
     child_profiles: Option<BTreeMap<String, verona_commands::agent::Agent>>,
     store: Arc<ProjectStore>,
@@ -92,6 +93,7 @@ impl EngineBuilder {
     ) -> Self {
         Self {
             store,
+            commands: Arc::new(verona_commands::registry::Registry::new()),
             project,
             setup,
             config: None,
@@ -102,6 +104,13 @@ impl EngineBuilder {
             child_limits: ChildLimits::default(),
             child_profiles: None,
         }
+    }
+
+    /// Supplies the named local command templates accepted by session clients.
+    #[must_use]
+    pub fn with_commands(mut self, commands: verona_commands::registry::Registry) -> Self {
+        self.commands = Arc::new(commands);
+        self
     }
 
     /// Makes read-only archive search and load available in new sessions.
@@ -416,6 +425,7 @@ impl Engine {
         agent.set_scheduler(scheduler);
         let reader = agent.session().reader();
         let inner = Arc::new(Active {
+            commands: self.builder.commands.clone(),
             environment: agent
                 .setup
                 .environment
@@ -482,6 +492,7 @@ enum RunState {
 
 #[derive(Debug)]
 struct Active {
+    commands: Arc<verona_commands::registry::Registry>,
     environment: Option<Arc<dyn Environment>>,
     reader: SessionReader,
     writer: Mutex<Option<AgentLoop>>,
@@ -616,6 +627,36 @@ impl SessionHandle {
             return Ok(());
         }
         let action = match command.command {
+            Command::InvokeCommand {
+                name,
+                arguments,
+                input,
+                grants,
+                ..
+            } => {
+                let template = self.inner.commands.template(&name).ok_or_else(|| {
+                    invalid(format!(
+                        "unknown local command /{}",
+                        name.trim_start_matches('/')
+                    ))
+                })?;
+                let call =
+                    crate::commands::Prepared::new(template, &arguments, input.as_deref(), grants)
+                        .map_err(invalid)?;
+                if call.rendered.result_contract.is_some() {
+                    Action::Command(Box::new(call))
+                } else {
+                    Action::Message(Arc::new(
+                        Incoming::user(
+                            vec![verona_protocol::command::InputPart::text(
+                                call.rendered.goal,
+                            )],
+                            self.inner.environment.as_ref(),
+                        )
+                        .await?,
+                    ))
+                }
+            }
             Command::SendMessage { content, .. } => Action::Message(Arc::new(
                 Incoming::user(content, self.inner.environment.as_ref()).await?,
             )),
@@ -653,6 +694,13 @@ impl SessionHandle {
             };
             let id = Some(command_id.clone());
             let result = match action {
+                Action::Command(_) => {
+                    phase
+                        .changed()
+                        .await
+                        .map_err(|_| invalid("writer closed"))?;
+                    continue;
+                }
                 Action::Message(item) => steering.send_input(item.clone(), id).await.map(|_| ()),
                 Action::Control(control) => {
                     steering.set_control(control.clone(), id).await.map(|_| ())
@@ -714,6 +762,26 @@ impl SessionHandle {
             };
         };
         match action {
+            Action::Command(call) => {
+                if let Some(role) = &call.rendered.role {
+                    let settings = agent.session.settings().map_err(storage)?;
+                    agent
+                        .providers
+                        .candidates_at(&settings, role, agent.session.env().clock.now())
+                        .map_err(|e| invalid(e.to_string()))?;
+                }
+                let setup = &agent.setup;
+                agent
+                    .session
+                    .with_command(id, |session| {
+                        call.enter(session, &setup.preamble, &setup.tools)
+                    })
+                    .map_err(|error| match error {
+                        crate::commands::EnterError::Session(error) => storage(error),
+                        error => invalid(error.to_string()),
+                    })?;
+                self.launch(writer.take().expect("writer checked above"));
+            }
             Action::Message(input) => {
                 if input.actor == ActorRef::Harness {
                     agent
@@ -741,6 +809,7 @@ impl SessionHandle {
 }
 
 enum Action {
+    Command(Box<crate::commands::Prepared>),
     Message(Arc<Incoming>),
     Control(verona_protocol::command::Control),
     Interrupt,

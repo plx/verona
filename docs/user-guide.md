@@ -7,6 +7,16 @@ cargo build --locked -p verona-cli
 ./target/debug/verona --help
 ```
 
+## List and invoke slash commands
+
+Run `verona commands list` to see available slash commands with their names, argument hints and sources. Add `--json` to inspect the path and origin for each active definition and any definitions it shadows. The built-in `/help` command lists the same registry. Project files take precedence over personal files, and native Verona definitions take precedence over Claude definitions in the same scope.
+
+Use `verona commands invoke /review main` to print the rendered goal for a local `review.md` command. `verona commands invoke /review main --json` also prints its template identity, requested capabilities, tool grants, role and result contract. Listing and local invocation work without provider credentials. Embedded clients can register a connected MCP server's prompts in this registry and invoke them by qualified name. [Slash command definitions and runtime](../crates/verona-commands/README.md#list-and-invoke-commands)
+
+Run a template with `verona run --command review --command-arg main`. Repeat `--command-arg` for each argument. A definition without a result contract submits its rendered goal as a user message. A contracted command opens a scope, loads its indexed manuals and uses its optional role while the scope is active. Embedding applications can supply manuals through `RequestPreamble::index_manuals`. A missing manual rejects the command before the scope opens.
+
+Pass `--command-grant TOOL` for each declared tool you approve in this attempt. For a command that requests `scope_finish`, `--command-grant scope_finish` gives standing approval for its own schema-validated finish. Nested scopes still require their own lifecycle approval. Host denials apply, and the grant expires when the attempt closes. With `--output-format json`, a completed command includes its validated `command_result`. A turn that ends before validation exits with status 1 and reports `incomplete`.
+
 ## Diagnose a setup
 
 Run `verona doctor` before the first model call or when a run fails during setup. To check a particular project's configuration and storage, pass its working directory. Use the same `-c KEY=VALUE` overrides you would pass to `run`. A named profile can supply the same settings across commands with `VERONA_PROFILE=careful`. Use `verona config watch --json` to follow file edits and see which effective keys changed. [Configuration profiles](configuration.md#named-profiles-and-live-changes)
@@ -115,6 +125,12 @@ Use the other scope tools when the next step changes the direction of the work.
 | `scope_export` | Register an artifact by kind and describe its contents, dependencies, and lifetime. The closing outcome links the attempt's own exports. |
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
+
+### Load capability manuals in an embedding
+
+Use `RequestPreamble::index_manuals` with the session's object store before the epoch starts. Each manual has a name, a one-line description and a full body. Startup requests show the names and descriptions. Look up a name with `RequestPreamble::capability_index` and pass its reference to `Session::change_capability` to add or remove the manual at the current context position. A host can also store a newly created manual during the session and load its immutable reference. [Capability indexes and loads](spec/data-model.md#111-an-index-in-the-preamble-loads-in-the-sequence)
+
+Choose region retention for guidance used in one attempt. After that attempt folds, the next request contains its result and the manual's body leaves the path. Use session anchoring for standing guidance and rederivable retention for trigger-driven rules. During rebuild planning, `plan_hoist` can place repeated loads from sibling attempts in their nearest shared region. The replacement names its sources and keeps the trigger. [Lifetimes and hoisting](spec/data-model.md#112-lifetimes-and-hoisting)
 
 ## Delegate to a child session
 

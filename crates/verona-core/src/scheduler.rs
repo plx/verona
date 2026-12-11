@@ -474,7 +474,16 @@ impl AgentLoop {
         };
         let mut refusal = refusal.map(str::to_owned);
         let mut answer = None;
+        let standing = if command == scope_tools::Command::Finish
+            && self.session.state().controls.approval.lifecycle_proposal
+                == verona_model::control::ApprovalMode::Manual
+        {
+            crate::commands::CommandGrant::finish_approval(&self.session)?
+        } else {
+            None
+        };
         if refusal.is_none()
+            && standing.is_none()
             && let Some(request) = call.approval_request(&self.session)
         {
             answer = self
@@ -512,7 +521,13 @@ impl AgentLoop {
             }
         }
         let facts = scope_tools::shown_inputs(&self.session, invocation, command)?;
-        let action = call.propose(&self.session, answer.as_ref(), refusal.as_deref(), facts)?;
+        let action = call.propose(
+            &self.session,
+            answer.as_ref(),
+            standing,
+            refusal.as_deref(),
+            facts,
+        )?;
         self.settle(
             op,
             group,
@@ -538,6 +553,10 @@ impl AgentLoop {
                 .map_err(SessionError::from)?;
             if let Ok(rule) = serde_json::from_slice::<ToolGrant>(&object.bytes) {
                 rule.remembered_tool_rule.apply(&mut rules);
+            } else if let Ok(grant) =
+                serde_json::from_slice::<crate::commands::CommandGrant>(&object.bytes)
+            {
+                grant.apply(&mut rules);
             }
         }
         Ok(rules)

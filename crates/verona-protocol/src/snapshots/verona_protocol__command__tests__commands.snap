@@ -92,5 +92,19 @@ expression: samples()
       "type": "shutdown",
       "session": "ses_00000000000070008000000000000000"
     }
+  },
+  {
+    "id": "cmd-8",
+    "command": {
+      "type": "invoke_command",
+      "session": "ses_00000000000070008000000000000000",
+      "name": "review",
+      "arguments": [
+        "main"
+      ],
+      "grants": [
+        "read"
+      ]
+    }
   }
 ]

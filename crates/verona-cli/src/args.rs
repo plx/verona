@@ -49,10 +49,14 @@ pub(crate) enum Command {
     Run(RunArgs),
     /// List, show, and resume sessions.
     Sessions(SessionsArgs),
+    /// Discover and invoke user-facing slash commands.
+    Commands(crate::commands::CommandsArgs),
     /// Inspect a session's journal, context, and scope tree.
     Inspect(crate::inspect::InspectArgs),
     /// List models and show how roles resolve to them.
     Models(crate::models::ModelsArgs),
+    /// Inspect or change trust for a checkout.
+    Trust(crate::trust::TrustArgs),
     /// Inspect and validate layered configuration.
     Config(crate::config::ConfigArgs),
     /// Report recorded token usage and estimated USD cost.
@@ -67,10 +71,12 @@ impl Command {
         match self {
             Self::Run(_) => "run",
             Self::Sessions(_) => "sessions",
+            Self::Commands(_) => "commands",
             Self::Inspect(_) => "inspect",
             Self::Models(_) => "models",
             Self::Config(_) => "config",
             Self::Usage(_) => "usage",
+            Self::Trust(_) => "trust",
             Self::Doctor(_) => "doctor",
         }
     }
@@ -169,6 +175,23 @@ pub(crate) struct RunArgs {
     /// The prompt. Omit it, or pass `-`, to read the prompt from standard input.
     #[arg(value_name = "PROMPT")]
     pub(crate) prompt: Option<String>,
+
+    /// Run a registered Markdown command.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["prompt", "attachments"])]
+    pub(crate) command: Option<String>,
+
+    /// Pass one command argument. Repeat to preserve argument boundaries.
+    #[arg(
+        long = "command-arg",
+        requires = "command",
+        value_name = "VALUE",
+        allow_hyphen_values = true
+    )]
+    pub(crate) command_arguments: Vec<String>,
+
+    /// Approve a tool requested by the command for this scope attempt. Repeatable.
+    #[arg(long = "command-grant", requires = "command", value_name = "TOOL")]
+    pub(crate) command_grants: Vec<String>,
 
     /// Run as this role instead of the configured default.
     #[arg(long, value_name = "ROLE")]
@@ -610,7 +633,8 @@ mod tests {
     #[test]
     fn help_snapshot_for_each_command() {
         for name in [
-            "run", "sessions", "inspect", "models", "config", "usage", "doctor",
+            "run", "sessions", "commands", "inspect", "models", "trust", "config", "usage",
+            "doctor",
         ] {
             insta::assert_snapshot!(format!("help_{name}"), long_help(&[name]));
         }

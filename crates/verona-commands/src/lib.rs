@@ -6,3 +6,4 @@ pub mod agent;
 pub mod claude;
 pub mod command;
 pub mod discover;
+pub mod registry;

@@ -19,12 +19,14 @@
 //! [`EXIT_CODES_HELP`]. Keep the two in step with [`Exit`].
 
 mod args;
+mod commands;
 mod config;
 mod doctor;
 mod inspect;
 mod models;
 mod run;
 mod settings;
+mod trust;
 mod usage;
 
 use std::process::ExitCode;
@@ -116,11 +118,29 @@ where
             }
         };
     }
+    if let args::Command::Commands(args) = &cli.command {
+        return match commands::run(args, &mut std::io::stdout().lock()) {
+            Ok(()) => Exit::Success,
+            Err(error) => {
+                eprintln!("verona commands: {error:#}");
+                Exit::Failure
+            }
+        };
+    }
     if let args::Command::Config(args) = &cli.command {
         return match config::run(args, &mut std::io::stdout().lock()) {
             Ok(exit) => exit,
             Err(error) => {
                 eprintln!("verona config: {error:#}");
+                Exit::Failure
+            }
+        };
+    }
+    if let args::Command::Trust(args) = &cli.command {
+        return match trust::run(args) {
+            Ok(()) => Exit::Success,
+            Err(error) => {
+                eprintln!("verona trust: {error:#}");
                 Exit::Failure
             }
         };
