@@ -373,7 +373,8 @@ impl Tool for GrepTool {
         };
 
         let roots: Vec<PathBuf> = env.roots().iter().map(Path::to_path_buf).collect();
-        let search = Search::new(&self.config, &args, target, is_dir, roots)?;
+        let mut search = Search::new(&self.config, &args, target, is_dir, roots)?;
+        search.read_filter = ctx.read_filter();
         let cancel = ctx.cancellation().clone();
         tokio::task::spawn_blocking(move || search.run(&cancel))
             .await
@@ -402,6 +403,7 @@ fn capitalize(message: &str) -> String {
 /// A validated search, ready to run on a blocking thread.
 #[derive(Debug)]
 struct Search {
+    read_filter: Option<Arc<dyn verona_tools::context::ReadPathFilter>>,
     mode: OutputMode,
     matcher: RegexMatcher,
     multiline: bool,
@@ -449,6 +451,7 @@ impl Search {
             .unwrap_or(config.default_limit)
             .clamp(1, config.max_limit.max(1));
         Ok(Self {
+            read_filter: None,
             mode: args.output_mode,
             matcher,
             multiline: args.multiline,
@@ -547,7 +550,9 @@ impl Search {
 
     /// The walker for a directory search.
     fn walk_builder(&self) -> WalkBuilder {
-        let mut builder = self.ignore.walk_builder(&self.target);
+        let mut builder = self
+            .ignore
+            .filtered_walk(&self.target, self.read_filter.clone());
         builder
             .types(self.types.clone())
             .overrides(self.overrides.clone())

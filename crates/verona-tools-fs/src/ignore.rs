@@ -92,9 +92,23 @@ impl IgnoreOptions {
     /// [`is_vcs_dir_name`] itself.
     #[must_use]
     pub fn walk_builder(&self, root: impl AsRef<Path>) -> WalkBuilder {
-        let mut builder = self.builder(root.as_ref());
-        if self.skip_vcs_dirs {
-            builder.filter_entry(|entry| !is_vcs_dir_name(entry.file_name()));
+        self.filtered_walk(root.as_ref(), None)
+    }
+
+    pub(crate) fn filtered_walk(
+        &self,
+        root: &Path,
+        filter: Option<std::sync::Arc<dyn verona_tools::context::ReadPathFilter>>,
+    ) -> WalkBuilder {
+        let mut builder = self.builder(root);
+        let skip_vcs = self.skip_vcs_dirs;
+        if skip_vcs || filter.is_some() {
+            builder.filter_entry(move |entry| {
+                (!skip_vcs || !is_vcs_dir_name(entry.file_name()))
+                    && filter
+                        .as_ref()
+                        .is_none_or(|policy| policy.allows(entry.path()))
+            });
         }
         builder
     }

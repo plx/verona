@@ -1,0 +1,441 @@
+//! Scripted scheduling scenarios for #111.
+
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use serde_json::json;
+use tokio::sync::Notify;
+use verona_content::item::Role;
+use verona_context::spill::{SpillHandle, SpillLimits};
+use verona_exec::local::LocalEnvironment;
+use verona_model::id::Seq;
+use verona_model::operation::OperationState;
+use verona_permissions::rule::{Layer, Rule, ToolSelector};
+use verona_prompt::system::SystemPrompt;
+use verona_provider::adapter::Credentials;
+use verona_store::journal::SqliteJournal;
+use verona_store::objects::MemoryObjectStore;
+use verona_testkit::scripted::{Matcher as RequestMatcher, Script, ScriptedProvider, Turn};
+use verona_tools::context::EnvironmentHandle;
+use verona_tools::meta::ToolMeta;
+use verona_tools::registry::ToolOrigin;
+use verona_tools::result::ToolError;
+use verona_tools::tool::Tool;
+
+use super::*;
+use crate::r#loop::{LoopConfig, LoopSetup, LoopStop};
+use crate::prepare::{ModelConfig, RequestPreamble};
+use crate::session::{Session, SessionEnv};
+
+#[derive(Default)]
+struct Timeline {
+    seen: Mutex<Vec<String>>,
+    second: Notify,
+}
+
+struct Probe {
+    name: &'static str,
+    timeline: Arc<Timeline>,
+}
+
+#[async_trait]
+impl Tool for Probe {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn description(&self) -> &'static str {
+        "Record a scheduled call."
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object"})
+    }
+    fn meta(&self) -> ToolMeta {
+        if self.name == "change" {
+            ToolMeta::conservative()
+        } else {
+            ToolMeta::read_only()
+        }
+    }
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        let label = args["label"].as_str().unwrap_or(self.name);
+        self.timeline
+            .seen
+            .lock()
+            .unwrap()
+            .push(format!("start {label}"));
+        match label {
+            "first" => self.timeline.second.notified().await,
+            "second" => self.timeline.second.notify_one(),
+            "wait" => ctx.cancellation().cancelled().await,
+            _ => {}
+        }
+        self.timeline
+            .seen
+            .lock()
+            .unwrap()
+            .push(format!("end {label}"));
+        if label == "json" {
+            return Ok(ToolResult::new(vec![]).with_structured(json!({"value":"z".repeat(10000)})));
+        }
+        Ok(ToolResult::text(if label == "large" {
+            "0123456789".repeat(1000)
+        } else {
+            label.to_owned()
+        }))
+    }
+}
+
+fn probes(timeline: &Arc<Timeline>) -> Vec<Arc<dyn Tool>> {
+    ["probe", "change"]
+        .map(|name| {
+            Arc::new(Probe {
+                name,
+                timeline: timeline.clone(),
+            }) as Arc<dyn Tool>
+        })
+        .into()
+}
+
+fn agent(
+    script: Script,
+    tools: Vec<Arc<dyn Tool>>,
+    environment: Option<EnvironmentHandle>,
+) -> AgentLoop {
+    let mut registry = ToolRegistry::new();
+    for tool in tools {
+        registry.register(ToolOrigin::Builtin, tool).unwrap();
+    }
+    let session = Session::create(SessionEnv::new(
+        Arc::new(SqliteJournal::open_in_memory().unwrap()),
+        Arc::new(MemoryObjectStore::new()),
+    ))
+    .unwrap();
+    let setup = LoopSetup {
+        adapter: Arc::new(ScriptedProvider::new(script)),
+        credentials: Credentials::None,
+        preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry),
+        tools: Arc::new(registry),
+        environment,
+        config: LoopConfig::new(ModelConfig::new("scripted")),
+    };
+    let mut agent = AgentLoop::start(session, setup).unwrap();
+    agent
+        .submit(&Item::text(Role::User, "Run the checks."))
+        .unwrap();
+    agent
+}
+
+fn two_turns(turn: Turn, last: &str) -> Script {
+    Script::new().turn(turn).turn(
+        Turn::new()
+            .expect(RequestMatcher::tool_result(last))
+            .text("done"),
+    )
+}
+
+fn recorded(agent: &AgentLoop, id: OperationId) -> Value {
+    let record = agent.session().state().operations.get(id).unwrap();
+    let digest = Digest::from_bytes(*record.result_ref.unwrap().digest());
+    let object = agent.session().store().get(&digest).unwrap();
+    serde_json::from_slice(&object.bytes).unwrap()
+}
+
+#[tokio::test]
+async fn reads_overlap_and_results_commit_in_call_order_across_write_barriers() {
+    let trace = Arc::new(Timeline::default());
+    let turn = Turn::new()
+        .tool_call("a", "probe", json!({"label":"first"}))
+        .tool_call("b", "probe", json!({"label":"second"}))
+        .tool_call("c", "change", json!({}))
+        .tool_call("d", "probe", json!({"label":"after"}));
+    let mut agent = agent(two_turns(turn, "d"), probes(&trace), None);
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::allow(ToolSelector::name("change")));
+    let outcome = tokio::time::timeout(Duration::from_secs(5), agent.run())
+        .await
+        .expect("reads overlapped")
+        .unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    assert_eq!(
+        *trace.seen.lock().unwrap(),
+        [
+            "start first",
+            "start second",
+            "end second",
+            "end first",
+            "start change",
+            "end change",
+            "start after",
+            "end after"
+        ]
+    );
+    let ordered = outcome
+        .operations
+        .iter()
+        .map(|&id| {
+            recorded(&agent, id)["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ordered, ["first", "second", "change", "after"]);
+    let rows = agent
+        .session
+        .env()
+        .journal
+        .read_events(&agent.session.id(), Seq::ZERO)
+        .unwrap();
+    let completed = rows
+        .iter()
+        .filter(|r| r.kind.as_str() == "operation.completed")
+        .map(|r| r.attribution.as_ref().unwrap().operation_id.unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(completed, outcome.operations);
+}
+
+#[tokio::test]
+async fn headless_denial_has_a_result_but_never_starts_the_tool() {
+    let trace = Arc::new(Timeline::default());
+    let mut agent = agent(
+        two_turns(Turn::new().tool_call("a", "change", json!({})), "a"),
+        probes(&trace),
+        None,
+    );
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    let id = outcome.operations[0];
+    let result = recorded(&agent, id);
+    assert_eq!(result["decision"]["effect"], "ask");
+    assert_eq!(result["is_error"], true);
+    assert!(result["denial"].as_str().is_some());
+    assert_eq!(
+        agent.session.state().operations.get(id).unwrap().state,
+        OperationState::Failed
+    );
+    assert!(trace.seen.lock().unwrap().is_empty());
+    let rows = agent
+        .session
+        .env()
+        .journal
+        .read_events(&agent.session.id(), Seq::ZERO)
+        .unwrap();
+    assert!(
+        rows.iter()
+            .all(|row| row.kind.as_str() != "operation.started")
+    );
+}
+
+#[tokio::test]
+async fn timeouts_cancel_the_tool_and_large_text_has_a_retrievable_handle() {
+    let trace = Arc::new(Timeline::default());
+    let turn = Turn::new()
+        .tool_call("a", "probe", json!({"label":"wait"}))
+        .tool_call("b", "probe", json!({"label":"large"}))
+        .tool_call("c", "probe", json!({"label":"json"}));
+    let mut agent = agent(two_turns(turn, "c"), probes(&trace), None);
+    agent.scheduler.timeout = Duration::from_millis(25);
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(300, 1000));
+    let outcome = agent.run().await.unwrap();
+    let timed = recorded(&agent, outcome.operations[0]);
+    assert!(
+        timed["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("timed out")
+    );
+    assert!(trace.seen.lock().unwrap().contains(&"end wait".into()));
+    let large = recorded(&agent, outcome.operations[1]);
+    let kept = large["content"][0]["text"].as_str().unwrap();
+    let handle: SpillHandle =
+        serde_json::from_value(large["truncation"]["handle"].clone()).unwrap();
+    assert!(kept.len() <= 300 && kept.contains(&handle.to_string()));
+    let spiller = Spiller::new(
+        agent.session.env().store.clone(),
+        Arc::new(HeuristicEstimator::default()),
+        SpillPolicy::default(),
+    );
+    assert_eq!(spiller.resolve(&handle).unwrap(), "0123456789".repeat(1000));
+    let structured = recorded(&agent, outcome.operations[2]);
+    let model_text = structured["content"][0]["text"].as_str().unwrap();
+    assert!(model_text.len() <= 300);
+    let handle: SpillHandle =
+        serde_json::from_value(structured["truncation"]["handle"].clone()).unwrap();
+    let complete: Value = serde_json::from_str(&spiller.resolve(&handle).unwrap()).unwrap();
+    assert_eq!(complete, structured["structured"]);
+}
+
+#[tokio::test]
+async fn a_directory_search_and_a_direct_read_observe_the_same_protections() {
+    use verona_model::id::{IdGen, SessionId, SystemIdGen};
+    use verona_tools_fs::{grep::GrepTool, read::ReadTool, state::FileStateTracker};
+    let unique: SessionId = SystemIdGen.next_id();
+    let dir = std::env::temp_dir().join(format!("verona-schedule-{unique}"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("visible.txt"), "marker PUBLIC").unwrap();
+    std::fs::write(dir.join("private.key"), "marker PRIVATE").unwrap();
+    let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&dir).unwrap());
+    let turn = Turn::new()
+        .tool_call(
+            "a",
+            "grep",
+            json!({"pattern":"marker","output_mode":"content"}),
+        )
+        .tool_call("b", "read", json!({"path":"private.key"}));
+    let mut agent = agent(
+        two_turns(turn, "b"),
+        vec![
+            Arc::new(GrepTool::new()),
+            Arc::new(ReadTool::new(Arc::new(FileStateTracker::new()))),
+        ],
+        Some(EnvironmentHandle::new(env)),
+    );
+    let outcome = agent.run().await.unwrap();
+    let search = recorded(&agent, outcome.operations[0]);
+    let text = search["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("PUBLIC") && !text.contains("PRIVATE"),
+        "{text}"
+    );
+    let direct = recorded(&agent, outcome.operations[1]);
+    assert_eq!(direct["is_error"], true);
+    assert!(direct["denial"].as_str().unwrap().contains("protected"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[derive(Debug)]
+struct Remember;
+
+#[async_trait]
+impl verona_permissions::approval::Approver for Remember {
+    async fn approve(
+        &self,
+        request: &ApprovalRequest,
+    ) -> Result<
+        verona_permissions::approval::ApprovalDecision,
+        verona_permissions::approval::ApproverUnavailable,
+    > {
+        use verona_permissions::approval::{ApprovalDecision, RememberScope};
+        assert_eq!(request.tool, "change");
+        assert!(request.suggested_rule.is_some());
+        Ok(ApprovalDecision::AllowAndRemember {
+            scope: RememberScope::Session,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_remembered_approval_authorizes_the_same_call_after_reopen() {
+    let trace = Arc::new(Timeline::default());
+    let call = || Turn::new().tool_call("c", "change", json!({}));
+    let mut first = agent(two_turns(call(), "c"), probes(&trace), None);
+    first.scheduler.approvals =
+        ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(Remember));
+    let outcome = first.run().await.unwrap();
+    assert_eq!(first.session.state().grants.active().count(), 1);
+    let result = recorded(&first, outcome.operations[0]);
+    assert_eq!(result["decision"]["effect"], "ask");
+    assert_eq!(result["approval"]["decision"]["kind"], "allow-and-remember");
+    let session = Session::open(first.session.env().clone(), first.session.id()).unwrap();
+    let provider = ScriptedProvider::new(two_turns(
+        Turn::new().tool_call("d", "change", json!({})),
+        "d",
+    ));
+    let setup = LoopSetup {
+        adapter: Arc::new(provider),
+        ..first.setup.clone()
+    };
+    let mut next = AgentLoop::start(session, setup).unwrap();
+    next.submit(&Item::text(Role::User, "Again.")).unwrap();
+    let outcome = next.run().await.unwrap();
+    let result = recorded(&next, outcome.operations[0]);
+    assert_eq!(result["decision"]["effect"], "allow");
+    assert!(result.get("approval").is_none());
+    assert_eq!(trace.seen.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
+    let trace = Arc::new(Timeline::default());
+    let output = "0123456789".repeat(1000);
+    let handle = SpillHandle::from_digest(Digest::of(output.as_bytes()));
+    let other = SpillHandle::from_digest(Digest::of(b"unrelated stored object"));
+    let script = Script::new()
+        .turn(
+            Turn::new()
+                .expect(RequestMatcher::declares_tool("read_spill"))
+                .tool_call("a", "probe", json!({"label":"large"})),
+        )
+        .turn(
+            Turn::new()
+                .expect(RequestMatcher::contains_text(handle.to_string()))
+                .tool_call(
+                    "b",
+                    "read_spill",
+                    json!({"handle":handle,"offset":5003,"length":12}),
+                )
+                .tool_call(
+                    "c",
+                    "read_spill",
+                    json!({"handle":other,"offset":0,"length":20}),
+                ),
+        )
+        .turn(
+            Turn::new()
+                .expect(RequestMatcher::contains_text("345678901234"))
+                .expect(RequestMatcher::contains_text(
+                    "no spilled output with that handle",
+                ))
+                .text("done"),
+        );
+    let mut agent = agent(script, probes(&trace), None);
+    agent
+        .session
+        .put(
+            &verona_store::objects::MediaType::TEXT_UTF8,
+            b"unrelated stored object",
+        )
+        .unwrap();
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(300, 1000));
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    assert_eq!(
+        recorded(&agent, outcome.operations[1])["content"][0]["text"],
+        "345678901234"
+    );
+    assert_eq!(recorded(&agent, outcome.operations[2])["is_error"], true);
+}
+
+#[tokio::test]
+async fn a_recorded_plan_control_prevents_an_explicitly_allowed_write() {
+    use verona_protocol::command::{Control, PermissionMode};
+    let trace = Arc::new(Timeline::default());
+    let mut agent = agent(
+        two_turns(Turn::new().tool_call("a", "change", json!({})), "a"),
+        probes(&trace),
+        None,
+    );
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::allow(ToolSelector::name("change")));
+    let control = agent
+        .session
+        .set_control(Control::PermissionMode {
+            mode: PermissionMode::Plan,
+        })
+        .unwrap();
+    let outcome = agent.run().await.unwrap();
+    let op = agent
+        .session
+        .state()
+        .operations
+        .get(outcome.operations[0])
+        .unwrap();
+    let request: Value = crate::controls::read_object(&agent.session, op.request_ref).unwrap();
+    assert_eq!(request["authorization"]["decision"]["effect"], "deny");
+    assert_eq!(request["authorization"]["control_revision"], json!(control));
+    assert!(trace.seen.lock().unwrap().is_empty());
+}
