@@ -87,7 +87,11 @@ use verona_provider::request::{
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
 use verona_tokens::heuristic::{MESSAGE_OVERHEAD_TOKENS, REQUEST_OVERHEAD_TOKENS};
-use verona_tools::{registry::ToolRegistry, tool::ToolVariant};
+use verona_tools::{
+    registry::{ToolOrigin, ToolRegistry},
+    tool::ToolVariant,
+};
+use verona_tools_patch::selection::{EditPolicy, EditStyle};
 
 mod pdf;
 pub(crate) mod sequence;
@@ -127,6 +131,9 @@ pub struct RequestPreamble {
         skip_serializing_if = "verona_model::capability::Index::is_empty"
     )]
     pub(crate) capability_index: verona_model::capability::Index,
+    /// Edit tool selection available in this epoch. Earlier epochs keep their original tool list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editing: Option<EditPolicy>,
     /// Recorded inventory and selection of installed skills. The provider receives
     /// only the corresponding metadata block in the base preamble.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +146,7 @@ impl From<Preamble> for RequestPreamble {
             base,
             variants: BTreeMap::new(),
             capability_index: verona_model::capability::Index::default(),
+            editing: None,
             skill_catalog_ref: None,
         }
     }
@@ -159,6 +167,14 @@ impl RequestPreamble {
                 SystemBlock::new(format!("preamble:system:{index}"), block.text.clone())
             })
             .collect();
+        let editing = ["edit", "apply_patch"]
+            .iter()
+            .all(|name| {
+                tools
+                    .get(name)
+                    .is_some_and(|t| t.origin() == &ToolOrigin::Builtin)
+            })
+            .then(EditPolicy::default);
         let mut variants = BTreeMap::new();
         let tools = tools
             .definitions()
@@ -179,6 +195,7 @@ impl RequestPreamble {
             base: Preamble { system, tools },
             variants,
             capability_index: verona_model::capability::Index::default(),
+            editing,
             skill_catalog_ref: None,
         }
     }
@@ -187,6 +204,10 @@ impl RequestPreamble {
     /// its registered name, source identity and position for every family.
     fn for_model(&self, model: &ModelId) -> (Preamble, BTreeMap<String, Option<ModelFamily>>) {
         let mut preamble = self.base.clone();
+        if let Some(policy) = &self.editing {
+            let style = policy.select(model.as_str());
+            preamble.tools.retain(|t| style.offers(t.spec.name()));
+        }
         let mut selected = BTreeMap::new();
         for tool in &mut preamble.tools {
             if let ToolSpec::Function {
@@ -313,6 +334,9 @@ pub struct FrozenModelConfig {
     /// records that the default definition was sent for this model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_variants: BTreeMap<String, Option<ModelFamily>>,
+    /// Which editing interface this invocation received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_style: Option<EditStyle>,
     /// The recorded role resolution for an engine invocation (#109).
     /// Older frozen inputs and standalone preparation have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1170,6 +1194,11 @@ pub(crate) fn prepare_resolved(
         &FrozenModelConfig {
             config: input.config.clone(),
             tool_variants,
+            edit_style: input
+                .preamble
+                .editing
+                .as_ref()
+                .map(|p| p.select(input.config.model.as_str())),
             role_resolution_ref,
             headers: lowered.headers.clone(),
         },
