@@ -1,7 +1,9 @@
 //! Recorded session usage for catalog pricing (#160).
 
+use std::collections::BTreeSet;
+
 use verona_catalog::usage::{InvocationUsage, SessionUsage};
-use verona_model::invocation::{DispatchStatus, InvocationRecord};
+use verona_model::{apply::Payload, event::JournalEvent, invocation::InvocationRecord};
 use verona_provider::event::DecodedResponse;
 use verona_store::objects::ObjectStore;
 
@@ -26,8 +28,17 @@ impl SessionReader {
     /// When the journal, a referenced object, or its encoding cannot be read.
     pub fn usage(&self) -> Result<SessionUsage, ApiError> {
         let mut session = SessionUsage::default();
-        for record in self.state()?.invocations.records() {
-            if record.status == DispatchStatus::Prepared {
+        let mut dispatched = BTreeSet::new();
+        let state = self.state_observing(|event| {
+            if let JournalEvent::Known(event) = event
+                && let Payload::InvocationDispatched(step) = &event.data
+            {
+                dispatched.insert(step.invocation_id);
+            }
+        })?;
+        for record in state.invocations.records() {
+            // A prepared-only input can later be marked failed by recovery.
+            if !dispatched.contains(&record.invocation_id()) && !record.model_received() {
                 continue;
             }
             let (frozen, role, provider) = frozen_identity(self.objects.as_ref(), &record.input)?;

@@ -59,7 +59,7 @@ fn write_tokens(usage: &Usage) -> Option<u128> {
         usage.cache_write_extended_ttl_tokens,
     ) {
         (Some(short), Some(long)) => Some(u128::from(short) + u128::from(long)),
-        (None | Some(0), None | Some(0)) => Some(0),
+        (None, None) => Some(0),
         _ => None,
     }
 }
@@ -228,6 +228,8 @@ mod tests {
         counts.cache_write_tokens = None;
         assert_eq!(PRICES.token_cost_usd(&counts), Some(5.0));
         counts.cache_write_extended_ttl_tokens = None;
+        assert_eq!(PRICES.token_cost_usd(&counts), None);
+        counts.cache_write_default_ttl_tokens = Some(0);
         assert_eq!(PRICES.token_cost_usd(&counts), None);
     }
 
