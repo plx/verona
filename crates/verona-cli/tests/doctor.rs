@@ -205,3 +205,25 @@ fn broken_session_directories_and_catalog_are_reported_even_if_their_parent_is_w
     assert_eq!(check(&checks, "storage.catalog")["status"], "failed");
     assert_eq!(check(&checks, "storage.objects")["status"], "ok");
 }
+
+#[test]
+fn an_obstruction_under_the_object_store_fails_the_setup_check() {
+    let setup = Setup::new();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let staging = PathBuf::from(
+        check(&checks, "storage.objects.tmp")["message"]
+            .as_str()
+            .expect("staging path"),
+    );
+    assert!(!staging.exists());
+    fs::create_dir_all(staging.parent().expect("objects directory"))
+        .expect("create objects directory");
+    fs::write(&staging, "blocking file").expect("obstruct object staging");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    assert_eq!(check(&checks, "storage.objects.tmp")["status"], "failed");
+    assert_eq!(check(&checks, "storage.objects")["status"], "ok");
+    fs::remove_file(&staging).expect("remove obstruction");
+    fs::create_dir(&staging).expect("create real staging directory");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    assert_eq!(check(&checks, "storage.objects.tmp")["status"], "ok");
+}

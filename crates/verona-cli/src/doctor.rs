@@ -168,7 +168,9 @@ fn diagnose(args: &DoctorArgs) -> Report {
             let paths = layout.project_data(&project);
             report.path("project", paths.dir());
             report.path("sessions", &paths.sessions_dir());
-            report.path("objects", &paths.objects_dir());
+            let objects = paths.objects_dir();
+            report.path("objects", &objects);
+            report.path("objects.tmp", &objects.join("tmp"));
             let catalog = paths.catalog_file();
             report.storage("catalog", &catalog, probe_catalog(&catalog));
         }
