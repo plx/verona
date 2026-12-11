@@ -276,9 +276,7 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
     report.add("config", Status::Ok, "Loaded layered configuration.", None);
     for warning in config.warnings() {
         match &warning.kind {
-            WarningKind::UnknownKey { key }
-                if key != &KeyPath::new(["mcp"]) && key != &KeyPath::new(["credentials"]) =>
-            {
+            WarningKind::UnknownKey { key } if key != &KeyPath::new(["credentials"]) => {
                 report.add(
                     "config",
                     Status::Warning,
@@ -315,6 +313,8 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
                         entry
                             .get("enabled")
                             .is_some_and(|v| v.as_bool() == Some(false)),
+                        config.workspace_trusted()
+                            || host.get(&KeyPath::new(["mcp", "servers", name])).is_some(),
                     );
                 }
             }
@@ -482,9 +482,8 @@ fn check_credentials(
     available
 }
 
-// MCP discovery and trust belong to #231. Inspect declarations only and
-// report their availability without ever launching a project-supplied server.
-fn check_manifest(report: &mut Report, path: &Path) {
+// Doctor inspects the declarations without starting a server.
+fn check_manifest(report: &mut Report, path: &Path, trusted: bool) {
     const MAX_MANIFEST_SIZE: u64 = 1024 * 1024;
     match fs::metadata(path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -553,19 +552,28 @@ fn check_manifest(report: &mut Report, path: &Path) {
             report,
             name,
             entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true),
+            trusted,
         );
     }
 }
 
-fn server(report: &mut Report, name: &str, disabled: bool) {
+fn server(report: &mut Report, name: &str, disabled: bool, approved: bool) {
     let check = format!("server.{name}");
     if disabled {
         report.add(check, Status::Ok, "Disabled in configuration.", None);
-    } else {
-        report.failed(
+    } else if approved {
+        report.add(
             check,
-            "Configured MCP server cannot run in this build.",
-            "Disable the server or use a build with MCP client support.",
+            Status::Ok,
+            "Enabled. Connectivity is checked at session startup.",
+            None,
+        );
+    } else {
+        report.add(
+            check,
+            Status::Warning,
+            "Project server awaits checkout approval.",
+            Some("Review this checkout with verona trust."),
         );
     }
 }

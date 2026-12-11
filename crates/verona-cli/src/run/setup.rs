@@ -43,21 +43,25 @@ use verona_tools_fs::{
     write::WriteTool,
 };
 
-pub(super) fn engine(
+pub(super) async fn engine(
     args: &RunArgs,
     logging: &LoggingArgs,
     existing: Option<verona_model::id::SessionId>,
 ) -> Result<(Engine, super::Opening, bool)> {
-    let (builder, opening, structured) = builder(args, logging, existing, false)?;
+    let (builder, opening, structured) = builder(args, logging, existing, false).await?;
     Ok((builder.build(), opening, structured))
 }
 
 pub(crate) fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
-    let (builder, _, _) = builder(args, logging, None, true)?;
+    // The synchronous wire open callback runs on serve's multithreaded runtime.
+    // Yield its worker while an external server completes its handshake.
+    let (builder, _, _) = tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(builder(args, logging, None, true))
+    })?;
     Ok(builder.interactive_approvals().build())
 }
 
-fn builder(
+async fn builder(
     args: &RunArgs,
     logging: &LoggingArgs,
     existing: Option<verona_model::id::SessionId>,
@@ -74,17 +78,7 @@ fn builder(
     let catalog = catalog(&layout, &paths, recorded.as_ref())?;
     let aliases = super::profiles::aliases(&catalog);
     let providers = settings::providers::HeadlessProviders::load(&host, catalog)?;
-    let role = verona_roles::role::RoleId::from(args.role.as_deref().unwrap_or("main"));
-    let selection = if let Some(recorded) = &recorded
-        && recorded.settings.loop_config().is_ok()
-    {
-        providers
-            .registry
-            .candidates(&recorded.settings, &recorded.settings.role.as_str().into())?
-            .primary
-    } else {
-        providers.select(&config, &role, args.model.as_deref())?
-    };
+    let selection = startup_model(&providers, &config, args, recorded.as_ref())?;
     let selected = providers
         .registry
         .get(&selection.provider)
@@ -92,8 +86,17 @@ fn builder(
     let secrets = provider_logging(&providers, logging)?;
     let lsp = verona_lsp::registry::Registry::from_config(&config)?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
-    let (tools, files) = tools(diagnostics.as_deref())?;
+    let (mut tools, files) = tools(diagnostics.as_deref())?;
     let instructions = settings::instruction_settings(&config, &host)?;
+    mount_mcp(
+        &mut tools,
+        &config,
+        &host,
+        &layout,
+        &cwd,
+        &providers.secret_env,
+    )
+    .await?;
     let claude = instructions.sources.claude;
     let store = match &recorded {
         Some(recorded) => recorded.store.clone(),
@@ -153,6 +156,60 @@ fn builder(
         opening,
         structured,
     ))
+}
+
+fn startup_model(
+    providers: &settings::providers::HeadlessProviders,
+    config: &verona_config::load::Config,
+    args: &RunArgs,
+    recorded: Option<&Recorded>,
+) -> Result<verona_roles::resolve::Resolution> {
+    if let Some(recorded) = recorded
+        && recorded.settings.loop_config().is_ok()
+    {
+        return Ok(providers
+            .registry
+            .candidates(&recorded.settings, &recorded.settings.role.as_str().into())?
+            .primary);
+    }
+    let role = verona_roles::role::RoleId::from(args.role.as_deref().unwrap_or("main"));
+    providers.select(config, &role, args.model.as_deref())
+}
+
+async fn mount_mcp(
+    tools: &mut ToolRegistry,
+    config: &verona_config::load::Config,
+    host: &verona_config::load::Config,
+    layout: &StorageLayout,
+    cwd: &Path,
+    secrets: &verona_credentials::environment::SecretEnvironment,
+) -> Result<()> {
+    use verona_instructions::imports::InstructionSettings;
+    let host_claude = host
+        .section::<InstructionSettings>("instructions")?
+        .unwrap_or_default()
+        .sources
+        .claude;
+    let allowed = config.execution_settings()?;
+    let claude = host_claude
+        && allowed
+            .section::<InstructionSettings>("instructions")?
+            .unwrap_or_default()
+            .sources
+            .claude;
+    let homes = HarnessHomes::from_env();
+    let state = homes.claude_state.as_deref().filter(|_| claude);
+    let servers = verona_mcp::config::Servers::discover(
+        config,
+        &settings::config_root(cwd),
+        layout.config_dir(),
+        claude,
+        state,
+        secrets,
+    )?;
+    servers
+        .attach(tools, std::time::Duration::from_secs(30))
+        .await
 }
 
 fn opening(recorded: Option<Recorded>, args: &RunArgs, provider: &str) -> (super::Opening, bool) {
@@ -359,16 +416,17 @@ fn preamble(
             family: ModelFamily::new(family)?,
             scope_guidance: None,
             tools: tools
-                .definitions()
-                .into_iter()
+                .iter()
+                .filter(|entry| entry.trust() == verona_tools::source::SourceTrust::Trusted)
+                .map(verona_tools::registry::RegisteredTool::definition)
                 // Family-specific guidance lives in the selected tool declaration.
                 .filter(|d| {
                     d.variants.is_empty()
                         && !matches!(d.name.as_str(), "edit" | "multi_edit" | "apply_patch")
                 })
                 .map(|d| ToolGuidance {
-                    name: d.name,
-                    guidance: d.description,
+                    name: d.name.clone(),
+                    guidance: d.description.clone(),
                 })
                 .collect(),
             environment: EnvironmentFacts {

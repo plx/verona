@@ -6044,6 +6044,7 @@ dependencies = [
  "verona-exec",
  "verona-instructions",
  "verona-lsp",
+ "verona-mcp",
  "verona-model",
  "verona-permissions",
  "verona-prompt",
@@ -6262,14 +6263,17 @@ dependencies = [
 name = "verona-mcp"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "proptest",
  "reqwest",
  "rmcp",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "url",
+ "verona-config",
  "verona-credentials",
  "verona-tools",
  "wiremock",

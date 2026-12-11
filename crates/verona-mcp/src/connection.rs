@@ -53,6 +53,7 @@ pub(super) struct Connection {
 impl Connection {
     pub(super) async fn start(
         endpoint: &Endpoint,
+        child_env: &std::collections::BTreeMap<String, String>,
         mode: Lifecycle,
         changes: watch::Sender<()>,
     ) -> Result<Self, ToolError> {
@@ -65,7 +66,11 @@ impl Connection {
                 secrets,
             } => {
                 let mut command = tokio::process::Command::new(program);
-                command.current_dir(cwd).args(args).kill_on_drop(true);
+                command
+                    .current_dir(cwd)
+                    .args(args)
+                    .envs(child_env)
+                    .kill_on_drop(true);
                 secrets.scrub(command.as_std_mut());
                 let (transport, _) = TokioChildProcess::builder(command)
                     .stderr(Stdio::null())

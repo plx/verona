@@ -7,6 +7,8 @@ mod edit_tools;
 mod file_changes;
 #[path = "run/git.rs"]
 mod git;
+#[path = "run/mcp.rs"]
+mod mcp;
 #[path = "run/plan.rs"]
 mod plan;
 #[path = "run/secret_output.rs"]
