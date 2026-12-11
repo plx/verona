@@ -7,6 +7,7 @@ pub mod api;
 pub mod checks;
 pub mod controls;
 pub mod decisions;
+pub mod diagnostics;
 mod inputs;
 pub mod interrupt;
 pub mod r#loop;

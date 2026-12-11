@@ -52,6 +52,8 @@ use crate::session::{EventDraft, SessionError};
 /// a headless approver that denies requests requiring a person.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
+    /// Optional local language servers for post-edit diagnostics.
+    pub diagnostics: Option<Arc<crate::diagnostics::DiagnosticFeedback>>,
     /// The layered rules and managed ceiling.
     pub rules: RuleSet,
     /// The approver for calls that require a decision.
@@ -72,6 +74,7 @@ pub struct SchedulerConfig {
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
+            diagnostics: None,
             rules: RuleSet::new(),
             approvals: ApprovalFlow::headless(ApprovalConfig::default()),
             paths: None,
@@ -86,6 +89,9 @@ impl Default for SchedulerConfig {
 /// A policy or storage error that prevents the scheduler from running.
 #[derive(Debug, thiserror::Error)]
 pub enum ScheduleError {
+    /// The diagnostics notice template could not be rendered.
+    #[error("could not render diagnostic notice: {0}")]
+    DiagnosticNotice(String),
     /// A permission rule could not be compiled.
     #[error(transparent)]
     Rules(#[from] MatcherError),
@@ -136,6 +142,7 @@ struct Pending<'a> {
     approval: Option<ApprovalOutcome>,
     denied: Option<String>,
     context: ToolContext,
+    diagnostic_path: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -252,7 +259,7 @@ impl AgentLoop {
             let results = self
                 .execute_batch(&pending, invocation, interrupted)
                 .await?;
-            for (op, (result, end)) in pending.into_iter().zip(results) {
+            for (op, (result, end, report)) in pending.into_iter().zip(results) {
                 edited |=
                     matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
                 let spill = self.visible_result(&spiller, &op.call.name, result)?;
@@ -264,6 +271,7 @@ impl AgentLoop {
                     end,
                     ResultContext::Tool,
                 )?;
+                self.queue_diagnostic(report)?;
             }
         }
         let mut operations: Vec<_> = operations
@@ -280,6 +288,21 @@ impl AgentLoop {
             );
         }
         Ok(operations)
+    }
+
+    fn queue_diagnostic(
+        &mut self,
+        report: Option<verona_lsp::diagnostics::Report>,
+    ) -> Result<(), LoopError> {
+        if let Some(report) = report {
+            let notice =
+                crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
+                    report: report.text(),
+                })
+                .map_err(|e| ScheduleError::DiagnosticNotice(e.message))?;
+            self.session.queue_input(&notice)?;
+        }
+        Ok(())
     }
 
     fn prepare_spill_reader(
@@ -324,7 +347,7 @@ impl AgentLoop {
         if !interrupted {
             self.start_operations(pending)?;
         }
-        let (result, end) = self
+        let (result, end, _) = self
             .execute_batch(pending, invocation, interrupted)
             .await?
             .pop()
@@ -475,19 +498,24 @@ impl AgentLoop {
         pending: &[Pending<'_>],
         invocation: InvocationId,
         interrupted: bool,
-    ) -> Result<Vec<(ToolResult, End)>, LoopError> {
+    ) -> Result<Vec<(ToolResult, End, Option<verona_lsp::diagnostics::Report>)>, LoopError> {
         if interrupted {
             return Ok(pending
                 .iter()
-                .map(|_| (ToolError::Cancelled.into_result(), End::Cancelled))
+                .map(|_| (ToolError::Cancelled.into_result(), End::Cancelled, None))
                 .collect());
         }
         let tools = self.setup.tools.clone();
-        let running = join_all(
-            pending
-                .iter()
-                .map(|op| execute(&tools, op, self.scheduler.timeout)),
-        );
+        let session = self.session.id();
+        let running = join_all(pending.iter().map(|op| {
+            observed_execute(
+                &tools,
+                op,
+                self.scheduler.timeout,
+                self.scheduler.diagnostics.as_ref(),
+                session,
+            )
+        }));
         tokio::pin!(running);
         if let Some(results) = self
             .steering
@@ -583,6 +611,12 @@ impl AgentLoop {
         if !self.setup.tools.contains(&call.name) {
             denied = Some(format!("unknown tool {}", call.name));
         }
+        let diagnostic_path = self.diagnostic_path(call, env, paths, matcher, mode);
+        if call.name == crate::diagnostics::TOOL && diagnostic_path.is_none() {
+            denied.get_or_insert_with(|| {
+                "diagnostic report requires read access to a local workspace file".into()
+            });
+        }
         let mut approval = None;
         if denied.is_none() && !self.steering.interrupted() {
             match decision.effect {
@@ -611,6 +645,12 @@ impl AgentLoop {
         if let Some(env) = &self.setup.environment {
             context = context.with_environment(env.clone());
         }
+        if call.name == crate::diagnostics::TOOL
+            && diagnostic_path.is_some()
+            && let Some(feedback) = &self.scheduler.diagnostics
+        {
+            context = context.with_environment(feedback.access(self.session.id()));
+        }
         if let Some(paths) = paths
             && matches!(call.name.as_str(), "list" | "glob" | "grep")
         {
@@ -634,7 +674,46 @@ impl AgentLoop {
             approval,
             denied,
             context,
+            diagnostic_path,
         })
+    }
+
+    fn diagnostic_path(
+        &self,
+        call: &ToolCallBlock,
+        env: Option<&SharedEnvironment>,
+        paths: Option<&Arc<PathPolicy>>,
+        matcher: &Matcher,
+        mode: Mode,
+    ) -> Option<PathBuf> {
+        use verona_exec::env::EnvironmentKind;
+        use verona_tools::registry::ToolOrigin;
+        let feedback = self.scheduler.diagnostics.as_ref()?;
+        let env = env?;
+        if env.kind() != EnvironmentKind::Local
+            || !matches!(
+                call.name.as_str(),
+                "write" | "edit" | "multi_edit" | crate::diagnostics::TOOL
+            )
+            || !matches!(
+                self.setup.tools.get(&call.name)?.origin(),
+                ToolOrigin::Builtin
+            )
+        {
+            return None;
+        }
+        let path = feedback.path(&call.arguments)?;
+        let read = ToolInfo::new("read").read_only().path_arg("path");
+        let mut canonical = call.arguments.clone();
+        check_argument_path(&read, &mut canonical, paths?, Some(env)).ok()?;
+        if Path::new(canonical.get("path")?.as_str()?) != path
+            || [&canonical, &call.arguments]
+                .iter()
+                .any(|args| matcher.decide(&read, args, mode).effect != Effect::Allow)
+        {
+            return None;
+        }
+        Some(path)
     }
 
     async fn ask_for_call(
@@ -913,6 +992,32 @@ fn tool_outcome(op: &Pending<'_>, value: Result<ToolResult, ToolError>) -> (Tool
     }
 }
 
+async fn observed_execute(
+    tools: &ToolRegistry,
+    op: &Pending<'_>,
+    timeout: Duration,
+    feedback: Option<&Arc<crate::diagnostics::DiagnosticFeedback>>,
+    session: verona_model::id::SessionId,
+) -> (ToolResult, End, Option<verona_lsp::diagnostics::Report>) {
+    let observation = feedback
+        .zip(op.diagnostic_path.as_ref())
+        .filter(|_| op.denied.is_none() && op.call.name != crate::diagnostics::TOOL);
+    let Some((feedback, path)) = observation else {
+        let (result, end) = execute(tools, op, timeout).await;
+        return (result, end, None);
+    };
+    let token = op.context.cancellation();
+    let baseline =
+        tokio::select! { () = token.cancelled() => None, b = feedback.before(path.clone()) => b };
+    let (result, end) = execute(tools, op, timeout).await;
+    let report = if matches!(end, End::Known) && crate::checks::changed_file(op.call, &result) {
+        tokio::select! { () = token.cancelled() => None, r = feedback.finished(session,path.clone(),baseline) => r }
+    } else {
+        None
+    };
+    (result, end, report)
+}
+
 async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (ToolResult, End) {
     if let Some(reason) = &op.denied {
         return (
@@ -967,7 +1072,7 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
         info = info.read_only();
     }
     match name {
-        "read" | "glob" | "list" | "grep" => info.path_arg("path"),
+        "read" | "glob" | "list" | "grep" | crate::diagnostics::TOOL => info.path_arg("path"),
         "write" | "edit" | "multi_edit" => info.path_arg("path").edits_files(),
         "shell" => {
             let mut info = info.path_arg("cwd").command_arg("command");

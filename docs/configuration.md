@@ -60,7 +60,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 
 For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
 
-The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation.
+The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
 
 ## Shell permission rules
 

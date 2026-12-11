@@ -86,7 +86,9 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         }
     }
     install_logging(logging, secrets)?;
-    let tools = tools()?;
+    let lsp = verona_lsp::registry::Registry::from_config(&host)?;
+    let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
+    let tools = tools(diagnostics.as_deref())?;
     let family = if selection.provider.as_str() == "openai" {
         "gpt"
     } else {
@@ -123,6 +125,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     };
     let controls = controls(args, &config, &host, selection.provider.as_str())?;
     let scheduler = SchedulerConfig {
+        diagnostics,
         rules: settings::rules(&config)?,
         home: settings::permission_home(),
         ..SchedulerConfig::default()
@@ -166,7 +169,9 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
     Ok(())
 }
 
-fn tools() -> Result<ToolRegistry> {
+fn tools(
+    diagnostics: Option<&verona_core::diagnostics::DiagnosticFeedback>,
+) -> Result<ToolRegistry> {
     let files = Arc::new(FileStateTracker::new());
     let mut registry = ToolRegistry::new();
     let builtins: Vec<Arc<dyn Tool>> = vec![
@@ -181,6 +186,12 @@ fn tools() -> Result<ToolRegistry> {
     ];
     for tool in builtins {
         registry.register(ToolOrigin::Builtin, tool)?;
+    }
+    if diagnostics.is_some_and(verona_core::diagnostics::DiagnosticFeedback::on_request) {
+        registry.register(
+            ToolOrigin::Builtin,
+            Arc::new(verona_core::diagnostics::DiagnosticsTool),
+        )?;
     }
     Ok(registry)
 }

@@ -115,6 +115,28 @@ impl Manager {
         self
     }
 
+    /// Whether a path belongs to a configured root and has a recognized language.
+    #[must_use]
+    pub fn handles(&self, path: &Path) -> bool {
+        self.route(path).is_ok()
+    }
+
+    pub(crate) async fn synchronize(&mut self, path: &Path, text: String) -> Result<Uri, Error> {
+        let route = self.route(path)?;
+        if let Some(previous) = self
+            .instances
+            .get(&route.key)
+            .and_then(|i| i.documents.get(&route.uri))
+        {
+            if previous.text != text {
+                self.replace(path, text).await?;
+            }
+        } else {
+            self.open(path, text).await?;
+        }
+        Ok(route.uri)
+    }
+
     /// Obtain the live server for a file; an open document is not required.
     /// A request that lost its connection is left to the caller to retry.
     ///

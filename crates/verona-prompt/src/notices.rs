@@ -37,6 +37,10 @@ pub const AUTHORITY_LABEL: &str = "Source: Verona harness";
 /// The built-in notice templates, addressable by id and content digest.
 pub const NOTICE_TEMPLATES: &[(&str, &str)] = &[
     (
+        "notices/diagnostics.md",
+        include_str!("../templates/notices/diagnostics.md"),
+    ),
+    (
         "notices/reminder.md",
         include_str!("../templates/notices/reminder.md"),
     ),
@@ -83,6 +87,11 @@ pub enum FileChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Notice {
+    /// Bounded observations reported by the language server after a file edit.
+    Diagnostics {
+        /// Display text with file, one-based location, and diagnostic severity.
+        report: String,
+    },
     /// A reminder of a current instruction or outstanding task.
     Reminder {
         /// The reminder text.
@@ -163,6 +172,7 @@ impl Notice {
     /// Returns a template error when the notice body cannot be rendered.
     pub fn render(&self, registry: &TemplateRegistry) -> Result<RenderedNotice, TemplateError> {
         let template = match self {
+            Self::Diagnostics { .. } => "notices/diagnostics.md",
             Self::Reminder { .. } => "notices/reminder.md",
             Self::StateChanged { .. } => "notices/state_changed.md",
             Self::FileChanged { .. } => "notices/file_changed.md",

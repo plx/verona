@@ -3815,6 +3815,7 @@ dependencies = [
  "verona-decision",
  "verona-exec",
  "verona-instructions",
+ "verona-lsp",
  "verona-model",
  "verona-permissions",
  "verona-prompt",
