@@ -72,15 +72,18 @@ use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcom
 use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
+use verona_roles::resolve::Resolution;
+use verona_roles::role::RoleId;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
 
-use crate::controls::{SettingsError, read_object};
+use crate::controls::{SessionSettings, SettingsError, read_object};
 use crate::prepare::{
     CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
-    prepare,
+    prepare_resolved,
 };
+use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, model_config};
 use crate::scheduler::{ScheduleError, SchedulerConfig};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
@@ -204,6 +207,9 @@ pub enum LoopError {
     /// no control has changed and `session.created` was never applied.
     #[error("the session has no control revision")]
     NoControlRevision,
+    /// The invocation's role could not be resolved or configured.
+    #[error(transparent)]
+    Role(#[from] RoleError),
     /// A session configuration could not be recorded or replayed.
     #[error(transparent)]
     Settings(#[from] SettingsError),
@@ -331,8 +337,13 @@ pub struct AgentLoop {
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
+    providers: RoleProviders,
     state: LoopState,
-    cache_plan: Option<CachePlan>,
+    cache_plan: Option<(
+        verona_roles::prefs::ProviderId,
+        verona_roles::prefs::ModelId,
+        CachePlan,
+    )>,
     events: InvocationEvents,
 }
 
@@ -356,10 +367,50 @@ impl AgentLoop {
     /// When configuration cannot be recorded or replayed, or the epoch
     /// cannot be started.
     pub fn start_configured(
+        session: Session,
+        setup: LoopSetup,
+        ambient: Option<&Config>,
+    ) -> Result<Self, LoopError> {
+        let catalog = verona_catalog::snapshot::bundled().map_err(RoleError::from)?;
+        Self::start_registered(session, setup, ambient, RoleProviders::new(catalog))
+    }
+
+    /// Starts with the adapters and catalog that may serve a role. Also
+    /// registers the setup's default transport when it is absent. Supply the
+    /// fully loaded configuration, including its defaults. With no supplied
+    /// configuration, a new session snapshots the bundled role definitions,
+    /// preferences and priority as its default layer.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::start_configured`].
+    pub fn start_with_providers(
+        session: Session,
+        setup: LoopSetup,
+        ambient: Option<&Config>,
+        providers: RoleProviders,
+    ) -> Result<Self, LoopError> {
+        if let Some(config) = ambient {
+            return Self::start_registered(session, setup, Some(config), providers);
+        }
+        let table = verona_roles::defaults::builtin_table().map_err(RoleError::from)?;
+        let defaults = verona_config::load::Loader::new()
+            .defaults(table)
+            .load()
+            .map_err(RoleError::from)?;
+        Self::start_registered(session, setup, Some(&defaults), providers)
+    }
+
+    fn start_registered(
         mut session: Session,
         mut setup: LoopSetup,
         ambient: Option<&Config>,
+        mut providers: RoleProviders,
     ) -> Result<Self, LoopError> {
+        let primary = setup.adapter.info().id;
+        if providers.get(&primary.as_str().into()).is_none() {
+            providers.register(primary, setup.adapter.clone(), setup.credentials.clone());
+        }
         session.initialize_settings(setup.adapter.info().id, &setup.config, ambient)?;
         if let Some(epoch) = session.epoch() {
             setup.preamble = read_object(&session, epoch.preamble_ref)?;
@@ -372,6 +423,7 @@ impl AgentLoop {
         Ok(Self {
             session,
             setup,
+            providers,
             state: LoopState::Idle,
             cache_plan: None,
             events: InvocationEvents::new(),
@@ -436,6 +488,9 @@ impl AgentLoop {
         let mut operations = Vec::new();
         let stop = self.iterate(&mut invocations, &mut operations).await;
         self.enter(LoopState::Idle);
+        if let Err(LoopError::Role(error)) = &stop {
+            self.events.role_error(&self.session, error);
+        }
         Ok(RunOutcome {
             stop: stop?,
             invocations,
@@ -450,13 +505,17 @@ impl AgentLoop {
     ) -> Result<LoopStop, LoopError> {
         for _ in 0..self.session.settings()?.loop_config()?.max_iterations.get() {
             self.enter(LoopState::Preparing);
-            let prepared = self.prepare()?;
+            let settings = self.session.settings()?;
+            let role = RoleId::from(settings.role.as_str());
+            let (prepared, provider, resolution) = self.prepare(&role, &settings)?;
             let invocation_id = prepared.input.invocation_id;
-            let intent = self.record_prepared(&prepared)?;
+            let intent = self.record_prepared(&prepared, &resolution)?;
             invocations.push(invocation_id);
 
             self.enter(LoopState::Streaming);
-            let streamed = self.stream(invocation_id, prepared.lowered).await;
+            let streamed = self
+                .stream(invocation_id, prepared.lowered, &provider)
+                .await;
 
             self.enter(LoopState::Committing);
             let response = match streamed {
@@ -528,7 +587,11 @@ impl AgentLoop {
     }
 
     /// Prepares an invocation from the live path (#100).
-    fn prepare(&mut self) -> Result<PreparedInvocation, LoopError> {
+    fn prepare(
+        &mut self,
+        role: &RoleId,
+        settings: &SessionSettings,
+    ) -> Result<(PreparedInvocation, RoleProvider, Resolution), LoopError> {
         if let Some(active) = self
             .session
             .state()
@@ -553,7 +616,18 @@ impl AgentLoop {
             .revision
             .or(state.session.created_by)
             .ok_or(LoopError::NoControlRevision)?;
-        let model = session.settings()?.model(&self.setup.adapter.info().id)?;
+        let choice = self.providers.candidates(settings, role)?.primary;
+        let provider = self
+            .providers
+            .get(&choice.provider)
+            .expect("the resolver selected a registered transport")
+            .clone();
+        let model = model_config(
+            &settings.loop_config()?.model,
+            &choice,
+            &provider.adapter.info().id,
+        )?;
+        let resolution_ref = RecordedResolution::record(session, &choice)?;
         let input = PrepareInput {
             session_id: session.id(),
             invocation_id: session.next_id(),
@@ -566,24 +640,33 @@ impl AgentLoop {
             config: &model,
         };
         let placement = match &self.cache_plan {
-            Some(previous) => CachePlacement::new().with_previous(previous),
-            None => CachePlacement::new(),
+            Some((last_provider, last_model, previous))
+                if last_provider == &choice.provider && last_model == &choice.model =>
+            {
+                CachePlacement::new().with_previous(previous)
+            }
+            _ => CachePlacement::new(),
         };
-        let prepared = prepare(
+        let prepared = prepare_resolved(
             &input,
             &StoreMaterializer::new(session.store()).with_state(state),
             &placement,
-            &*self.setup.adapter,
+            &*provider.adapter,
             session.store(),
+            Some(resolution_ref),
         )?;
         let plan = placement.into_plan();
-        self.cache_plan = plan;
-        Ok(prepared)
+        self.cache_plan = plan.map(|plan| (choice.provider.clone(), choice.model.clone(), plan));
+        Ok((prepared, provider, choice))
     }
 
     /// Commits the frozen input and the intent to dispatch it, before
     /// anything is sent (spec 13.1). Returns the intent's event.
-    fn record_prepared(&mut self, prepared: &PreparedInvocation) -> Result<EventRef, LoopError> {
+    fn record_prepared(
+        &mut self,
+        prepared: &PreparedInvocation,
+        resolution: &Resolution,
+    ) -> Result<EventRef, LoopError> {
         let invocation_id = prepared.input.invocation_id;
         let attribution = self.attribution(invocation_id, None)?;
         let prepared_id = self.session.next_id();
@@ -603,7 +686,7 @@ impl AgentLoop {
             .attributed(attribution.clone()),
         ])?;
         self.events.durable(&rows[0], || {
-            stream::started(prepared, attribution.attempt_id)
+            stream::started(prepared, attribution.attempt_id, resolution)
         });
         Ok(self.session.event_ref(intent_id))
     }
@@ -614,11 +697,12 @@ impl AgentLoop {
         &self,
         invocation: InvocationId,
         lowered: LoweredRequest,
+        provider: &RoleProvider,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
         let mut events =
-            self.setup
+            provider
                 .adapter
-                .stream(lowered, self.setup.credentials.clone(), CancelToken::new());
+                .stream(lowered, provider.credentials.clone(), CancelToken::new());
         let mut accumulator = ResponseAccumulator::new();
         while let Some(event) = events.next().await {
             let decoded = |accumulator: &ResponseAccumulator| {

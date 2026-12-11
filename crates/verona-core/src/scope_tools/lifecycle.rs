@@ -45,18 +45,18 @@ pub(crate) struct ScopeAction {
 
 enum DraftError {
     Refuse(String),
-    Engine(LoopError),
+    Engine(Box<LoopError>),
 }
 
 impl From<crate::session::SessionError> for DraftError {
     fn from(e: crate::session::SessionError) -> Self {
-        Self::Engine(e.into())
+        Self::Engine(Box::new(e.into()))
     }
 }
 
 impl From<crate::controls::SettingsError> for DraftError {
     fn from(e: crate::controls::SettingsError) -> Self {
-        Self::Engine(e.into())
+        Self::Engine(Box::new(e.into()))
     }
 }
 
@@ -134,7 +134,7 @@ impl ScopeCall<'_> {
                     });
                 }
                 Err(DraftError::Refuse(message)) => refusal = Some(message),
-                Err(DraftError::Engine(e)) => return Err(e),
+                Err(DraftError::Engine(e)) => return Err(*e),
             }
         }
         let reason = refusal.expect("declined or failed scope proposal");
