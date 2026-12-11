@@ -150,6 +150,7 @@ impl ReadPathFilter for WalkPolicy {
 }
 
 struct DiagnosticTarget {
+    named: PathBuf,
     path: PathBuf,
     readable: bool,
 }
@@ -163,7 +164,7 @@ struct Pending<'a> {
     approval: Option<ApprovalOutcome>,
     denied: Option<String>,
     context: ToolContext,
-    diagnostic_path: Option<DiagnosticTarget>,
+    diagnostic_paths: Vec<DiagnosticTarget>,
 }
 
 impl Pending<'_> {
@@ -295,7 +296,7 @@ impl AgentLoop {
             let results = self
                 .execute_batch(&pending, invocation, interrupted)
                 .await?;
-            for (op, (result, end, report)) in pending.into_iter().zip(results) {
+            for (op, (result, end, reports)) in pending.into_iter().zip(results) {
                 if matches!(end, End::Known) {
                     self.observe_local_file(op.call, &result);
                 }
@@ -313,7 +314,7 @@ impl AgentLoop {
                     end,
                     ResultContext::Tool(source),
                 )?;
-                self.queue_diagnostic(report)?;
+                self.queue_diagnostics(reports)?;
             }
         }
         let mut operations: Vec<_> = operations
@@ -332,11 +333,11 @@ impl AgentLoop {
         Ok(operations)
     }
 
-    fn queue_diagnostic(
+    fn queue_diagnostics(
         &mut self,
-        report: Option<verona_lsp::diagnostics::Report>,
+        reports: Vec<verona_lsp::diagnostics::Report>,
     ) -> Result<(), LoopError> {
-        if let Some(report) = report {
+        for report in reports {
             let notice =
                 crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
                     report: report.text(),
@@ -564,11 +565,17 @@ impl AgentLoop {
         pending: &[Pending<'_>],
         invocation: InvocationId,
         interrupted: bool,
-    ) -> Result<Vec<(ToolResult, End, Option<verona_lsp::diagnostics::Report>)>, LoopError> {
+    ) -> Result<Vec<(ToolResult, End, Vec<verona_lsp::diagnostics::Report>)>, LoopError> {
         if interrupted {
             return Ok(pending
                 .iter()
-                .map(|_| (ToolError::Cancelled.into_result(), End::Cancelled, None))
+                .map(|_| {
+                    (
+                        ToolError::Cancelled.into_result(),
+                        End::Cancelled,
+                        Vec::new(),
+                    )
+                })
                 .collect());
         }
         let tools = self.setup.tools.clone();
@@ -679,9 +686,10 @@ impl AgentLoop {
         if !self.setup.tools.contains(&call.name) {
             denied = Some(format!("unknown tool {}", call.name));
         }
-        let diagnostic_path = self.diagnostic_path(call, env, paths, matcher, mode);
-        let readable = diagnostic_path
-            .as_ref()
+        let diagnostic_paths =
+            self.diagnostic_targets(call, access.as_ref(), env, paths, matcher, mode);
+        let readable = diagnostic_paths
+            .first()
             .is_some_and(|target| target.readable);
         if call.name == crate::diagnostics::TOOL && !readable {
             denied.get_or_insert_with(|| {
@@ -712,7 +720,7 @@ impl AgentLoop {
                 control_revision,
             },
         )?;
-        let mut context = self.tool_context(id, &call.name, diagnostic_path.as_ref());
+        let mut context = self.tool_context(id, &call.name, diagnostic_paths.first());
         if let Some(access) = access {
             context =
                 context.with_environment(verona_tools::context::EnvironmentHandle::new(access));
@@ -743,7 +751,7 @@ impl AgentLoop {
             approval,
             denied,
             context,
-            diagnostic_path,
+            diagnostic_paths,
         })
     }
 
@@ -767,44 +775,72 @@ impl AgentLoop {
         }
     }
 
-    fn diagnostic_path(
+    fn diagnostic_targets(
         &self,
         call: &ToolCallBlock,
+        access: Option<&verona_tools_patch::tool::PatchAccess>,
+        env: Option<&SharedEnvironment>,
+        paths: Option<&Arc<PathPolicy>>,
+        matcher: &Matcher,
+        mode: Mode,
+    ) -> Vec<DiagnosticTarget> {
+        if self.scheduler.diagnostics.is_none() {
+            return Vec::new();
+        }
+        let diagnose = |args: &Value| self.diagnostic_path(args, env, paths, matcher, mode);
+        if let Some(patch) = access {
+            patch
+                .targets()
+                .filter_map(|(given, authorized)| {
+                    let target = diagnose(&serde_json::json!({"path":given}))?;
+                    (target.path == *authorized).then_some(target)
+                })
+                .collect()
+        } else if matches!(
+            call.name.as_str(),
+            "write" | "edit" | "multi_edit" | crate::diagnostics::TOOL
+        ) && self
+            .setup
+            .tools
+            .get(&call.name)
+            .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
+        {
+            diagnose(&call.arguments).into_iter().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn diagnostic_path(
+        &self,
+        args: &Value,
         env: Option<&SharedEnvironment>,
         paths: Option<&Arc<PathPolicy>>,
         matcher: &Matcher,
         mode: Mode,
     ) -> Option<DiagnosticTarget> {
         use verona_exec::env::EnvironmentKind;
-        use verona_tools::registry::ToolOrigin;
         let feedback = self.scheduler.diagnostics.as_ref()?;
         let env = env?;
-        if env.kind() != EnvironmentKind::Local
-            || !matches!(
-                call.name.as_str(),
-                "write" | "edit" | "multi_edit" | crate::diagnostics::TOOL
-            )
-            || !matches!(
-                self.setup.tools.get(&call.name)?.origin(),
-                ToolOrigin::Builtin
-            )
-        {
+        if env.kind() != EnvironmentKind::Local {
             return None;
         }
-        let path = feedback.path(&call.arguments)?;
+        let path = feedback.path(args)?;
         let read = ToolInfo::new("read").read_only().path_arg("path");
-        let mut canonical = call.arguments.clone();
-        let resolved = env
-            .resolve(Path::new(call.arguments.get("path")?.as_str()?))
-            .ok()?;
+        let mut canonical = args.clone();
+        let resolved = env.resolve(Path::new(args.get("path")?.as_str()?)).ok()?;
         if verona_permissions::paths::resolve(&resolved).ok()?.0 != path {
             return None;
         }
         let readable = check_argument_path(&read, &mut canonical, paths?, Some(env)).is_ok()
-            && [&canonical, &call.arguments]
+            && [&canonical, args]
                 .iter()
                 .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow);
-        Some(DiagnosticTarget { path, readable })
+        Some(DiagnosticTarget {
+            named: resolved,
+            path,
+            readable,
+        })
     }
 
     async fn ask_for_call(
@@ -1114,29 +1150,56 @@ async fn observed_execute(
     timeout: Duration,
     feedback: Option<&Arc<crate::diagnostics::DiagnosticFeedback>>,
     session: verona_model::id::SessionId,
-) -> (ToolResult, End, Option<verona_lsp::diagnostics::Report>) {
-    let observation = feedback
-        .zip(op.diagnostic_path.as_ref())
-        .filter(|_| op.denied.is_none() && op.call.name != crate::diagnostics::TOOL);
-    let Some((feedback, target)) = observation else {
+) -> (ToolResult, End, Vec<verona_lsp::diagnostics::Report>) {
+    let Some(feedback) = feedback.filter(|_| {
+        op.denied.is_none()
+            && op.call.name != crate::diagnostics::TOOL
+            && !op.diagnostic_paths.is_empty()
+    }) else {
         let (result, end) = execute(tools, op, timeout).await;
-        return (result, end, None);
+        return (result, end, Vec::new());
     };
     let token = op.context.cancellation();
-    let path = &target.path;
-    let baseline = if target.readable {
-        tokio::select! { () = token.cancelled() => None, b = feedback.before(path.clone()) => b }
-    } else {
-        None
-    };
+    let mut baselines = Vec::new();
+    for target in &op.diagnostic_paths {
+        let baseline = if target.readable {
+            tokio::select! { () = token.cancelled() => None, b = feedback.before(target.path.clone()) => b }
+        } else {
+            None
+        };
+        baselines.push((target, baseline));
+    }
     let (result, end) = execute(tools, op, timeout).await;
-    let report = if matches!(end, End::Known) && crate::checks::changed_file(op.call, &result) {
-        feedback.invalidate(session, path);
-        tokio::select! { () = token.cancelled() => None, r = feedback.finished(session,path.clone(),baseline) => r }
-    } else {
-        None
-    };
-    (result, end, report)
+    let mut reports = Vec::new();
+    if matches!(end, End::Known) && crate::checks::changed_file(op.call, &result) {
+        for (target, baseline) in baselines {
+            if op.call.name == "apply_patch"
+                && !result
+                    .structured
+                    .as_ref()
+                    .and_then(|v| v["files"].as_array())
+                    .is_some_and(|files| {
+                        files.iter().any(|v| {
+                            v["path"]
+                                .as_str()
+                                .is_some_and(|p| Path::new(p) == target.named)
+                        })
+                    })
+            {
+                continue;
+            }
+            feedback.invalidate(session, &target.path);
+            // Only read the same local file whose path and read policy were checked before the edit.
+            if baseline.is_some()
+                && verona_permissions::paths::resolve(&target.named)
+                    .is_ok_and(|(now, _)| now == target.path)
+            {
+                let report = tokio::select! { () = token.cancelled() => None, r = feedback.finished(session,target.path.clone(),baseline) => r };
+                reports.extend(report);
+            }
+        }
+    }
+    (result, end, reports)
 }
 
 async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (ToolResult, End) {

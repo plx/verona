@@ -24,6 +24,11 @@ pub struct PatchAccess {
 }
 
 impl PatchAccess {
+    /// Workspace spellings and authorized targets for per-file edit observers.
+    pub fn targets(&self) -> impl Iterator<Item = (&PathBuf, &PathBuf)> {
+        self.paths.iter()
+    }
+
     /// Bind the authorized patch path spellings to the physical targets checked by the host.
     #[must_use]
     pub fn new(env: Arc<dyn Environment>, paths: BTreeMap<PathBuf, PathBuf>) -> Self {
