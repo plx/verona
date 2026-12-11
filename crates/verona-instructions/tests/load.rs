@@ -547,7 +547,7 @@ fn a_new_instruction_root_can_reach_previously_depth_or_budget_limited_imports()
     tmp.write("d", "@e");
     let e = tmp.write("e", "ok");
     let big = tmp.write("big", &"x".repeat(25));
-    tmp.write("sub/CLAUDE.md", "@../e @../big");
+    tmp.write("sub/CLAUDE.md", "@../d @../big");
     let loader = InstructionLoader::new(tmp.path()).with_cap_bytes(30);
     let startup = loader.load().unwrap();
     assert!(startup.skipped.iter().any(|s| s.reason.contains("4 hops")));
@@ -563,4 +563,5 @@ fn a_new_instruction_root_can_reach_previously_depth_or_budget_limited_imports()
         .unwrap();
     assert!(later.contains(&e));
     assert!(later.contains(&big));
+    assert!(!later.contains(&tmp.path().join("d")));
 }

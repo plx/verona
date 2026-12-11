@@ -86,10 +86,23 @@ pub(crate) fn read(
         reader.visit(file, i, expand, 0);
     }
     InstructionSnapshot::assemble(
-        reader.groups.into_iter().flatten().collect(),
+        reader
+            .groups
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.new)
+            .map(|entry| (entry.file, entry.bytes))
+            .collect(),
         reader.skipped,
         cap,
     )
+}
+
+#[derive(Clone)]
+struct Entry {
+    file: Candidate,
+    bytes: Vec<u8>,
+    new: bool,
 }
 
 struct Reader<'a> {
@@ -100,7 +113,7 @@ struct Reader<'a> {
     expanded: HashMap<PathBuf, usize>,
     active: Vec<PathBuf>,
     external: HashSet<PathBuf>,
-    groups: Vec<Vec<(Candidate, Vec<u8>)>>,
+    groups: Vec<Vec<Entry>>,
     skipped: Vec<SkippedFile>,
     import_budget: u64,
 }
@@ -129,7 +142,7 @@ impl Reader<'_> {
             self.skip(file, "external import requires host authorization".into());
             return;
         }
-        if self.excluded.contains(&path) {
+        if !expand && self.excluded.contains(&path) {
             return;
         }
         let (group, index) = if let Some(&location) = self.loaded.get(&path) {
@@ -146,7 +159,11 @@ impl Reader<'_> {
                 }
             };
             let location = (group, self.groups[group].len());
-            self.groups[group].push((file, bytes));
+            self.groups[group].push(Entry {
+                file,
+                bytes,
+                new: !self.excluded.contains(&path),
+            });
             self.loaded.insert(path.clone(), location);
             location
         };
@@ -161,7 +178,7 @@ impl Reader<'_> {
         // A later, shorter route can reach descendants beyond an earlier
         // path's depth limit. Reuse the same bytes and provenance entry.
         self.expanded.insert(path.clone(), depth);
-        let (file, bytes) = &self.groups[group][index];
+        let Entry { file, bytes, .. } = &self.groups[group][index];
         let paths = imports(&String::from_utf8_lossy(bytes));
         let scope = file.scope;
         let parent = file.path.parent().unwrap_or(&file.path).to_owned();
@@ -231,19 +248,29 @@ fn imports(markdown: &str) -> Vec<PathBuf> {
     let mut cursor = 0;
     // A plain filename may span several Markdown text events (underscores,
     // for example). Mask literal ranges, then scan the original visible text.
+    let mut hidden = Vec::new();
     for (event, span) in Parser::new(markdown).into_offset_iter() {
-        if matches!(
-            event,
+        match event {
             Event::Start(Tag::CodeBlock(_))
-                | Event::Code(_)
-                | Event::Html(_)
-                | Event::InlineHtml(_)
-        ) {
-            if span.start > cursor {
-                scan(&markdown[cursor..span.start], &mut paths);
+            | Event::Code(_)
+            | Event::Html(_)
+            | Event::InlineHtml(_) => hidden.push(span),
+            Event::Start(tag @ (Tag::Emphasis | Tag::Strong))
+                if markdown[span.clone()].contains('@') =>
+            {
+                let width = if tag == Tag::Strong { 2 } else { 1 };
+                hidden.push(span.start..span.start + width);
+                hidden.push(span.end - width..span.end);
             }
-            cursor = cursor.max(span.end);
+            _ => {}
         }
+    }
+    hidden.sort_unstable_by_key(|span| span.start);
+    for span in hidden {
+        if span.start > cursor {
+            scan(&markdown[cursor..span.start], &mut paths);
+        }
+        cursor = cursor.max(span.end);
     }
     scan(&markdown[cursor..], &mut paths);
     paths
@@ -290,6 +317,15 @@ mod tests {
             [PathBuf::from("Design Docs/a.md"), PathBuf::from("two.md")]
         );
     }
+    #[test]
+    fn formatted_visible_imports_keep_only_literal_filename_characters() {
+        let text = "**Read @rules.md** and _@more_rules.md_ and ***@nested.md*** and `**@hidden**`";
+        assert_eq!(
+            imports(text),
+            ["rules.md", "more_rules.md", "nested.md"].map(PathBuf::from)
+        );
+    }
+
     proptest! {
         #[test]
         fn markdown_code_does_not_expand_relative_imports(name in "[a-zA-Z0-9_-]{1,30}", ticks in 1_usize..6) {
