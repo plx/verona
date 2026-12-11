@@ -82,8 +82,8 @@ use crate::pressure::PressureMeasured;
 use crate::proposal::{Proposal, Signal, SignalResolution, Verdict};
 use crate::refs::{EventRef, ExportRef, SourceRef};
 use crate::session::{
-    SessionContinuedFrom, SessionCreated, SessionProjectAssigned, SessionRenamed, SessionResumed,
-    SessionSealed,
+    SessionChildOf, SessionChildStarted, SessionContinuedFrom, SessionCreated,
+    SessionProjectAssigned, SessionRenamed, SessionResumed, SessionSealed,
 };
 use crate::state::{HandledMessage, ProjectAssignment, SealedSession, SessionState, SessionStatus};
 use crate::transition::{ContextTransition, TransitionError, apply_transition, start_epoch};
@@ -178,6 +178,10 @@ macro_rules! payloads {
 payloads! {
     /// `session.created`: the journal's first event (spec 3.8).
     SessionCreated(SessionCreated) = SessionCreated,
+    /// `session.child_started`: a child reservation in its parent (spec 3.8).
+    SessionChildStarted(SessionChildStarted) = SessionChildStarted,
+    /// `session.child_of`: the parent link of a newly created child (spec 3.8).
+    SessionChildOf(SessionChildOf) = SessionChildOf,
     /// `session.project_assigned`: the session's project (spec 3.7, 3.8).
     SessionProjectAssigned(SessionProjectAssigned) = SessionProjectAssigned,
     /// `session.renamed`: the session's title (spec 3.8).
@@ -263,6 +267,9 @@ payloads! {
 /// Why the reducer refused an event. The state is unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ApplyError {
+    /// A creation link is self-referential, duplicated, or in the wrong journal position.
+    #[error("invalid child-session link")]
+    InvalidChildLink,
     /// The event belongs to another session's journal.
     #[error("event is for session {found}, but this state is for session {expected}")]
     WrongSession {
@@ -492,6 +499,27 @@ fn apply_payload(
         }
         Payload::SessionSealed(sealed) => seal_session(state, sealed, at),
         Payload::SessionContinuedFrom(continued) => continue_session(state, continued)?,
+        Payload::SessionChildStarted(child) => {
+            if child.child_session_id == at.session_id
+                || state.session.children.contains_key(&child.child_session_id)
+            {
+                return Err(ApplyError::InvalidChildLink);
+            }
+            state
+                .session
+                .children
+                .insert(child.child_session_id, (*child, at));
+        }
+        Payload::SessionChildOf(parent) => {
+            if state.session.created_by.is_none()
+                || state.applied_through_seq != Some(Seq::new(1))
+                || parent.parent_session_id == at.session_id
+                || parent.cause.session_id != parent.parent_session_id
+            {
+                return Err(ApplyError::InvalidChildLink);
+            }
+            state.session.parent = Some(*parent);
+        }
         Payload::ConfigApplied(config) => apply_config(state, config, at),
         Payload::PolicySelected(policies) => state.policies = Some(policies.clone()),
         Payload::ControlChanged(change) => state.controls.apply(change, at),

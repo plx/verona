@@ -30,9 +30,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use rusqlite_migration::{M, Migrations};
-use serde::Deserialize;
 use verona_model::apply::Payload;
-use verona_model::event::{JournalEvent, RawEvent};
+use verona_model::event::JournalEvent;
+#[cfg(test)]
+use verona_model::event::RawEvent;
 use verona_model::id::SessionId;
 use verona_model::refs::{ActorRef, EventRef};
 
@@ -194,9 +195,7 @@ impl CatalogIndexer for EnvelopeOnly {
 ///   [`LinkKind::MessageReceived`] from `message.received`, to the sender:
 ///   the origin event's session, or `from` when it is a session;
 /// - [`LinkKind::ParentOf`] from `session.child_started` and
-///   [`LinkKind::ChildOf`] from `session.child_of`. Those two kinds are
-///   deferred with detached attempts, so the model has no records for them
-///   yet; this reads the shapes spec 3.8 fixes for them;
+///   [`LinkKind::ChildOf`] from `session.child_of`;
 /// - [`LinkKind::Cites`] for each `caused_by` reference into another
 ///   session (spec 16.3).
 ///
@@ -207,48 +206,11 @@ impl CatalogIndexer for EnvelopeOnly {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ModelIndexer;
 
-/// `session.child_started`, in the parent (spec 3.8).
-#[derive(Deserialize)]
-struct ChildStarted {
-    child_session_id: SessionId,
-}
-
-/// `session.child_of`, in the child (spec 3.8).
-#[derive(Deserialize)]
-struct ChildOf {
-    parent_session_id: SessionId,
-}
-
-/// The newest schema version of the deferred child kinds that this indexer
-/// reads.
-const CHILD_SCHEMA_VERSION: u32 = 1;
-
-impl ModelIndexer {
-    /// The facts a raw event of a kind the model has no record for records.
-    fn raw_facts(event: RawEvent) -> Result<Vec<CatalogFact>, IndexError> {
-        if event.schema_version > CHILD_SCHEMA_VERSION {
-            return Ok(Vec::new());
-        }
-        let link = match event.kind.as_str() {
-            "session.child_started" => CatalogFact::Link {
-                kind: LinkKind::ParentOf,
-                to: serde_json::from_value::<ChildStarted>(event.data)?.child_session_id,
-            },
-            "session.child_of" => CatalogFact::Link {
-                kind: LinkKind::ChildOf,
-                to: serde_json::from_value::<ChildOf>(event.data)?.parent_session_id,
-            },
-            _ => return Ok(Vec::new()),
-        };
-        Ok(vec![link])
-    }
-}
-
 impl CatalogIndexer for ModelIndexer {
     fn facts(&self, event: &StoredEvent) -> Result<Vec<CatalogFact>, IndexError> {
         let event = match JournalEvent::<Payload>::from_raw(event.to_raw()?)? {
             JournalEvent::Known(event) => event,
-            JournalEvent::Raw(raw) => return Self::raw_facts(raw),
+            JournalEvent::Raw(_) => return Ok(Vec::new()),
         };
         let link = |kind, to| CatalogFact::Link { kind, to };
         let mut facts = match event.data {
@@ -262,6 +224,12 @@ impl CatalogIndexer for ModelIndexer {
                     .working_directory
                     .map_or(CatalogFact::ClearWorkingDir, CatalogFact::WorkingDir),
             ],
+            Payload::SessionChildStarted(child) => {
+                vec![link(LinkKind::ParentOf, child.child_session_id)]
+            }
+            Payload::SessionChildOf(parent) => {
+                vec![link(LinkKind::ChildOf, parent.parent_session_id)]
+            }
             Payload::SessionContinuedFrom(continued) => {
                 vec![link(
                     LinkKind::ContinuedFrom,

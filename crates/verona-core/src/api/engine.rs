@@ -1,5 +1,8 @@
 //! Project engine, session command dispatch and the active writer (#116).
 
+mod children;
+pub use children::{ChildLimits, ChildSession};
+
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;
 use crate::{
@@ -64,6 +67,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// credentials, tool registry, system preamble and execution environment.
 #[derive(Debug, Clone)]
 pub struct EngineBuilder {
+    child_limits: ChildLimits,
     store: Arc<ProjectStore>,
     project: SessionProjectAssigned,
     setup: LoopSetup,
@@ -90,7 +94,15 @@ impl EngineBuilder {
             permissions: SchedulerConfig::default(),
             roles: None,
             interactive: false,
+            child_limits: ChildLimits::default(),
         }
+    }
+
+    /// Constrains the maximum child depth and the total children per parent.
+    #[must_use]
+    pub const fn child_limits(mut self, limits: ChildLimits) -> Self {
+        self.child_limits = limits;
+        self
     }
 
     /// Freezes effective ambient configuration when a new session starts.
@@ -194,7 +206,7 @@ impl Engine {
                 if let Some(id) = existing {
                     id
                 } else {
-                    let (agent, lease) = self.create(&env, command)?;
+                    let (agent, lease) = self.create(&env, command, None)?;
                     return Ok(self.attach(&mut sessions, agent, lease));
                 }
             }
@@ -264,6 +276,7 @@ impl Engine {
         &self,
         env: &SessionEnv,
         command: &ClientCommand,
+        child: Option<&children::Reservation>,
     ) -> Result<(AgentLoop, File), ErrorInfo> {
         let Command::StartSession { cwd, controls } = &command.command else {
             return Err(invalid("expected start_session"));
@@ -282,30 +295,49 @@ impl Engine {
         let staging = Arc::new(SqliteJournal::open_in_memory().map_err(storage)?);
         let mut staged = env.clone();
         staged.journal = staging.clone();
-        let id = SessionId::from_uuid(env.ids.next_uuid());
+        let id = child.map_or_else(
+            || SessionId::from_uuid(env.ids.next_uuid()),
+            |r| r.task.sent.target_session_id,
+        );
         let lease = self.lease(id)?;
         let mut session = Session::empty(staged, id);
-        session.with_command(&command.id, |session| {
-            session
-                .commit(vec![
+        let initialize = |session: &mut Session| {
+            let mut startup = vec![EventDraft::new(
+                session.next_id(),
+                ActorRef::Harness,
+                Payload::SessionCreated(SessionCreated {}),
+            )];
+            if let Some(child) = child {
+                startup[0].caused_by.push(child.parent.cause);
+                startup.push(
                     EventDraft::new(
                         session.next_id(),
                         ActorRef::Harness,
-                        Payload::SessionCreated(SessionCreated {}),
-                    ),
-                    EventDraft::new(
-                        session.next_id(),
-                        ActorRef::Harness,
-                        Payload::SessionProjectAssigned(project),
-                    ),
-                ])
-                .map_err(storage)?;
+                        Payload::SessionChildOf(child.parent),
+                    )
+                    .caused_by(child.parent.cause),
+                );
+            }
+            startup.push(EventDraft::new(
+                session.next_id(),
+                ActorRef::Harness,
+                Payload::SessionProjectAssigned(project),
+            ));
+            session.commit(startup).map_err(storage)?;
             for control in controls {
                 session.set_control(control.clone()).map_err(storage)?;
             }
             Ok(())
-        })?;
+        };
+        if child.is_some() {
+            initialize(&mut session)?;
+        } else {
+            session.with_command(&command.id, initialize)?;
+        }
         let mut agent = self.start(session)?;
+        if let Some(child) = child {
+            children::receive(agent.session_mut(), &child.task)?;
+        }
         let rows = staging.read_events(&id, Seq::ZERO).map_err(storage)?;
         env.journal
             .append_events(&id, Seq::ZERO, &rows)
@@ -599,6 +631,30 @@ impl SessionHandle {
         }
     }
 
+    fn launch(&self, mut agent: AgentLoop) {
+        self.inner
+            .phase
+            .send_replace(RunState::Running(agent.steering()));
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let result = std::panic::AssertUnwindSafe(agent.run())
+                .catch_unwind()
+                .await;
+            let mut writer = lock(&inner.writer);
+            let outcome = match result {
+                Ok(result) => {
+                    *writer = Some(agent);
+                    result.map(Some).map_err(run_error)
+                }
+                Err(_) => Err(ErrorInfo::new(
+                    ErrorKind::Internal,
+                    "session writer panicked",
+                )),
+            };
+            inner.phase.send_replace(RunState::Idle(outcome));
+        });
+    }
+
     fn dispatch_idle(
         &self,
         id: &CommandId,
@@ -624,28 +680,7 @@ impl SessionHandle {
                     .session_mut()
                     .with_command(id, |s| s.receive_input(input))
                     .map_err(storage)?;
-                let mut agent = writer.take().expect("writer checked above");
-                self.inner
-                    .phase
-                    .send_replace(RunState::Running(agent.steering()));
-                let inner = self.inner.clone();
-                tokio::spawn(async move {
-                    let result = std::panic::AssertUnwindSafe(agent.run())
-                        .catch_unwind()
-                        .await;
-                    let mut writer = lock(&inner.writer);
-                    let outcome = match result {
-                        Ok(result) => {
-                            *writer = Some(agent);
-                            result.map(Some).map_err(run_error)
-                        }
-                        Err(_) => Err(ErrorInfo::new(
-                            ErrorKind::Internal,
-                            "session writer panicked",
-                        )),
-                    };
-                    inner.phase.send_replace(RunState::Idle(outcome));
-                });
+                self.launch(writer.take().expect("writer checked above"));
             }
             Action::Control(control) => {
                 agent

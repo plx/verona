@@ -355,6 +355,10 @@ event_vocabulary! {
         /// The session was created. Carries identity and nothing else
         /// (spec 3.1, 3.8).
         SessionCreated = "session.created",
+        /// The parent reserved a child session (spec 3.8).
+        SessionChildStarted = "session.child_started",
+        /// The child linked its creation to the parent (spec 3.8).
+        SessionChildOf = "session.child_of",
         /// The session was assigned to a project (spec 3.7, 3.8).
         SessionProjectAssigned = "session.project_assigned",
         /// The session was resumed (spec 3.1, 3.8).

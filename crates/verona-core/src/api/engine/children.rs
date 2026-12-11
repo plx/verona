@@ -1,0 +1,460 @@
+//! Detached child sessions and replayable cross-session delivery (#283).
+//!
+//! Each writer commits only its own facts. The sender persists the immutable
+//! message first, and a retry delivers its original ID and causal reference.
+
+use super::{Engine, RunState, SessionHandle, invalid, lock, storage};
+use crate::{
+    api::{SessionReader, transcript::read_object},
+    session::{EventDraft, Session, SessionEnv},
+};
+use std::{collections::BTreeSet, sync::Arc};
+use verona_content::{
+    block::ContentBlock,
+    item::{Item, Role},
+};
+use verona_model::{
+    apply::Payload,
+    id::{MessageId, Seq, SessionId},
+    message::{MessageReceived, MessageSent},
+    refs::{ActorRef, EventRef},
+    session::{SessionChildOf, SessionChildStarted},
+    state::SentMessage,
+};
+use verona_protocol::{
+    command::{ClientCommand, Command},
+    event::ErrorInfo,
+};
+use verona_provider::event::{DecodedResponse, StopReason};
+
+/// Maximum nested depth and immediate children in a project engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildLimits {
+    /// Maximum depth below a root session. Zero disables spawning.
+    pub max_depth: usize,
+    /// Maximum distinct children reserved by each parent, across restarts.
+    pub max_children: usize,
+}
+
+impl Default for ChildLimits {
+    fn default() -> Self {
+        Self {
+            max_depth: 4,
+            max_children: 8,
+        }
+    }
+}
+
+pub(super) struct Reservation {
+    pub(super) task: SentMessage,
+    pub(super) parent: SessionChildOf,
+}
+
+impl SessionHandle {
+    /// Run a short journal operation on the current single writer, even when
+    /// a model or tool is waiting. A racing turn completion drops its command
+    /// before running it or acknowledges it after the closure has finished.
+    async fn with_writer<T: Send + 'static>(
+        &self,
+        f: impl Fn(&mut Session) -> Result<T, ErrorInfo> + Send + Sync + 'static,
+    ) -> Result<T, ErrorInfo> {
+        let f = Arc::new(f);
+        loop {
+            let mut phase = self.inner.phase.subscribe();
+            let steering = {
+                let mut writer = lock(&self.inner.writer);
+                if let Some(agent) = writer.as_mut() {
+                    return f(agent.session_mut());
+                }
+                match &*phase.borrow_and_update() {
+                    RunState::Running(handle) => handle.clone(),
+                    RunState::Idle(_) => return Err(invalid("session writer has stopped")),
+                }
+            };
+            let task = f.clone();
+            if let Ok(result) = steering.with_writer(move |s| task(s)).await {
+                return result;
+            }
+            phase
+                .changed()
+                .await
+                .map_err(|_| invalid("session writer closed"))?;
+        }
+    }
+
+    fn run_pending_child(&self, task: MessageId) {
+        let mut writer = lock(&self.inner.writer);
+        if writer.as_ref().is_some_and(|a| {
+            a.session()
+                .state()
+                .inbox
+                .get(task)
+                .is_some_and(|m| m.presented_in.is_empty())
+        }) && matches!(*self.inner.phase.borrow(), RunState::Idle(Ok(None)))
+        {
+            self.launch(writer.take().expect("writer checked above"));
+        }
+    }
+}
+
+fn sent(
+    s: &Session,
+    id: MessageId,
+    target: SessionId,
+    text: &str,
+    reply: Option<MessageId>,
+) -> Result<MessageSent, ErrorInfo> {
+    Ok(MessageSent {
+        message_id: id,
+        target_session_id: target,
+        target_attempt_id: None,
+        in_reply_to: reply,
+        content_ref: s.put_json(&Item::text(Role::User, text)).map_err(storage)?,
+    })
+}
+
+fn publish(
+    s: &mut Session,
+    message: MessageSent,
+    cause: Option<EventRef>,
+) -> Result<SentMessage, ErrorInfo> {
+    if let Some(old) = s.state().outbox.get(message.message_id) {
+        if old.sent != message {
+            return Err(invalid(
+                "message ID was already used for different content or routing",
+            ));
+        }
+        return Ok(old.clone());
+    }
+    let mut draft = EventDraft::new(
+        s.next_id(),
+        ActorRef::Harness,
+        Payload::MessageSent(message.clone()),
+    );
+    draft.caused_by.extend(cause);
+    let at = s.commit(vec![draft]).map_err(storage)?[0];
+    Ok(SentMessage {
+        sent: message,
+        sent_by: at,
+    })
+}
+
+pub(super) fn receive(s: &mut Session, message: &SentMessage) -> Result<MessageId, ErrorInfo> {
+    let m = &message.sent;
+    if m.target_session_id != s.id() {
+        return Err(invalid("message targets another session"));
+    }
+    let received = MessageReceived {
+        message_id: m.message_id,
+        target_session_id: m.target_session_id,
+        from: ActorRef::Session {
+            session_id: message.sent_by.session_id,
+        },
+        target_attempt_id: m.target_attempt_id,
+        origin: Some(message.sent_by),
+        in_reply_to: m.in_reply_to,
+        content_ref: m.content_ref,
+    };
+    if let Some(prior) = s.state().inbox.get(m.message_id) {
+        if prior.received != received {
+            return Err(invalid("received ID has a different origin or payload"));
+        }
+    } else {
+        s.commit(vec![
+            EventDraft::new(
+                s.next_id(),
+                received.from.clone(),
+                Payload::MessageReceived(received),
+            )
+            .caused_by(message.sent_by),
+        ])
+        .map_err(storage)?;
+    }
+    Ok(m.message_id)
+}
+
+fn reserve(
+    s: &mut Session,
+    task_id: MessageId,
+    task: &str,
+    limits: ChildLimits,
+) -> Result<Reservation, ErrorInfo> {
+    if let Some(prior) = s.state().outbox.get(task_id) {
+        let child = prior.sent.target_session_id;
+        let (_, cause) = s
+            .state()
+            .session
+            .children
+            .get(&child)
+            .ok_or_else(|| invalid("message ID did not reserve a child"))?;
+        let expected = sent(s, task_id, child, task, None)?;
+        if expected != prior.sent
+            || s.env()
+                .journal
+                .read_events(&s.id(), Seq::ZERO)
+                .map_err(storage)?
+                .into_iter()
+                .find(|e| e.id == prior.sent_by.event_id)
+                .is_none_or(|e| !e.caused_by.contains(cause))
+        {
+            return Err(invalid("task ID already refers to another message"));
+        }
+        return Ok(Reservation {
+            task: prior.clone(),
+            parent: SessionChildOf {
+                parent_session_id: s.id(),
+                parent_attempt_id: None,
+                cause: *cause,
+            },
+        });
+    }
+    if s.state().session.children.len() >= limits.max_children {
+        return Err(invalid("child-session fan-out limit reached"));
+    }
+    let mut ancestry = BTreeSet::from([s.id()]);
+    let mut parent = s.state().session.parent;
+    while let Some(link) = parent {
+        if !ancestry.insert(link.parent_session_id) {
+            return Err(invalid("cycle in child-session parent links"));
+        }
+        parent = SessionReader::open(s.env(), link.parent_session_id)
+            .and_then(|r| r.state())
+            .map_err(storage)?
+            .session
+            .parent;
+    }
+    if ancestry.len() > limits.max_depth {
+        return Err(invalid("child-session depth limit reached"));
+    }
+    let child = s.next_id();
+    let spawn = EventDraft::new(
+        s.next_id(),
+        ActorRef::Harness,
+        Payload::SessionChildStarted(SessionChildStarted {
+            child_session_id: child,
+            attempt_id: None,
+        }),
+    );
+    let cause = s.event_ref(spawn.id);
+    let message = sent(s, task_id, child, task, None)?;
+    let start = EventDraft::new(
+        s.next_id(),
+        ActorRef::Harness,
+        Payload::MessageSent(message.clone()),
+    )
+    .caused_by(cause);
+    let rows = s.commit(vec![spawn, start]).map_err(storage)?;
+    Ok(Reservation {
+        task: SentMessage {
+            sent: message,
+            sent_by: rows[1],
+        },
+        parent: SessionChildOf {
+            parent_session_id: s.id(),
+            parent_attempt_id: None,
+            cause,
+        },
+    })
+}
+
+/// A child task and its ordinary session handle. Joining delivers its outcome
+/// into the parent's inbox. The parent presents it at the next legal boundary.
+#[derive(Debug, Clone)]
+pub struct ChildSession {
+    parent: SessionHandle,
+    child: SessionHandle,
+    task: MessageId,
+}
+
+impl Engine {
+    /// Starts a child from the supplied task text. The child has its own journal
+    /// and sees only the explicit task and its ordinary project preamble. Retry
+    /// with the same stable task ID to reopen the same child after a crash.
+    ///
+    /// # Errors
+    ///
+    /// Returns a rejection for invalid parentage, a depth or fan-out cap,
+    /// conflicting task IDs, another active writer, or a storage failure.
+    pub async fn spawn_child(
+        &self,
+        parent: &SessionHandle,
+        task: MessageId,
+        text: impl Into<String>,
+    ) -> Result<ChildSession, ErrorInfo> {
+        if !lock(&self.sessions)
+            .get(&parent.id())
+            .is_some_and(|p| p.ptr_eq(&Arc::downgrade(&parent.inner)))
+        {
+            return Err(invalid("parent belongs to another engine"));
+        }
+        let limits = self.builder.child_limits;
+        let text = text.into();
+        let reserved = parent
+            .with_writer(move |s| reserve(s, task, &text, limits))
+            .await?;
+        let child = self.open_child(&reserved)?;
+        child.run_pending_child(task);
+        Ok(ChildSession {
+            parent: parent.clone(),
+            child,
+            task,
+        })
+    }
+
+    fn open_child(&self, reservation: &Reservation) -> Result<SessionHandle, ErrorInfo> {
+        let id = reservation.task.sent.target_session_id;
+        let env = SessionEnv::new(
+            self.builder.store.clone(),
+            self.builder.store.objects().clone(),
+        );
+        let mut sessions = lock(&self.sessions);
+        if let Some(inner) = sessions.get(&id).and_then(std::sync::Weak::upgrade) {
+            return Ok(SessionHandle { inner });
+        }
+        if env.journal.head(&id.to_string()).map_err(storage)? != Seq::ZERO {
+            let state = SessionReader::open(&env, id)
+                .and_then(|r| r.state())
+                .map_err(storage)?;
+            if state.session.parent != Some(reservation.parent)
+                || state.inbox.get(reservation.task.sent.message_id).is_none()
+            {
+                return Err(invalid("existing session has another creation cause"));
+            }
+            drop(sessions);
+            return self.open_inner(&ClientCommand::new(
+                format!("child-resume/{id}"),
+                Command::ResumeSession { session: id },
+            ));
+        }
+        let create = ClientCommand::new(
+            format!("child-create/{id}"),
+            Command::StartSession {
+                cwd: None,
+                controls: vec![],
+            },
+        );
+        let (agent, lease) = self.create(&env, &create, Some(reservation))?;
+        Ok(self.attach(&mut sessions, agent, lease))
+    }
+}
+
+impl ChildSession {
+    /// Ordinary handle for approvals, event streaming and explicit child turns.
+    #[must_use]
+    pub const fn handle(&self) -> &SessionHandle {
+        &self.child
+    }
+
+    /// Sends a message between this parent and its child. A sender other than
+    /// these two sessions is rejected. A message arriving in flight is queued;
+    /// an idle recipient sees it with its next turn.
+    ///
+    /// # Errors
+    ///
+    /// A conflicting message ID, an unrelated sender, or a journal failure.
+    pub async fn send(
+        &self,
+        sender: SessionId,
+        id: MessageId,
+        text: impl Into<String>,
+    ) -> Result<MessageId, ErrorInfo> {
+        let (from, to) = if sender == self.parent.id() {
+            (&self.parent, &self.child)
+        } else if sender == self.child.id() {
+            (&self.child, &self.parent)
+        } else {
+            return Err(invalid("sender is outside this child relationship"));
+        };
+        let target = to.id();
+        let text = text.into();
+        let saved = from
+            .with_writer(move |s| {
+                let message = sent(s, id, target, &text, None)?;
+                publish(s, message, None)
+            })
+            .await?;
+        to.with_writer(move |s| receive(s, &saved)).await
+    }
+
+    /// Waits for the child to become idle and sends its result to the parent.
+    /// Repeated joins, including after reopen, redeliver the same message. A
+    /// failed or interrupted child reports its status to the parent as well.
+    ///
+    /// # Errors
+    ///
+    /// When the outcome cannot be read or its message cannot be committed.
+    pub async fn join(&self) -> Result<MessageId, ErrorInfo> {
+        let run = self.child.wait_idle().await;
+        let task = self.task;
+        let target = self.parent.id();
+        let reply = self
+            .child
+            .with_writer(move |s| {
+                if let Some(prior) = s
+                    .state()
+                    .outbox
+                    .messages()
+                    .find(|m| m.sent.in_reply_to == Some(task))
+                {
+                    return Ok(prior.clone());
+                }
+                let initial = s
+                    .state()
+                    .inbox
+                    .get(task)
+                    .ok_or_else(|| invalid("missing initial child task"))?;
+                let mut cause = initial.received_by;
+                let mut text = match &run {
+                    Err(error) => format!("Child session {} failed: {}", s.id(), error.message),
+                    Ok(Some(run)) => format!("Child session {} stopped: {:?}.", s.id(), run.stop),
+                    Ok(None) => format!(
+                        "Child session {} reopened after its writer stopped.",
+                        s.id()
+                    ),
+                };
+                let id = run
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .and_then(|r| r.invocations.last())
+                    .or_else(|| initial.presented_in.last());
+                if let Some(record) = id.and_then(|id| s.state().invocations.get(*id))
+                    && let Some(reference) = record.output_ref
+                {
+                    let output: DecodedResponse =
+                        read_object(s.store(), reference).map_err(storage)?;
+                    if matches!(
+                        output.stop,
+                        Some(StopReason::EndTurn | StopReason::StopSequence { .. })
+                    ) {
+                        for block in output.blocks {
+                            if let ContentBlock::Text(block) = block {
+                                text.push('\n');
+                                text.push_str(&block.text);
+                            }
+                        }
+                    }
+                    // Link the reply to the child output, in addition to replying to the task.
+                    if let Some(at) = s
+                        .env()
+                        .journal
+                        .read_events(&s.id(), Seq::ZERO)
+                        .map_err(storage)?
+                        .into_iter()
+                        .rev()
+                        .find(|row| {
+                            row.kind == verona_model::event::EventKind::InvocationCompleted
+                                && row.attribution.as_ref().and_then(|a| a.invocation_id)
+                                    == id.copied()
+                        })
+                    {
+                        cause = at.event_ref();
+                    }
+                }
+                let msg = sent(s, s.next_id(), target, &text, Some(task))?;
+                publish(s, msg, Some(cause))
+            })
+            .await?;
+        self.parent.with_writer(move |s| receive(s, &reply)).await
+    }
+}
