@@ -48,7 +48,7 @@ pub(crate) enum Command {
     /// Run the agent once on a prompt, without an interactive UI.
     Run(RunArgs),
     /// List, show, and resume sessions.
-    Sessions(SessionsArgs),
+    Sessions(crate::sessions::SessionsArgs),
     /// Discover and invoke user-facing slash commands.
     Commands(crate::commands::CommandsArgs),
     /// Inspect a session's journal, context, and scope tree.
@@ -344,10 +344,6 @@ impl fmt::Display for ConfigOverrideError {
 }
 
 impl std::error::Error for ConfigOverrideError {}
-
-/// Arguments for `verona sessions`. Filled in by #294.
-#[derive(Debug, Clone, Args)]
-pub(crate) struct SessionsArgs {}
 
 /// Arguments for `verona doctor`.
 #[derive(Debug, Clone, Args)]
