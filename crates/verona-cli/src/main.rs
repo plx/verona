@@ -21,6 +21,7 @@
 mod args;
 mod doctor;
 mod inspect;
+mod models;
 mod run;
 mod settings;
 
@@ -122,6 +123,15 @@ where
             }
         };
     }
+    if let args::Command::Models(args) = &cli.command {
+        return match models::run(args, &mut std::io::stdout().lock()) {
+            Ok(exit) => exit,
+            Err(error) => {
+                eprintln!("verona models: {error:#}");
+                Exit::Failure
+            }
+        };
+    }
     let name = cli.command.name();
     eprintln!("verona {name}: not implemented yet");
     Exit::NotImplemented
@@ -157,9 +167,7 @@ mod tests {
 
     #[test]
     fn stub_commands_exit_not_implemented() {
-        for name in ["sessions", "models"] {
-            assert_eq!(dispatch(["verona", name]), Exit::NotImplemented, "{name}");
-        }
+        assert_eq!(dispatch(["verona", "sessions"]), Exit::NotImplemented);
     }
 
     #[test]

@@ -4,9 +4,24 @@ expression: "long_help(&[name])"
 ---
 List models and show how roles resolve to them
 
-Usage: verona models [OPTIONS]
+Usage: verona models [OPTIONS] <COMMAND>
+
+Commands:
+  list     List models in the bundled catalog
+  roles    List configured roles, headless model choices and preference sources
+  resolve  Resolve one role using the headless runtime's provider availability
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
+      --json
+          Print machine-readable JSON
+
+  -C, --cwd <DIR>
+          Read configuration for this working directory
+
+  -c, --config <KEY=VALUE>
+          Override a configuration value. Later overrides win
+
   -h, --help
           Print help (see a summary with '-h')
 

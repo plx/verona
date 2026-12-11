@@ -9,10 +9,12 @@ use verona_config::{
     paths::StorageLayout,
     personal::ProjectIdentity,
 };
+use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_instructions::find_git_root;
 use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
 use verona_protocol::command::PermissionMode;
-use verona_provider_anthropic::client::AnthropicClient;
+use verona_provider::adapter::Credentials;
+use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
 
 pub(crate) fn working_directory(dir: Option<&Path>) -> Result<PathBuf> {
     let cwd = dir
@@ -51,6 +53,14 @@ pub(crate) fn load(
             .collect(),
     )?;
     Ok((config, host))
+}
+
+pub(crate) fn anthropic_credentials(host: &Config) -> Result<Credentials> {
+    let resolver = CredentialResolver::new(
+        host.section::<CredentialsConfig>("credentials")?
+            .unwrap_or_default(),
+    );
+    Ok(resolve_credentials(&resolver)?)
 }
 
 pub(crate) fn anthropic() -> Result<AnthropicClient> {
