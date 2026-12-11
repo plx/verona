@@ -339,3 +339,33 @@ fn copies_preserve_unbound_native_items_and_omit_only_bound_data() {
         Some(0)
     );
 }
+
+#[test]
+fn structured_responses_preserve_verbosity_and_fall_back_for_unsupported_shapes() {
+    let mut request = plain();
+    let extras = request.extras.entry("openai".into()).or_default();
+    extras.insert("text".into(), json!({"verbosity":"low"}));
+    request.output_schema =
+        Some(json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}));
+    let (_, body) = checked(&request);
+    assert_eq!(
+        body["text"],
+        json!({"verbosity":"low","format":{"type":"json_schema","name":"verona_result","strict":true,
+        "schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}}})
+    );
+    request.extras.get_mut("openai").unwrap()["text"]["format"] = json!({"type":"text"});
+    assert!(
+        lower(&request)
+            .unwrap_err()
+            .to_string()
+            .contains("text.format")
+    );
+    request.extras.clear();
+    for schema in [
+        json!({"type":"integer"}),
+        json!({"type":"object","properties":{"optional":{"type":"boolean"}}}),
+    ] {
+        request.output_schema = Some(schema);
+        assert!(checked(&request).1.get("text").is_none());
+    }
+}

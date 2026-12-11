@@ -489,6 +489,20 @@ impl<'a> Lowering<'a> {
             effort: Some(effort),
             extra: Map::new(),
         });
+        if let Some(schema) = request.output_schema.as_ref().and_then(|schema| {
+            verona_provider::output_schema::grammar(
+                schema,
+                verona_provider::output_schema::Dialect::Messages,
+            )
+        }) {
+            body.output_config
+                .get_or_insert_with(OutputConfigParam::default)
+                .extra
+                .insert(
+                    "format".into(),
+                    serde_json::json!({"type": "json_schema", "schema": schema}),
+                );
+        }
         body.stop_sequences
             .clone_from(&request.output.stop_sequences);
         body.stream = true;
@@ -1200,7 +1214,9 @@ impl<'a> Lowering<'a> {
                         .output_config
                         .get_or_insert_with(OutputConfigParam::default);
                     for (field, value) in fields {
-                        if field == "effort" && config.effort.is_some() {
+                        if (field == "effort" && config.effort.is_some())
+                            || config.extra.contains_key(field)
+                        {
                             self.violations.push(Violation::ConflictingExtra {
                                 key: format!("output_config.{field}"),
                             });

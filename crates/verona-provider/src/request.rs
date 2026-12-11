@@ -141,6 +141,9 @@ pub struct CanonicalRequest {
     /// the provider's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
+    /// The final response schema requested from a capable provider (#259).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
     /// Provider-specific request fields, keyed by provider name, such as
     /// `"anthropic"`. Each adapter reads only its own entry and records
     /// anything it could not apply.
@@ -161,6 +164,7 @@ impl CanonicalRequest {
             output: OutputLimits::default(),
             tool_choice: ToolChoice::default(),
             parallel_tool_calls: None,
+            output_schema: None,
             extras: BTreeMap::new(),
         }
     }

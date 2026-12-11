@@ -17,3 +17,4 @@ pub mod scheduler;
 pub mod scope_tools;
 pub mod session;
 pub mod stream;
+pub mod structured;

@@ -535,3 +535,138 @@ async fn denied_check_is_a_diagnostic_and_creates_no_repair_attempt() {
     );
     assert!(!messages.contains("Repair the failed check"));
 }
+
+#[tokio::test]
+async fn structured_cli_retries_against_the_original_schema_and_returns_valid_json() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    let schema = json!({"type":"object","properties":{"count":{"type":"integer","minimum":1}},"required":["count"]});
+    std::fs::write(fixture.0.join("contract.json"), schema.to_string()).unwrap();
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = request.body_json().unwrap();
+            let correcting = body["messages"].to_string().contains("result/count");
+            let text = if correcting {
+                r#"{"count":42}"#
+            } else {
+                r#"{"count":0}"#
+            };
+            ResponseTemplate::new(200).set_body_raw(
+                response_with(
+                    &json!({"type":"text","text":""}),
+                    &json!({"type":"text_delta","text":text}),
+                    "end_turn",
+                ),
+                "text/event-stream",
+            )
+        })
+        .expect(4)
+        .mount(&server)
+        .await;
+    for format in ["text", "json"] {
+        let out = fixture
+            .command(&server.uri())
+            .args([
+                "Find the count.",
+                "--output-schema",
+                "contract.json",
+                "--schema-retries",
+                "1",
+                "-o",
+                format,
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let actual: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let value = if format == "json" {
+            assert_eq!(actual["status"], "completed");
+            &actual["structured_output"]
+        } else {
+            &actual
+        };
+        verona_tools::validate::CompiledSchema::compile(&schema)
+            .unwrap()
+            .validate(value)
+            .unwrap();
+        assert_eq!(*value, json!({"count":42}));
+    }
+    for request in server.received_requests().await.unwrap() {
+        let body: Value = request.body_json().unwrap();
+        assert_eq!(
+            body["output_config"]["format"],
+            json!({"type":"json_schema","schema":{
+            "type":"object","properties":{"count":{"type":"integer"}},"required":["count"],"additionalProperties":false}})
+        );
+        assert!(body["output_config"].get("effort").is_some());
+        assert!(body["system"].to_string().contains("minimum"));
+    }
+}
+
+#[tokio::test]
+async fn structured_cli_emits_no_invalid_result_on_exhaustion_and_rejects_bad_setup() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    let path = fixture.0.join("schema.json");
+    std::fs::write(
+        &path,
+        r#"{"type":"object","additionalProperties":{"type":"string"}}"#,
+    )
+    .unwrap();
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for format in ["text", "json"] {
+        let out = fixture
+            .command(&server.uri())
+            .args([
+                "answer",
+                "--output-schema",
+                "schema.json",
+                "--schema-retries",
+                "0",
+                "-o",
+                format,
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("invalid JSON"));
+        if format == "text" {
+            assert_eq!(out.stdout, Vec::<u8>::new());
+        } else {
+            let envelope: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(envelope["status"], "failed");
+            assert_eq!(envelope["text"], "");
+            assert!(envelope.get("structured_output").is_none());
+        }
+    }
+    for request in server.received_requests().await.unwrap() {
+        let body: Value = request.body_json().unwrap();
+        assert!(body["output_config"].get("format").is_none());
+        assert!(body["system"].to_string().contains("additionalProperties"));
+    }
+    for (schema, expected) in [
+        ("not-json", "parsing output schema"),
+        (r#"{"type":12}"#, "invalid output schema"),
+    ] {
+        std::fs::write(&path, schema).unwrap();
+        let out = fixture
+            .command(&server.uri())
+            .env_remove("ANTHROPIC_API_KEY")
+            .args(["answer", "--output-schema", "schema.json"])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains(expected));
+    }
+}

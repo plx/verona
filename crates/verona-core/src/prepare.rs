@@ -199,6 +199,9 @@ pub struct ModelConfig {
     /// Whether the model may call several tools in one turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
+    /// The final response schema requested from a capable provider (#259).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
     /// Provider-specific request fields, keyed by provider name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extras: BTreeMap<String, Map<String, Value>>,
@@ -215,6 +218,7 @@ impl ModelConfig {
             output: OutputLimits::default(),
             tool_choice: ToolChoice::default(),
             parallel_tool_calls: None,
+            output_schema: None,
             extras: BTreeMap::new(),
         }
     }
@@ -225,6 +229,7 @@ impl ModelConfig {
         request.output = self.output.clone();
         request.tool_choice = self.tool_choice.clone();
         request.parallel_tool_calls = self.parallel_tool_calls;
+        request.output_schema.clone_from(&self.output_schema);
         request.extras = self.extras.clone();
     }
 }

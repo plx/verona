@@ -32,6 +32,18 @@ verona run -C ./example --permission-mode plan --output-format stream-json "Revi
 
 The default text output prints the final model reply. JSON output includes the session ID, status, final text and any turn error. Stream JSON writes one client event per line as it arrives, including live output deltas. Use the session ID to inspect the recorded run. Logs and diagnostics go to standard error.
 
+To require JSON, pass a self-contained JSON Schema file. Relative paths resolve from the run's working directory. For example, save this contract as `count.schema.json`.
+
+```json
+{"type":"object","properties":{"count":{"type":"integer","minimum":0}},"required":["count"],"additionalProperties":false}
+```
+
+```sh
+verona run --output-schema count.schema.json "Count the integration tests."
+```
+
+The default output is the validated JSON value. With `-o json`, the result envelope includes that value in `structured_output`. With `-o stream-json`, the event stream includes every model attempt and the process exit code reports whether the run met the contract. Verona uses native structured output for supported model and schema combinations. The engine checks every final answer against the original schema, including constraints enforced locally. A mismatch allows up to two correction requests within the run's iteration limit. Set `--schema-retries 0` to validate once. An exhausted run exits with code 1. The text and JSON result formats only publish a final value after it passes validation.
+
 Choose another configured role with `--role`, override its Anthropic model with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
 
 A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result.

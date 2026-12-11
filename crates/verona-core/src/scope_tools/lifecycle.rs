@@ -367,7 +367,9 @@ impl ScopeCall<'_> {
                 DraftError::Refuse(format!("Invalid recorded outcome contract: {e}"))
             })?;
             contract
-                .validate(structured.unwrap_or(&Value::Null))
+                .validate(structured.ok_or_else(|| {
+                    DraftError::Refuse("The scope's contract requires a structured outcome.".into())
+                })?)
                 .map_err(|e| {
                     DraftError::Refuse(format!(
                         "The structured outcome does not meet the scope's contract: {e}"

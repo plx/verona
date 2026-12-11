@@ -7,11 +7,14 @@ use std::{
     future::Future,
     io::{Read, Write},
 };
-use verona_core::{api::Engine, r#loop::LoopStop};
-use verona_model::id::{CommandId as ModelCommandId, IdGen, Seq, SystemIdGen};
+use verona_core::{
+    api::Engine,
+    r#loop::{LoopStop, RunOutcome},
+};
+use verona_model::id::{CommandId as ModelCommandId, IdGen, Seq, SessionId, SystemIdGen};
 use verona_protocol::{
     command::{ClientCommand, Command, Control, InputPart},
-    event::{ClientEvent, Durable, OutputPart, Rejection},
+    event::{ClientEvent, Durable, ErrorInfo, OutputPart, Rejection},
 };
 
 use crate::{
@@ -44,6 +47,7 @@ pub(crate) fn run(args: &RunArgs, logging: &LoggingArgs) -> Result<Exit> {
             controls,
             prompt,
             args.output_format,
+            args.output_schema.is_some(),
             &mut std::io::stdout().lock(),
             tokio::signal::ctrl_c(),
         )
@@ -64,6 +68,7 @@ async fn drive(
     controls: Vec<Control>,
     prompt: String,
     format: OutputFormat,
+    require_structured: bool,
     out: &mut impl Write,
     interrupt: impl Future<Output = std::io::Result<()>>,
 ) -> Result<Exit> {
@@ -124,10 +129,23 @@ async fn drive(
     while let Some(event) = stream.next().await {
         render_event(&event?, format, out, &mut final_text)?;
     }
+    render_result(session, done, format, require_structured, final_text, out)
+}
+
+fn render_result(
+    session: SessionId,
+    done: Result<Option<RunOutcome>, ErrorInfo>,
+    format: OutputFormat,
+    require_structured: bool,
+    mut final_text: String,
+    out: &mut impl Write,
+) -> Result<Exit> {
+    let mut structured_output = None;
     let (exit, status, error) = match done {
         Ok(Some(outcome)) => match outcome.stop {
             LoopStop::EndTurn
             | LoopStop::Stopped(verona_provider::event::StopReason::StopSequence { .. }) => {
+                structured_output = outcome.structured_output;
                 (Exit::Success, "completed", None)
             }
             LoopStop::Interrupted => (Exit::Interrupted, "interrupted", None),
@@ -145,15 +163,25 @@ async fn drive(
         Ok(None) => bail!("turn finished without a recorded result"),
         Err(error) => (Exit::Failure, "failed", Some(error.message)),
     };
+    if require_structured && structured_output.is_none() {
+        final_text.clear();
+    }
     match format {
+        OutputFormat::Text if require_structured => {
+            if let Some(value) = structured_output {
+                writeln!(out, "{value}")?;
+            }
+        }
         OutputFormat::Text if !final_text.is_empty() => {
             writeln!(out, "{final_text}")?;
         }
         OutputFormat::Json => {
-            serde_json::to_writer(
-                &mut *out,
-                &json!({"session":session,"status":status,"text":final_text,"error":error}),
-            )?;
+            let mut result =
+                json!({"session":session,"status":status,"text":final_text,"error":error});
+            if let Some(value) = structured_output {
+                result["structured_output"] = value;
+            }
+            serde_json::to_writer(&mut *out, &result)?;
             writeln!(out)?;
         }
         OutputFormat::Text | OutputFormat::StreamJson => {}
@@ -248,6 +276,7 @@ mod tests {
             vec![],
             "scripted input".into(),
             OutputFormat::StreamJson,
+            false,
             &mut bytes,
             std::future::pending(),
         )
