@@ -8,4 +8,5 @@ pub mod claude;
 pub mod matcher;
 pub mod mode;
 pub mod paths;
+pub mod remember;
 pub mod rule;

@@ -66,6 +66,12 @@ For role definitions, model names and provider priority examples, see the [model
 
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
 
+## Remembered approvals
+
+An interactive approver can allow one tool call and remember the suggested rule. Session scope keeps the grant in that session's journal, including after reopening it. Project scope writes to your private project configuration shared across linked worktrees. User scope writes to your user configuration. Shared-project scope writes to the current checkout's `.verona/config.toml`. A new session still applies the normal trust policy for project-supplied rules.
+
+New sessions in a running engine can use grants saved in user or personal settings. The engine checks that each new grant still appears in its file. When an active profile defines its own rule array, Verona writes the grant to that array. A profile that inherits the base rules continues to use the base array. Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
+
 ## Shell permission rules
 
 The `shell` tool checks each literal command joined by a pipe, newline, semicolon, `&&` or `||`. A newline after the last command of a pipeline starts a new command. A newline inside a quoted argument stays in that argument. Every member needs an allowance. A deny rule on any member refuses the whole line, and an uncovered member normally requires approval. Patterns match program names and arguments after quote removal. A literal space between pattern words requires an argument boundary. A wildcard `*` can span multiple arguments.

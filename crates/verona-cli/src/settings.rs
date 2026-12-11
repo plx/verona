@@ -74,12 +74,28 @@ pub(crate) fn load(
     Ok((config, host))
 }
 
+pub(crate) fn approval_files(
+    cwd: &Path,
+    layout: &StorageLayout,
+    config: &Config,
+) -> Result<verona_permissions::remember::ApprovalFiles> {
+    let project = ProjectIdentity::resolve(config_root(cwd))?;
+    Ok(
+        verona_permissions::remember::ApprovalFiles::new(layout, project)
+            .with_profile(config.selected_profile()),
+    )
+}
+
+pub(crate) fn config_root(cwd: &Path) -> PathBuf {
+    find_git_root(cwd).unwrap_or_else(|| cwd.to_owned())
+}
+
 pub(crate) fn loader(
     cwd: &Path,
     layout: &StorageLayout,
     overrides: &[ConfigOverride],
 ) -> Result<Loader> {
-    let root = find_git_root(cwd).unwrap_or_else(|| cwd.to_owned());
+    let root = config_root(cwd);
     Ok(Loader::new()
         .defaults(verona_roles::defaults::builtin_table()?)
         .user_file(layout.config_dir().join("config.toml"))

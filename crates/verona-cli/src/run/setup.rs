@@ -129,6 +129,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let scheduler = SchedulerConfig {
         diagnostics,
         rules: settings::rules(&config)?,
+        approval_files: Some(settings::approval_files(&cwd, &layout, &config)?),
         home: settings::permission_home(),
         ..SchedulerConfig::default()
     };

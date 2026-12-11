@@ -311,7 +311,7 @@ async fn a_directory_search_and_a_direct_read_observe_the_same_protections() {
 }
 
 #[derive(Debug)]
-struct Remember;
+struct Remember(verona_permissions::approval::RememberScope);
 
 #[async_trait]
 impl verona_permissions::approval::Approver for Remember {
@@ -322,12 +322,10 @@ impl verona_permissions::approval::Approver for Remember {
         verona_permissions::approval::ApprovalDecision,
         verona_permissions::approval::ApproverUnavailable,
     > {
-        use verona_permissions::approval::{ApprovalDecision, RememberScope};
+        use verona_permissions::approval::ApprovalDecision;
         assert_eq!(request.tool, "change");
         assert!(request.suggested_rule.is_some());
-        Ok(ApprovalDecision::AllowAndRemember {
-            scope: RememberScope::Session,
-        })
+        Ok(ApprovalDecision::AllowAndRemember { scope: self.0 })
     }
 }
 
@@ -336,8 +334,12 @@ async fn a_remembered_approval_authorizes_the_same_call_after_reopen() {
     let trace = Arc::new(Timeline::default());
     let call = || Turn::new().tool_call("c", "change", json!({}));
     let mut first = agent(two_turns(call(), "c"), probes(&trace), None);
-    first.scheduler.approvals =
-        ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(Remember));
+    first.scheduler.approvals = ApprovalFlow::interactive(
+        ApprovalConfig::default(),
+        Arc::new(Remember(
+            verona_permissions::approval::RememberScope::Session,
+        )),
+    );
     let outcome = first.run().await.unwrap();
     assert_eq!(first.session.state().grants.active().count(), 1);
     let result = recorded(&first, outcome.operations[0]);
@@ -359,6 +361,119 @@ async fn a_remembered_approval_authorizes_the_same_call_after_reopen() {
     assert_eq!(result["decision"]["effect"], "allow");
     assert!(result.get("approval").is_none());
     assert_eq!(trace.seen.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn personal_and_user_approvals_authorize_a_new_independent_session() {
+    use verona_config::{
+        layer::KeyPath, load::Loader, paths::StorageLayout, personal::ProjectIdentity,
+    };
+    use verona_permissions::approval::RememberScope;
+    for scope in [RememberScope::User, RememberScope::Project] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = StorageLayout::under_home(temp.path().join("home"));
+        let root = temp.path().join("checkout");
+        std::fs::create_dir(&root).unwrap();
+        let project = ProjectIdentity::resolve(&root).unwrap();
+        let trace = Arc::new(Timeline::default());
+        let call = || two_turns(Turn::new().tool_call("c", "change", json!({})), "c");
+        let mut first = agent(call(), probes(&trace), None);
+        first.scheduler.approvals =
+            ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(Remember(scope)));
+        let files = ApprovalFiles::new(&home, project.clone());
+        first.scheduler.approval_files = Some(files.clone());
+        first.run().await.unwrap();
+        assert_eq!(first.session.state().grants.active().count(), 1);
+        // Another session from this host's original settings snapshot observes
+        // newly approved grants before the process restarts.
+        let mut sibling = agent(call(), probes(&trace), None);
+        sibling.scheduler.approval_files = Some(files);
+        let outcome = sibling.run().await.unwrap();
+        assert!(
+            recorded(&sibling, outcome.operations[0])
+                .get("approval")
+                .is_none()
+        );
+        let config = Loader::new()
+            .user_file(home.config_dir().join("config.toml"))
+            .personal_file(home.personal_file(&project))
+            .project_root(&root)
+            .load()
+            .unwrap();
+        let saved: Vec<Rule> = config
+            .get(&KeyPath::new(["permissions", "rules"]))
+            .unwrap()
+            .clone()
+            .try_into()
+            .unwrap();
+        let mut next = agent(call(), probes(&trace), None);
+        assert_eq!(next.session.state().grants.active().count(), 0);
+        for rule in saved {
+            next.scheduler.rules.push(scope.layer(), rule);
+        }
+        let outcome = next.run().await.unwrap();
+        let result = recorded(&next, outcome.operations[0]);
+        assert_eq!(result["decision"]["effect"], "allow");
+        assert!(result.get("approval").is_none());
+        assert_eq!(trace.seen.lock().unwrap().len(), 6);
+    }
+}
+
+#[tokio::test]
+async fn a_failed_config_write_keeps_the_recorded_decision_and_does_not_execute() {
+    use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
+    use verona_permissions::approval::RememberScope;
+    let temp = tempfile::tempdir().unwrap();
+    let home = StorageLayout::under_home(temp.path().join("home"));
+    let project = ProjectIdentity::resolve(temp.path()).unwrap();
+    let file = home.config_dir().join("config.toml");
+    std::fs::create_dir_all(home.config_dir()).unwrap();
+    std::fs::write(&file, "[unfinished").unwrap();
+    let trace = Arc::new(Timeline::default());
+    let mut first = agent(
+        two_turns(
+            Turn::new()
+                .tool_call("c", "change", json!({}))
+                .tool_call("d", "change", json!({})),
+            "c",
+        ),
+        probes(&trace),
+        None,
+    );
+    first.scheduler.approvals = ApprovalFlow::interactive(
+        ApprovalConfig::default(),
+        Arc::new(Remember(RememberScope::User)),
+    );
+    first.scheduler.approval_files = Some(ApprovalFiles::new(&home, project));
+    let outcome = first.run().await.unwrap();
+    assert_eq!(trace.seen.lock().unwrap().len(), 0);
+    assert_eq!(first.session.state().grants.active().count(), 0);
+    assert_eq!(outcome.operations.len(), 2);
+    let second = recorded(&first, outcome.operations[1]);
+    assert_eq!(second["approval"]["decision"]["kind"], "allow-and-remember");
+    assert!(
+        second["denial"]
+            .as_str()
+            .unwrap()
+            .contains("invalid permission configuration")
+    );
+    let result = recorded(&first, outcome.operations[0]);
+    let failure = first
+        .session
+        .state()
+        .operations
+        .get(outcome.operations[0])
+        .unwrap()
+        .state;
+    assert_eq!(failure, OperationState::Failed);
+    assert!(
+        result["denial"]
+            .as_str()
+            .unwrap()
+            .contains("invalid permission configuration")
+    );
+    assert_eq!(result["approval"]["decision"]["kind"], "allow-and-remember");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "[unfinished");
 }
 
 #[tokio::test]
