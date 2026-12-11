@@ -293,6 +293,69 @@ fn search_indexes_message_text_outcomes_and_export_descriptions() {
 }
 
 #[test]
+fn message_mirrors_are_deduplicated_only_when_the_content_matches() {
+    use verona_model::{
+        entry::EntryBody,
+        refs::SourceRef,
+        transition::{self, Append, NewEntry},
+    };
+    let dir = TempDir::new();
+    let store = open(&dir);
+    let mut b = Builder::new();
+    let original = put(&store, &MediaType::TEXT_UTF8, b"Calibrated sensor");
+    let updated = put(&store, &MediaType::TEXT_UTF8, b"Calibrated replacement");
+    let message = b.ids.next_id();
+    b.commit(Payload::MessageReceived(MessageReceived {
+        message_id: message,
+        from: ActorRef::User,
+        target_session_id: b.session,
+        target_attempt_id: None,
+        origin: None,
+        in_reply_to: None,
+        content_ref: original,
+    }));
+    let (event, at) = b.next_ref();
+    let added = [original, updated]
+        .into_iter()
+        .map(|content_ref| {
+            NewEntry::new(
+                b.ids.next_id(),
+                EntryBody::Content {
+                    content_ref,
+                    source_refs: vec![SourceRef::Message {
+                        message_id: message,
+                    }],
+                    origin_attempt_id: None,
+                    protocol_group_id: None,
+                },
+            )
+        })
+        .collect();
+    let transition = transition::append(
+        &b.state,
+        Append {
+            expected_head: b.state.head_revision_id,
+            revision_id: b.ids.next_id(),
+            added,
+            defined_by: at,
+        },
+    )
+    .unwrap();
+    b.transition(event, transition);
+    store
+        .append_events(&b.session, Seq::ZERO, &b.events)
+        .unwrap();
+    assert_eq!(
+        kinds(&store.search(&ArchiveQuery::new("calibrated")).unwrap()),
+        ["content", "message_received"]
+    );
+    assert_eq!(
+        kinds(&store.search(&ArchiveQuery::new("sensor")).unwrap()),
+        ["message_received"]
+    );
+}
+
+#[test]
 fn failed_archive_insert_rolls_back_the_journal_and_all_projections() {
     let dir = TempDir::new();
     let store = open(&dir);

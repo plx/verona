@@ -7,7 +7,7 @@ use serde_json::Value;
 use verona_content::{block::ContentBlock, item::Item};
 use verona_model::{
     apply::{AnyEvent, Event, Payload},
-    entry::EntryBody,
+    entry::{ContextEntry, EntryBody},
     event::JournalEvent,
     id::{AttemptId, Id, ObjectRef, Seq, SessionId},
     refs::{ExportRef, SourceRef},
@@ -142,6 +142,39 @@ impl Record {
         }
     }
 
+    fn content(
+        entry: &ContextEntry,
+        inbox: &InboxProjection,
+        seq: Seq,
+        attributed: Option<AttemptId>,
+    ) -> Option<Self> {
+        let EntryBody::Content {
+            content_ref,
+            source_refs,
+            origin_attempt_id,
+            ..
+        } = &entry.body
+        else {
+            return None;
+        };
+        // A normal user submission records the same bytes twice. Only suppress
+        // that exact mirror. A reference can also accompany new or edited text.
+        let mirrors_message = source_refs.iter().any(|source| match source {
+            SourceRef::Message { message_id } => inbox
+                .get(*message_id)
+                .is_some_and(|m| m.received_seq <= seq && m.received.content_ref == *content_ref),
+            _ => false,
+        });
+        (!entry.base.is_copy() && !mirrors_message).then(|| {
+            Self::message(
+                "content",
+                entry.id(),
+                origin_attempt_id.or(attributed),
+                *content_ref,
+            )
+        })
+    }
+
     fn export(export: &ExportRef, attempt: Option<AttemptId>) -> Self {
         let mut record = Self::new("export", export.id, attempt);
         record.label.clone_from(&export.kind);
@@ -268,32 +301,12 @@ fn index_event(
         }
         Payload::ExportRecorded(export) => records.push(Record::export(export, attributed)),
         Payload::ContextTransitionCommitted(transition) => {
-            for entry in &transition.entries {
-                if let EntryBody::Content {
-                    content_ref,
-                    source_refs,
-                    origin_attempt_id,
-                    ..
-                } = &entry.body
-                    && !entry.base.is_copy()
-                    && !source_refs.iter().any(|source| match source {
-                        SourceRef::Message { message_id } => {
-                            inbox.get(*message_id).is_some_and(|m| {
-                                m.received_seq <= event.seq
-                                    && m.received.content_ref == *content_ref
-                            })
-                        }
-                        _ => false,
-                    })
-                {
-                    records.push(Record::message(
-                        "content",
-                        entry.id(),
-                        origin_attempt_id.or(attributed),
-                        *content_ref,
-                    ));
-                }
-            }
+            records.extend(
+                transition
+                    .entries
+                    .iter()
+                    .filter_map(|entry| Record::content(entry, inbox, event.seq, attributed)),
+            );
             for outcome in &transition.outcomes {
                 let mut record = Record::new("outcome", outcome.id, Some(outcome.attempt_id));
                 record.parts.extend(
