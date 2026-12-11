@@ -86,6 +86,14 @@ pub struct InputEstimate {
 }
 
 impl InputEstimate {
+    /// Predicts an alternative request's input cost with this dispatch's
+    /// calibrated overhead. Its provider, model, tokenizer and preamble must
+    /// be the same. The baseline is the full replacement request's offline cost.
+    #[must_use]
+    pub fn at_baseline(&self, baseline: u64) -> u64 {
+        adjusted(baseline, self.baseline, self.estimated)
+    }
+
     /// Applies the previous request's framing and tool overhead residual exactly
     /// once. Callers supply a sample from the same adapter version and preamble.
     /// An incompatible provider, model or tokenizer leaves the baseline intact.
@@ -98,13 +106,7 @@ impl InputEstimate {
         {
             return false;
         }
-        self.estimated = if previous.reported >= past.baseline {
-            self.baseline
-                .saturating_add(previous.reported - past.baseline)
-        } else {
-            self.baseline
-                .saturating_sub(past.baseline - previous.reported)
-        };
+        self.estimated = adjusted(self.baseline, past.baseline, previous.reported);
         true
     }
 
@@ -120,6 +122,14 @@ impl InputEstimate {
             margin,
             outside_margin: absolute_error > margin,
         }
+    }
+}
+
+fn adjusted(baseline: u64, previous_baseline: u64, observed: u64) -> u64 {
+    if observed >= previous_baseline {
+        baseline.saturating_add(observed - previous_baseline)
+    } else {
+        baseline.saturating_sub(previous_baseline - observed)
     }
 }
 

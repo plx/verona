@@ -55,11 +55,7 @@ fn fixture() -> Fixture {
 
 fn scripted_turn(n: usize) -> String {
     match n {
-        0 => response_with(
-            &json!({"type":"text","text":""}),
-            &json!({"type":"text_delta","text":format!("Historical evidence: {}","observed test output. ".repeat(15_000))}),
-            "end_turn",
-        ),
+        0 => historical_response(4_000),
         1 => response_with(
             &json!({"type":"text","text":""}),
             &json!({"type":"text_delta","text":"The historical checks passed. Return the boolean."}),
@@ -67,6 +63,15 @@ fn scripted_turn(n: usize) -> String {
         ),
         _ => response(),
     }
+}
+
+fn historical_response(input_tokens: u64) -> String {
+    response_with(
+        &json!({"type":"text","text":""}),
+        &json!({"type":"text_delta","text":format!("Historical evidence: {}","observed test output. ".repeat(15_000))}),
+        "end_turn",
+    )
+    .replace("\"input_tokens\":8", &format!("\"input_tokens\":{input_tokens}"))
 }
 
 #[tokio::test]
@@ -297,6 +302,46 @@ async fn an_oversized_user_input_is_kept_without_invoking_the_summarizer() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("retained inputs"));
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn calibrated_main_overhead_rejects_a_summary_before_replacing_the_epoch() {
+    let f = fixture();
+    let server = MockServer::start().await;
+    let turn = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let body = match turn.fetch_add(1, Ordering::SeqCst) {
+                0 => historical_response(12_000),
+                _ => response_with(
+                    &json!({"type":"text", "text":""}),
+                    &json!({"type":"text_delta","text":"Existing archive evidence. ".repeat(1100)}),
+                    "end_turn",
+                ),
+            };
+            ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+        })
+        .mount(&server)
+        .await;
+    let id = open_scope(&f, &server.uri()).await;
+    let result = resume(&f, &server.uri(), id).await;
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("summary and retained inputs exceed the original model's budget"),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    let layout = StorageLayout::under_home(f.0.join("home"));
+    let dir = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
+    let store = ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).unwrap();
+    let events = store.read_events(&id, Seq::ZERO).unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|event| event.data.get("rebuild").is_none())
+    );
 }
 
 #[tokio::test]

@@ -265,11 +265,8 @@ impl AgentLoop {
             let estimate =
                 self.input_estimate(&prepared, choice.provider.as_str(), compaction.is_some())?;
             if compaction.is_none()
-                && let Some(plan) = self.pending_compaction(
-                    &prepared,
-                    choice.provider.as_str(),
-                    estimate.estimated,
-                )?
+                && let Some(plan) =
+                    self.pending_compaction(&prepared, choice.provider.as_str(), &estimate)?
             {
                 return Ok(AttemptResult::Pressure(Box::new(plan)));
             }
