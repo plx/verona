@@ -256,9 +256,16 @@ impl Manager {
         if instance.client.as_ref().is_none_or(Client::disconnected) {
             // Drop the old process even if spawning or resyncing the replacement fails.
             instance.client = None;
-            let executable =
-                executable(def, &self.search, self.allow_install, self.timeout).await?;
+            let executable = executable(
+                def,
+                &self.search,
+                self.allow_install,
+                self.timeout,
+                &self.registry.secret_env,
+            )
+            .await?;
             let mut command = Command::new(executable);
+            self.registry.secret_env.scrub(command.as_std_mut());
             command.current_dir(&root).args(&def.args);
             let mut client = Client::spawn(
                 &mut command,
@@ -318,6 +325,7 @@ async fn executable(
     search: &[PathBuf],
     allow_install: bool,
     limit: Duration,
+    secret_env: &verona_credentials::environment::SecretEnvironment,
 ) -> Result<PathBuf, Error> {
     if let Some(path) = locate(&def.command, search) {
         return Ok(path);
@@ -326,6 +334,7 @@ async fn executable(
         let program = locate(Path::new(installer), search)
             .ok_or_else(|| RegistryError::Missing(installer.into()))?;
         let mut command = Command::new(program);
+        secret_env.scrub(command.as_std_mut());
         command
             .args(args)
             .current_dir(std::env::temp_dir())

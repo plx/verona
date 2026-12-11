@@ -4792,6 +4792,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "verona-credentials",
  "verona-tools",
 ]
 
@@ -4824,6 +4825,7 @@ dependencies = [
  "tokio",
  "url",
  "verona-config",
+ "verona-credentials",
  "verona-permissions",
 ]
 

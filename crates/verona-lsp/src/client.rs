@@ -93,6 +93,7 @@ impl Client {
     ///
     /// Returns a process, transport or protocol error if initialization fails.
     pub async fn spawn(command: &mut Command, options: ClientOptions) -> Result<Self, Error> {
+        verona_credentials::environment::SecretEnvironment::default().scrub(command.as_std_mut());
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
