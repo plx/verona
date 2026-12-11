@@ -100,6 +100,16 @@ Use the other scope tools when the next step changes the direction of the work.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
+## Delegate to a child session
+
+An engine client can start a child with `Engine::spawn_child(&parent, task_id, task_text)`. Use a fresh `MessageId` for each task and reuse it when retrying the same request. The child starts in the same project with its own journal. It receives the supplied task, the project's preamble and the more restrictive of the parent's permission mode and its own starting mode. Its model cannot read the parent's transcript through the delegation.
+
+Use `ChildSession::handle` to follow the child's ordinary events and answer its permission requests. `ChildSession::send` takes the sender session ID, a stable message ID and the message text. Either session can send to the other. If the receiver is idle, it sees the message on its next turn.
+
+Call `ChildSession::join` to deliver the outcome to the parent's inbox and obtain the child's status, final text, structured output when applicable, and result message ID. Once the child finishes a turn, it records its outcome locally. Reopening and joining the same task delivers the original reply once. A writer crash before the outcome was recorded can leave its status unknown.
+
+`EngineBuilder::child_limits` sets the maximum depth below a root and the number of distinct children a parent can start over its lifetime. The defaults are four levels and eight immediate children. Either cap can disable spawning when set to zero.
+
 ## Resume after a writer stops
 
 Engine clients reopen a session with `resume_session`. The engine acquires its writer lock, replays the journal, and records what it can establish about interrupted work. A tool that was requested but never started is cancelled. A tool that was running has an unknown external outcome. Inspect its effect before deciding whether to repeat it. Earlier completed operations keep their recorded results.
@@ -136,6 +146,12 @@ Invocation comparisons search all sessions in the project unless you supply `--s
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
 
 Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
+
+### Search archived work from Rust
+
+With an open `verona_store::layout::ProjectStore`, call `store.search(&ArchiveQuery::new("migration plan"))` to search a literal phrase across that project's sessions. Import `ArchiveQuery` from `verona_store::search`. Set its `session`, `project`, or `scope` field to narrow the search. A scope search includes descendant attempts and work covered by a retroactive fold, even after an attempt has closed.
+
+The default limit is 50 hits, newest first. Each hit has a snippet and the event reference for the original message, context entry, note, outcome, or export. If a restore is still copying referenced objects, the result's `incomplete_events` count tells you how many events may have missing text. Run the same query after the objects arrive to pick them up.
 
 ## Report recorded token usage
 

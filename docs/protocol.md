@@ -26,3 +26,5 @@ Durable sequence numbers can skip because the client sees a projection of the jo
 The `scope_entered.goal` field contains the display text of the scope’s brief, or the full goal when no brief exists. The reader decodes goals stored as JSON strings, including quotation marks and newlines in the text. Older goals stored as plain UTF-8 text are returned verbatim. Live delivery and replay use the same representation, including for existing sessions.
 
 The Rust protocol types and their JSON Schema exports define the fields and variants. The session reader exposes committed state, immutable objects and the event subscription. [Commands](../crates/verona-protocol/src/command.rs) · [Events](../crates/verona-protocol/src/event.rs) · [Session reader](../crates/verona-core/src/api.rs)
+
+A `peer_message_received` event reports a message from another session. Its `sender` and `origin` identify the sending session and its journal event. Its stable `message` and optional `in_reply_to` link the two sides of a task or reply. The event records receipt. The receiving session's frozen invocation records show when it presented that input to the model.

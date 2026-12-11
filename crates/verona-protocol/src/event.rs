@@ -467,6 +467,25 @@ pub enum Durable {
         /// The message, in order.
         content: Vec<InputPart>,
     },
+    /// A message arrived from a peer session with the sender's original stable ID.
+    PeerMessageReceived {
+        /// The message ID shared by both journals.
+        #[schemars(with = "MessageIdSchema")]
+        message: MessageId,
+        /// The sending session.
+        #[schemars(with = "SessionIdSchema")]
+        sender: SessionId,
+        /// Its message.sent event when the source was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<EventIdSchema>")]
+        origin: Option<EventId>,
+        /// The message this answers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<MessageIdSchema>")]
+        in_reply_to: Option<MessageId>,
+        /// The received message in order.
+        content: Vec<InputPart>,
+    },
     /// A session control took effect, from a client command or the
     /// session's starting configuration.
     ControlChanged {
@@ -592,6 +611,7 @@ impl Durable {
             Self::SessionResumed {} => "session_resumed",
             Self::SessionEnded { .. } => "session_ended",
             Self::MessageReceived { .. } => "message_received",
+            Self::PeerMessageReceived { .. } => "peer_message_received",
             Self::ControlChanged { .. } => "control_changed",
             Self::InvocationStarted { .. } => "invocation_started",
             Self::InvocationFinished { .. } => "invocation_finished",
@@ -1598,6 +1618,16 @@ mod tests {
                 ErrorInfo::new(ErrorKind::UnknownApproval, "no pending approval `x`"),
             )
             .into(),
+            ids.durable(
+                13,
+                Durable::PeerMessageReceived {
+                    sender: ids.idgen.next_id(),
+                    message: ids.idgen.next_id(),
+                    origin: Some(ids.idgen.next_id()),
+                    in_reply_to: Some(ids.idgen.next_id()),
+                    content: vec![InputPart::text("Child finished the test run.")],
+                },
+            ),
             ids.durable(14, Durable::SessionResumed {}),
             ids.durable(
                 15,

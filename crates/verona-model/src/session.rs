@@ -17,14 +17,13 @@
 //!   `session.continued_from`. No link needs a transaction across two
 //!   journals.
 //!
-//! `session.child_started` and `session.child_of` are deferred with
-//! detached attempts (#283), so they have no records here yet.
+//! Child sessions record each side of their creation link independently (#283).
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{ObjectRef, SessionId};
+use crate::id::{AttemptId, ObjectRef, SessionId};
 use crate::refs::{EventRef, SourceRef};
 
 /// The payload of `session.created` (spec 3.8).
@@ -33,6 +32,28 @@ use crate::refs::{EventRef, SourceRef};
 /// else: no configuration and no ambient state (spec 3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SessionCreated {}
+
+/// A parent reserved a new child session (spec 3.8 and 14.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionChildStarted {
+    /// The new session's globally unique ID.
+    pub child_session_id: SessionId,
+    /// A detached attempt assigned to this child, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<AttemptId>,
+}
+
+/// The second event in a child session, identifying its creation cause (spec 3.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionChildOf {
+    /// The session whose writer reserved the child.
+    pub parent_session_id: SessionId,
+    /// The parent's execution context when it requested the child, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_attempt_id: Option<AttemptId>,
+    /// The parent's committed `session.child_started` event.
+    pub cause: EventRef,
+}
 
 /// The payload of `session.project_assigned` (spec 3.7, 3.8).
 ///

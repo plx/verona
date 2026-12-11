@@ -340,6 +340,32 @@ impl Session {
         Ok(self.commit(drafts)?)
     }
 
+    pub(crate) fn inherit_child_mode(
+        &mut self,
+        parent: PermissionMode,
+        cause: EventRef,
+    ) -> Result<(), SettingsError> {
+        let initial = self.settings()?.permission_mode;
+        let mode = initial.limited_by(parent);
+        if mode != initial {
+            let layer =
+                toml::Table::try_from(serde_json::json!({"permissions": {"default_mode": mode}}))?;
+            let draft = self
+                .settings_draft(
+                    &Values::Layer {
+                        reset: false,
+                        toml: toml::to_string(&layer)?,
+                    },
+                    ConfigLayer::Invocation,
+                    ActorRef::Harness,
+                    "parent permission mode".into(),
+                )?
+                .caused_by(cause);
+            self.commit(vec![draft])?;
+        }
+        Ok(())
+    }
+
     fn config_drafts(&self, config: &Config) -> Result<Vec<EventDraft>, SettingsError> {
         // Validate the final values before selecting the contributing leaves.
         // This keeps credentials, unknown sections and shadowed values out

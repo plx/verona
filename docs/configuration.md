@@ -39,9 +39,11 @@ verona config explain providers.anthropic.roles.main.effort -c profile=careful
 VERONA_PROFILE=careful verona config watch --json
 ```
 
-The watcher prints a ready event and then a JSON line with two sorted lists. `keys` lists changes in the selected layers, including host settings shadowed by a project file. `effective_keys` identifies changes in the merged values or their winning layers. Arrays count as one key. It samples the configured file paths every 250 ms, including files created or atomically replaced after startup. A malformed edit produces an error event, and watching continues from the last valid snapshot. Press Ctrl-C to stop.
+The watcher prints a ready event and then a JSON line with two sorted lists. `keys` lists changes in the selected layers, including host settings shadowed by a project file. `effective_keys` identifies changes in the merged values or their winning layers. Arrays count as one key. It samples the configured file paths every 250 ms, including files created or atomically replaced after startup. It waits for two matching samples before reporting a change or an error, so a file briefly emptied during a rewrite can produce no event.
 
-Library clients can use `verona_config::watch::ConfigWatcher` to receive the same updates. To refresh an existing engine session, pass the watcher's current configuration to `Session::apply_config` at a session-writing boundary. The engine journals the refresh so the session can replay the settings it actually used.
+If a settled edit is malformed, the watcher reports the diagnostic once and keeps the last valid configuration. A different diagnostic or a valid snapshot allows the same error to be reported again. A valid edit produces a change event when its keys differ from the last valid snapshot. Press Ctrl-C to stop.
+
+Library clients can use `verona_config::watch::ConfigWatcher` to receive the same updates through `wait_for_change()`. Clients that need an immediate sample can call `poll()`. To refresh an existing engine session, pass the watcher's current configuration to `Session::apply_config` at a session-writing boundary. The engine journals the refresh so the session can replay the settings it actually used.
 
 ## Built-in sections
 

@@ -278,6 +278,12 @@ pub enum JournalError {
 /// Implementations must make each append atomic: either every event in it,
 /// together with any statements run inside it, is recorded, or none is.
 pub trait Journal: Send + Sync {
+    /// The project object store used to materialize full-text archive records.
+    /// A journal may hold only the event envelopes.
+    fn archive_objects(&self) -> Option<&dyn crate::objects::ObjectStore> {
+        None
+    }
+
     /// The session's head: the sequence number of its last event, or
     /// [`Seq::ZERO`] if it has none.
     ///
