@@ -94,7 +94,8 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     } else {
         "claude"
     };
-    let preamble = preamble(&cwd, &layout, &tools, family)?;
+    let instructions = settings::instruction_settings(&config, &host)?;
+    let preamble = preamble(&cwd, &layout, &tools, family, instructions)?;
     let environment: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&cwd)?);
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
@@ -201,6 +202,7 @@ fn preamble(
     layout: &StorageLayout,
     tools: &ToolRegistry,
     family: &str,
+    instructions: verona_instructions::imports::InstructionSettings,
 ) -> Result<RequestPreamble> {
     let prompt = system::assemble(
         &system::system_registry()?,
@@ -225,6 +227,7 @@ fn preamble(
     )?;
     let mut preamble = RequestPreamble::assemble(&prompt, tools);
     let instructions = InstructionLoader::new(cwd)
+        .with_settings(instructions)
         .with_user_dir(layout.config_dir())
         .load()?;
     if !instructions.text.is_empty() {

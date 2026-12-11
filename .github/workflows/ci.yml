@@ -62,6 +62,17 @@ jobs:
       - name: Exercise the LSP client against clangd
         run: cargo test --locked -p verona-lsp --test client -- --ignored
 
+  skill-conformance:
+    name: Agent Skills conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Check the acceptance corpus against pinned skills-ref
+        run: python3 crates/verona-skills/tests/reference/check.py
+
   msrv:
     name: MSRV
     runs-on: ubuntu-latest

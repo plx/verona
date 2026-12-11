@@ -1,0 +1,8 @@
+# The specification and skills-ref share this upstream revision. The Python
+# dependency versions match skills-ref/uv.lock in that revision.
+skills-ref @ https://codeload.github.com/agentskills/agentskills/tar.gz/83021e2be457a9b6679148719c1f6074f0ad975e#sha256=b1c1829fc7ae2223d1a14f62d6e079522883ce0cbb2e372d02d18b756ad34149&subdirectory=skills-ref
+click==8.3.1
+colorama==0.4.6 ; sys_platform == "win32"
+python-dateutil==2.9.0.post0
+six==1.17.0
+strictyaml==1.7.3
