@@ -264,3 +264,54 @@ fn watch_reports_one_profile_update_then_recovers_from_a_malformed_file() {
     drop(child);
     reader.join().unwrap();
 }
+
+#[test]
+fn offline_validation_compiles_the_local_decision_backend_from_host_settings() {
+    let project = Project::new();
+    let host = "[decision.local]\nendpoint='http://127.0.0.1:1/v1/chat/completions'\nmodel='private-model'\n";
+    project.write("home/config/config.toml", host);
+    project.write(
+        "work/.verona/config.toml",
+        "[decision.local]\nendpoint='file:///project-choice'\n",
+    );
+    assert_eq!(
+        report(&mut project.run(&["validate"]), 0)["warnings"],
+        json!([])
+    );
+    project.write(
+        "home/config/config.toml",
+        &format!("{host}calibration_temperature=0.0\n"),
+    );
+    assert!(
+        report(&mut project.run(&["validate"]), 1)["error"]
+            .as_str()
+            .unwrap()
+            .contains("temperature")
+    );
+    project.write(
+        "home/config/config.toml",
+        &format!("{host}user_template='{{{{'\n"),
+    );
+    assert!(
+        report(&mut project.run(&["validate"]), 1)["error"]
+            .as_str()
+            .unwrap()
+            .contains("template")
+    );
+}
+
+#[test]
+fn project_local_decision_settings_do_not_require_a_host_backend() {
+    let project = Project::new();
+    for settings in [
+        "endpoint='http://localhost:1/v1/chat/completions'",
+        "model=[1,2]",
+    ] {
+        project.write(
+            "work/.verona/config.toml",
+            &format!("[decision.local]\n{settings}\n"),
+        );
+        let result = report(&mut project.run(&["validate"]), 0);
+        assert_eq!(result["warnings"], json!([]));
+    }
+}

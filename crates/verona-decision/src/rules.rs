@@ -23,7 +23,7 @@ use crate::{
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Rule {
+pub(super) struct Rule {
     #[serde(deserialize_with = "pattern")]
     question: Regex,
     #[serde(deserialize_with = "pattern")]
@@ -62,7 +62,11 @@ impl RulesBackend {
     ///
     /// Returns the loader's configuration error for malformed rules or patterns.
     pub fn from_config(config: &Config) -> Result<Self, ConfigError> {
-        Ok(config.section("decision")?.unwrap_or_default())
+        let section =
+            config.section::<crate::local::DecisionSection<serde::de::IgnoredAny>>("decision")?;
+        Ok(Self {
+            rules: section.map(|s| s.rules).unwrap_or_default(),
+        })
     }
 
     fn choose(
