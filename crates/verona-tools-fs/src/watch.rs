@@ -37,11 +37,12 @@ struct Observed {
     snapshot: FileSnapshot,
     checked_modified: Option<std::time::SystemTime>,
     seen: Seen,
+    rearm: bool,
 }
 
 #[derive(Debug, Default)]
 struct Signals {
-    watched: BTreeSet<PathBuf>,
+    watched: BTreeMap<PathBuf, PathBuf>,
     dirty: BTreeSet<PathBuf>,
 }
 
@@ -56,13 +57,73 @@ impl Signals {
         self.dirty.extend(
             self.watched
                 .iter()
-                .filter(|file| {
+                .filter(|(file, target)| {
                     paths.is_none_or(|paths| {
-                        paths.is_empty() || paths.iter().any(|path| file.starts_with(path))
+                        paths.is_empty()
+                            || paths
+                                .iter()
+                                .any(|path| file.starts_with(path) || target.starts_with(path))
                     })
                 })
-                .cloned(),
+                .map(|(file, _)| file.clone()),
         );
+    }
+}
+
+/// Native watches attach to directory entries. Compare identity when a directory
+/// is replaced under the same spelling, and rearm unconditionally after a new read.
+#[derive(Debug, PartialEq, Eq)]
+struct DirectoryId {
+    #[cfg(unix)]
+    device_inode: (u64, u64),
+    created: Option<std::time::SystemTime>,
+}
+
+impl DirectoryId {
+    async fn at(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = tokio::fs::metadata(path).await.ok()?;
+        metadata.is_dir().then(|| Self {
+            #[cfg(unix)]
+            device_inode: (metadata.dev(), metadata.ino()),
+            created: metadata.created().ok(),
+        })
+    }
+}
+
+struct Native {
+    watcher: Option<RecommendedWatcher>,
+    directories: BTreeMap<PathBuf, DirectoryId>,
+}
+
+impl Native {
+    fn forget(&mut self, path: &Path) {
+        if self.directories.remove(path).is_some()
+            && let Some(watcher) = &mut self.watcher
+        {
+            let _ = watcher.unwatch(path);
+        }
+    }
+
+    /// Return true when a content check is needed to cover a gap in observation.
+    async fn ensure(&mut self, path: &Path, rearm: bool) -> bool {
+        let Some(id) = DirectoryId::at(path).await else {
+            self.forget(path);
+            return true;
+        };
+        if !rearm && self.directories.get(path) == Some(&id) {
+            return false;
+        }
+        self.forget(path);
+        if self
+            .watcher
+            .as_mut()
+            .is_some_and(|w| w.watch(path, RecursiveMode::NonRecursive).is_ok())
+        {
+            self.directories.insert(path.to_owned(), id);
+        }
+        true
     }
 }
 
@@ -71,8 +132,7 @@ impl Signals {
 /// read permission when collecting changes.
 pub struct FileWatch {
     tracker: Arc<FileStateTracker>,
-    watcher: Option<RecommendedWatcher>,
-    directories: BTreeSet<PathBuf>,
+    native: Native,
     files: BTreeMap<PathBuf, Observed>,
     signals: Arc<Mutex<Signals>>,
 }
@@ -100,8 +160,10 @@ impl FileWatch {
         .ok();
         Self {
             tracker,
-            watcher,
-            directories: BTreeSet::new(),
+            native: Native {
+                watcher,
+                directories: BTreeMap::new(),
+            },
             files: BTreeMap::new(),
             signals,
         }
@@ -116,17 +178,7 @@ impl FileWatch {
         let Some(record) = self.tracker.get(path) else {
             return;
         };
-        if let Some(parent) = path.parent()
-            && !self.directories.contains(parent)
-            && self
-                .watcher
-                .as_mut()
-                .is_some_and(|watcher| watcher.watch(parent, RecursiveMode::NonRecursive).is_ok())
-        {
-            self.directories.insert(parent.to_owned());
-        }
         let mut signals = self.signals.lock().unwrap_or_else(PoisonError::into_inner);
-        signals.watched.insert(path.to_owned());
         // Cover the interval between completing the read and registering the watcher.
         signals.dirty.insert(path.to_owned());
         self.files.insert(
@@ -135,6 +187,7 @@ impl FileWatch {
                 checked_modified: record.snapshot.modified,
                 snapshot: record.snapshot,
                 seen: Seen::Original,
+                rearm: true,
             },
         );
     }
@@ -146,32 +199,64 @@ impl FileWatch {
     }
 
     /// Return newly observed changes in path order. Reads use the environment's
-    /// confinement, and only paths allowed by the current policy are inspected.
+    /// confinement. The policy callback supplies the authorized physical target
+    /// for each logical path and returns `None` when the path cannot be read.
     pub async fn changes(
         &mut self,
         env: &dyn Environment,
-        allows: impl Fn(&Path) -> bool,
+        authorized_target: impl Fn(&Path) -> Option<PathBuf>,
     ) -> Vec<(PathBuf, FileChange)> {
-        let hints = std::mem::take(
-            &mut self
-                .signals
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .dirty,
-        );
-        let mut changed = Vec::new();
-        for (path, observed) in &mut self.files {
-            if !allows(path) {
-                if hints.contains(path) {
-                    self.signals
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .dirty
-                        .insert(path.clone());
+        let mut directories = BTreeMap::new();
+        let mut targets = BTreeMap::new();
+        let mut hints = {
+            let mut signals = self.signals.lock().unwrap_or_else(PoisonError::into_inner);
+            for (path, observed) in &mut self.files {
+                let Some(target) = authorized_target(path).filter(|p| env.roots().contains(p))
+                else {
+                    observed.rearm = true;
+                    continue;
+                };
+                let rearm = std::mem::take(&mut observed.rearm);
+                if signals.watched.get(path) != Some(&target) || rearm {
+                    signals.dirty.insert(path.clone());
                 }
-                continue;
+                for dir in [path.parent(), target.parent()].into_iter().flatten() {
+                    *directories.entry(dir.to_owned()).or_insert(false) |= rearm;
+                }
+                targets.insert(path.clone(), target);
             }
-            let current = match env.metadata(path).await {
+            signals.watched.clone_from(&targets);
+            std::mem::take(&mut signals.dirty)
+        };
+        // Rearm shared parents before sampling any file. A gap on a directory
+        // requires reconciliation of every logical path that depends on it.
+        let obsolete: Vec<_> = self
+            .native
+            .directories
+            .keys()
+            .filter(|dir| !directories.contains_key(*dir))
+            .cloned()
+            .collect();
+        for dir in obsolete {
+            self.native.forget(&dir);
+        }
+        let mut gaps = BTreeSet::new();
+        for (dir, rearm) in directories {
+            if self.native.ensure(&dir, rearm).await {
+                gaps.insert(dir);
+            }
+        }
+        let mut changed = Vec::new();
+        for (path, target) in targets {
+            let Some(observed) = self.files.get_mut(&path) else {
+                continue;
+            };
+            let verify = hints.remove(&path)
+                || [path.parent(), target.parent()]
+                    .into_iter()
+                    .flatten()
+                    .any(|dir| gaps.contains(dir));
+            let current = match env.metadata(&target).await {
                 Err(EnvError::NotFound { .. }) => Seen::Missing,
                 Err(_) => continue,
                 Ok(metadata)
@@ -182,7 +267,7 @@ impl FileWatch {
                 Ok(_) if observed.seen == Seen::Changed => Seen::Changed,
                 Ok(metadata)
                     if observed.seen == Seen::Original
-                        && !hints.contains(path)
+                        && !verify
                         && observed.checked_modified == metadata.modified =>
                 {
                     continue;
@@ -191,7 +276,7 @@ impl FileWatch {
                     let cap = usize::try_from(observed.snapshot.len)
                         .unwrap_or(usize::MAX)
                         .saturating_add(1);
-                    match env.read_prefix(path, cap).await {
+                    match env.read_prefix(&target, cap).await {
                         Ok(bytes) if ContentDigest::of(&bytes) == observed.snapshot.digest => {
                             observed.checked_modified = metadata.modified;
                             Seen::Original
@@ -210,8 +295,8 @@ impl FileWatch {
             };
             observed.seen = current;
             if let Some(event) = event {
-                self.tracker.mark_stale(path, &observed.snapshot);
-                changed.push((path.clone(), event));
+                self.tracker.mark_stale(&path, &observed.snapshot);
+                changed.push((path, event));
             }
         }
         changed
@@ -229,6 +314,10 @@ mod tests {
         time::Duration,
     };
     use verona_exec::local::LocalEnvironment;
+
+    fn physical(path: &Path) -> PathBuf {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+    }
 
     struct Fixture {
         root: PathBuf,
@@ -274,7 +363,7 @@ mod tests {
         }
         async fn changes(&mut self) -> Vec<FileChange> {
             self.watch
-                .changes(&self.env, |_| true)
+                .changes(&self.env, |p| Some(physical(p)))
                 .await
                 .into_iter()
                 .map(|(_, change)| change)
@@ -319,11 +408,16 @@ mod tests {
         let mut f = Fixture::new();
         f.enroll(b"aaaa", true).await;
         assert_eq!(f.changes().await, []);
-        let before = fs::metadata(&f.path).unwrap().modified().unwrap();
-        fs::write(&f.path, b"bbbb").unwrap();
+        let target = f.path.clone();
+        expect_native_edit(&mut f, &target).await;
+    }
+
+    async fn expect_native_edit(f: &mut Fixture, target: &Path) {
+        let before = fs::metadata(target).unwrap().modified().unwrap();
+        fs::write(target, b"bbbb").unwrap();
         fs::File::options()
             .write(true)
-            .open(&f.path)
+            .open(target)
             .unwrap()
             .set_times(fs::FileTimes::new().set_modified(before))
             .unwrap();
@@ -339,6 +433,41 @@ mod tests {
         .await
         .expect("native change delivered");
         assert_eq!(observed, [FileChange::Modified]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn physical_target_events_reach_the_logical_path_across_directories() {
+        use std::os::unix::fs::symlink;
+        let mut f = Fixture::new();
+        let data = f.root.join("data");
+        let links = f.root.join("links");
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&links).unwrap();
+        let target = data.join("file");
+        f.path = f.env.resolve(Path::new("links/file")).unwrap();
+        symlink(&target, &f.path).unwrap();
+        f.enroll(b"aaaa", true).await;
+        assert_eq!(f.changes().await, []);
+        expect_native_edit(&mut f, &target).await;
+        assert!(f.tracker.get(&f.path).unwrap().stale);
+    }
+
+    #[tokio::test]
+    async fn watches_the_new_directory_after_its_parent_entry_is_replaced() {
+        let mut f = Fixture::new();
+        let parent = f.root.join("watched");
+        fs::create_dir(&parent).unwrap();
+        f.path = f.env.resolve(Path::new("watched/file")).unwrap();
+        f.enroll(b"aaaa", true).await;
+        assert_eq!(f.changes().await, []);
+        fs::rename(&parent, f.root.join("old")).unwrap();
+        assert_eq!(f.changes().await, [FileChange::Removed]);
+        fs::create_dir(&parent).unwrap();
+        f.enroll(b"aaaa", true).await;
+        assert_eq!(f.changes().await, []);
+        let file = f.path.clone();
+        expect_native_edit(&mut f, &file).await;
     }
 
     #[tokio::test]
@@ -357,7 +486,7 @@ mod tests {
         other.observe(&f.path, true);
         assert_eq!(f.changes().await, [FileChange::Modified]);
         assert!(f.tracker.check_write(&f.path, Some(&latest)).is_ok());
-        assert_eq!(other.changes(&f.env, |_| true).await, []);
+        assert_eq!(other.changes(&f.env, |p| Some(physical(p))).await, []);
     }
 
     #[tokio::test]
@@ -367,7 +496,7 @@ mod tests {
         assert!(f.watch.is_empty());
         f.enroll(b"old", true).await;
         fs::write(&f.path, b"updated externally").unwrap();
-        assert_eq!(f.watch.changes(&f.env, |_| false).await, []);
+        assert_eq!(f.watch.changes(&f.env, |_| None).await, []);
         assert!(!f.tracker.get(&f.path).unwrap().stale);
         fs::write(f.root.join("unseen"), b"anything").unwrap();
         assert_eq!(f.changes().await, [FileChange::Modified]);
@@ -379,11 +508,11 @@ mod tests {
             names in proptest::collection::btree_set("[a-c]/[a-z]{1,3}",0..20),
             events in proptest::collection::vec("[a-g]",0..8)
         ) {
-            let mut signals=Signals { watched:names.iter().map(PathBuf::from).collect(), ..Signals::default() };
+            let mut signals=Signals { watched:names.iter().map(|name| (PathBuf::from(name),PathBuf::from(name))).collect(), ..Signals::default() };
             let mut expected=BTreeSet::new();
             for path in events {
                 let p=PathBuf::from(path);
-                expected.extend(signals.watched.iter().filter(|item| item.starts_with(&p)).cloned());
+                expected.extend(signals.watched.keys().filter(|item| item.starts_with(&p)).cloned());
                 signals.receive(&Ok(Event::new(EventKind::Any).add_path(p)));
                 prop_assert_eq!(&signals.dirty,&expected);
             }

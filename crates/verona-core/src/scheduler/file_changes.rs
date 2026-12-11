@@ -71,10 +71,15 @@ impl AgentLoop {
             let original = serde_json::json!({"path":rel});
             let absolute = serde_json::json!({"path":path});
             let mut canonical = absolute.clone();
-            check_argument_path(&read, &mut canonical, &paths, Some(env)).is_ok()
-                && [&original, &absolute, &canonical]
-                    .iter()
-                    .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow)
+            check_argument_path(&read, &mut canonical, &paths, Some(env)).ok()?;
+            if [&original, &absolute, &canonical]
+                .iter()
+                .all(|args| matcher.decide(&read, args, mode).effect == Effect::Allow)
+            {
+                canonical["path"].as_str().map(std::path::PathBuf::from)
+            } else {
+                None
+            }
         };
         let changes = self
             .file_watch
