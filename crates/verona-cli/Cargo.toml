@@ -45,6 +45,7 @@ verona-protocol = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true, features = ["signal"] }
 anyhow = { workspace = true }
+rpassword = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
