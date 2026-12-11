@@ -299,3 +299,19 @@ fn offline_validation_compiles_the_local_decision_backend_from_host_settings() {
             .contains("template")
     );
 }
+
+#[test]
+fn project_local_decision_settings_do_not_require_a_host_backend() {
+    let project = Project::new();
+    for settings in [
+        "endpoint='http://localhost:1/v1/chat/completions'",
+        "model=[1,2]",
+    ] {
+        project.write(
+            "work/.verona/config.toml",
+            &format!("[decision.local]\n{settings}\n"),
+        );
+        let result = report(&mut project.run(&["validate"]), 0);
+        assert_eq!(result["warnings"], json!([]));
+    }
+}

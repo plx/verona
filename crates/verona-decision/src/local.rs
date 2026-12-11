@@ -28,11 +28,12 @@ const DEFAULT_SYSTEM: &str = "Choose from the listed options using the supplied 
 const DEFAULT_TEMPLATE: &str = "STATE:\n{{ state }}\n\nQUESTION: {{ question }}\nOPTIONS:\n{{ options }}\nReturn one option letter.";
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(super) struct DecisionSection {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "L: Deserialize<'de>"))]
+pub(super) struct DecisionSection<L> {
+    #[serde(default)]
     pub(super) rules: Vec<crate::rules::Rule>,
-    local: Option<LocalConfig>,
+    local: Option<L>,
 }
 
 /// Host settings for one served model or model family.
@@ -148,11 +149,10 @@ impl LocalBackend {
                 .cloned()
                 .collect(),
         )?;
-        let section = host
-            .section::<DecisionSection>("decision")?
-            .unwrap_or_default();
-        section
-            .local
+        let local = host
+            .section::<DecisionSection<LocalConfig>>("decision")?
+            .and_then(|s| s.local);
+        local
             .map(|settings| Self::new(settings, HttpClient::new(HttpConfig::default())?))
             .transpose()
     }
@@ -316,7 +316,7 @@ impl Position {
     ) -> Result<DecisionAnswer, DecisionError> {
         let count = question.labels().len();
         let mut seen = std::collections::BTreeSet::new();
-        let mut scored = Vec::new();
+        let mut label_scores = vec![f64::NEG_INFINITY; count];
         for token in self
             .top_logprobs
             .iter()
@@ -336,23 +336,30 @@ impl Position {
             if let Some(i) = MARKERS[..count].iter().position(|m| m == marker) {
                 // OpenAI uses -9999 for a sampled token without a usable score.
                 if token.logprob.to_bits() != (-9999.0_f64).to_bits() {
-                    scored.push((i, token.logprob));
+                    let previous = label_scores[i];
+                    label_scores[i] = if previous.is_finite() {
+                        let larger = previous.max(token.logprob);
+                        larger + (previous.min(token.logprob) - larger).exp().ln_1p()
+                    } else {
+                        token.logprob
+                    };
                 }
             }
         }
-        if (0..count).any(|i| !scored.iter().any(|(s, _)| *s == i)) {
+        if label_scores.iter().any(|p| !p.is_finite()) {
             return Err(invalid(
                 "server omitted a log probability for an offered option",
             ));
         }
-        let max = scored
+        // Calibrate each option after combining its possible first tokens.
+        let max = label_scores
             .iter()
-            .map(|(_, p)| *p)
+            .copied()
             .fold(f64::NEG_INFINITY, f64::max);
-        let mut weights = vec![0.0; count];
-        for (i, p) in scored {
-            weights[i] += ((p - max) / temperature).exp();
-        }
+        let weights: Vec<_> = label_scores
+            .into_iter()
+            .map(|p| ((p - max) / temperature).exp())
+            .collect();
         let sum: f64 = weights.iter().sum();
         DecisionAnswer::for_question(question, weights.into_iter().map(|w| w / sum))
             .map_err(|_| invalid("could not normalize option scores"))
@@ -366,6 +373,18 @@ mod tests {
 
     use super::*;
     use crate::question::DecisionOption;
+
+    #[test]
+    fn calibrating_equal_option_mass_is_independent_of_token_spelling_count() {
+        let position: Position = serde_json::from_value(json!({
+            "token": "B", "logprob": 0.4_f64.ln(),
+            "top_logprobs":[{"token":"A","logprob":0.2_f64.ln()}, {"token":" A","logprob":0.2_f64.ln()}, {"token":"B","logprob":0.4_f64.ln()}]
+        })).unwrap();
+        let q = DecisionQuestion::yes_no("continue?").unwrap();
+        for temperature in [0.25, 1.0, 2.0, 8.0] {
+            assert!((position.answer(&q, temperature).unwrap().confidence() - 0.5).abs() < 1e-12);
+        }
+    }
 
     proptest! {
         #[test]

@@ -62,10 +62,10 @@ impl RulesBackend {
     ///
     /// Returns the loader's configuration error for malformed rules or patterns.
     pub fn from_config(config: &Config) -> Result<Self, ConfigError> {
-        let section: crate::local::DecisionSection =
-            config.section("decision")?.unwrap_or_default();
+        let section =
+            config.section::<crate::local::DecisionSection<serde::de::IgnoredAny>>("decision")?;
         Ok(Self {
-            rules: section.rules,
+            rules: section.map(|s| s.rules).unwrap_or_default(),
         })
     }
 
