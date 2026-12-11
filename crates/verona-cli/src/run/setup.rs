@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result};
 use std::{path::Path, process::Command, sync::Arc, time::SystemTime};
 use verona_config::{
-    paths::{ProjectSource, StorageLayout},
+    paths::{ProjectDataPaths, ProjectSource, StorageLayout},
     personal::ProjectIdentity,
 };
 use verona_core::{
@@ -43,6 +43,130 @@ use verona_tools_fs::{
     write::WriteTool,
 };
 
+pub(super) fn engine(
+    args: &RunArgs,
+    logging: &LoggingArgs,
+    existing: Option<verona_model::id::SessionId>,
+) -> Result<(Engine, super::Opening, bool)> {
+    let cwd = settings::working_directory(args.cwd.as_deref())?;
+    let output_contract = output_contract(args, &cwd)?;
+    let layout = StorageLayout::from_env()?;
+    let project = ProjectIdentity::resolve(&cwd)?;
+    let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
+    crate::trust::before_run(&cwd, &layout, &mut config, &host, args)?;
+    let paths = layout.project_data(&project);
+    let recorded = existing.map(|id| Recorded::open(id, &paths)).transpose()?;
+    let catalog = catalog(&layout, &paths, recorded.as_ref())?;
+    let aliases = super::profiles::aliases(&catalog);
+    let providers = settings::providers::HeadlessProviders::load(&host, catalog)?;
+    let role = verona_roles::role::RoleId::from(args.role.as_deref().unwrap_or("main"));
+    let selection = if let Some(recorded) = &recorded
+        && recorded.settings.loop_config().is_ok()
+    {
+        providers
+            .registry
+            .candidates(&recorded.settings, &recorded.settings.role.as_str().into())?
+            .primary
+    } else {
+        providers.select(&config, &role, args.model.as_deref())?
+    };
+    let selected = providers
+        .registry
+        .get(&selection.provider)
+        .context("resolved transport is unavailable")?;
+    provider_logging(&providers, logging)?;
+    let lsp = verona_lsp::registry::Registry::from_config(&config)?;
+    let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
+    let (tools, files) = tools(diagnostics.as_deref())?;
+    let family = if selection.provider.as_str() == "openai" {
+        "gpt"
+    } else {
+        "claude"
+    };
+    let instructions = settings::instruction_settings(&config, &host)?;
+    let claude = instructions.sources.claude;
+    let preamble = if recorded.as_ref().is_some_and(|r| r.frozen_epoch) {
+        // The engine loads the complete frozen preamble for this epoch.
+        RequestPreamble::default()
+    } else {
+        preamble(&cwd, &layout, &tools, family, instructions)?
+    };
+    let environment: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&cwd)?);
+    let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
+    loop_config.output_contract = output_contract;
+    let setup = LoopSetup {
+        adapter: selected.adapter.clone(),
+        credentials: selected.credentials.clone(),
+        preamble,
+        tools: Arc::new(tools),
+        environment: Some(EnvironmentHandle::new(environment)),
+        config: loop_config,
+    }
+    .with_scope_tools()?;
+    let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
+    let assignment = assignment(&paths, &cwd)?;
+    let (store, opening, structured) = if let Some(recorded) = recorded {
+        let structured = recorded
+            .settings
+            .loop_config()
+            .is_ok_and(|c| c.output_contract.is_some());
+        (
+            recorded.store,
+            super::Opening::Resume(recorded.id),
+            structured,
+        )
+    } else {
+        let controls = controls(args, selection.provider.as_str());
+        let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
+        (
+            store,
+            super::Opening::New(controls),
+            args.output_schema.is_some(),
+        )
+    };
+    let scheduler = SchedulerConfig {
+        file_tracker: Some(files),
+        diagnostics,
+        rules: settings::rules(&config)?,
+        approval_files: Some(settings::approval_files(&cwd, &layout, &config)?),
+        home: settings::permission_home(),
+        ..SchedulerConfig::default()
+    };
+    let mut builder = EngineBuilder::new(store, assignment, setup);
+    if args.command.is_some() {
+        builder = builder.with_commands(crate::commands::registry(&layout, &cwd, claude));
+    }
+    Ok((
+        builder
+            .with_archive_tools()
+            .with_child_tools(profiles)
+            .roles(providers.registry)
+            .config(config)
+            .permissions(scheduler)
+            .build(),
+        opening,
+        structured,
+    ))
+}
+
+fn assignment(paths: &ProjectDataPaths, cwd: &Path) -> Result<SessionProjectAssigned> {
+    let basis = match paths.source() {
+        ProjectSource::Origin(_) => ProjectBasis::OriginUrl,
+        ProjectSource::RepositoryRoot(_) => ProjectBasis::RepositoryRoot,
+        ProjectSource::WorkingDirectory(_) => ProjectBasis::WorkingDirectory,
+    };
+    Ok(SessionProjectAssigned {
+        project_id: paths.source().project_id(),
+        basis,
+        working_directory: Some(
+            cwd.to_str()
+                .context("working directory must be UTF-8")?
+                .into(),
+        ),
+        source: None,
+    })
+}
+
 fn output_contract(args: &RunArgs, cwd: &Path) -> Result<Option<OutputContract>> {
     args.output_schema
         .as_ref()
@@ -62,24 +186,29 @@ fn output_contract(args: &RunArgs, cwd: &Path) -> Result<Option<OutputContract>>
         .transpose()
 }
 
-pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, Vec<Control>)> {
-    let cwd = settings::working_directory(args.cwd.as_deref())?;
-    let output_contract = output_contract(args, &cwd)?;
-    let layout = StorageLayout::from_env()?;
-    let project = ProjectIdentity::resolve(&cwd)?;
-    let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
-    crate::trust::before_run(&cwd, &layout, &mut config, &host, args)?;
-    let catalog = verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
-        .load()?
-        .catalog;
-    let aliases = super::profiles::aliases(&catalog);
-    let providers = settings::providers::HeadlessProviders::load(&host, catalog)?;
-    let role = verona_roles::role::RoleId::from(args.role.as_deref().unwrap_or("main"));
-    let selection = providers.select(&config, &role, args.model.as_deref())?;
-    let selected = providers
-        .registry
-        .get(&selection.provider)
-        .context("resolved transport is unavailable")?;
+fn catalog(
+    layout: &StorageLayout,
+    paths: &ProjectDataPaths,
+    recorded: Option<&Recorded>,
+) -> Result<verona_catalog::model::Catalog> {
+    Ok(
+        if let Some(reference) = recorded.and_then(|r| r.settings.catalog_ref) {
+            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
+            let object =
+                verona_store::objects::FsObjectStore::read_existing(&paths.objects_dir(), &digest)?;
+            verona_catalog::model::Catalog::thaw(&object.bytes)?
+        } else {
+            verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
+                .load()?
+                .catalog
+        },
+    )
+}
+
+fn provider_logging(
+    providers: &settings::providers::HeadlessProviders,
+    logging: &LoggingArgs,
+) -> Result<()> {
     let secrets = Arc::new(SecretList::new());
     for provider in settings::providers::SUPPORTED {
         if let Some(registered) = providers.registry.get(&provider.into())
@@ -88,71 +217,48 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
             secrets.add(key.expose());
         }
     }
-    install_logging(logging, secrets)?;
-    let lsp = verona_lsp::registry::Registry::from_config(&config)?;
-    let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
-    let (tools, files) = tools(diagnostics.as_deref())?;
-    let family = if selection.provider.as_str() == "openai" {
-        "gpt"
-    } else {
-        "claude"
-    };
-    let instructions = settings::instruction_settings(&config, &host)?;
-    let claude = instructions.sources.claude;
-    let preamble = preamble(&cwd, &layout, &tools, family, instructions)?;
-    let environment: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&cwd)?);
-    let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
-    loop_config.output_contract = output_contract;
-    let setup = LoopSetup {
-        adapter: selected.adapter.clone(),
-        credentials: selected.credentials.clone(),
-        preamble,
-        tools: Arc::new(tools),
-        environment: Some(EnvironmentHandle::new(environment)),
-        config: loop_config,
+    install_logging(logging, secrets)
+}
+
+struct Recorded {
+    id: verona_model::id::SessionId,
+    store: Arc<ProjectStore>,
+    settings: verona_core::controls::SessionSettings,
+    frozen_epoch: bool,
+}
+
+impl Recorded {
+    fn open(
+        id: verona_model::id::SessionId,
+        paths: &verona_config::paths::ProjectDataPaths,
+    ) -> Result<Self> {
+        anyhow::ensure!(
+            paths
+                .dir()
+                .join(verona_store::layout::session_file(&id))
+                .try_exists()?,
+            "session {id} was not found in this project"
+        );
+        let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
+        let env = verona_core::session::SessionEnv::new(store.clone(), store.objects().clone());
+        let session = verona_core::session::Session::open(env, id)?;
+        anyhow::ensure!(
+            !session.state().session.is_sealed(),
+            "session {id} is sealed"
+        );
+        if let Some(assignment) = &session.state().session.project {
+            anyhow::ensure!(
+                assignment.assigned.project_id == paths.source().project_id(),
+                "session {id} belongs to a different project"
+            );
+        }
+        Ok(Self {
+            id,
+            store,
+            settings: session.settings()?,
+            frozen_epoch: session.epoch().is_some(),
+        })
     }
-    .with_scope_tools()?;
-    let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
-    let paths = layout.project_data(&project);
-    let basis = match paths.source() {
-        ProjectSource::Origin(_) => ProjectBasis::OriginUrl,
-        ProjectSource::RepositoryRoot(_) => ProjectBasis::RepositoryRoot,
-        ProjectSource::WorkingDirectory(_) => ProjectBasis::WorkingDirectory,
-    };
-    let assignment = SessionProjectAssigned {
-        project_id: paths.source().project_id(),
-        basis,
-        working_directory: Some(
-            cwd.to_str()
-                .context("working directory must be UTF-8")?
-                .into(),
-        ),
-        source: None,
-    };
-    let controls = controls(args, selection.provider.as_str());
-    let scheduler = SchedulerConfig {
-        file_tracker: Some(files),
-        diagnostics,
-        rules: settings::rules(&config)?,
-        approval_files: Some(settings::approval_files(&cwd, &layout, &config)?),
-        home: settings::permission_home(),
-        ..SchedulerConfig::default()
-    };
-    let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
-    let mut builder = EngineBuilder::new(store, assignment, setup);
-    if args.command.is_some() {
-        builder = builder.with_commands(crate::commands::registry(&layout, &cwd, claude));
-    }
-    Ok((
-        builder
-            .with_archive_tools()
-            .with_child_tools(profiles)
-            .roles(providers.registry)
-            .config(config)
-            .permissions(scheduler)
-            .build(),
-        controls,
-    ))
 }
 
 fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {

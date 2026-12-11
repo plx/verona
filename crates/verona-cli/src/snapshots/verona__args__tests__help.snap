@@ -61,5 +61,5 @@ Exit codes:
   0    Success, including --help and --version
   1    The command ran and failed
   2    Usage error: the arguments did not parse
-  3    The command is not implemented yet
+  3    Reserved for unimplemented commands
   130  Interrupted, for example by Ctrl-C
