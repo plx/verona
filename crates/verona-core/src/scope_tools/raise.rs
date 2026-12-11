@@ -28,15 +28,7 @@ impl ScopeCall<'_> {
         let finding = args["finding"].as_str().expect("validated finding");
         let signal_id = s.next_id();
         let signal_event = s.event_ref(s.next_id());
-        let requested_receiver = args["requested_receiver"]
-            .as_str()
-            .map(|handle| {
-                handles(s)
-                    .get(handle)
-                    .copied()
-                    .ok_or_else(|| DraftError::Refuse(format!("Unknown receiver handle {handle}.")))
-            })
-            .transpose()?;
+        let requested_receiver = receiver(s, raiser, args["requested_receiver"].as_str())?;
         let signal = Signal {
             id: signal_id,
             kind: args["kind"].as_str().expect("validated kind").into(),
@@ -120,4 +112,29 @@ impl ScopeCall<'_> {
             replaces_result: true,
         })
     }
+}
+
+fn receiver(
+    s: &Session,
+    raiser: AttemptId,
+    handle: Option<&str>,
+) -> Result<Option<AttemptId>, DraftError> {
+    let requested_receiver = handle
+        .map(|handle| {
+            handles(s)
+                .get(handle)
+                .copied()
+                .ok_or_else(|| DraftError::Refuse(format!("Unknown receiver handle {handle}.")))
+        })
+        .transpose()?;
+    if let Some(receiver) = requested_receiver {
+        let stack = s.state().context.stack()?;
+        if receiver == raiser || !stack.is_open(receiver) {
+            return Err(DraftError::Refuse(
+                "The requested signal receiver must be an open ancestor of the raising attempt."
+                    .into(),
+            ));
+        }
+    }
+    Ok(requested_receiver)
 }
