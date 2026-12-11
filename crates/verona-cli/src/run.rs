@@ -188,3 +188,89 @@ fn render_event(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use verona_core::{
+        api::EngineBuilder,
+        r#loop::{LoopConfig, LoopSetup},
+        prepare::{ModelConfig, RequestPreamble},
+    };
+    use verona_model::{
+        id::SessionId,
+        session::{ProjectBasis, SessionProjectAssigned},
+    };
+    use verona_provider::adapter::Credentials;
+    use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
+    use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
+    use verona_tools::registry::ToolRegistry;
+
+    #[tokio::test]
+    async fn scripted_model_drives_the_cli_stream_through_two_invocations() {
+        let root = std::env::temp_dir().join(format!(
+            "verona-run-scripted-{}",
+            SystemIdGen.next_id::<SessionId>()
+        ));
+        let store = Arc::new(ProjectStore::open(&root, Arc::new(ModelIndexer)).unwrap());
+        let provider = Arc::new(ScriptedProvider::new(
+            Script::new()
+                .turn(
+                    Turn::new()
+                        .expect(Matcher::contains_text("scripted input"))
+                        .tool_call("c1", "unknown", json!({})),
+                )
+                .turn(
+                    Turn::new()
+                        .expect(Matcher::tool_result("c1"))
+                        .text("Script finished."),
+                ),
+        ));
+        let project = SessionProjectAssigned {
+            project_id: "test".into(),
+            basis: ProjectBasis::Declared,
+            working_directory: None,
+            source: None,
+        };
+        let setup = LoopSetup {
+            adapter: provider.clone(),
+            credentials: Credentials::None,
+            tools: Arc::new(ToolRegistry::new()),
+            preamble: RequestPreamble::default(),
+            environment: None,
+            config: LoopConfig::new(ModelConfig::new("script")),
+        };
+        let engine = EngineBuilder::new(store, project, setup).build();
+        let mut bytes = vec![];
+        let exit = drive(
+            &engine,
+            vec![],
+            "scripted input".into(),
+            OutputFormat::StreamJson,
+            &mut bytes,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(exit, Exit::Success);
+        provider.assert_finished();
+        let rows: Vec<ClientEvent> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            rows.iter()
+                .filter(|e| e.kind() == "invocation_finished")
+                .count(),
+            2
+        );
+        assert!(rows.iter().any(|e| e.kind() == "tool_call_finished"));
+        assert!(
+            matches!(rows.last(),Some(ClientEvent::Durable(row)) if matches!(&row.event,Durable::InvocationFinished {output,..} if matches!(output.as_slice(),[OutputPart::Text{text}] if text=="Script finished.")))
+        );
+        drop(engine);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

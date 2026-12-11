@@ -63,12 +63,20 @@ impl Drop for Fixture {
 }
 
 fn response() -> String {
+    response_with(
+        &json!({"type":"text","text":""}),
+        &json!({"type":"text_delta","text":"Hello."}),
+        "end_turn",
+    )
+}
+
+fn response_with(block: &Value, delta: &Value, stop: &str) -> String {
     let events = [
         json!({"type":"message_start","message":{"id":"m1","model":"claude-opus-5-5","role":"assistant","content":[],"usage":{"input_tokens":8,"output_tokens":1}}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello."}}),
+        json!({"type":"content_block_start","index":0,"content_block":block}),
+        json!({"type":"content_block_delta","index":0,"delta":delta}),
         json!({"type":"content_block_stop","index":0}),
-        json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}),
+        json!({"type":"message_delta","delta":{"stop_reason":stop,"stop_sequence":null},"usage":{"output_tokens":2}}),
         json!({"type":"message_stop"}),
     ];
     let mut stream = String::new();
@@ -268,4 +276,66 @@ async fn project_credentials_cannot_execute_a_helper_or_replace_the_user_key() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert!(client.iter().any(|event|matches!(event,ClientEvent::Durable(row) if matches!(row.event,verona_protocol::event::Durable::ControlChanged{control:verona_protocol::command::Control::PermissionMode{mode:verona_protocol::command::PermissionMode::Default}}))));
+}
+
+#[tokio::test]
+async fn a_model_tool_call_reads_the_selected_workspace_before_the_next_request() {
+    let server = MockServer::start().await;
+    let cwd = Fixture::new();
+    std::fs::write(cwd.0.join("greeting.txt"), "file-backed greeting").unwrap();
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = request.body_json().unwrap();
+            let response = if body["messages"].to_string().contains("tool_result") {
+                response()
+            } else {
+                response_with(
+                    &json!({"type":"tool_use","id":"t1","name":"read","input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":"{\"path\":\"greeting.txt\"}"}),
+                    "tool_use",
+                )
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let result = cwd
+        .command(&server.uri())
+        .current_dir(std::env::temp_dir())
+        .arg("-C")
+        .arg(&cwd.0)
+        .args([
+            "--role",
+            "utility",
+            "--model",
+            "claude-opus-5-5",
+            "--output-format",
+            "stream-json",
+            "Read greeting.txt.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let events: Vec<ClientEvent> = std::str::from_utf8(&result.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(events.iter().any(|e|matches!(e,ClientEvent::Durable(row) if matches!(&row.event,
+        verona_protocol::event::Durable::InvocationStarted{role,model,..} if role=="utility" && model=="claude-opus-5-5"))));
+    let requests = server.received_requests().await.unwrap();
+    let second: Value = requests[1].body_json().unwrap();
+    assert!(
+        second["messages"]
+            .to_string()
+            .contains("file-backed greeting"),
+        "{}",
+        second["messages"]
+    );
 }

@@ -156,7 +156,8 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
     let filter = if args.log_level.is_some()
         || args.verbose > 0
         || args.quiet
-        || std::env::var_os("VERONA_LOG").is_none()
+        || (std::env::var_os(init::LOG_ENV_VAR).is_none()
+            && std::env::var_os(init::FALLBACK_ENV_VAR).is_none())
     {
         Some(format!("{:?}", args.level()).to_lowercase())
     } else {
