@@ -100,6 +100,8 @@ impl FileSnapshot {
 pub enum ReadRange {
     /// The whole file.
     Full,
+    /// A paged or rendered document view. It does not authorize a whole-file overwrite.
+    DocumentView,
     /// Some lines of the file. A read that happens to return every line
     /// should be recorded as [`ReadRange::Full`].
     Lines {

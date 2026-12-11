@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 base64 = { workspace = true }
 image = { workspace = true }
+lopdf = { workspace = true }
 verona-tools = { workspace = true }
 verona-exec = { workspace = true }
 verona-content = { workspace = true }
