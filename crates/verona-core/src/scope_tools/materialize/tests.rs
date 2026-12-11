@@ -330,6 +330,118 @@ fn entering_call_keeps_its_answer_through_closure_and_reopen() {
     );
 }
 
+fn tool_proposed_handoff(s: &mut Session, old: AttemptId) -> AttemptId {
+    use verona_model::{
+        epoch::EpochReason,
+        policy::TransitionCost,
+        rebuild::{Method, Rebuild, Style, rebuild},
+        refs::EntryRef,
+        revision::{Trigger, TriggerKind},
+        scope::{AttemptClosure, Execution, ScopeAttempt},
+    };
+    let event = s.next_id();
+    let at = s.event_ref(event);
+    let id = s.next_id();
+    let marker = s.next_id();
+    let revision_id = s.next_id();
+    let source = |entry_id| EntryRef {
+        session_id: s.id(),
+        entry_id,
+    };
+    let layout = s
+        .state()
+        .context
+        .head()
+        .unwrap()
+        .entries()
+        .into_iter()
+        .map(|e| {
+            let (mut item, how) = if e.body.is_scope_marker() {
+                (
+                    NewEntry::new(marker, EntryBody::ScopeOpen { attempt_id: id }),
+                    Method::Copy,
+                )
+            } else if e.base.retention.anchor().is_some() {
+                (
+                    NewEntry::new(s.next_id(), e.body.clone()).with_retention(e.base.retention),
+                    Method::Copy,
+                )
+            } else {
+                (
+                    content(s, &Item::text(Role::User, "authored handoff"), None),
+                    Method::Authored,
+                )
+            };
+            item.derived_from.push(source(e.id()));
+            (item, how)
+        })
+        .collect();
+    let cmd = Rebuild {
+        from_revision: s.state().head_revision_id.unwrap(),
+        to_epoch: s.next_id(),
+        revision_id,
+        preamble_ref: s.epoch().unwrap().preamble_ref,
+        reason: EpochReason::Rebuild,
+        style: Style::Handoff,
+        layout,
+        dropped: vec![],
+        opened: vec![ScopeAttempt {
+            id,
+            scope_id: s.state().attempts.get(old).unwrap().scope_id,
+            parent_attempt_id: None,
+            retry_of: None,
+            continues: Some(old),
+            execution: Execution::Inline,
+            opened_by: Some(source(marker)),
+            covers: None,
+            child_session_id: None,
+            started_revision_id: revision_id,
+            defined_by: at,
+        }],
+        closed: vec![AttemptClosure {
+            attempt_id: old,
+            disposition: ClosureDisposition::Continued,
+            reason_ref: None,
+            outcome_id: None,
+            operations: vec![],
+            defined_by: at,
+        }],
+        decision: Some(accept(
+            s,
+            event,
+            ProposalKind::Finish,
+            ProposalSurface::ToolCall,
+            Some(old),
+        )),
+        trigger: Trigger {
+            kind: TriggerKind::Pressure,
+            evidence: vec![],
+        },
+        focus_ref: None,
+        cost: TransitionCost::default(),
+        defined_by: at,
+    };
+    let rules = StoreMaterializer::new(s.store())
+        .with_state(s.state())
+        .cut_rules();
+    let transition = rebuild(s.state(), cmd, &rules).unwrap();
+    record(s, event, transition);
+    id
+}
+
+#[test]
+fn tool_proposed_handoff_successor_can_rebuild_and_finish_without_an_entering_call() {
+    let mut s = session();
+    let old = open_scope(&mut s, None);
+    let id = tool_proposed_handoff(&mut s, old);
+    let mut reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    crate::session::rebuild_tests::copy_layout(&mut reopened, &RequestPreamble::default(), vec![]);
+    close_scope(&mut reopened, id, false).unwrap();
+    let body = request(&reopened).to_string();
+    assert!(body.contains("selected result"));
+    assert!(!body.contains("tool_result"));
+}
+
 #[test]
 fn host_result_appears_as_content() {
     let mut s = session();

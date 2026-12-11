@@ -195,11 +195,16 @@ impl<'a> StoreMaterializer<'a> {
                 id = from_attempt_id;
                 continue;
             }
+            // A handoff's Finish proposal may itself come from a tool call.
+            // Its continued attempts have fresh markers and no opening call.
             let is_enter_call = attempt.retry_of.is_none()
                 && state
                     .context
                     .proposal_committed_at(attempt.defined_by)
-                    .is_some_and(|proposal| proposal.surface == ProposalSurface::ToolCall);
+                    .is_some_and(|proposal| {
+                        proposal.kind == verona_model::proposal::ProposalKind::Enter
+                            && proposal.surface == ProposalSurface::ToolCall
+                    });
             if !is_enter_call && attempt.retry_of.is_none() {
                 return Ok(None);
             }
