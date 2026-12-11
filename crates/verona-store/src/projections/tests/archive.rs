@@ -602,3 +602,114 @@ proptest! {
         prop_assert!(operators.hits.is_empty());
     }
 }
+
+#[test]
+fn archived_pages_check_project_session_and_record_identity_and_preserve_unicode() {
+    use crate::search::SearchError;
+    let dir = TempDir::new();
+    let store = open(&dir);
+    let mut first = Builder::new();
+    let mut second = Builder::with_ids(SequentialIdGen::starting_at(12345));
+    let body = format!("quartz {}雪\0μ", "a".repeat(8184));
+    let text = put(&store, &MediaType::TEXT_UTF8, body.as_bytes());
+    for (builder, project) in [(&mut first, "one"), (&mut second, "two")] {
+        assign(builder, project);
+        note(builder, text, None);
+        store
+            .append_events(&builder.session, Seq::ZERO, &builder.events)
+            .unwrap();
+    }
+    let found = store
+        .search(&ArchiveQuery {
+            session: Some(first.session),
+            ..ArchiveQuery::new("quartz")
+        })
+        .unwrap();
+    assert_eq!(found.hits.len(), 1);
+    let handle = found.hits[0].handle();
+    for (project, session) in [
+        ("two", first.session),
+        ("one", second.session),
+        ("two", second.session),
+    ] {
+        assert_eq!(
+            store.archive_page(project, session, &handle, 0).unwrap(),
+            None
+        );
+    }
+    for forged in [
+        crate::search::ArchiveHandle {
+            kind: "outcome".into(),
+            ..handle.clone()
+        },
+        crate::search::ArchiveHandle {
+            event: second.state.notes.values().next().unwrap().defined_by,
+            ..handle.clone()
+        },
+        crate::search::ArchiveHandle {
+            record_id: second.state.notes.values().next().unwrap().id.to_string(),
+            ..handle.clone()
+        },
+    ] {
+        assert_eq!(
+            store
+                .archive_page("one", first.session, &forged, 0)
+                .unwrap(),
+            None
+        );
+    }
+    let page = store
+        .archive_page("one", first.session, &handle, 0)
+        .unwrap()
+        .unwrap();
+    let next = page.next_offset.unwrap();
+    assert_eq!(next, page.text.len() as u64);
+    let tail = store
+        .archive_page("one", first.session, &handle, next)
+        .unwrap()
+        .unwrap();
+    assert_eq!(tail.text, "雪\0μ");
+    assert_eq!(tail.next_offset, None);
+    assert_eq!(page.text + &tail.text, body);
+    for offset in [next + 1, body.len() as u64 + 1, u64::MAX] {
+        assert!(matches!(
+            store.archive_page("one", first.session, &handle, offset),
+            Err(SearchError::InvalidOffset)
+        ));
+    }
+    let eof = store
+        .archive_page("one", first.session, &handle, body.len() as u64)
+        .unwrap()
+        .unwrap();
+    assert!(eof.text.is_empty() && eof.next_offset.is_none());
+}
+
+#[test]
+fn partial_archive_records_can_be_loaded_after_their_objects_arrive() {
+    use crate::search::{ArchiveHandle, SearchError};
+    let dir = TempDir::new();
+    let store = open(&dir);
+    let mut b = Builder::new();
+    assign(&mut b, "restoring");
+    let bytes = b"missing in the first snapshot";
+    let id = note(&mut b, ObjectRef::of(bytes), None);
+    let handle = ArchiveHandle {
+        event: b.state.notes[&id].defined_by,
+        kind: "note".into(),
+        record_id: id.to_string(),
+    };
+    store
+        .append_events(&b.session, Seq::ZERO, &b.events)
+        .unwrap();
+    assert!(matches!(
+        store.archive_page("restoring", b.session, &handle, 0),
+        Err(SearchError::Incomplete)
+    ));
+    put(&store, &MediaType::TEXT_UTF8, bytes);
+    let page = store
+        .archive_page("restoring", b.session, &handle, 0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.text.as_bytes(), bytes);
+    assert_eq!(page.next_offset, None);
+}

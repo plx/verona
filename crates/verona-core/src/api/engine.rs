@@ -75,6 +75,7 @@ pub struct EngineBuilder {
     permissions: SchedulerConfig,
     roles: Option<RoleProviders>,
     interactive: bool,
+    archive: bool,
 }
 
 impl EngineBuilder {
@@ -94,8 +95,18 @@ impl EngineBuilder {
             permissions: SchedulerConfig::default(),
             roles: None,
             interactive: false,
+            archive: false,
             child_limits: ChildLimits::default(),
         }
+    }
+
+    /// Makes read-only archive search and load available in new sessions.
+    /// Reopened sessions retain their frozen tool definitions. Reads are
+    /// restricted to the engine project and the active session.
+    #[must_use]
+    pub const fn with_archive_tools(mut self) -> Self {
+        self.archive = true;
+        self
     }
 
     /// Constrains the maximum child depth and the total children per parent.
@@ -350,7 +361,14 @@ impl Engine {
         Ok((agent, lease))
     }
 
-    fn start(&self, session: Session) -> Result<AgentLoop, ErrorInfo> {
+    fn start(&self, mut session: Session) -> Result<AgentLoop, ErrorInfo> {
+        if self.builder.archive {
+            session.archive = Some(verona_context::archive::ArchiveTools::new(
+                self.builder.store.clone(),
+                self.builder.project.project_id.clone(),
+                session.id(),
+            ));
+        }
         let setup = self.builder.setup.clone();
         let config = self.builder.config.as_ref();
         if let Some(providers) = &self.builder.roles {

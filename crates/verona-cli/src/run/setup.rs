@@ -134,6 +134,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
     Ok((
         EngineBuilder::new(store, assignment, setup)
+            .with_archive_tools()
             .roles(providers.registry)
             .config(config)
             .permissions(scheduler)

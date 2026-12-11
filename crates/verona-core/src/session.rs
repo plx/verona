@@ -257,6 +257,7 @@ impl SessionError {
 /// One session: the single writer of its journal, and the state derived
 /// from it (spec 3.1, 14.1).
 pub struct Session {
+    pub(crate) archive: Option<verona_context::archive::ArchiveTools>,
     id: SessionId,
     env: SessionEnv,
     state: SessionState,
@@ -301,6 +302,7 @@ impl Session {
             state: SessionState::default(),
             epoch: None,
             command: None,
+            archive: None,
             notices: tokio::sync::broadcast::channel(256).0,
         }
     }
