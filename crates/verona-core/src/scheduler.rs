@@ -688,11 +688,8 @@ impl AgentLoop {
             .and_then(|e| e.downcast_ref::<SharedEnvironment>());
         let info = tool_info(&self.setup.tools, &call.name, env);
         let mode = self.permission_mode()?;
-        let control_revision = self.session.state().controls.revision.or(self
-            .session
-            .state()
-            .session
-            .created_by);
+        let state = self.session.state();
+        let control_revision = state.controls.revision.or(state.session.created_by);
         let patch::Arguments {
             args,
             decision,
