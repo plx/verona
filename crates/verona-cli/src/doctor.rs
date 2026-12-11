@@ -184,7 +184,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
     let manifest = root.join(".mcp.json");
     check_manifest(&mut report, &manifest);
     match settings::load(&cwd, &layout, &args.config) {
-        Ok((config, host)) => check_config(&mut report, &config, &host),
+        Ok((config, host)) => check_config(&mut report, &config, &host, &layout),
         Err(err) => {
             // A parser's diagnostic can include the literal input. Retain its
             // location and omit values that might refer to credentials.
@@ -259,7 +259,7 @@ fn probe_catalog(path: &Path) -> io::Result<()> {
     }
 }
 
-fn check_config(report: &mut Report, config: &Config, host: &Config) {
+fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &StorageLayout) {
     report.add("config", Status::Ok, "Loaded layered configuration.", None);
     for warning in config.warnings() {
         match &warning.kind {
@@ -336,11 +336,16 @@ fn check_config(report: &mut Report, config: &Config, host: &Config) {
     };
     let available = check_credentials(report, credentials.unwrap_or_default(), roles.as_ref());
     if let Some(roles) = roles {
-        check_roles(report, roles, &available);
+        check_roles(report, roles, &available, layout);
     }
 }
 
-fn check_roles(report: &mut Report, roles: RolesConfig, available: &BTreeSet<ProviderId>) {
+fn check_roles(
+    report: &mut Report,
+    roles: RolesConfig,
+    available: &BTreeSet<ProviderId>,
+    layout: &StorageLayout,
+) {
     for warning in roles.warnings {
         report.add(
             "roles",
@@ -349,8 +354,8 @@ fn check_roles(report: &mut Report, roles: RolesConfig, available: &BTreeSet<Pro
             None,
         );
     }
-    let catalog = match verona_catalog::snapshot::bundled() {
-        Ok(catalog) => RoleProviders::new(catalog),
+    let catalog = match verona_catalog::refresh::CatalogCache::new(layout.cache_dir()).load() {
+        Ok(loaded) => RoleProviders::new(loaded.catalog),
         Err(err) => {
             report.failed(
                 "catalog",

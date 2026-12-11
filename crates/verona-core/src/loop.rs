@@ -458,7 +458,26 @@ impl AgentLoop {
             .output_contract
             .as_ref();
         let output_schema = contract.map(OutputContract::compile).transpose()?;
-        session.initialize_settings(setup.adapter.info().id, &setup.config, ambient)?;
+        let mut catalog_ref = recorded.catalog_ref;
+        if let Some(reference) = catalog_ref {
+            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
+            let bytes = session
+                .store()
+                .get(&digest)
+                .map_err(SettingsError::from)?
+                .bytes;
+            providers.catalog =
+                Arc::new(verona_catalog::model::Catalog::thaw(&bytes).map_err(RoleError::from)?);
+        } else if recorded.loop_config().is_err() {
+            let frozen = providers.catalog.freeze().map_err(RoleError::from)?;
+            catalog_ref = Some(session.put(&verona_store::objects::MediaType::JSON, &frozen)?);
+        }
+        session.initialize_settings(
+            setup.adapter.info().id,
+            &setup.config,
+            ambient,
+            catalog_ref,
+        )?;
         if let Some(epoch) = session.epoch() {
             setup.preamble = read_object(&session, epoch.preamble_ref)?;
         } else if let Some(contract) = contract {

@@ -7,6 +7,7 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
+use verona_catalog::refresh::CatalogCache;
 use verona_config::{layer::KeyPath, load::Config, paths::StorageLayout};
 use verona_roles::{
     config::load_roles,
@@ -36,7 +37,16 @@ pub(crate) struct ModelsArgs {
 
 #[derive(Debug, Subcommand)]
 enum View {
-    /// List models in the bundled catalog.
+    /// Fetch and validate the latest model catalog, keeping the previous copy on failure.
+    Refresh {
+        /// Skip the fetch when a valid cache is younger than this many seconds.
+        #[arg(long, value_name = "SECONDS")]
+        if_older_than: Option<u64>,
+        /// Fetch this models.dev-compatible URL.
+        #[arg(long, default_value = verona_catalog::snapshot::SNAPSHOT_SOURCE, value_name = "URL")]
+        source: String,
+    },
+    /// List models in the active offline catalog.
     List,
     /// List configured roles, headless model choices and preference sources.
     Roles,
@@ -51,7 +61,39 @@ enum View {
 }
 
 pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
-    let catalog = verona_catalog::snapshot::bundled()?;
+    let layout = StorageLayout::from_env();
+    if let View::Refresh {
+        source,
+        if_older_than,
+    } = &args.view
+    {
+        let cache = CatalogCache::new(layout?.cache_dir());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let http =
+            verona_provider::http::HttpClient::new(verona_provider::http::HttpConfig::default())?;
+        let loaded = runtime.block_on(cache.refresh(
+            &http,
+            source,
+            if_older_than.map(std::time::Duration::from_secs),
+        ))?;
+        let version = loaded.version()?;
+        if args.json {
+            write_json(
+                out,
+                &json!({"source":loaded.source, "version":version, "models":loaded.catalog.len()}),
+            )?;
+        } else {
+            writeln!(out, "{} models, catalog {version}", loaded.catalog.len())?;
+        }
+        return Ok(Exit::Success);
+    }
+    let catalog = match layout {
+        Ok(layout) => CatalogCache::new(layout.cache_dir()).load()?.catalog,
+        Err(_) if matches!(args.view, View::List) => verona_catalog::snapshot::bundled()?,
+        Err(error) => return Err(error.into()),
+    };
     if matches!(args.view, View::List) {
         if args.json {
             write_json(
