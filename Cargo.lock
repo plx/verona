@@ -3448,9 +3448,12 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "minijinja",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror",
+ "verona-content",
+ "verona-model",
 ]
 
 [[package]]
