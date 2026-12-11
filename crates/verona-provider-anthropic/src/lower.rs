@@ -66,6 +66,8 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+pub(crate) mod media;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -89,13 +91,15 @@ use crate::wire::{
     ToolResultParam, ToolUseParam,
 };
 
+pub use media::MediaError;
+
 /// The provider name this adapter reads and writes: in
 /// [`ProviderBinding`]s, native payloads, and the request's extras.
 pub const PROVIDER: &str = "anthropic";
 
 /// The lowering version recorded in [`AdapterInfo`]. It changes whenever the
 /// same canonical request would lower to a different body.
-pub const ADAPTER_VERSION: &str = "1";
+pub const ADAPTER_VERSION: &str = "2";
 
 /// `max_tokens` when the request does not set a limit. Every current model
 /// accepts it; responses stream, so a large value does not risk a timeout.
@@ -249,8 +253,25 @@ pub enum Violation {
         /// The tool definition.
         at: SourceRef,
     },
-    /// A block this adapter cannot send yet, such as an image or a document
-    /// (#195), or a block nested where the API does not accept it.
+    /// A media input cannot be included at this source.
+    #[error("block {block} of {at}: {reason}")]
+    Media {
+        /// Canonical source of the input.
+        at: SourceRef,
+        /// Canonical block position, including the containing tool result for nested media.
+        block: usize,
+        /// The media-specific problem.
+        reason: MediaError,
+    },
+    /// The complete encoded Messages request exceeds the HTTP payload limit.
+    #[error("the Messages body uses {bytes} bytes, above the limit of {limit}")]
+    RequestTooLarge {
+        /// Encoded request bytes.
+        bytes: usize,
+        /// Provider request limit.
+        limit: usize,
+    },
+    /// A block nested where the API does not accept it.
     #[error("block {block} of {at} is {kind}, which this adapter cannot send there")]
     UnsupportedBlock {
         /// The item.
@@ -356,6 +377,12 @@ impl<T: fmt::Display> fmt::Display for Listed<'_, T> {
 
 /// Lower `request` with the rules [`ModelRules::for_model`] gives its model.
 ///
+/// User messages and tool results accept images and documents supported by the
+/// bundled model catalog. Inline image bytes, dimensions, request-wide image
+/// count, inline PDF page totals and the complete encoded request size are
+/// checked locally. The provider resolves URL and Files API sources and checks
+/// the referenced content. Verona keeps those references in the wire request.
+///
 /// Reasoning controls map as follows:
 ///
 /// | Canonical | Messages API |
@@ -429,6 +456,7 @@ struct Lowering<'a> {
     protocol: Vec<ProtocolError>,
     violations: Vec<Violation>,
     marks: Vec<Mark<'a>>,
+    media: media::MediaInput,
     /// The toolset of every toolset member call in the request, by call id,
     /// for its result to echo.
     toolsets: HashMap<&'a str, &'a str>,
@@ -444,6 +472,7 @@ impl<'a> Lowering<'a> {
             protocol: Vec::new(),
             violations: Vec::new(),
             marks: Vec::new(),
+            media: media::MediaInput::new(request),
             toolsets: request
                 .items
                 .iter()
@@ -475,6 +504,7 @@ impl<'a> Lowering<'a> {
         body.tool_choice = self.lower_tool_choice();
         let mut drafts = self.lower_items();
         self.check_messages(&drafts);
+        self.media.check(&drafts, request, &mut self.violations);
         let (thinking, effort) = self.lower_reasoning(max_tokens);
         let forced = matches!(
             body.tool_choice,
@@ -533,6 +563,12 @@ impl<'a> Lowering<'a> {
             message: error.to_string(),
         })?;
 
+        if bytes.len() > media::MAX_REQUEST_BYTES {
+            return Err(Rejection::Violations(vec![Violation::RequestTooLarge {
+                bytes: bytes.len(),
+                limit: media::MAX_REQUEST_BYTES,
+            }]));
+        }
         let order: HashMap<&SourceRef, usize> = request
             .sources()
             .enumerate()
@@ -876,10 +912,33 @@ impl<'a> Lowering<'a> {
             }
             ContentBlock::Opaque(opaque) => self.lower_opaque(item, position, opaque),
             ContentBlock::Image(_) | ContentBlock::Document(_) => {
-                self.violations.push(Violation::UnsupportedBlock {
-                    at: source.clone(),
+                self.lower_media(item, position, block, role)
+            }
+        }
+    }
+
+    fn lower_media(
+        &mut self,
+        item: &RequestItem,
+        position: usize,
+        block: &ContentBlock,
+        role: Role,
+    ) -> Option<ContentBlockParam> {
+        if role != Role::User {
+            self.violations.push(Violation::UnsupportedBlock {
+                at: item.source.clone(),
+                block: position,
+                kind: block.kind(),
+            });
+            return None;
+        }
+        match self.media.lower(block) {
+            Ok(wire) => Some(wire),
+            Err(reason) => {
+                self.violations.push(Violation::Media {
+                    at: item.source.clone(),
                     block: position,
-                    kind: block.kind(),
+                    reason,
                 });
                 None
             }
@@ -1010,6 +1069,11 @@ impl<'a> Lowering<'a> {
                 ContentBlock::Text(text) => {
                     if let Some(text) = self.lower_text(source, position, text, Role::User) {
                         content.push(ContentBlockParam::Text(text));
+                    }
+                }
+                ContentBlock::Image(_) | ContentBlock::Document(_) => {
+                    if let Some(media) = self.lower_media(item, position, block, Role::User) {
+                        content.push(media);
                     }
                 }
                 ContentBlock::Opaque(opaque) => {
@@ -2150,35 +2214,68 @@ mod tests {
     }
 
     #[test]
-    fn images_and_documents_wait_for_their_own_issue() {
-        let image = ContentBlock::from(ImageBlock {
-            source: MediaSource::Url {
-                url: "https://example.com/a.png".into(),
+    fn native_media_across_user_messages_and_tool_results() {
+        use verona_content::block::DocumentBlock;
+        let inline = ContentBlock::Image(ImageBlock {
+            source: MediaSource::Base64 {
+                media_type: "image/png".into(),
+                data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmz8AAAAASUVORK5CYII=".into(),
             },
         });
-        let request = request(vec![
-            RequestItem::new("e1", Item::user(vec![image.clone()])),
-            assistant("e2", vec![call("toolu_1", "a.png")]),
+        let pdf = ContentBlock::Document(DocumentBlock {
+            source: MediaSource::File {
+                provider: PROVIDER.into(),
+                file_id: "file_pdf".into(),
+            },
+            title: Some("Design".into()),
+            context: Some("Submitted by the user".into()),
+            enable_citations: true,
+        });
+        let uploaded = ContentBlock::Image(ImageBlock {
+            source: MediaSource::File {
+                provider: PROVIDER.into(),
+                file_id: "file_image".into(),
+            },
+        });
+        let url = ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Url {
+                url: "https://example.org/input.pdf".into(),
+            },
+            title: None,
+            context: None,
+            enable_citations: false,
+        });
+        let text = ContentBlock::Document(DocumentBlock {
+            source: MediaSource::Text {
+                media_type: "text/plain".into(),
+                text: "Supplement".into(),
+            },
+            title: None,
+            context: None,
+            enable_citations: false,
+        });
+        let mut request = request(vec![
+            RequestItem::new("user-media", Item::user(vec![inline, pdf])),
+            assistant("call", vec![call("toolu_1", "image.png")]),
             results(
-                "e3",
-                vec![ToolResultBlock::new("toolu_1", vec![image]).into()],
+                "tool-media",
+                vec![ToolResultBlock::new("toolu_1", vec![uploaded, url, text]).into()],
             ),
         ]);
+        request.items[0].cache_breakpoint = Some(CacheBreakpoint {
+            ttl: CacheTtl::Default,
+        });
+        let (lowered, snapshot) = snapshot(&request);
+        let data = body(&lowered);
         assert_eq!(
-            violations(&request),
-            [
-                Violation::UnsupportedBlock {
-                    at: "e1".into(),
-                    block: 0,
-                    kind: "image",
-                },
-                Violation::UnsupportedBlock {
-                    at: "e3".into(),
-                    block: 0,
-                    kind: "image",
-                },
-            ]
+            data["messages"][0]["content"][1]["cache_control"]["type"],
+            "ephemeral"
         );
+        assert_eq!(
+            data["messages"][2]["content"][0]["content"][1]["type"],
+            "document"
+        );
+        insta::assert_snapshot!("native_image_pdf_request", snapshot);
     }
 
     #[test]

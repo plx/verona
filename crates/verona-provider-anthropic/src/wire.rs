@@ -148,6 +148,10 @@ pub struct MessageParam {
 pub enum ContentBlockParam {
     /// Text.
     Text(TextParam),
+    /// An image presented to the model.
+    Image(ImageParam),
+    /// A PDF or plain-text document presented to the model.
+    Document(DocumentParam),
     /// A thinking block replayed from an earlier response.
     Thinking(ThinkingBlockParam),
     /// A call to a tool the harness runs.
@@ -167,6 +171,8 @@ impl ContentBlockParam {
     pub fn kind(&self) -> Option<&str> {
         match self {
             Self::Text(_) => Some("text"),
+            Self::Image(_) => Some("image"),
+            Self::Document(_) => Some("document"),
             Self::Thinking(_) => Some("thinking"),
             Self::ToolUse(_) => Some("tool_use"),
             Self::ToolResult(_) => Some("tool_result"),
@@ -181,12 +187,80 @@ impl ContentBlockParam {
     pub fn cache_control_mut(&mut self) -> Option<&mut Option<CacheControl>> {
         match self {
             Self::Text(block) => Some(&mut block.cache_control),
+            Self::Image(block) => Some(&mut block.cache_control),
+            Self::Document(block) => Some(&mut block.cache_control),
             Self::ToolUse(block) => Some(&mut block.cache_control),
             Self::ToolResult(block) => Some(&mut block.cache_control),
             Self::ServerToolUse(block) => Some(&mut block.cache_control),
             Self::Thinking(_) | Self::Raw(_) => None,
         }
     }
+}
+
+/// Source of a native image or document in a Messages request (#195).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MediaSourceParam {
+    /// Inline encoded bytes and their MIME type.
+    Base64 {
+        /// MIME type of the bytes.
+        media_type: String,
+        /// Standard base64 encoding.
+        data: String,
+    },
+    /// A document represented as plain text.
+    Text {
+        /// The wire MIME type (`text/plain`).
+        media_type: String,
+        /// Document text.
+        data: String,
+    },
+    /// HTTP or HTTPS source fetched by the provider.
+    Url {
+        /// The original URL.
+        url: String,
+    },
+    /// Source already held by the Anthropic Files API.
+    File {
+        /// The uploaded file's ID.
+        file_id: String,
+    },
+}
+
+/// Image in a user message or client tool result (#195).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageParam {
+    /// Native source.
+    pub source: MediaSourceParam,
+    /// Cache breakpoint on this image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_control: Option<CacheControl>,
+}
+
+/// Enables citations for one document (#195).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CitationConfig {
+    /// Whether the response can cite the document.
+    pub enabled: bool,
+}
+
+/// Document in a user message or client tool result (#195).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentParam {
+    /// Native source.
+    pub source: MediaSourceParam,
+    /// Optional display title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Optional additional context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// Per-document citations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub citations: Option<CitationConfig>,
+    /// Cache breakpoint on this document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_control: Option<CacheControl>,
 }
 
 /// A text block.
