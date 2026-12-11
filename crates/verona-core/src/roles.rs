@@ -125,7 +125,7 @@ pub struct RoleCandidates {
 /// The available transports and the catalog used to resolve roles for an agent.
 /// Register providers whose credentials are available. A local provider that
 /// needs no credentials may be registered with [`Credentials::None`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RoleProviders {
     providers: BTreeMap<ProviderId, RoleProvider>,
     catalog: Catalog,

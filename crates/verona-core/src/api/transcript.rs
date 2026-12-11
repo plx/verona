@@ -38,7 +38,7 @@ fn read_object<T: DeserializeOwned>(
     Ok(serde_json::from_slice(&object.bytes)?)
 }
 
-fn client_id(row: &RawEvent) -> Option<CommandId> {
+pub(super) fn client_id(row: &RawEvent) -> Option<CommandId> {
     row.unknown_fields
         .get("client_command_id")?
         .as_str()
