@@ -660,7 +660,7 @@ fn a_new_claude_alias_can_expand_previously_loaded_agents_content() {
     symlink(old, tmp.path().join("sub/CLAUDE.md")).unwrap();
     let loader = InstructionLoader::new(tmp.path());
     let mut startup = loader.load().unwrap();
-    assert!(startup.skipped.is_empty());
+    assert_eq!(startup.skipped, vec![]);
     assert!(!startup.contains(&rules));
     let fresh = loader
         .load_closest(Path::new("sub/touched.rs"), &startup)
