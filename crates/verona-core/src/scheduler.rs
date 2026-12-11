@@ -157,6 +157,15 @@ struct Pending<'a> {
     diagnostic_path: Option<DiagnosticTarget>,
 }
 
+impl Pending<'_> {
+    fn granted_rule(&self) -> Option<&RememberedRule> {
+        if self.denied.is_some() {
+            return None;
+        }
+        self.approval.as_ref()?.remembered.as_ref()
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct ToolGrant {
     remembered_tool_rule: RememberedRule,
@@ -244,9 +253,7 @@ impl AgentLoop {
                 let mut op = self
                     .authorize(call, invocation, cause, &matcher, paths.as_ref(), false)
                     .await?;
-                if op.denied.is_none()
-                    && let Some(rule) = op.approval.as_ref().and_then(|a| a.remembered.as_ref())
-                {
+                if let Some(rule) = op.granted_rule() {
                     rule.apply(&mut rules);
                     matcher =
                         Arc::new(Matcher::new(&rules, bases.clone()).map_err(ScheduleError::from)?);
