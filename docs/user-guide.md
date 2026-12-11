@@ -22,7 +22,7 @@ The command exits with code 1 if a check fails and 0 when every check passes or 
 
 ## Run a prompt
 
-Set `ANTHROPIC_API_KEY` in the environment or configure an Anthropic credential source in your user settings. Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers tools for the filesystem, shell, and nested task scopes. Its headless approver denies calls that require a person's approval.
+Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, or configure a host credential source for the provider. With only an OpenAI key available, the built-in main role uses Responses. With both available, select OpenAI first with `-c "providers.priority.global=['openai','anthropic']"`. For an OpenAI-compatible Responses gateway, set `OPENAI_BASE_URL` to its versioned API root, such as `https://gateway.example/v1`. Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers tools for the filesystem, shell, and nested task scopes. Its headless approver denies calls that require a person's approval.
 
 ```sh
 verona run "Summarize the test suite."
@@ -44,7 +44,7 @@ verona run --output-schema count.schema.json "Count the integration tests."
 
 The default output is the validated JSON value. With `-o json`, the result envelope includes that value in `structured_output`. With `-o stream-json`, the event stream includes every model attempt and the process exit code reports whether the run met the contract. Verona uses native structured output for supported model and schema combinations. The engine checks every final answer against the original schema, including constraints enforced locally. A mismatch allows up to two correction requests within the run's iteration limit. Set `--schema-retries 0` to validate once. An exhausted run exits with code 1. The text and JSON result formats only publish a final value after it passes validation.
 
-Choose another configured role with `--role`, override its Anthropic model with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
+Choose another configured role with `--role`, override the model on its selected provider with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
 
 A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result.
 

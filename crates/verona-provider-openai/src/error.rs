@@ -101,6 +101,7 @@ pub(crate) fn classify(mut detail: ErrorDetail, retry_after: Option<Duration>) -
 pub fn map_http_error(error: HttpError) -> ProviderError {
     let request_id = error.request_id().map(str::to_owned);
     match error {
+        HttpError::Admission(error) => ProviderError::Admission(error),
         HttpError::Status(status) => map_status_error(&status),
         other => {
             let detail = ErrorDetail {

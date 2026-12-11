@@ -12,11 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use async_trait::async_trait;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::env::{
-    CancelSignal, DirEntry, EnvError, EnvResult, Environment, EnvironmentId, EnvironmentKind,
-    FileKind, Metadata, Roots, normalize_lexically,
+    CancelSignal, DirEntry, DirectoryPage, EnvError, EnvResult, Environment, EnvironmentId,
+    EnvironmentKind, FileKind, Metadata, Roots, normalize_lexically,
 };
 use crate::process::{self, CommandSpec, ProcessOutput, Shell};
 
@@ -284,6 +284,18 @@ impl Environment for LocalEnvironment {
             .map_err(|err| EnvError::from_io("read", &resolved, err))
     }
 
+    async fn read_prefix(&self, path: &Path, limit: usize) -> EnvResult<Vec<u8>> {
+        let (resolved, real) = self.locate(path).await?;
+        let fail = |error| EnvError::from_io("read", &resolved, error);
+        let file = tokio::fs::File::open(real).await.map_err(fail)?;
+        let mut bytes = Vec::new();
+        file.take(limit as u64)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(fail)?;
+        Ok(bytes)
+    }
+
     async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()> {
         let (resolved, real) = self.locate(path).await?;
         let fail = |operation, err| EnvError::from_io(operation, &resolved, err);
@@ -360,11 +372,20 @@ impl Environment for LocalEnvironment {
     }
 
     async fn read_dir(&self, path: &Path) -> EnvResult<Vec<DirEntry>> {
+        Ok(self.read_dir_prefix(path, usize::MAX).await?.entries)
+    }
+
+    async fn read_dir_prefix(&self, path: &Path, limit: usize) -> EnvResult<DirectoryPage> {
         let (resolved, real) = self.locate(path).await?;
         let io_err = |err| EnvError::from_io("list", &resolved, err);
         let mut reader = tokio::fs::read_dir(&real).await.map_err(io_err)?;
         let mut entries = Vec::new();
+        let mut truncated = false;
         while let Some(entry) = reader.next_entry().await.map_err(io_err)? {
+            if entries.len() == limit {
+                truncated = true;
+                break;
+            }
             let name = entry.file_name();
             let kind = file_kind(entry.file_type().await.map_err(io_err)?);
             entries.push(DirEntry {
@@ -374,7 +395,7 @@ impl Environment for LocalEnvironment {
             });
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(entries)
+        Ok(DirectoryPage { entries, truncated })
     }
 
     async fn exists(&self, path: &Path) -> EnvResult<bool> {

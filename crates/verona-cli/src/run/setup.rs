@@ -7,7 +7,6 @@ use crate::{
 use anyhow::{Context, Result};
 use std::{path::Path, process::Command, sync::Arc, time::SystemTime};
 use verona_config::{
-    layer::KeyPath,
     load::Config,
     paths::{ProjectSource, StorageLayout},
     personal::ProjectIdentity,
@@ -16,7 +15,6 @@ use verona_core::{
     api::{Engine, EngineBuilder},
     r#loop::{LoopConfig, LoopSetup},
     prepare::{ModelConfig, RequestPreamble},
-    roles::RoleProviders,
     scheduler::SchedulerConfig,
     structured::OutputContract,
 };
@@ -67,34 +65,36 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let layout = StorageLayout::from_env()?;
     let project = ProjectIdentity::resolve(&cwd)?;
     let (config, host) = settings::load(&cwd, &layout, &args.config)?;
-    let credentials =
-        settings::anthropic_credentials(&host).context("resolving Anthropic credentials")?;
+    let providers =
+        settings::providers::HeadlessProviders::load(&host, verona_catalog::snapshot::bundled()?)?;
+    let role = verona_roles::role::RoleId::from(args.role.as_deref().unwrap_or("main"));
+    let selection = providers.select(&config, &role, args.model.as_deref())?;
+    let selected = providers
+        .registry
+        .get(&selection.provider)
+        .context("resolved transport is unavailable")?;
     let secrets = Arc::new(SecretList::new());
-    if let verona_provider::adapter::Credentials::ApiKey(key) = &credentials {
-        secrets.add(key.expose());
+    for provider in settings::providers::SUPPORTED {
+        if let Some(registered) = providers.registry.get(&provider.into())
+            && let verona_provider::adapter::Credentials::ApiKey(key) = &registered.credentials
+        {
+            secrets.add(key.expose());
+        }
     }
     install_logging(logging, secrets)?;
-    let adapter = Arc::new(settings::anthropic()?);
-    let mut providers = RoleProviders::new(verona_catalog::snapshot::bundled()?);
-    providers.register("anthropic", adapter.clone(), credentials.clone());
     let tools = tools()?;
-    let preamble = preamble(&cwd, &layout, &tools)?;
-    let model = config
-        .get(&KeyPath::new([
-            "providers",
-            "anthropic",
-            "roles",
-            "main",
-            "model",
-        ]))
-        .and_then(|v| v.as_str())
-        .context("the Anthropic main role has no model")?;
+    let family = if selection.provider.as_str() == "openai" {
+        "gpt"
+    } else {
+        "claude"
+    };
+    let preamble = preamble(&cwd, &layout, &tools, family)?;
     let environment: Arc<dyn Environment> = Arc::new(LocalEnvironment::new(&cwd)?);
-    let mut loop_config = LoopConfig::new(ModelConfig::new(model));
+    let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
     let setup = LoopSetup {
-        adapter,
-        credentials,
+        adapter: selected.adapter.clone(),
+        credentials: selected.credentials.clone(),
         preamble,
         tools: Arc::new(tools),
         environment: Some(EnvironmentHandle::new(environment)),
@@ -117,7 +117,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         ),
         source: None,
     };
-    let controls = controls(args, &config, &host)?;
+    let controls = controls(args, &config, &host, selection.provider.as_str())?;
     let scheduler = SchedulerConfig {
         rules: settings::rules(&config)?,
         home: settings::permission_home(),
@@ -126,7 +126,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
     Ok((
         EngineBuilder::new(store, assignment, setup)
-            .roles(providers)
+            .roles(providers.registry)
             .config(config)
             .permissions(scheduler)
             .build(),
@@ -181,11 +181,16 @@ fn tools() -> Result<ToolRegistry> {
     Ok(registry)
 }
 
-fn preamble(cwd: &Path, layout: &StorageLayout, tools: &ToolRegistry) -> Result<RequestPreamble> {
+fn preamble(
+    cwd: &Path,
+    layout: &StorageLayout,
+    tools: &ToolRegistry,
+    family: &str,
+) -> Result<RequestPreamble> {
     let prompt = system::assemble(
         &system::system_registry()?,
         &SystemPromptInput {
-            family: ModelFamily::new("claude")?,
+            family: ModelFamily::new(family)?,
             scope_guidance: None,
             tools: tools
                 .definitions()
@@ -256,7 +261,12 @@ fn rank(mode: PermissionMode) -> u8 {
     }
 }
 
-fn controls(args: &RunArgs, config: &Config, host: &Config) -> Result<Vec<Control>> {
+fn controls(
+    args: &RunArgs,
+    config: &Config,
+    host: &Config,
+    provider: &str,
+) -> Result<Vec<Control>> {
     let mut controls = Vec::new();
     let role = args.role.as_deref().unwrap_or("main");
     if args.role.is_some() {
@@ -265,7 +275,7 @@ fn controls(args: &RunArgs, config: &Config, host: &Config) -> Result<Vec<Contro
     if let Some(model) = &args.model {
         controls.push(Control::ModelOverride {
             role: role.into(),
-            provider: "anthropic".into(),
+            provider: provider.into(),
             model: model.clone(),
             effort: None,
         });

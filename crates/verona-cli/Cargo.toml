@@ -22,7 +22,9 @@ verona-tokens = { workspace = true }
 verona-catalog = { workspace = true }
 verona-roles = { workspace = true }
 verona-credentials = { workspace = true }
+verona-decision = { workspace = true }
 verona-provider-anthropic = { workspace = true }
+verona-provider-openai = { workspace = true }
 verona-instructions = { workspace = true }
 verona-prompt = { workspace = true }
 verona-permissions = { workspace = true }

@@ -32,6 +32,7 @@ impl Fixture {
             .arg("run")
             .env("VERONA_HOME", self.0.join("home"))
             .env("ANTHROPIC_API_KEY", "fixture-only-key")
+            .env_remove("OPENAI_API_KEY")
             .env("ANTHROPIC_BASE_URL", url)
             .env("NO_PROXY", "127.0.0.1,localhost")
             .env("no_proxy", "127.0.0.1,localhost")
@@ -774,4 +775,129 @@ async fn usage_reports_read_existing_projects_and_sessions_offline() {
             .unwrap()
             .contains("reading session")
     );
+}
+
+#[tokio::test]
+async fn openai_only_role_calls_a_real_tool_then_resumes_with_its_output() {
+    let server = MockServer::start().await;
+    let file_value = "contents from the executed fixture tool";
+    let fixture = Fixture::new();
+    std::fs::write(fixture.0.join("greeting.txt"), file_value).unwrap();
+    let configure = |body: Value| {
+        let created = json!({"type":"response.created","sequence_number":0,"response":{
+            "id":"resp-fixture","object":"response","status":"in_progress","model":"gpt-6.2-astra","output":[]
+        }});
+        let completed = json!({"type":"response.completed","sequence_number":1,"response":{
+            "id":"resp-fixture","object":"response","status":"completed","model":"gpt-6.2-astra",
+            "output":[body],"usage":{"input_tokens":11,"output_tokens":7,"total_tokens":18}
+        }});
+        ResponseTemplate::new(200).set_body_raw(
+            format!("data: {created}\n\ndata: {completed}\n\n"),
+            "text/event-stream",
+        )
+    };
+    let first = configure(
+        json!({"type":"function_call","id":"fc_fixture","call_id":"call-read",
+        "name":"read","arguments":r#"{"path":"greeting.txt"}"#,"status":"completed"}),
+    );
+    let second = configure(
+        json!({"type":"message","id":"msg_fixture","role":"assistant","status":"completed",
+        "content":[{"type":"output_text","text":"Read the file.","annotations":[]}]}),
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .and(header("authorization", "Bearer fixture-openai-key"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = req.body_json().expect("Responses body");
+            if body["input"]
+                .as_array()
+                .expect("input array")
+                .iter()
+                .any(|item| {
+                    item["type"] == "function_call_output"
+                        && item["call_id"] == "call-read"
+                        && item["output"].to_string().contains(file_value)
+                })
+            {
+                second.clone()
+            } else {
+                first.clone()
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let result = fixture
+        .command("http://127.0.0.1:1")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env("OPENAI_API_KEY", "fixture-openai-key")
+        .env("OPENAI_BASE_URL", format!("{}/v1", server.uri()))
+        .args([
+            "--role",
+            "main",
+            "--model",
+            "gpt-6.2-astra",
+            "--output-format",
+            "json",
+            "Read the greeting.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let answer: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(answer["text"], "Read the file.");
+    assert_eq!(answer["status"], "completed");
+    for req in server.received_requests().await.unwrap() {
+        let body: Value = req.body_json().unwrap();
+        assert_eq!(body["model"], "gpt-6.2-astra");
+        assert_eq!(body["store"], false);
+        assert!(
+            body["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "read")
+        );
+        assert!(!body.to_string().contains("fixture-openai-key"));
+    }
+}
+
+#[tokio::test]
+async fn explicit_model_replaces_a_stale_preference_before_transport_selection() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"model": "claude-opus-5-5"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let out = Fixture::new()
+        .command(&server.uri())
+        .env("OPENAI_API_KEY", "openai-fixture")
+        .env("OPENAI_BASE_URL", "http://127.0.0.1:1")
+        .args([
+            "-c",
+            "providers.priority.global=['openai','anthropic']",
+            "-c",
+            "providers.anthropic.roles.main.model=unknown-model",
+            "--model",
+            "claude-opus-5-5",
+            "Say hello.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Hello."));
 }

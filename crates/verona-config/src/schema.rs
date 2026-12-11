@@ -54,8 +54,15 @@ pub const CHECKS: SectionSpec = SectionSpec {
     summary: "Check commands to run after file edits.",
 };
 
+/// Offline rules for typed decision questions.
+pub const DECISION: SectionSpec = SectionSpec {
+    name: "decision",
+    owner: "verona-decision",
+    summary: "Configured rules for answering typed decision questions.",
+};
+
 /// The sections every [`Schema::builtin`] knows.
-pub const BUILTIN_SECTIONS: &[SectionSpec] = &[ROLES, PROVIDERS, PERMISSIONS, CHECKS];
+pub const BUILTIN_SECTIONS: &[SectionSpec] = &[ROLES, PROVIDERS, PERMISSIONS, CHECKS, DECISION];
 
 /// The set of known top-level sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +160,8 @@ pub struct TopLevel {
     pub permissions: Table,
     /// The `checks` section.
     pub checks: Table,
+    /// The `decision` section.
+    pub decision: Table,
 }
 
 #[cfg(test)]
