@@ -258,24 +258,7 @@ impl ToolSource for McpSource {
             let CallToolResponse::Complete(result) = response else {
                 return Err(ToolError::failed("MCP operation requires a continuation"));
             };
-            let mut output = ToolResult::new(
-                result
-                    .content
-                    .into_iter()
-                    .map(|block| match block {
-                        ContentBlock::Text(text) => Ok(ToolContent::text(text.text)),
-                        ContentBlock::Image(image) => {
-                            Ok(ToolContent::image(image.mime_type, image.data))
-                        }
-                        other => serde_json::to_string(&other)
-                            .map(ToolContent::text)
-                            .map_err(failed),
-                    })
-                    .collect::<Result<_, _>>()?,
-            )
-            .with_error(result.is_error.unwrap_or(false));
-            output.structured = result.structured_content;
-            Ok(output)
+            tool_result(result)
         };
         // rmcp cancels call_tool_once on drop, including the remote request.
         tokio::select! {
@@ -289,5 +272,60 @@ impl ToolSource for McpSource {
         let mut changes = self.changes.clone();
         changes.borrow_and_update();
         Some(changes)
+    }
+}
+
+fn tool_result(result: rmcp::model::CallToolResult) -> Result<ToolResult, ToolError> {
+    let mut output = ToolResult::new(
+        result
+            .content
+            .into_iter()
+            .map(|block| match block {
+                ContentBlock::Text(text) => Ok(ToolContent::text(text.text)),
+                ContentBlock::Image(image) => Ok(ToolContent::image(image.mime_type, image.data)),
+                other => serde_json::to_string(&other)
+                    .map(ToolContent::text)
+                    .map_err(failed),
+            })
+            .collect::<Result<_, _>>()?,
+    )
+    .with_error(result.is_error.unwrap_or(false));
+    output.structured = result.structured_content;
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use rmcp::model::CallToolResult;
+
+    proptest! {
+        #[test]
+        fn content_order_error_and_structured_presence_survive_lowering(
+            segments in prop::collection::vec((any::<bool>(), ".{0,32}"), 0..12),
+            structured in prop::option::of(prop::option::of(".{0,24}")),
+            is_error in any::<bool>()
+        ) {
+            let mut wire = Vec::new();
+            let mut expected = Vec::new();
+            for (image, data) in segments {
+                if image {
+                    wire.push(ContentBlock::image(data.clone(), "image/png"));
+                    expected.push(ToolContent::image("image/png", data));
+                } else {
+                    wire.push(ContentBlock::text(data.clone()));
+                    expected.push(ToolContent::text(data));
+                }
+            }
+            let mut result = CallToolResult::success(wire);
+            result.is_error = Some(is_error);
+            let structured = structured.map(|value| value.map_or(Value::Null, Value::String));
+            result.structured_content.clone_from(&structured);
+            let lower = tool_result(result).unwrap();
+            prop_assert_eq!(lower.content, expected);
+            prop_assert_eq!(lower.structured, structured);
+            prop_assert_eq!(lower.is_error, is_error);
+        }
     }
 }
