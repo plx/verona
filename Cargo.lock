@@ -3453,14 +3453,20 @@ dependencies = [
 name = "verona-prompt"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "blake3",
  "minijinja",
  "proptest",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "verona-content",
+ "verona-exec",
  "verona-model",
+ "verona-tools-fs",
+ "wiremock",
 ]
 
 [[package]]
