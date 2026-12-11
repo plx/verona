@@ -37,7 +37,7 @@ impl Workspace {
     fn new() -> Self {
         let unique: SessionId = SystemIdGen.next_id();
         let path = std::env::temp_dir().join(format!("verona-e2e-{unique}"));
-        std::fs::create_dir(&path).unwrap();
+        std::fs::create_dir(&path).expect("unique test directory");
         Self(path)
     }
 }
@@ -53,14 +53,16 @@ struct FixtureClock(verona_testkit::golden::TestClock);
 
 impl Clock for FixtureClock {
     fn now(&self) -> Timestamp {
-        Timestamp::from_millis(i64::try_from(self.0.now_millis()).unwrap())
+        Timestamp::from_millis(
+            i64::try_from(self.0.now_millis()).expect("fixture timestamp fits i64"),
+        )
     }
 }
 
 fn storage(path: &Path) -> SessionEnv {
     SessionEnv::new(
-        Arc::new(SqliteJournal::open(&path.join("journal.sqlite")).unwrap()),
-        Arc::new(FsObjectStore::open(path.join("objects")).unwrap()),
+        Arc::new(SqliteJournal::open(&path.join("journal.sqlite")).expect("open fixture journal")),
+        Arc::new(FsObjectStore::open(path.join("objects")).expect("open fixture object store")),
     )
 }
 
@@ -74,21 +76,23 @@ impl Scenario {
     fn start(script: Script, tools: Vec<Arc<dyn Tool>>) -> Self {
         let files = Workspace::new();
         let work = files.0.join("work");
-        std::fs::create_dir(&work).unwrap();
+        std::fs::create_dir(&work).expect("create working directory");
         let environment: SharedEnvironment = Arc::new(
             LocalEnvironment::new(&work)
-                .unwrap()
+                .expect("open local environment")
                 .with_shell(Shell::system()),
         );
         let fixtures = Fixtures::new();
         let env = storage(&files.0)
             .with_ids(Arc::new(fixtures.ids))
             .with_clock(Arc::new(FixtureClock(fixtures.clock)));
-        let session = Session::create(env).unwrap();
+        let session = Session::create(env).expect("create session");
         let model = Arc::new(ScriptedProvider::new(script));
         let mut registry = ToolRegistry::new();
         for tool in tools {
-            registry.register(ToolOrigin::Builtin, tool).unwrap();
+            registry
+                .register(ToolOrigin::Builtin, tool)
+                .expect("register scripted tools");
         }
         let setup = LoopSetup {
             adapter: model.clone(),
@@ -98,7 +102,11 @@ impl Scenario {
             environment: Some(EnvironmentHandle::new(environment)),
             config: LoopConfig::new(ModelConfig::new("scripted")),
         };
-        let mut agent = AgentLoop::start(session, setup.with_scope_tools().unwrap()).unwrap();
+        let mut agent = AgentLoop::start(
+            session,
+            setup.with_scope_tools().expect("install scope tools"),
+        )
+        .expect("start agent loop");
         let mut scheduler = SchedulerConfig::default();
         for name in ["edit", "shell", "scope_enter", "scope_finish"] {
             scheduler
@@ -119,26 +127,31 @@ impl Scenario {
         let live = self.agent.session().state().clone();
         drop(self.agent);
         let env = storage(&self.files.0);
-        let reopened = Session::open(env.clone(), id).unwrap();
+        let reopened = Session::open(env.clone(), id).expect("reopen session from disk");
         assert_eq!(*reopened.state(), live);
-        let reader = SessionReader::open(&env, id).unwrap();
+        let reader = SessionReader::open(&env, id).expect("reopen session reader");
         let events: Vec<ClientEvent> = reader
             .subscribe(Seq::ZERO)
-            .unwrap()
+            .expect("subscribe from the beginning")
             .try_collect()
             .await
-            .unwrap();
-        let work = self.files.0.join("work").canonicalize().unwrap();
+            .expect("read durable events");
+        let work = self
+            .files
+            .0
+            .join("work")
+            .canonicalize()
+            .expect("resolve the workspace");
         events
             .into_iter()
             .map(|event| {
                 let mut event = json!(event);
                 if let Some(path) = event.pointer_mut("/event/result/structured/path")
-                    && Path::new(path.as_str().unwrap()).is_absolute()
+                    && Path::new(path.as_str().expect("file-tool path is a string")).is_absolute()
                 {
-                    let relative = Path::new(path.as_str().unwrap())
+                    let relative = Path::new(path.as_str().expect("file-tool path is a string"))
                         .strip_prefix(&work)
-                        .unwrap();
+                        .expect("file is in the fixture workspace");
                     *path = json!(format!("[workspace]/{}", relative.display()));
                 }
                 event
@@ -159,7 +172,10 @@ fn normalize_duration(events: &mut [Value]) {
         };
         if structured.contains_key("duration_ms") {
             structured.insert("duration_ms".into(), json!("[duration]"));
-            for part in result["content"].as_array_mut().unwrap() {
+            for part in result["content"]
+                .as_array_mut()
+                .expect("tool output contains content blocks")
+            {
                 if let Some(text) = part["text"].as_str() {
                     part["text"] = json!(
                         text.lines()
