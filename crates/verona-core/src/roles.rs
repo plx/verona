@@ -142,6 +142,7 @@ pub struct RoleCandidates {
 #[derive(Debug, Clone)]
 pub struct RoleProviders {
     providers: BTreeMap<ProviderId, (RoleProvider, health::Health)>,
+    oauth: BTreeMap<ProviderId, verona_credentials::oauth::OAuthAccount>,
     pub(crate) catalog: Arc<Catalog>,
 }
 
@@ -151,6 +152,7 @@ impl RoleProviders {
     pub fn new(catalog: Catalog) -> Self {
         Self {
             providers: BTreeMap::new(),
+            oauth: BTreeMap::new(),
             catalog: Arc::new(catalog),
         }
     }
@@ -178,9 +180,11 @@ impl RoleProviders {
         adapter: Arc<dyn ProviderAdapter>,
         credentials: Credentials,
     ) -> Option<RoleProvider> {
+        let id = id.into();
+        self.oauth.remove(&id);
         self.providers
             .insert(
-                id.into(),
+                id,
                 (
                     RoleProvider {
                         adapter,
@@ -190,6 +194,31 @@ impl RoleProviders {
                 ),
             )
             .map(|(transport, _)| transport)
+    }
+
+    /// Registers a resolved API key or refreshable OAuth account.
+    pub fn register_resolved(
+        &mut self,
+        id: impl Into<ProviderId>,
+        adapter: Arc<dyn ProviderAdapter>,
+        key: verona_credentials::resolve::ResolvedKey,
+    ) -> Option<RoleProvider> {
+        let id = id.into();
+        let token = Secret::new(key.key.expose_secret());
+        if let verona_credentials::resolve::KeySource::OAuth(account) = key.source {
+            let prior = self.register(id.clone(), adapter, Credentials::BearerToken(token));
+            self.oauth.insert(id, account);
+            prior
+        } else {
+            self.register(id, adapter, Credentials::ApiKey(token))
+        }
+    }
+
+    pub(crate) fn oauth_account(
+        &self,
+        provider: &ProviderId,
+    ) -> Option<verona_credentials::oauth::OAuthAccount> {
+        self.oauth.get(provider).cloned()
     }
 
     /// Registers a keyed adapter if its provider has a usable credential
@@ -208,19 +237,17 @@ impl RoleProviders {
         let id = id.into();
         match resolver.resolve(id.as_str()) {
             Ok(key) => {
-                self.register(
-                    id,
-                    adapter,
-                    Credentials::ApiKey(Secret::new(key.key.expose_secret())),
-                );
+                self.register_resolved(id, adapter, key);
                 Ok(true)
             }
             Err(CredentialError::NotFound { .. }) => {
                 self.providers.remove(&id);
+                self.oauth.remove(&id);
                 Ok(false)
             }
             Err(error) => {
                 self.providers.remove(&id);
+                self.oauth.remove(&id);
                 Err(error)
             }
         }
@@ -647,6 +674,58 @@ mod tests {
                 .expect("unavailable")
         );
         assert!(providers.get(&"anthropic".into()).is_none());
+    }
+
+    #[tokio::test]
+    async fn dispatch_requires_a_current_oauth_grant_and_static_registration_replaces_it() {
+        use verona_credentials::{
+            keychain::CredentialStore,
+            oauth::OAuthAccount,
+            resolve::{KeySource, ResolvedKey},
+            secret::ApiKey,
+        };
+
+        let home = tempfile::tempdir().expect("isolated home");
+        let layout = verona_config::paths::StorageLayout::under_home(home.path());
+        let account = OAuthAccount::new(&CredentialStore::new(&layout), "alpha");
+        let mut run = harness(&configured(&["alpha"]));
+        let id = ProviderId::from("alpha");
+        run.agent.providers.register_resolved(
+            id.clone(),
+            run.alpha.clone(),
+            ResolvedKey {
+                key: ApiKey::new("synthetic-stale-token"),
+                source: KeySource::OAuth(account.clone()),
+            },
+        );
+        assert_eq!(run.agent.providers.oauth_account(&id), Some(account));
+        assert!(matches!(
+            &run.agent.providers.get(&id).expect("registration").credentials,
+            Credentials::BearerToken(secret) if secret.expose() == "synthetic-stale-token"
+        ));
+
+        // An empty isolated home has no provisioned native account. Dispatch
+        // must re-read it and fail before handing the prior token to the adapter.
+        run.agent
+            .submit(&Item::text(Role::User, "go"))
+            .expect("submit");
+        assert!(matches!(
+            run.agent.run().await,
+            Err(LoopError::Invocation {
+                reason: crate::r#loop::InvocationFailure::Provider(
+                    verona_provider::error::ProviderError::Auth(_)
+                ),
+                ..
+            })
+        ));
+        assert_eq!(run.alpha.remaining(), 4);
+
+        run.agent
+            .providers
+            .register(id.clone(), run.alpha.clone(), Credentials::None);
+        assert_eq!(run.agent.providers.oauth_account(&id), None);
+        invoke(&mut run.agent).await;
+        assert_eq!(run.alpha.requests().len(), 1);
     }
 
     proptest::proptest! {
