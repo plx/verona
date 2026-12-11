@@ -75,6 +75,10 @@ pub struct InputEstimate {
     pub model: String,
     /// Versioned family used to compute the baseline.
     pub family: crate::estimator::TokenizerFamily,
+    /// Digest of an auxiliary invocation's system blocks and tool declarations.
+    /// Ordinary invocations use the epoch's preamble and omit this value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preamble_override: Option<String>,
     /// Offline estimate including visible tool schemas and default framing.
     pub baseline: u64,
     /// Prediction after applying a compatible prior overhead observation.
@@ -88,8 +92,9 @@ impl InputEstimate {
     /// Returns whether this sample was compatible.
     pub fn calibrate(&mut self, previous: &Reconciliation) -> bool {
         let past = &previous.prediction;
-        if (self.provider.as_str(), self.model.as_str(), &self.family)
-            != (past.provider.as_str(), past.model.as_str(), &past.family)
+        if self.preamble_override != past.preamble_override
+            || (self.provider.as_str(), self.model.as_str(), &self.family)
+                != (past.provider.as_str(), past.model.as_str(), &past.family)
         {
             return false;
         }
@@ -145,6 +150,7 @@ mod tests {
             provider: "local".into(),
             model: "model".into(),
             family: TokenizerFamily::HEURISTIC,
+            preamble_override: None,
             baseline,
             estimated: baseline,
         }
@@ -163,6 +169,17 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn separate_preambles_do_not_calibrate_each_other(baseline: u64, past: u64, actual: u64) {
+            let mut auxiliary = prediction(past);
+            auxiliary.preamble_override = Some("alternate-system-and-tools".to_owned());
+            let mut main = prediction(baseline);
+            prop_assert!(!main.calibrate(&auxiliary.reconcile(actual, 0)));
+            prop_assert!(!auxiliary.calibrate(&main.reconcile(actual, 0)));
+            prop_assert_eq!(main.estimated, baseline);
+            prop_assert_eq!(auxiliary.estimated, past);
+        }
+
         #[test]
         fn past_residual_is_applied_once_and_clamped(baseline: u64, past: u64, actual: u64, observed: u64, margin: u64) {
             let sample = prediction(past).reconcile(actual, 0);

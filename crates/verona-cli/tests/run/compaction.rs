@@ -45,7 +45,11 @@ fn fixture() -> Fixture {
         .expect("write local catalog");
     let dir = f.0.join(".verona/commands");
     std::fs::create_dir_all(&dir).expect("create command directory");
-    std::fs::write(dir.join("review.md"),"---\ndescription: Review\ntool_grants: [scope_finish]\nresult_contract: {type: boolean}\n---\nInspect the repository and return a boolean.").expect("write command fixture");
+    std::fs::write(
+        dir.join("review.md"),
+        "---\ndescription: Review\ntool_grants: [scope_finish]\nresult_contract: {type: boolean}\n---\nInspect the repository and return a boolean.",
+    )
+    .expect("write command fixture");
     f
 }
 
@@ -152,23 +156,7 @@ async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
     let events = store
         .read_events(&id, Seq::ZERO)
         .expect("inspect recorded compaction history");
-    let roles: Vec<_> = events
-        .iter()
-        .filter(|e| e.kind.as_str() == "invocation.prepared")
-        .map(|e| {
-            let input: InvocationInput = serde_json::from_value(e.data.clone())
-                .expect("inspect recorded compaction history");
-            let config: FrozenModelConfig = object(&store, input.model_config_ref);
-            let role: RecordedResolution = object(
-                &store,
-                config
-                    .role_resolution_ref
-                    .expect("inspect recorded compaction history"),
-            );
-            role.role.to_string()
-        })
-        .collect();
-    assert_eq!(roles, ["main", "compaction", "main"]);
+    assert_invocations(&store, &events);
     let pressure = events
         .iter()
         .find(|e| e.kind.as_str() == "context.pressure_measured")
@@ -230,6 +218,43 @@ async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
     assert_eq!(replaced["after"], json!([summary.entry]));
 }
 
+fn assert_invocations(store: &ProjectStore, events: &[verona_model::event::RawEvent]) {
+    let roles: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind.as_str() == "invocation.prepared")
+        .map(|e| {
+            let input: InvocationInput = serde_json::from_value(e.data.clone())
+                .expect("inspect recorded compaction history");
+            let config: FrozenModelConfig = object(store, input.model_config_ref);
+            let role: RecordedResolution = object(
+                store,
+                config
+                    .role_resolution_ref
+                    .expect("inspect recorded compaction history"),
+            );
+            role.role.to_string()
+        })
+        .collect();
+    assert_eq!(roles, ["main", "compaction", "main"]);
+    let preamble_overrides: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.data["progress"]["attempt_ref"].as_str())
+        .map(|reference| {
+            let attempt: verona_core::retry::TransportAttempt = object(
+                store,
+                reference.parse().expect("recorded transport reference"),
+            );
+            attempt
+                .input_reconciliation
+                .expect("fixture reported input tokens")
+                .prediction
+                .preamble_override
+                .is_some()
+        })
+        .collect();
+    assert_eq!(preamble_overrides, [false, true, false]);
+}
+
 async fn inspect_diff(f: &Fixture, url: &str, id: SessionId, before: &str, after: &str) -> Value {
     let inspection = f
         .subcommand(url, "inspect")
@@ -279,16 +304,24 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
     let f = fixture();
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
-    Mock::given(method("POST")).respond_with(move|_:&wiremock::Request|{
-        let n=turn.fetch_add(1,Ordering::SeqCst);
-        let s=match n {
-            1 => response_with(&json!({"type":"tool_use","id":"unexpected","name":"shell","input":{}}),
-                &json!({"type":"input_json_delta","partial_json":r#"{"command":"touch unexpected-effect"}"#}),"tool_use"),
-            2 => scripted_turn(1),
-            n=>scripted_turn(n),
-        };
-        ResponseTemplate::new(200).set_body_raw(s,"text/event-stream")
-    }).mount(&server).await;
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let response = match turn.fetch_add(1, Ordering::SeqCst) {
+                1 => response_with(
+                    &json!({"type":"tool_use", "id":"unexpected", "name":"shell", "input":{}}),
+                    &json!({
+                        "type":"input_json_delta",
+                        "partial_json":r#"{"command":"touch unexpected-effect"}"#,
+                    }),
+                    "tool_use",
+                ),
+                2 => scripted_turn(1),
+                n => scripted_turn(n),
+            };
+            ResponseTemplate::new(200).set_body_raw(response, "text/event-stream")
+        })
+        .mount(&server)
+        .await;
     let id = open_scope(&f, &server.uri()).await;
     let failed = resume(&f, &server.uri(), id).await;
     assert!(!failed.status.success());

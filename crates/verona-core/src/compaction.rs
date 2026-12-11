@@ -510,22 +510,33 @@ mod tests {
 
     proptest! {
         #[test]
-        fn selected_excerpts_fit_the_budget_and_keep_source_order(texts in prop::collection::vec(".{1,90}", 0..25), budget in 0..450u64) {
-            let ids=SequentialIdGen::new();
-            let texts:Vec<_>=texts.into_iter().map(|t|(ids.next_id(),t)).collect();
-            let estimator=HeuristicEstimator::default();
-            let selected=fit_excerpts(&texts,budget,&estimator);
-            let total:u64=selected.iter().map(|(_,it)|RequestCosts::item_tokens(&it.item,&estimator)).sum();
-            prop_assert!(total<=budget);
-            let mut previous=None;
-            for (id,item) in selected {
-                let index=texts.iter().position(|(source,_)|source==&id).expect("named source");
-                prop_assert!(previous.is_none_or(|p| p<index));
-                previous=Some(index);
-                prop_assert_eq!(item.source,entry_source(id));
-                let [ContentBlock::Text(t)]=item.item.content.as_slice() else {prop_assert!(false);continue};
-                let full=&texts[index].1;
-                prop_assert!(t.text==*full || t.text.strip_suffix("\n[remaining text in session archive]").is_some_and(|p|!p.is_empty() && full.starts_with(p)));
+        fn selected_excerpts_fit_the_budget_and_keep_source_order(
+            texts in prop::collection::vec(".{1,90}", 0..25),
+            budget in 0..450u64,
+        ) {
+            let ids = SequentialIdGen::new();
+            let texts: Vec<_> = texts.into_iter().map(|text| (ids.next_id(), text)).collect();
+            let estimator = HeuristicEstimator::default();
+            let selected = fit_excerpts(&texts, budget, &estimator);
+            let total: u64 = selected.iter()
+                .map(|(_, item)| RequestCosts::item_tokens(&item.item, &estimator))
+                .sum();
+            prop_assert!(total <= budget);
+            let mut previous = None;
+            for (id, item) in selected {
+                let index = texts.iter().position(|(source, _)| *source == id).expect("named source");
+                prop_assert!(previous.is_none_or(|p| p < index));
+                previous = Some(index);
+                prop_assert_eq!(item.source, entry_source(id));
+                let [ContentBlock::Text(block)] = item.item.content.as_slice() else {
+                    return Err(TestCaseError::fail("expected one historical text excerpt"));
+                };
+                let full = &texts[index].1;
+                let excerpt = block.text.strip_suffix("\n[remaining text in session archive]");
+                prop_assert!(
+                    block.text == *full
+                        || excerpt.is_some_and(|part| !part.is_empty() && full.starts_with(part))
+                );
             }
         }
     }

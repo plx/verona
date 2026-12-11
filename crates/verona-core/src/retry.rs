@@ -262,7 +262,8 @@ impl AgentLoop {
                 return Err(error);
             };
             let (prepared, provider) = self.prepare(&choice, &settings, compaction)?;
-            let estimate = self.input_estimate(&prepared, choice.provider.as_str())?;
+            let estimate =
+                self.input_estimate(&prepared, choice.provider.as_str(), compaction.is_some())?;
             if compaction.is_none()
                 && let Some(plan) = self.pending_compaction(
                     &prepared,
@@ -345,6 +346,7 @@ impl AgentLoop {
         &self,
         prepared: &PreparedInvocation,
         provider: &str,
+        auxiliary: bool,
     ) -> Result<InputEstimate, LoopError> {
         let input = &prepared.input;
         let model = prepared.request.model.as_str();
@@ -354,6 +356,15 @@ impl AgentLoop {
             provider: provider.to_owned(),
             model: model.to_owned(),
             family: estimator.family().clone(),
+            preamble_override: if auxiliary {
+                Some(
+                    self.session
+                        .put_json(&prepared.request.preamble)?
+                        .to_string(),
+                )
+            } else {
+                None
+            },
             baseline,
             estimated: baseline,
         };
