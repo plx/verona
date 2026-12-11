@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+verona-catalog = { workspace = true }
 verona-content = { workspace = true }
 verona-model = { workspace = true }
 verona-exec = { workspace = true }

@@ -605,7 +605,7 @@ mod tests {
     fn setup(provider: Arc<ScriptedProvider>, model: &str) -> LoopSetup {
         let mut preamble = RequestPreamble::default();
         preamble
-            .0
+            .base
             .system
             .push(SystemBlock::new("sys", format!("Starting {model}")));
         LoopSetup {
