@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod error;
 pub mod event;
 pub mod http;
+pub mod output_schema;
 pub mod partial_json;
 pub mod ratelimit;
 pub mod request;
