@@ -187,11 +187,19 @@ fn constraints(
         .collect()
 }
 
+type Lineage = BTreeMap<SessionId, Vec<(Option<ScopeId>, Quota)>>;
+
+#[derive(Debug, Default)]
+struct Constraints {
+    lineage: Lineage,
+    subtree: Option<(SessionId, Option<verona_model::refs::EventRef>)>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Family {
     peers: BTreeMap<SessionId, Peer>,
     pub(crate) directory: Option<PathBuf>,
-    root: Option<SessionId>,
+    pub(super) root: Option<SessionId>,
     pub(crate) permit: Option<Permit>,
 }
 
@@ -219,31 +227,29 @@ impl Family {
         Ok(Some(peer))
     }
 
-    pub(super) fn targets(
+    fn constraints(
         &mut self,
         session: &Session,
-        meter: &mut Meter,
-        catalog: &Catalog,
+        limits: &Limits,
         active: Option<AttemptId>,
-    ) -> Result<Vec<Target>, LoopError> {
+    ) -> Result<Constraints, LoopError> {
         self.root = None;
         let local = session.id();
-        let mut lineage = BTreeMap::new();
+        let mut found = Constraints::default();
         let mut member = (
             local,
             session.state().session.parent,
-            constraints(session, &meter.limits, active),
+            constraints(session, limits, active),
         );
-        let mut subtree = None;
         loop {
             let (id, link, quotas) = member;
             if quotas.iter().any(|(_, q)| *q != Quota::default()) {
-                subtree = Some((id, link.map(|p| p.cause)));
+                found.subtree = Some((id, link.map(|p| p.cause)));
             }
             if quotas.iter().any(|(_, q)| q.has_provider_limit()) {
                 self.root = Some(id);
             }
-            if lineage.insert(id, quotas).is_some() {
+            if found.lineage.insert(id, quotas).is_some() {
                 return Err(LoopError::BudgetFamily("cycle in parent links".into()));
             }
             let Some(p) = link else { break };
@@ -267,6 +273,18 @@ impl Family {
                 constraints(&parent.session, &parent.meter.limits, p.parent_attempt_id),
             );
         }
+        Ok(found)
+    }
+
+    pub(super) fn targets(
+        &mut self,
+        session: &Session,
+        meter: &mut Meter,
+        catalog: &Catalog,
+        active: Option<AttemptId>,
+    ) -> Result<Vec<Target>, LoopError> {
+        let local = session.id();
+        let Constraints { lineage, subtree } = self.constraints(session, &meter.limits, active)?;
         // A removed ancestor limit can leave a durable child control to clear.
         // Unlimited families need no sibling journals or provider usage objects.
         let mut targets = vec![];
@@ -363,7 +381,7 @@ impl Family {
 }
 
 pub(super) struct Gate {
-    root: SessionId,
+    pub(super) root: SessionId,
     directory: Option<PathBuf>,
 }
 
@@ -376,6 +394,10 @@ pub(crate) enum Permit {
         _guard: tokio::sync::OwnedMutexGuard<()>,
     },
 }
+
+// In-memory embeddings share a gate by the globally unique root ID.
+type Locks = BTreeMap<SessionId, Weak<tokio::sync::Mutex<()>>>;
+static LOCKS: OnceLock<Mutex<Locks>> = OnceLock::new();
 
 impl Gate {
     pub(super) async fn acquire(self) -> Result<Permit, LoopError> {
@@ -392,14 +414,11 @@ impl Gate {
                     Ok(()) => return Ok(Permit::Disk { _file: file }),
                     Err(TryLockError::Error(e)) => return Err(LoopError::BudgetLock(e)),
                     Err(TryLockError::WouldBlock) => {
-                        tokio::time::sleep(Duration::from_millis(10)).await
+                        tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                 }
             }
         }
-        // In-memory embeddings share a gate by the globally unique root ID.
-        type Locks = BTreeMap<SessionId, Weak<tokio::sync::Mutex<()>>>;
-        static LOCKS: OnceLock<Mutex<Locks>> = OnceLock::new();
         let lock = {
             let mut cache = LOCKS
                 .get_or_init(Mutex::default)

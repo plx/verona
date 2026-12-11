@@ -430,7 +430,8 @@ impl AgentLoop {
         if let Some(reason) = self.check_budgets()? {
             return Err(LoopError::BudgetReached(reason));
         }
-        if let Some(gate) = self.family.lock() {
+        while let Some(gate) = self.family.lock() {
+            let root = gate.root;
             let Some(acquired) = self
                 .steering
                 .wait(&mut self.session, None, gate.acquire())
@@ -442,6 +443,11 @@ impl AgentLoop {
             if let Some(reason) = self.check_budgets()? {
                 return Err(LoopError::BudgetReached(reason));
             }
+            if self.family.root == Some(root) {
+                break;
+            }
+            // A host can replace the controlling ancestor while this writer waits.
+            self.family.permit = None;
         }
         Ok(true)
     }
