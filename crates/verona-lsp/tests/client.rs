@@ -177,3 +177,31 @@ async fn clangd_reports_diagnostics_and_symbols_after_a_real_edit() {
     client.close(&uri).unwrap();
     client.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn immediate_unversioned_diagnostics_survive_document_updates() {
+    let mut client = fixture().await;
+    let uri: Uri = "file:///workspace/unversioned".parse().unwrap();
+    client
+        .open(uri.clone(), "plaintext", "first".into())
+        .unwrap();
+    client.request::<Probe>(json!("finish")).await.unwrap();
+    for n in 0..20 {
+        assert_eq!(
+            client
+                .wait_for_diagnostics(&uri, Duration::ZERO)
+                .await
+                .unwrap()
+                .version,
+            None
+        );
+        client.replace(&uri, n.to_string()).unwrap();
+    }
+    client
+        .wait_for_diagnostics(&uri, Duration::ZERO)
+        .await
+        .unwrap();
+    let _ = client.request::<Probe>(json!("disconnect")).await;
+    assert!(client.replace(&uri, "unsent".into()).is_err());
+    assert!(client.diagnostics(&uri).is_some());
+}

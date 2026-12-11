@@ -222,10 +222,10 @@ impl Client {
         if self.documents.contains_key(&uri) {
             return Err(Error::Protocol("document is already open"));
         }
-        if self.sync_options().0 {
-            self.connection.notify("textDocument/didOpen",json!({"textDocument":{"uri":uri,"languageId":language_id,"version":1,"text":text}}))?;
-        }
-        self.activity.send_modify(|a| a.edited(&uri, 1));
+        let params = self.sync_options().0.then(
+            || json!({"textDocument":{"uri":uri,"languageId":language_id,"version":1,"text":text}}),
+        );
+        self.update_activity("textDocument/didOpen", params, |a| a.edited(&uri, 1))?;
         self.documents.insert(uri, Document { text, version: 1 });
         Ok(())
     }
@@ -241,7 +241,7 @@ impl Client {
         let (_, sync) = self.sync_options();
         let doc = self
             .documents
-            .get_mut(uri)
+            .get(uri)
             .ok_or(Error::Protocol("document is not open"))?;
         let version = doc
             .version
@@ -254,12 +254,13 @@ impl Client {
             TextDocumentSyncKind::FULL => json!({"text":text}),
             _ => return Err(Error::Protocol("server does not accept document changes")),
         };
-        self.connection.notify(
-            "textDocument/didChange",
-            json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[change]}),
-        )?;
-        *doc = Document { text, version };
-        self.activity.send_modify(|a| a.edited(uri, version));
+        let params =
+            json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[change]});
+        self.update_activity("textDocument/didChange", Some(params), |a| {
+            a.edited(uri, version);
+        })?;
+        self.documents
+            .insert(uri.clone(), Document { text, version });
         Ok(())
     }
 
@@ -272,17 +273,44 @@ impl Client {
         if !self.documents.contains_key(uri) {
             return Err(Error::Protocol("document is not open"));
         }
-        if self.sync_options().0 {
-            self.connection
-                .notify("textDocument/didClose", json!({"textDocument":{"uri":uri}}))?;
-        }
-        self.documents.remove(uri);
-        self.activity.send_modify(|a| {
+        let params = self
+            .sync_options()
+            .0
+            .then(|| json!({"textDocument":{"uri":uri}}));
+        self.update_activity("textDocument/didClose", params, |a| {
             a.versions.remove(uri);
             a.diagnostics.remove(uri);
             a.changed = Instant::now();
-        });
+        })?;
+        self.documents.remove(uri);
         Ok(())
+    }
+
+    // Hold the same activity write lock used by the incoming diagnostics
+    // handler across queue admission and invalidation. A fast reply cannot
+    // be erased after the fact, and a failed send preserves the old state.
+    fn update_activity(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        update: impl FnOnce(&mut Activity),
+    ) -> Result<(), Error> {
+        let mut sent = Ok(());
+        self.activity.send_if_modified(|activity| {
+            if activity.closed {
+                sent = Err(Error::Closed);
+                return false;
+            }
+            if let Some(params) = params {
+                sent = self.connection.notify(method, params);
+            }
+            if sent.is_err() {
+                return false;
+            }
+            update(activity);
+            true
+        });
+        sent
     }
 
     /// Most recent diagnostics published for this document.

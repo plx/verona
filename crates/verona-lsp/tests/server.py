@@ -46,10 +46,14 @@ while (msg := receive()) is not None:
         notifications.append([method, doc])
         send(id="work", method="window/workDoneProgress/create", params={"token": "index"})
         send(method="$/progress", params={"token": "index", "value": {"kind": "begin", "title": "Indexing"}})
-        send(method="textDocument/publishDiagnostics", params={"uri": doc["uri"], "version": doc["version"], "diagnostics": []})
+        version = {} if doc["uri"].endswith("/unversioned") else {"version": doc["version"]}
+        send(method="textDocument/publishDiagnostics", params={"uri": doc["uri"], **version, "diagnostics": []})
     elif method == "textDocument/didChange":
         notifications.append([method, params])
         doc = params["textDocument"]
+        if doc["uri"].endswith("/unversioned"):
+            send(method="textDocument/publishDiagnostics", params={"uri": doc["uri"], "diagnostics": []})
+            continue
         send(method="textDocument/publishDiagnostics", params={**doc, "diagnostics": []})
         send(method="textDocument/publishDiagnostics", params={**doc, "version": doc["version"] - 1, "diagnostics": []})
     elif method == "test/probe":
