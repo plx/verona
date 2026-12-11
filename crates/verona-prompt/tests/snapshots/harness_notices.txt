@@ -1,0 +1,20 @@
+notices/reminder.md
+Source: Verona harness
+Reminder
+"Review the test failure."
+
+notices/state_changed.md
+Source: Verona harness
+Session setting "permission_mode" changed from "plan" to "default".
+
+notices/file_changed.md
+Source: Verona harness
+The workspace file "src/lib.rs" was modified.
+
+notices/date_changed.md
+Source: Verona harness
+The current date is "2026-12-11".
+
+notices/environment_changed.md
+Source: Verona harness
+The environment value "working_directory" is now "/repo/module".
