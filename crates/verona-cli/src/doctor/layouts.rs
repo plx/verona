@@ -23,7 +23,11 @@ pub(super) fn check(
     let loader = settings::instruction_loader(cwd, layout, settings, homes.clone());
     let plan = loader.plan()?;
     if claude {
-        super::check_manifest(report, &plan.root.join(".mcp.json"));
+        super::check_manifest(
+            report,
+            &plan.root.join(".mcp.json"),
+            config.workspace_trusted(),
+        );
     }
     let paths = loader.harness_layouts()?;
     let skills = crate::skills::discover(layout, &plan, &homes, &paths);

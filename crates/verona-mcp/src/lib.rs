@@ -21,9 +21,10 @@
 //! # }
 //! ```
 
+pub mod config;
 mod connection;
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
@@ -108,6 +109,7 @@ struct State {
 /// One restartable connection behind Verona's tool-source interface.
 pub struct McpSource {
     endpoint: Endpoint,
+    child_env: BTreeMap<String, String>,
     mode: Lifecycle,
     timeout: Duration,
     changes: watch::Receiver<()>,
@@ -134,9 +136,19 @@ impl McpSource {
         mode: Lifecycle,
         timeout: Duration,
     ) -> Result<Self, ToolError> {
+        Self::with_environment(endpoint, mode, timeout, BTreeMap::new()).await
+    }
+
+    async fn with_environment(
+        endpoint: Endpoint,
+        mode: Lifecycle,
+        timeout: Duration,
+        child_env: BTreeMap<String, String>,
+    ) -> Result<Self, ToolError> {
         let (sender, changes) = watch::channel(());
         let source = Self {
             endpoint,
+            child_env,
             mode,
             timeout,
             changes,
@@ -202,7 +214,12 @@ impl McpSource {
     async fn start(&self, state: &mut State) -> Result<Peer<RoleClient>, ToolError> {
         let connection = tokio::time::timeout(
             self.timeout,
-            Connection::start(&self.endpoint, self.mode, state.changes.clone()),
+            Connection::start(
+                &self.endpoint,
+                &self.child_env,
+                self.mode,
+                state.changes.clone(),
+            ),
         )
         .await
         .map_err(|_| ToolError::timeout(self.timeout))??;
