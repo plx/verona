@@ -33,13 +33,21 @@ pub enum Error {
     Client(#[from] ClientError),
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     root: PathBuf,
     server: String,
 }
+#[derive(Clone, Debug)]
+struct Route {
+    key: Key,
+    uri: Uri,
+    language: String,
+}
+
 #[derive(Debug)]
 struct Document {
+    opened_as: PathBuf,
     language: String,
     text: String,
 }
@@ -57,15 +65,10 @@ pub struct Manager {
     registry: Registry,
     roots: Vec<PathBuf>,
     instances: BTreeMap<Key, Instance>,
+    open_routes: BTreeMap<PathBuf, Route>,
     search: Vec<PathBuf>,
     allow_install: bool,
     timeout: Duration,
-}
-
-enum Edit {
-    Open(String),
-    Replace(String),
-    Close,
 }
 
 impl Manager {
@@ -91,6 +94,7 @@ impl Manager {
             registry,
             roots: ordered,
             instances: BTreeMap::new(),
+            open_routes: BTreeMap::new(),
             search: search_path(),
             allow_install: false,
             timeout: Duration::from_secs(30),
@@ -117,8 +121,8 @@ impl Manager {
     /// # Errors
     /// Reports an unmanaged file, startup failure or failed buffer resync.
     pub async fn client(&mut self, path: &Path) -> Result<&Client, Error> {
-        let (key, _, _) = self.route(path)?;
-        let instance = self.instance(key).await?;
+        let route = self.route(path)?;
+        let instance = self.instance(route.key).await?;
         instance
             .client
             .as_ref()
@@ -130,7 +134,23 @@ impl Manager {
     /// # Errors
     /// Reports unmanaged paths, duplicate opens and server failures.
     pub async fn open(&mut self, path: &Path, text: String) -> Result<(), Error> {
-        self.edit(path, Edit::Open(text)).await
+        let route = self.route(path)?;
+        let instance = self.instance(route.key.clone()).await?;
+        instance.client.as_mut().ok_or(ClientError::Closed)?.open(
+            route.uri.clone(),
+            &route.language,
+            text.clone(),
+        )?;
+        instance.documents.insert(
+            route.uri.clone(),
+            Document {
+                opened_as: path.to_owned(),
+                language: route.language.clone(),
+                text,
+            },
+        );
+        self.open_routes.insert(path.to_owned(), route);
+        Ok(())
     }
 
     /// Replace the content of an already open buffer.
@@ -138,18 +158,49 @@ impl Manager {
     /// # Errors
     /// Reports unopened documents, unsupported sync or server failures.
     pub async fn replace(&mut self, path: &Path, text: String) -> Result<(), Error> {
-        self.edit(path, Edit::Replace(text)).await
+        let route = self.route(path)?;
+        let instance = self.instance(route.key).await?;
+        let doc = instance
+            .documents
+            .get_mut(&route.uri)
+            .ok_or(ClientError::Protocol("document is not open"))?;
+        instance
+            .client
+            .as_mut()
+            .ok_or(ClientError::Closed)?
+            .replace(&route.uri, text.clone())?;
+        doc.text = text;
+        Ok(())
     }
 
     /// Close a document and remove it from future crash recovery.
     ///
     /// # Errors
     /// Reports unopened documents and server failures.
-    pub async fn close(&mut self, path: &Path) -> Result<(), Error> {
-        self.edit(path, Edit::Close).await
+    pub fn close(&mut self, path: &Path) -> Result<(), Error> {
+        let route = self.route(path)?;
+        let missing = || ClientError::Protocol("document is not open");
+        let instance = self.instances.get_mut(&route.key).ok_or_else(missing)?;
+        if !instance.documents.contains_key(&route.uri) {
+            return Err(missing().into());
+        }
+        if let Some(client) = &mut instance.client
+            && !client.disconnected()
+        {
+            match client.close(&route.uri) {
+                Ok(()) | Err(ClientError::Closed) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let doc = instance.documents.remove(&route.uri).ok_or_else(missing)?;
+        self.open_routes.remove(&doc.opened_as);
+        Ok(())
     }
 
-    fn route(&self, path: &Path) -> Result<(Key, Uri, String), Error> {
+    fn route(&self, path: &Path) -> Result<Route, Error> {
+        if let Some(route) = self.open_routes.get(path) {
+            return Ok(route.clone());
+        }
         // Editors can open files before their first save. Resolve the parent to
         // keep symlinks and nested roots consistent for these buffers too.
         if !path.is_absolute() {
@@ -177,14 +228,14 @@ impl Manager {
             .registry
             .detect(&real)
             .ok_or_else(|| Error::Unmanaged(real.clone()))?;
-        Ok((
-            Key {
+        Ok(Route {
+            key: Key {
                 root: root.clone(),
                 server: server.into(),
             },
-            file_uri(&real)?,
-            language.into(),
-        ))
+            uri: file_uri(&real)?,
+            language: language.into(),
+        })
     }
 
     async fn instance(&mut self, key: Key) -> Result<&mut Instance, Error> {
@@ -225,31 +276,6 @@ impl Manager {
             instance.client = Some(client);
         }
         Ok(instance)
-    }
-
-    async fn edit(&mut self, path: &Path, edit: Edit) -> Result<(), Error> {
-        let (key, uri, language) = self.route(path)?;
-        let instance = self.instance(key).await?;
-        let client = instance.client.as_mut().expect("initialized");
-        match edit {
-            Edit::Open(text) => {
-                client.open(uri.clone(), &language, text.clone())?;
-                instance.documents.insert(uri, Document { language, text });
-            }
-            Edit::Replace(text) => {
-                client.replace(&uri, text.clone())?;
-                instance
-                    .documents
-                    .get_mut(&uri)
-                    .expect("open document")
-                    .text = text;
-            }
-            Edit::Close => {
-                client.close(&uri)?;
-                instance.documents.remove(&uri);
-            }
-        }
-        Ok(())
     }
 
     /// Shut down every live server, attempting each even if one fails.

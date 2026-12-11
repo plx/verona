@@ -79,7 +79,7 @@ async fn crashed_server_reopens_only_live_buffers_with_their_latest_text_and_roo
         .await
         .unwrap();
     manager.open(&closed, "close me".into()).await.unwrap();
-    manager.close(&closed).await.unwrap();
+    manager.close(&closed).unwrap();
     let before = probe(&mut manager, &file, "snapshot").await;
     assert_eq!(
         before["responses"]["folders"]["result"][0]["name"],
@@ -202,4 +202,42 @@ proptest! {
         prop_assert_eq!(registry.detect(&path), Some(("test", "plaintext")));
         prop_assert_eq!(registry.detect(&path.with_extension("unknown")), None);
     }
+}
+
+#[tokio::test]
+async fn editor_buffers_survive_directory_renames_and_close_even_after_disconnect() {
+    let space = Workspace::new();
+    let dir = space.0.join("before");
+    fs::create_dir(&dir).unwrap();
+    let kept = dir.join("kept.txt");
+    let closed = dir.join("closed.txt");
+    let mut manager = Manager::new(registry(definition()), [space.0.clone()]).unwrap();
+    manager.open(&kept, "initial".into()).await.unwrap();
+    manager.open(&closed, "discard".into()).await.unwrap();
+    fs::rename(&dir, space.0.join("after")).unwrap();
+    manager
+        .replace(&kept, "editor contents".into())
+        .await
+        .unwrap();
+    assert!(
+        manager
+            .client(&closed)
+            .await
+            .unwrap()
+            .request::<Probe>(json!("disconnect"))
+            .await
+            .is_err()
+    );
+    manager.close(&closed).unwrap();
+    let snapshot = probe(&mut manager, &kept, "snapshot").await;
+    let opens: Vec<_> = snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e[0] == "textDocument/didOpen")
+        .collect();
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0][1]["text"], "editor contents");
+    manager.close(&kept).unwrap();
+    manager.shutdown().await.unwrap();
 }
