@@ -49,6 +49,8 @@ pub(crate) enum Command {
     Run(RunArgs),
     /// List, show, and resume sessions.
     Sessions(SessionsArgs),
+    /// Discover and invoke user-facing slash commands.
+    Commands(crate::commands::CommandsArgs),
     /// Inspect a session's journal, context, and scope tree.
     Inspect(crate::inspect::InspectArgs),
     /// List models and show how roles resolve to them.
@@ -67,6 +69,7 @@ impl Command {
         match self {
             Self::Run(_) => "run",
             Self::Sessions(_) => "sessions",
+            Self::Commands(_) => "commands",
             Self::Inspect(_) => "inspect",
             Self::Models(_) => "models",
             Self::Config(_) => "config",
@@ -610,7 +613,7 @@ mod tests {
     #[test]
     fn help_snapshot_for_each_command() {
         for name in [
-            "run", "sessions", "inspect", "models", "config", "usage", "doctor",
+            "run", "sessions", "commands", "inspect", "models", "config", "usage", "doctor",
         ] {
             insta::assert_snapshot!(format!("help_{name}"), long_help(&[name]));
         }
