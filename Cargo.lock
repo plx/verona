@@ -4162,10 +4162,12 @@ dependencies = [
  "async-trait",
  "insta",
  "jsonschema",
+ "proptest",
  "schemars",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "verona-content",
 ]
 
