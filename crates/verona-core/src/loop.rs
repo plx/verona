@@ -47,9 +47,7 @@
 //! and interrupts and cancellation are later work. Preparation places cache
 //! breakpoints with [`CachePlacement`] but does not yet run the fit check
 //! ([`crate::prepare::ContextFit`]), which needs the model's limits from the
-//! catalog. A scope result in the context cannot be lowered until the scope
-//! tools say how its entering call is answered, so [`StoreMaterializer`]
-//! refuses one.
+//! catalog.
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -62,9 +60,9 @@ use verona_content::block::{ContentBlock, ImageBlock, MediaSource, ToolCallBlock
 use verona_content::item::Item;
 use verona_context::cache::CachePlan;
 use verona_model::apply::Payload;
-use verona_model::entry::{ContextEntry, EntryBody};
+use verona_model::entry::EntryBody;
 use verona_model::event::Attribution;
-use verona_model::id::{AttemptId, InvocationId, ObjectRef, OperationId, ProtocolGroupId};
+use verona_model::id::{AttemptId, InvocationId, OperationId, ProtocolGroupId};
 use verona_model::invocation::{
     DispatchStatus, InvocationInput, InvocationProgress, InvocationProgressed,
 };
@@ -74,15 +72,14 @@ use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcom
 use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
-use verona_store::objects::ObjectStore;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
 
 use crate::controls::{SettingsError, read_object};
 use crate::prepare::{
-    CachePlacement, Materialize, MaterializeError, ModelConfig, PrepareError, PrepareInput,
-    PreparedInvocation, RequestPreamble, ResultLowering, ScopeResultRef, load_item, prepare,
+    CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
+    prepare,
 };
 use crate::scheduler::{ScheduleError, SchedulerConfig};
 use crate::session::{EventDraft, Session, SessionError};
@@ -304,50 +301,7 @@ impl FailureRecord {
     }
 }
 
-/// Reads content entries from the object store, where the engine stores
-/// them as the JSON of an [`Item`].
-///
-/// Scope results are refused until the scope tools (#113) say how each
-/// result answers its entering call (spec 13.2).
-#[derive(Clone, Copy)]
-pub struct StoreMaterializer<'a> {
-    store: &'a dyn ObjectStore,
-}
-
-impl std::fmt::Debug for StoreMaterializer<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StoreMaterializer").finish_non_exhaustive()
-    }
-}
-
-impl<'a> StoreMaterializer<'a> {
-    /// A materializer over `store`.
-    #[must_use]
-    pub const fn new(store: &'a dyn ObjectStore) -> Self {
-        Self { store }
-    }
-}
-
-impl Materialize for StoreMaterializer<'_> {
-    fn content(
-        &self,
-        _entry: &ContextEntry,
-        content_ref: &ObjectRef,
-    ) -> Result<Item, MaterializeError> {
-        load_item(self.store, content_ref)
-    }
-
-    fn scope_result(
-        &self,
-        _entry: &ContextEntry,
-        result: ScopeResultRef,
-    ) -> Result<ResultLowering, MaterializeError> {
-        Err(MaterializeError(format!(
-            "the result of attempt {} cannot be lowered until the scope tools (#113) place it",
-            result.represented_attempt_id
-        )))
-    }
-}
+pub use crate::scope_tools::materialize::StoreMaterializer;
 
 /// A failed stream: why, and what was decoded before the failure.
 struct StreamFailure {
@@ -612,7 +566,7 @@ impl AgentLoop {
         };
         let prepared = prepare(
             &input,
-            &StoreMaterializer::new(session.store()),
+            &StoreMaterializer::new(session.store()).with_state(state),
             &placement,
             &*self.setup.adapter,
             session.store(),
@@ -917,6 +871,7 @@ pub(crate) fn result_blocks(result: &ToolResult) -> Vec<ContentBlock> {
 mod tests {
     use std::sync::Mutex;
 
+    use crate::prepare::load_item;
     use async_trait::async_trait;
     use serde_json::{Value, json};
     use verona_content::block::ToolResultBlock;
