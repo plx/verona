@@ -1,0 +1,29 @@
+# Scan the full workspace, including test, optional and target-specific crates.
+[graph]
+all-features = true
+
+# RustSec vulnerability advisories fail the check. Review every new advisory.
+[advisories]
+
+[licenses]
+include-dev = true
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+# These licenses are accepted for the named locked dependencies.
+exceptions = [
+    { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true

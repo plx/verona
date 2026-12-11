@@ -8,4 +8,5 @@
 | [Model roles](roles.md) | Model selection, provider priority and fallback | [Roles and resolution](https://github.com/plx/verona/issues/14) |
 | [Source outlines](../crates/verona-syntax/README.md) | Rust and Python symbols, byte ranges, grammar selection and linked size | [Syntax layer](https://github.com/plx/verona/issues/33) |
 | [Platforms](platforms.md) | Supported hosts, CI coverage and native Windows gaps | [Workspace foundation](https://github.com/plx/verona/issues/4) |
+| [Dependency audit](dependency-audit.md) | License allowlist, RustSec advisories, and checks for release dependencies | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Data model specification](spec/data-model.md) | Journal facts, context, scopes, invocations and immutable objects | [Session data model](https://github.com/plx/verona/issues/5) |

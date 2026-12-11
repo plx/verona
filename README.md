@@ -41,6 +41,7 @@ Common commands (run `just` for the full list):
 | `just fmt`     | Format all Rust code                                 |
 | `just ci`      | Run what CI runs: fmt check, clippy, tests, docs     |
 | `just ready`   | Format, apply clippy fixes, then run `just ci`       |
+| `just audit`  | Check dependency licenses, RustSec advisories and bans |
 | `just lint`    | Run every hk check against all files                 |
 
 ### Git hooks
@@ -55,7 +56,7 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
   full test suite.
 
 CI runs the same `hk check --all` alongside separate fmt, clippy, test (Linux
-and macOS), docs, and MSRV jobs.
+and macOS), docs, MSRV and dependency audit jobs. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
 
 ## License
 
