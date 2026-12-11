@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use pulldown_cmark::{Event, Parser, Tag};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::Deserialize;
 
 use crate::{
@@ -241,6 +241,13 @@ impl Reader<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Boundary {
+    Literal,
+    Formatting,
+    BlockQuote,
+}
+
 // Scan original source spans to keep backslash-escaped spaces intact. The
 // Markdown parser recognizes inline, fenced and indented code for us.
 fn imports(markdown: &str) -> Vec<PathBuf> {
@@ -249,32 +256,48 @@ fn imports(markdown: &str) -> Vec<PathBuf> {
     // A plain filename may span several Markdown text events (underscores,
     // for example). Mask literal ranges, then scan the original visible text.
     let mut hidden = Vec::new();
+    let mut quote_depth = 0;
     for (event, span) in Parser::new(markdown).into_offset_iter() {
+        // The quote marker is not visible text. A text or emphasis event can
+        // begin immediately after it, including on continuation lines.
+        if quote_depth > 0
+            && matches!(
+                event,
+                Event::Text(_) | Event::Start(Tag::Emphasis | Tag::Strong)
+            )
+            && markdown[..span.start].ends_with('>')
+        {
+            hidden.push((span.start - 1..span.start, Boundary::BlockQuote));
+        }
         match event {
+            Event::Start(Tag::BlockQuote(_)) => quote_depth += 1,
+            Event::End(TagEnd::BlockQuote(_)) => quote_depth -= 1,
             Event::Start(Tag::CodeBlock(_))
             | Event::Code(_)
             | Event::Html(_)
-            | Event::InlineHtml(_) => hidden.push((span, true)),
+            | Event::InlineHtml(_) => hidden.push((span, Boundary::Literal)),
             Event::Start(tag @ (Tag::Emphasis | Tag::Strong))
                 if markdown[span.clone()].contains('@') =>
             {
                 let width = if tag == Tag::Strong { 2 } else { 1 };
-                hidden.push((span.start..span.start + width, false));
-                hidden.push((span.end - width..span.end, false));
+                hidden.push((span.start..span.start + width, Boundary::Formatting));
+                hidden.push((span.end - width..span.end, Boundary::Formatting));
             }
             _ => {}
         }
     }
     hidden.sort_unstable_by_key(|(span, _)| span.start);
     let mut preceding = None;
-    for (span, literal) in hidden {
+    for (span, boundary) in hidden {
         if span.start > cursor {
             let visible = &markdown[cursor..span.start];
             scan(visible, preceding, &mut paths);
             preceding = visible.chars().next_back();
         }
-        if literal {
-            preceding = Some('`');
+        match boundary {
+            Boundary::Literal => preceding = Some('`'),
+            Boundary::Formatting => {}
+            Boundary::BlockQuote => preceding = Some(' '),
         }
         cursor = cursor.max(span.end);
     }
@@ -340,6 +363,16 @@ mod tests {
                 r#""**@quoted.md**" and '___@quoted2.md___' and word**@word.md** and (**@yes.md**)"#
             ),
             [PathBuf::from("yes.md")]
+        );
+    }
+
+    #[test]
+    fn blockquote_markers_delimit_visible_references_only() {
+        let md =
+            ">@one.md\n>**@two.md**\n>>@three.md\n> x>@word.md\n> `@code.md`\n\nplain>@ignored.md";
+        assert_eq!(
+            imports(md),
+            ["one.md", "two.md", "three.md"].map(PathBuf::from)
         );
     }
 
