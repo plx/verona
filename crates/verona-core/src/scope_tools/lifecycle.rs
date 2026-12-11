@@ -385,8 +385,7 @@ impl ScopeCall<'_> {
             self.outcome(s, attempt_id, at, narrative, structured)?;
         outcome.contract_check = contract_check;
         let disposition = ClosureDisposition::Completed;
-        let rules = StoreMaterializer::new(s.store())
-            .with_state(s.state())
+        let rules = StoreMaterializer::for_invocation(s.store(), s.state(), Some(self.invocation))
             .cut_rules()
             .with_outcome(&outcome, disposition);
         let transition = finish(

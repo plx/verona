@@ -734,3 +734,99 @@ fn successor_trace_includes_retained_work_before_its_marker() {
     let reopened = Session::open(s.env().clone(), s.id()).unwrap();
     assert!(request(&reopened).to_string().contains("retained-work"));
 }
+
+#[test]
+fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
+    use verona_provider::adapter::ProviderAdapter;
+    use verona_testkit::scripted::{Script, ScriptedProvider};
+
+    let mut s = session();
+    let responses = ScriptedProvider::new(
+        Script::new().adapter_info(verona_provider_openai::lower::adapter_info()),
+    );
+    let messages = AnthropicClient::new().unwrap();
+    let mut record_adapter = |adapter: &dyn ProviderAdapter| {
+        let prepared = with_input(&s, |input, materializer| {
+            prepare(input, materializer, &NoHooks, adapter, s.store()).unwrap()
+        });
+        let invocation = prepared.input.invocation_id;
+        s.commit(vec![EventDraft::new(
+            s.next_id(),
+            ActorRef::Harness,
+            prepared.payload(),
+        )])
+        .unwrap();
+        invocation
+    };
+    let openai_id = record_adapter(&responses);
+    let messages_id = record_adapter(&messages);
+    let group = s.next_id();
+    let call = Item::assistant(vec![ToolCallBlock::new("a", "read", json!({})).into()]);
+    let batch = vec![
+        content(&s, &call, Some(group)),
+        content(
+            &s,
+            &Item::text(Role::User, "Message before the completed result"),
+            None,
+        ),
+        content(&s, &answer("a", "finished"), Some(group)),
+    ];
+    append_items(&mut s, batch);
+    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    let entries = reopened.state().context.head().unwrap().entries();
+    for (invocation, expected) in [(messages_id, false), (openai_id, true)] {
+        let rules =
+            StoreMaterializer::for_invocation(reopened.store(), reopened.state(), Some(invocation))
+                .cut_rules();
+        assert_eq!(rules.group_complete(group, &entries), expected);
+    }
+}
+
+#[test]
+fn responses_lowering_keeps_original_ciphertext_and_strips_it_from_materialized_copies() {
+    use verona_content::block::{ProviderBinding, ReasoningBlock};
+    use verona_model::refs::EntryRef;
+    let mut s = session();
+    let item = Item::assistant(vec![
+        ReasoningBlock {
+            encrypted: Some("ciphertext".into()),
+            provider_id: Some("rs_1".into()),
+            binding: Some(ProviderBinding::model("openai", "fixture")),
+            ..Default::default()
+        }
+        .into(),
+        ContentBlock::text("Visible throughout"),
+    ]);
+    let original = content(&s, &item, None);
+    let mut copy = content(&s, &item, None);
+    copy.derived_from.push(EntryRef {
+        session_id: s.id(),
+        entry_id: original.id,
+    });
+    append_items(&mut s, vec![original, copy]);
+    with_input(&s, |input, materializer| {
+        let mut request = crate::prepare::build_request(input, materializer)
+            .unwrap()
+            .request;
+        for (model, count) in [("fixture", 1), ("other-model", 0)] {
+            request.model = model.into();
+            let response = verona_provider_openai::lower::lower(&request).unwrap();
+            let wire: Value = serde_json::from_slice(&response.body).unwrap();
+            let items = wire["input"].as_array().unwrap();
+            assert_eq!(
+                items
+                    .iter()
+                    .filter(|item| item["encrypted_content"] == "ciphertext")
+                    .count(),
+                count
+            );
+            assert_eq!(
+                items
+                    .iter()
+                    .filter(|item| item["content"][0]["text"] == "Visible throughout")
+                    .count(),
+                2
+            );
+        }
+    });
+}

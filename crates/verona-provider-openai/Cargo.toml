@@ -16,6 +16,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 verona-content = { workspace = true }
+verona-model = { workspace = true }
 verona-provider = { workspace = true }
 
 [dev-dependencies]

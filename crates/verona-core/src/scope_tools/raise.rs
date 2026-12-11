@@ -80,8 +80,7 @@ impl ScopeCall<'_> {
         let at = s.event_ref(s.next_id());
         let (mut outcome, projection_id) = self.outcome(s, child, at, Some(finding), None)?;
         outcome.signal_id = Some(signal_id);
-        let rules = StoreMaterializer::new(s.store())
-            .with_state(&state)
+        let rules = StoreMaterializer::for_invocation(s.store(), &state, Some(self.invocation))
             .cut_rules()
             .with_outcome(&outcome, ClosureDisposition::Unwound);
         let tx = unwind(
