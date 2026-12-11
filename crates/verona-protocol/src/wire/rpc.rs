@@ -18,6 +18,7 @@ const COMMANDS: &[&str] = &[
     "session/start_session",
     "session/resume_session",
     "session/send_message",
+    "session/invoke_command",
     "session/set_control",
     "session/interrupt",
 ];

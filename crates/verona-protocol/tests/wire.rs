@@ -111,6 +111,13 @@ async fn batches_notifications_and_rejections_keep_their_ids_and_scopes() {
         replies[1]["result"]["capabilities"],
         json!(["live_previews"])
     );
+    assert!(
+        replies[1]["result"]["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "session/invoke_command")
+    );
     assert_eq!(replies[2]["id"], Value::Null);
     assert_eq!(replies[2]["error"]["code"], -32601);
     assert_eq!(replies[3]["error"]["code"], -32601);
