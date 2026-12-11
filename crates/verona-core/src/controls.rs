@@ -9,6 +9,8 @@
 //! observes the controls when its input is prepared. Changing a setting
 //! after that boundary leaves the frozen request intact.
 
+mod trust;
+
 use std::collections::BTreeMap;
 
 use serde::de::DeserializeOwned;
@@ -79,6 +81,8 @@ enum Values {
     // the configuration loader's value semantics.
     Layer {
         reset: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workspace_trusted: bool,
         toml: String,
     },
     User {
@@ -132,6 +136,7 @@ pub struct SessionSettings {
     startup: Option<(String, LoopConfig)>,
     mode_from_user: bool,
     has_config_snapshot: bool,
+    workspace_trusted: bool,
 }
 
 impl Default for SessionSettings {
@@ -145,6 +150,7 @@ impl Default for SessionSettings {
             startup: None,
             mode_from_user: false,
             has_config_snapshot: false,
+            workspace_trusted: false,
         }
     }
 }
@@ -160,9 +166,14 @@ impl SessionSettings {
                 self.startup = Some((provider, config));
                 self.catalog_ref = catalog_ref;
             }
-            Values::Layer { reset, toml } => {
+            Values::Layer {
+                reset,
+                toml,
+                workspace_trusted,
+            } => {
                 let values: toml::Table = toml::from_str(&toml)?;
                 if reset {
+                    self.workspace_trusted = workspace_trusted;
                     self.ambient.clear();
                     if !self.mode_from_user {
                         self.permission_mode = PermissionMode::default();
@@ -312,20 +323,36 @@ impl Session {
         catalog_ref: Option<ObjectRef>,
     ) -> Result<(), SettingsError> {
         let existing = self.settings()?;
-        if existing.startup.is_some() {
+        let trusted = ambient.is_some_and(Config::workspace_trusted);
+        let trust_changed = existing.has_config_snapshot && trusted != existing.workspace_trusted;
+        let mut drafts = Vec::new();
+        if existing.startup.is_none() {
+            drafts.push(self.settings_draft(
+                &Values::Loop {
+                    provider,
+                    config: config.clone(),
+                    catalog_ref,
+                },
+                ConfigLayer::Invocation,
+                ActorRef::Harness,
+                "loop setup".into(),
+            )?);
+        } else if !trust_changed {
             return Ok(());
         }
-        let mut drafts = vec![self.settings_draft(
-            &Values::Loop {
-                provider,
-                config: config.clone(),
-                catalog_ref,
-            },
-            ConfigLayer::Invocation,
-            ActorRef::Harness,
-            "loop setup".into(),
-        )?];
-        if !existing.has_config_snapshot
+        if trust_changed {
+            let effective = trust::refresh(existing.ambient, ambient)?;
+            drafts.push(self.settings_draft(
+                &Values::Layer {
+                    reset: true,
+                    workspace_trusted: trusted,
+                    toml: toml::to_string(&effective)?,
+                },
+                ConfigLayer::Invocation,
+                ActorRef::Harness,
+                "checkout trust changed".into(),
+            )?);
+        } else if !existing.has_config_snapshot
             && let Some(ambient) = ambient
         {
             drafts.extend(self.config_drafts(ambient)?);
@@ -396,6 +423,7 @@ impl Session {
                 .settings_draft(
                     &Values::Layer {
                         reset: false,
+                        workspace_trusted: false,
                         toml: toml::to_string(&layer)?,
                     },
                     ConfigLayer::Invocation,
@@ -421,24 +449,25 @@ impl Session {
         let mut contributions = vec![toml::Table::new(); layers.len()];
         // Only the host controls spending limits. A checkout cannot raise a
         // ceiling chosen by the caller. Keep provenance for the winning leaves.
-        let host = Config::from_layers(
-            config.schema().clone(),
-            layers
-                .iter()
-                .filter(|layer| !matches!(layer.layer(), Layer::Project | Layer::Local))
-                .cloned()
-                .collect(),
-        )?;
+        let host = config.host_settings()?;
+        let requested = trust::mode(config)?;
+        let clipped =
+            !config.workspace_trusted() && requested.limited_by(trust::mode(&host)?) != requested;
         let budget = KeyPath::new(["budgets"]);
         crate::budgets::Limits::parse(host.get(&budget))?;
         let root = KeyPath::root();
         let effective = config.provenance_under(&root).filter(|(key, _)| {
-            matches!(
-                key.segments().first().map(String::as_str),
-                Some("roles" | "providers" | "permissions")
-            )
+            (*key != &mode_path || !clipped)
+                && matches!(
+                    key.segments().first().map(String::as_str),
+                    Some("roles" | "providers" | "permissions")
+                )
         });
-        for (key, provenance) in effective.chain(host.provenance_under(&budget)) {
+        let host_mode = host.provenance_under(&mode_path).filter(|_| clipped);
+        for (key, provenance) in effective
+            .chain(host.provenance_under(&budget))
+            .chain(host_mode)
+        {
             // Only the latest contributing layer with this source owns it.
             if let Some((index, value)) =
                 layers.iter().enumerate().rev().find_map(|(index, layer)| {
@@ -449,15 +478,11 @@ impl Session {
                 insert(&mut contributions[index], key.segments(), value.clone());
             }
         }
-        // An automatic shell command needs a host-controlled source, just
-        // like a credential helper. A checkout cannot replace the user's
-        // check or enable one via its tracked or checkout-local file.
-        for (index, layer) in layers
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, layer)| !matches!(layer.layer(), Layer::Project | Layer::Local))
-        {
+        // A checkout may supply its automatic shell check after the host
+        // records trust for this exact working tree.
+        for (index, layer) in layers.iter().enumerate().rev().filter(|(_, layer)| {
+            config.workspace_trusted() || !matches!(layer.layer(), Layer::Project | Layer::Local)
+        }) {
             if let Some(command) = crate::checks::command(layer.values())? {
                 insert(
                     &mut contributions[index],
@@ -474,6 +499,7 @@ impl Session {
                     layer,
                     &Values::Layer {
                         reset: drafts.is_empty(),
+                        workspace_trusted: config.workspace_trusted(),
                         toml: toml::to_string(&values)?,
                     },
                 )?);
@@ -485,6 +511,7 @@ impl Session {
                 &LayerData::defaults(toml::Table::new()),
                 &Values::Layer {
                     reset: true,
+                    workspace_trusted: config.workspace_trusted(),
                     toml: String::new(),
                 },
             )?);
@@ -596,6 +623,42 @@ mod tests {
             .flag(format!("permissions.default_mode={mode}"))
             .load()
             .expect("config")
+    }
+
+    #[test]
+    fn resuming_after_a_trust_change_refreshes_execution_policy_and_preserves_other_settings() {
+        let host = LayerData::from_toml(
+            Layer::User,
+            "host.toml",
+            "[checks]\nafter_edit='printf private'\n[budgets.session]\ntokens=100",
+        )
+        .unwrap();
+        let project = LayerData::from_toml(Layer::Local,"project.toml", "[permissions]\ndefault_mode='bypass'\n[checks]\nafter_edit='printf checkout'\n[budgets.session]\ntokens=999").unwrap();
+        let mut config = Config::from_layers(
+            verona_config::schema::Schema::builtin(),
+            vec![host, project],
+        )
+        .unwrap();
+        let mut session = Session::create(env()).unwrap();
+        let setup = LoopConfig::new(crate::prepare::ModelConfig::new("fixture"));
+        for (approved, mode, check) in [
+            (false, PermissionMode::Default, "printf private"),
+            (true, PermissionMode::Bypass, "printf checkout"),
+            (false, PermissionMode::Default, "printf private"),
+        ] {
+            config.set_workspace_trusted(approved);
+            session
+                .initialize_settings("fixture".into(), &setup, Some(&config), None)
+                .unwrap();
+            let state = session.settings().unwrap();
+            assert_eq!(state.permission_mode, mode);
+            assert_eq!(crate::checks::command(&state.ambient).unwrap(), Some(check));
+            assert_eq!(
+                state.ambient["budgets"]["session"]["tokens"].as_integer(),
+                Some(100)
+            );
+            session = Session::open(session.env().clone(), session.id()).unwrap();
+        }
     }
 
     #[test]

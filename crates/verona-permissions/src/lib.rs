@@ -9,3 +9,4 @@ pub mod matcher;
 pub mod mode;
 pub mod paths;
 pub mod rule;
+pub mod trust;

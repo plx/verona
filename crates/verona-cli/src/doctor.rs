@@ -183,6 +183,12 @@ fn diagnose(args: &DoctorArgs) -> Report {
     }
     match settings::load(&cwd, &layout, &args.config) {
         Ok((config, host)) => {
+            let trust = if config.workspace_trusted() {
+                "Trusted checkout."
+            } else {
+                "Project-defined programs and permission grants are restricted. Use verona trust to review this checkout."
+            };
+            report.add("workspace.trust", Status::Ok, trust, None);
             check_config(&mut report, &config, &host, &layout);
             if layouts::check(&mut report, &cwd, &layout, &config, &host).is_err() {
                 report.failed(

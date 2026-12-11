@@ -4163,8 +4163,10 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
+ "verona-config",
  "verona-syntax",
 ]
 

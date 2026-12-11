@@ -250,12 +250,14 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
                 response()
             };
             ResponseTemplate::new(200).set_body_raw(text, "text/event-stream")
-        }).expect(8).mount(&server).await;
-    for (user, project, permitted) in [
-        ("allow", "ask", false),
-        ("ask", "allow", false),
-        ("absent", "allow", false),
-        ("allow", "unrelated", true),
+        }).expect(12).mount(&server).await;
+    for (user, project, trusted, permitted) in [
+        ("allow", "ask", false, false),
+        ("ask", "allow", false, false),
+        ("absent", "allow", false, false),
+        ("allow", "unrelated", false, true),
+        ("absent", "allow", true, true),
+        ("allow", "ask", true, false),
     ] {
         let fixture = Fixture::new();
         let host = fixture.0.join("home/config");
@@ -277,6 +279,17 @@ async fn imported_shell_rules_obey_host_and_project_authority_at_dispatch() {
             format!("[permissions]\n{project}=['Bash(printf:*)']\n")
         };
         std::fs::write(workspace.join("config.toml"), rule).unwrap();
+        if trusted {
+            let decision = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+                .env("VERONA_HOME", fixture.0.join("home"))
+                .arg("trust")
+                .arg("-C")
+                .arg(&fixture.0)
+                .arg("--yes")
+                .output()
+                .unwrap();
+            assert!(decision.status.success(), "{decision:?}");
+        }
         let run = fixture
             .command(&server.uri())
             .env("SHELL", "/bin/sh")

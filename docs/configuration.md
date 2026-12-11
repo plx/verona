@@ -66,6 +66,16 @@ For role definitions, model names and provider priority examples, see the [model
 
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
 
+## Workspace trust
+
+A checkout starts untrusted. Its project and checkout-local files can restrict tool calls, while grants, wider default modes, project language servers, and automatic post-edit commands require an explicit trust decision. Host credentials, provider endpoints and spending limits keep their original authority rules. Your user settings and private per-project settings apply across the same worktrees as before.
+
+Run `verona trust -C <checkout>` to review the exact directory and answer the prompt. Use `--status` to inspect the decision, `--yes` to grant it explicitly, and `--revoke` to withdraw it. Interactive text runs prompt the first time a checkout requests executable settings or wider permissions. Piped input and machine-readable runs use the recorded decision without reading an answer from the prompt stream.
+
+Verona stores trust under its host state directory. Each canonical checkout root has its own record, including linked Git worktrees. Reopening a session after a trust change re-evaluates executable settings and the configured permission mode. Explicit session controls remain recorded.
+
+Embedders can call `Config::execution_settings` for the hook and server configuration authorized by the host. For credential resolution, use `Config::host_settings`.
+
 ## Shell permission rules
 
 The `shell` tool checks each literal command joined by a pipe, newline, semicolon, `&&` or `||`. A newline after the last command of a pipeline starts a new command. A newline inside a quoted argument stays in that argument. Every member needs an allowance. A deny rule on any member refuses the whole line, and an uncovered member normally requires approval. Patterns match program names and arguments after quote removal. A literal space between pattern words requires an argument boundary. A wildcard `*` can span multiple arguments.
@@ -120,7 +130,7 @@ Embedders can pass a skill’s `allowed-tools` string to `verona_permissions::cl
 
 ## Checks after edits
 
-Set a command in your user configuration, personal project configuration, environment, or CLI overrides to run it once after a batch of successful file edits. The command runs in the workspace under the session's shell permissions. Tracked and checkout-local configuration cannot provide this command.
+Set a command in your user configuration, personal project configuration, environment, or CLI overrides to run it once after a batch of successful file edits. The command runs in the workspace under the session's shell permissions. Trusted checkout settings can also provide it.
 
 ```toml
 [checks]

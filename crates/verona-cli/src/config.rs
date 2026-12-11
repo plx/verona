@@ -113,14 +113,15 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             let roles = load_roles(&config)?;
             verona_decision::rules::RulesBackend::from_config(&config)?;
             verona_decision::local::LocalBackend::from_config(&host)?;
-            verona_lsp::registry::Registry::from_config(&host)?;
+            let execution = config.execution_settings()?;
+            verona_lsp::registry::Registry::from_config(&execution)?;
             settings::permission_mode(&config)?;
             settings::permission_mode(&host)?;
             let mut bases = PathBases::new(cwd);
             bases.home = settings::permission_home();
             Matcher::new(&settings::rules(&config)?, bases)?;
             host.section::<CredentialsConfig>("credentials")?;
-            verona_core::checks::command(host.values())?;
+            verona_core::checks::command(execution.values())?;
             let mut warnings: Vec<_> = config.warnings().iter().filter(|w| !matches!(
                 &w.kind, WarningKind::UnknownKey{key} if key == &KeyPath::new(["credentials"])
             )).map(ToString::to_string).collect();

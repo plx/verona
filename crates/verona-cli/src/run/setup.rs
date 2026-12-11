@@ -7,7 +7,6 @@ use crate::{
 use anyhow::{Context, Result};
 use std::{path::Path, process::Command, sync::Arc, time::SystemTime};
 use verona_config::{
-    load::Config,
     paths::{ProjectSource, StorageLayout},
     personal::ProjectIdentity,
 };
@@ -65,7 +64,8 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         .transpose()?;
     let layout = StorageLayout::from_env()?;
     let project = ProjectIdentity::resolve(&cwd)?;
-    let (config, host) = settings::load(&cwd, &layout, &args.config)?;
+    let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
+    crate::trust::before_run(&cwd, &layout, &mut config, args)?;
     let providers = settings::providers::HeadlessProviders::load(
         &host,
         verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
@@ -87,7 +87,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         }
     }
     install_logging(logging, secrets)?;
-    let lsp = verona_lsp::registry::Registry::from_config(&host)?;
+    let lsp = verona_lsp::registry::Registry::from_config(config.execution_settings()?.as_ref())?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
     let tools = tools(diagnostics.as_deref())?;
     let family = if selection.provider.as_str() == "openai" {
@@ -125,7 +125,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         ),
         source: None,
     };
-    let controls = controls(args, &config, &host, selection.provider.as_str())?;
+    let controls = controls(args, selection.provider.as_str());
     let scheduler = SchedulerConfig {
         diagnostics,
         rules: settings::rules(&config)?,
@@ -271,12 +271,7 @@ fn git_state(cwd: &Path) -> Option<GitState> {
     Some(state)
 }
 
-fn controls(
-    args: &RunArgs,
-    config: &Config,
-    host: &Config,
-    provider: &str,
-) -> Result<Vec<Control>> {
+fn controls(args: &RunArgs, provider: &str) -> Vec<Control> {
     let mut controls = Vec::new();
     let role = args.role.as_deref().unwrap_or("main");
     if args.role.is_some() {
@@ -296,12 +291,8 @@ fn controls(
         args::PermissionMode::Plan => PermissionMode::Plan,
         args::PermissionMode::Bypass => PermissionMode::Bypass,
     });
-    let effective = settings::permission_mode(config)?;
-    let host_mode = settings::permission_mode(host)?;
-    let mode =
-        explicit.or_else(|| (effective.limited_by(host_mode) != effective).then_some(host_mode));
-    if let Some(mode) = mode {
+    if let Some(mode) = explicit {
         controls.push(Control::PermissionMode { mode });
     }
-    Ok(controls)
+    controls
 }

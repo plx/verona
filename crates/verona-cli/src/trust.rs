@@ -1,0 +1,155 @@
+//! The CLI workspace trust prompt and host decision management (#184).
+
+use std::{
+    io::{self, BufRead, IsTerminal, Write},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail};
+use clap::Args;
+use verona_config::{layer::Layer, load::Config, paths::StorageLayout};
+use verona_permissions::trust::{TrustStatus, WorkspaceTrust};
+
+use crate::{
+    args::{OutputFormat, RunArgs},
+    settings,
+};
+
+#[derive(Debug, Args)]
+pub(crate) struct TrustArgs {
+    /// Checkout or a directory inside it.
+    #[arg(short = 'C', long, value_name = "DIR")]
+    cwd: Option<PathBuf>,
+    /// Show the exact checkout and its recorded trust status.
+    #[arg(long, conflicts_with_all = ["yes", "revoke"])]
+    status: bool,
+    /// Trust this exact checkout without asking interactively.
+    #[arg(long, conflicts_with = "revoke")]
+    yes: bool,
+    /// Revoke a previous decision and keep project execution disabled.
+    #[arg(long)]
+    revoke: bool,
+}
+
+pub(crate) fn run(args: &TrustArgs) -> Result<()> {
+    let cwd = settings::working_directory(args.cwd.as_deref())?;
+    let workspace = settings::workspace_trust(&cwd, &StorageLayout::from_env()?)?;
+    if !args.status {
+        let decision = if args.yes || args.revoke {
+            Some(args.yes)
+        } else {
+            ask(
+                &workspace,
+                &mut io::stdin().lock(),
+                &mut io::stderr().lock(),
+            )?
+        };
+        let Some(answer) = decision else {
+            bail!("no trust decision received");
+        };
+        workspace
+            .decide(answer)
+            .context("saving the checkout's trust decision")?;
+    }
+    let status = match workspace.status()? {
+        TrustStatus::Trusted => "trusted",
+        TrustStatus::Declined => "declined",
+        TrustStatus::Unknown => "untrusted (no decision)",
+    };
+    println!("{} is {status}.", quoted_root(&workspace));
+    Ok(())
+}
+
+pub(crate) fn before_run(
+    cwd: &Path,
+    layout: &StorageLayout,
+    config: &mut Config,
+    args: &RunArgs,
+) -> Result<()> {
+    if config.workspace_trusted()
+        || !matches!(args.output_format, OutputFormat::Text)
+        || args.prompt.as_deref().is_none_or(|prompt| prompt == "-")
+        || !io::stdin().is_terminal()
+        || !io::stderr().is_terminal()
+    {
+        return Ok(());
+    }
+    let workspace = settings::workspace_trust(cwd, layout)?;
+    if (requests_authority(config) || workspace.root().join(".mcp.json").is_file())
+        && workspace.status()? == TrustStatus::Unknown
+        && let Some(answer) = ask(
+            &workspace,
+            &mut io::stdin().lock(),
+            &mut io::stderr().lock(),
+        )?
+    {
+        workspace.decide(answer)?;
+        config.set_workspace_trusted(answer);
+    }
+    Ok(())
+}
+
+fn requests_authority(config: &Config) -> bool {
+    config
+        .layers()
+        .iter()
+        .filter(|layer| matches!(layer.layer(), Layer::Project | Layer::Local))
+        .any(|layer| {
+            let data = layer.values();
+            if ["hooks", "mcp", "lsp", "checks"]
+                .iter()
+                .any(|key| data.contains_key(*key))
+            {
+                return true;
+            }
+            let Some(permissions) = data.get("permissions") else {
+                return false;
+            };
+            permissions
+                .get("default_mode")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|mode| matches!(mode, "bypass" | "accept-edits"))
+                || permissions
+                    .get("allow")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|rules| !rules.is_empty())
+                || permissions
+                    .get("rules")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|rules| {
+                        rules.iter().any(|rule| {
+                            rule.get("effect").and_then(toml::Value::as_str) == Some("allow")
+                        })
+                    })
+        })
+}
+
+fn quoted_root(workspace: &WorkspaceTrust) -> String {
+    // Keep control characters in a checkout name on one terminal line.
+    format!("\"{}\"", workspace.root().to_string_lossy().escape_debug())
+}
+
+fn ask(
+    workspace: &WorkspaceTrust,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> io::Result<Option<bool>> {
+    writeln!(
+        out,
+        "Trust checkout {} to configure hooks, servers, and tool permissions?",
+        quoted_root(workspace)
+    )?;
+    loop {
+        write!(out, "Trust this checkout [y/N]? ")?;
+        out.flush()?;
+        let mut answer = String::new();
+        if input.read_line(&mut answer)? == 0 {
+            return Ok(None);
+        }
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "yes" | "y" => return Ok(Some(true)),
+            "" | "no" | "n" => return Ok(Some(false)),
+            _ => writeln!(out, "Enter yes or no.")?,
+        }
+    }
+}

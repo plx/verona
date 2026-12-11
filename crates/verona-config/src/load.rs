@@ -378,6 +378,7 @@ impl Loader {
 /// Merged configuration, with the provenance of every value.
 #[derive(Debug, Clone)]
 pub struct Config {
+    workspace_trusted: bool,
     schema: Schema,
     layers: Vec<LayerData>,
     values: Table,
@@ -446,6 +447,7 @@ impl Config {
             });
         }
         let config = Self {
+            workspace_trusted: false,
             schema,
             layers,
             values,
@@ -465,6 +467,49 @@ impl Config {
             }
         }
         Ok(config)
+    }
+
+    /// Mark this configuration with the host's decision for its checkout.
+    /// Configuration file contents cannot set this flag.
+    pub fn set_workspace_trusted(&mut self, trusted: bool) {
+        self.workspace_trusted = trusted;
+    }
+
+    /// Whether the host permits project-controlled executable settings and grants.
+    #[must_use]
+    pub fn workspace_trusted(&self) -> bool {
+        self.workspace_trusted
+    }
+
+    /// Rebuild the host-controlled configuration. Private per-project settings
+    /// are host-owned and retain their normal precedence.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error if the remaining layers cannot be merged.
+    pub fn host_settings(&self) -> Result<Self, ConfigError> {
+        Self::from_layers(
+            self.schema.clone(),
+            self.layers
+                .iter()
+                .filter(|layer| !matches!(layer.layer(), Layer::Project | Layer::Local))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// View for executable settings such as hooks, MCP servers and language
+    /// servers. Project and checkout-local settings require explicit trust.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error if the restricted host view is invalid.
+    pub fn execution_settings(&self) -> Result<std::borrow::Cow<'_, Self>, ConfigError> {
+        if self.workspace_trusted {
+            Ok(std::borrow::Cow::Borrowed(self))
+        } else {
+            Ok(std::borrow::Cow::Owned(self.host_settings()?))
+        }
     }
 
     /// The merged values.
