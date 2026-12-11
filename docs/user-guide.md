@@ -160,6 +160,20 @@ Engine clients reopen a session with `resume_session`. The engine acquires its w
 
 The next model request includes an answer for each call in an interrupted round, including siblings that never started. Recovery itself makes no tool calls or provider requests. A new user message continues the session.
 
+## Find and resume a session
+
+`verona sessions` lists sessions in the current project, most recently used first. Use `-C DIR` to choose a project. Listing and showing a session work offline with read-only storage access.
+
+```sh
+verona sessions list --status active --limit 10
+verona sessions list --title release --json
+verona sessions show "$SESSION_ID"
+verona sessions resume "$SESSION_ID" --prompt "Continue reviewing the release notes."
+printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest --json
+```
+
+A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
+
 ## Changes to files you have read
 
 During a local run, Verona watches files returned by `read` and `view_image`. If another program modifies, removes or recreates one, Verona records a file-change notice for the next model turn. The model must read the file again before writing over stale contents. The watcher checks current read permissions before inspecting a path and coalesces repeated notifications. Writes performed by the same session update its recorded view of the file.

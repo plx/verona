@@ -1,0 +1,319 @@
+//! Session discovery and continuation through the executable (#294).
+
+use super::*;
+
+fn json_output(out: &Output) -> Value {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("valid JSON output")
+}
+
+fn sessions(f: &Fixture, url: &str, read_only: bool) -> Command {
+    let mut cmd = f.subcommand(url, "sessions");
+    if read_only {
+        cmd.env_remove("ANTHROPIC_API_KEY")
+            .env_remove("OPENAI_API_KEY");
+    }
+    cmd
+}
+
+async fn read(f: &Fixture, args: &[&str]) -> Value {
+    let out = sessions(f, "", true)
+        .args(args)
+        .arg("--json")
+        .output()
+        .await
+        .expect("run read-only view");
+    json_output(&out)
+}
+
+async fn start(f: &Fixture, url: &str, prompt: &str) -> Value {
+    let out = f
+        .command(url)
+        .args([prompt, "-o", "json"])
+        .output()
+        .await
+        .expect("start a fixture session");
+    json_output(&out)
+}
+
+#[tokio::test]
+async fn sessions_list_show_and_resume_continue_the_selected_journal() {
+    let f = Fixture::new();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(4)
+        .mount(&server)
+        .await;
+    let url = server.uri();
+    assert_eq!(
+        json_output(
+            &sessions(&f, &url, true)
+                .args(["list", "--json"])
+                .output()
+                .await
+                .unwrap()
+        ),
+        json!([])
+    );
+    assert!(!f.0.join("home").exists());
+    let first = start(&f, &url, "original first prompt").await;
+    let second = start(&f, &url, "unrelated second prompt").await;
+    let id = first["session"].as_str().unwrap();
+    let listed = json_output(
+        &sessions(&f, &url, true)
+            .args(["list", "--status", "active", "--limit", "1", "--json"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(listed[0]["session"], second["session"]);
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    let summary = json_output(
+        &sessions(&f, &url, true)
+            .args(["show", id, "--json"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(summary["invocations"], 1);
+    assert_eq!(summary["status"], "active");
+    let again = json_output(
+        &sessions(&f, &url, false)
+            .args(["resume", id, "--prompt", "continue first", "--json"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(again["session"], first["session"]);
+    assert_eq!(again["text"], "Hello.");
+    let latest = json_output(
+        &sessions(&f, &url, false)
+            .args([
+                "resume",
+                "--latest",
+                "--prompt",
+                "latest continued",
+                "--json",
+            ])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(latest["session"], first["session"]);
+    let summary = json_output(
+        &sessions(&f, &url, true)
+            .args(["show", id, "--json"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(summary["invocations"], 3);
+    let requests = server.received_requests().await.unwrap();
+    let history = String::from_utf8_lossy(&requests.last().unwrap().body);
+    assert!(
+        history.contains("original first prompt")
+            && history.contains("continue first")
+            && history.contains("latest continued")
+    );
+    assert!(!history.contains("unrelated second prompt"));
+}
+
+fn archive_with_stale_catalog(f: &Fixture, archived: &str) -> (PathBuf, Vec<u8>) {
+    use std::sync::Arc;
+    use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
+    use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
+    let id: SessionId = archived.parse().expect("session archive fixture");
+    let project = StorageLayout::under_home(f.0.join("home"))
+        .project_data(&ProjectIdentity::resolve(&f.0).expect("session archive fixture"));
+    // Capture the catalog at the moment both sessions were active. Replace
+    // it below after the seal commits to simulate the crash window.
+    let catalog = project.dir().join(verona_store::layout::CATALOG_FILE);
+    let outdated = std::fs::read(&catalog).expect("session archive fixture");
+    let store =
+        ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("session archive fixture");
+    let named = store
+        .rename_session(
+            id,
+            store.head(archived).expect("session archive fixture"),
+            "Release Notes".into(),
+        )
+        .expect("session archive fixture");
+    store
+        .archive_session(
+            id,
+            named.applied_through_seq.expect("session archive fixture"),
+        )
+        .expect("session archive fixture");
+    drop(store);
+    std::fs::write(&catalog, &outdated).expect("session archive fixture");
+
+    (catalog, outdated)
+}
+
+#[tokio::test]
+async fn sealed_sessions_keep_their_titles_and_never_win_latest_active() {
+    let f = Fixture::new();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(3)
+        .mount(&server)
+        .await;
+    let url = server.uri();
+    let active = start(&f, &url, "open work").await;
+    let closed = start(&f, &url, "finished work").await;
+    let archived = closed["session"].as_str().unwrap();
+    let (catalog, outdated) = archive_with_stale_catalog(&f, archived);
+    let rows = read(&f, &["list", "--status", "sealed", "--title", "RELEASE"]).await;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["session"], archived);
+    assert_eq!(
+        read(&f, &["show", archived]).await["sealed"]["reason"],
+        "archived"
+    );
+    assert_eq!(std::fs::read(&catalog).unwrap(), outdated);
+    // No catalog row need exist yet. The read-only list still discovers
+    // both durable journals and leaves the derived DB absent.
+    std::fs::remove_file(&catalog).unwrap();
+    assert_eq!(read(&f, &["list"]).await.as_array().unwrap().len(), 2);
+    assert!(!catalog.exists());
+    std::fs::write(&catalog, &outdated).unwrap();
+    let rejected = sessions(&f, &url, false)
+        .args(["resume", archived, "--prompt", "should stay sealed"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("sealed"));
+
+    // An ambient edit cannot change the stored model choice or epoch instructions.
+    std::fs::create_dir_all(f.0.join(".verona")).unwrap();
+    std::fs::write(
+        f.0.join(".verona/config.toml"),
+        "[providers.anthropic.roles.main]\nmodel='changed-after-start'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        f.0.join("AGENTS.md"),
+        "Replacement instruction after the first run.",
+    )
+    .unwrap();
+    let mut child = sessions(&f, &url, false)
+        .args(["resume", "--latest", "--json"])
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"continue open work")
+        .await
+        .unwrap();
+    assert_eq!(
+        json_output(&child.wait_with_output().await.unwrap())["session"],
+        active["session"]
+    );
+    let requests = server.received_requests().await.unwrap();
+    let original: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let last: Value = serde_json::from_slice(&requests[2].body).unwrap();
+    assert_eq!(last["model"], original["model"]);
+    assert_eq!(last["system"], original["system"]);
+    let other = f.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    assert_eq!(
+        read(&f, &["list", "-C", other.to_str().unwrap()]).await,
+        json!([])
+    );
+    let wrong = sessions(&f, &url, false)
+        .args([
+            "resume",
+            archived,
+            "-C",
+            other.to_str().unwrap(),
+            "--prompt",
+            "test",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status.code(), Some(1));
+}
+
+#[tokio::test]
+async fn a_resumed_session_checks_the_current_checkout_trust_before_running_tools() {
+    let f = Fixture::new();
+    let config = f.0.join(".verona");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[permissions]\nallow=['Bash(printf:*)']\n",
+    )
+    .unwrap();
+    let server = MockServer::start().await;
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("POST")).and(path("/v1/messages"))
+        .respond_with(move |_: &wiremock::Request| {
+            let index = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let text = if index.is_multiple_of(2) {
+                response_with(
+                    &json!({"type":"tool_use","id":format!("trust-{index}"),"name":"shell","input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":r#"{"command":"printf 'fixture allowed'"}"#}),
+                    "tool_use",
+                )
+            } else {
+                response()
+            };
+            ResponseTemplate::new(200).set_body_raw(text,"text/event-stream")
+        }).expect(4).mount(&server).await;
+    let cmd = |decision| {
+        let mut c = f.subcommand("", "trust");
+        c.arg(decision);
+        c
+    };
+    assert!(cmd("--yes").output().await.unwrap().status.success());
+    let url = server.uri();
+    let first = json_output(
+        &f.command(&url)
+            .env("SHELL", "/bin/sh")
+            .args(["Call the fixture shell.", "-o", "json"])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert!(cmd("--revoke").output().await.unwrap().status.success());
+    let id = first["session"].as_str().unwrap();
+    let resumed = json_output(
+        &sessions(&f, &url, false)
+            .env("SHELL", "/bin/sh")
+            .args([
+                "resume",
+                id,
+                "--prompt",
+                "Try the same operation again.",
+                "--json",
+            ])
+            .output()
+            .await
+            .unwrap(),
+    );
+    assert_eq!(resumed["session"], id);
+    let requests = server.received_requests().await.unwrap();
+    for (index, allowed) in [(1, true), (3, false)] {
+        let body: Value = requests[index].body_json().unwrap();
+        let last = body["messages"].as_array().unwrap().last().unwrap();
+        let result = &last["content"][0];
+        assert_eq!(result["type"], "tool_result");
+        assert_eq!(
+            !result["is_error"].as_bool().unwrap_or(false),
+            allowed,
+            "{result}"
+        );
+    }
+}

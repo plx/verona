@@ -58,33 +58,38 @@ fn evidence(store: &ProjectStore, session: SessionId) -> Evidence {
     }
 }
 
-#[tokio::test]
-async fn installed_skills_are_snapshotted_while_only_selected_metadata_reaches_the_provider() {
-    let f = Fixture::new();
+fn install_sources(f: &Fixture) -> std::path::PathBuf {
     let dir = f.0.join(".verona/skills/guide");
     let shadowed = f.0.join("home/config/skills/guide");
     let disabled = f.0.join(".claude/skills/hidden");
     for path in [&dir, &shadowed, &disabled] {
-        std::fs::create_dir_all(path).unwrap();
+        std::fs::create_dir_all(path).expect("create fixture package");
     }
     std::fs::write(
         shadowed.join("SKILL.md"),
         "---\nname: guide\ndescription: The personal guide.\n---\nPersonal private body.",
     )
-    .unwrap();
+    .expect("install personal guide");
     std::fs::write(
         disabled.join("SKILL.md"),
         "---\nname: hidden\ndescription: Disabled skill.\n---\nDisabled body.",
     )
-    .unwrap();
+    .expect("install disabled guide");
+    dir
+}
+
+#[tokio::test]
+async fn installed_skills_are_snapshotted_while_only_selected_metadata_reaches_the_provider() {
+    let f = Fixture::new();
+    let dir = install_sources(&f);
     let manifest = dir.join("SKILL.md");
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
-        .expect(2)
+        .expect(3)
         .mount(&server)
         .await;
-    let mut sessions = Vec::new();
+    let mut sessions: Vec<SessionId> = Vec::new();
     for version in ["original", "changed"] {
         std::fs::write(
             &manifest,
@@ -114,10 +119,30 @@ async fn installed_skills_are_snapshotted_while_only_selected_metadata_reaches_t
         sessions.push(result["session"].as_str().unwrap().parse().unwrap());
     }
     std::fs::remove_file(&manifest).unwrap();
+    let resumed = f
+        .subcommand(&server.uri(), "sessions")
+        .args([
+            "resume",
+            &sessions[0].to_string(),
+            "--prompt",
+            "Continue.",
+            "--json",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
     let layout = StorageLayout::under_home(f.0.join("home"));
     let data = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).unwrap();
     let sent = server.received_requests().await.unwrap();
+    let first: Value = sent[0].body_json().unwrap();
+    let resumed: Value = sent[2].body_json().unwrap();
+    assert_eq!(first["system"], resumed["system"]);
     let mut refs = Vec::new();
     for ((session, received), version) in
         sessions.into_iter().zip(sent).zip(["original", "changed"])
