@@ -94,9 +94,9 @@ pub struct SkippedFile {
 /// The result of discovery: files to load, in order, and files skipped.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Discovery {
-    /// Canonical paths seen through a CLAUDE.md entry, including a symlink
-    /// whose other name already supplied the retained candidate.
-    pub claude_paths: HashSet<PathBuf>,
+    /// Each directly discovered spelling retains its own import scope even
+    /// when another discovery root already supplied the same physical bytes.
+    pub(crate) roots: Vec<Candidate>,
     /// Files to load, in load order.
     pub files: Vec<Candidate>,
     /// Instruction file names that exist but cannot be loaded.
@@ -265,6 +265,9 @@ impl SearchPlan {
             }
         }
         found
+            .roots
+            .retain(|c| !c.path.canonicalize().is_ok_and(|p| exclude.contains(&p)));
+        found
             .skipped
             .retain(|skipped| !exclude.contains(&skipped.path));
         Ok(found)
@@ -350,11 +353,10 @@ fn probe_dir(
         match probe(&path) {
             Probe::Absent => {}
             Probe::File(resolved) => {
-                if name == CLAUDE_MD {
-                    out.claude_paths.insert(resolved.clone());
-                }
+                let root = Candidate { path, scope };
+                out.roots.push(root.clone());
                 if seen.insert(resolved) {
-                    out.files.push(Candidate { path, scope });
+                    out.files.push(root);
                     any = true;
                 }
             }

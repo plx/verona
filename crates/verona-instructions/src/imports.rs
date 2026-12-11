@@ -55,10 +55,11 @@ pub(crate) fn read(
     cap: u64,
 ) -> InstructionSnapshot {
     let direct: HashMap<_, _> = discovery
-        .files
+        .roots
         .iter()
         .cloned()
         .enumerate()
+        .rev()
         .filter_map(|(i, c)| Some((c.path.canonicalize().ok()?, (i, c))))
         .collect();
     let mut reader = Reader {
@@ -74,15 +75,12 @@ pub(crate) fn read(
             .filter(|p| p.is_absolute())
             .filter_map(|p| p.canonicalize().ok())
             .collect(),
-        groups: vec![Vec::new(); discovery.files.len()],
+        groups: vec![Vec::new(); discovery.roots.len()],
         skipped: discovery.skipped,
         import_budget: cap,
     };
-    for (i, file) in discovery.files.into_iter().enumerate() {
-        let expand = file
-            .path
-            .canonicalize()
-            .is_ok_and(|p| discovery.claude_paths.contains(&p));
+    for (i, file) in discovery.roots.into_iter().enumerate() {
+        let expand = file.path.file_name().is_some_and(|name| name == CLAUDE_MD);
         reader.visit(file, i, expand, 0);
     }
     InstructionSnapshot::assemble(
@@ -146,8 +144,9 @@ impl Reader<'_> {
         if !expand && self.excluded.contains(&path) {
             return;
         }
-        let (group, index) = if let Some(&location) = self.loaded.get(&path) {
-            location
+        let ((content_group, index), child_group) = if let Some(&location) = self.loaded.get(&path)
+        {
+            (location, group)
         } else {
             // A directly discovered file keeps its own place in precedence
             // order, even if an earlier file happens to import it first.
@@ -166,7 +165,7 @@ impl Reader<'_> {
                 new: !self.excluded.contains(&path),
             });
             self.loaded.insert(path.clone(), location);
-            location
+            (location, group)
         };
         let route = (path.clone(), scope);
         if !expand
@@ -180,7 +179,7 @@ impl Reader<'_> {
         // A later, shorter route can reach descendants beyond an earlier
         // path's depth limit. Reuse the same bytes and provenance entry.
         self.expanded.insert(route, depth);
-        let bytes = &self.groups[group][index].bytes;
+        let bytes = &self.groups[content_group][index].bytes;
         let paths = imports(&String::from_utf8_lossy(bytes));
         let parent = path.parent().unwrap_or(&path).to_owned();
         self.active.push(path);
@@ -193,7 +192,7 @@ impl Reader<'_> {
             } else {
                 parent.join(import)
             };
-            self.visit(Candidate { path, scope }, group, true, depth + 1);
+            self.visit(Candidate { path, scope }, child_group, true, depth + 1);
         }
         self.active.pop();
     }

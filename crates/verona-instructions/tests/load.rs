@@ -624,3 +624,27 @@ fn touching_an_imported_claude_file_promotes_it_to_a_fresh_discovery_root() {
             .is_none()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn aliased_user_and_project_discovery_roots_keep_both_scopes_and_order() {
+    use std::os::unix::fs::symlink;
+    let tmp = TempDir::new();
+    tmp.mkdir("user");
+    let direct = tmp.write("project/CLAUDE.md", "@rules.md");
+    let agents = tmp.write("project/AGENTS.md", "Project defaults.");
+    let rules = tmp.write("project/rules.md", "Project rules.");
+    let alias = tmp.path().join("user/CLAUDE.md");
+    symlink(direct, &alias).unwrap();
+    let snapshot = InstructionLoader::new(tmp.path().join("project"))
+        .with_user_dir(tmp.path().join("user"))
+        .load()
+        .unwrap();
+    assert_eq!(paths(&snapshot), [alias, agents, rules.clone()]);
+    assert!(
+        snapshot
+            .skipped
+            .iter()
+            .any(|s| s.path == rules && s.reason.contains("authorization"))
+    );
+}
