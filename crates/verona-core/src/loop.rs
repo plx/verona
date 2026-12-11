@@ -73,7 +73,6 @@ use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, Provide
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
 use verona_roles::resolve::Resolution;
-use verona_roles::role::RoleId;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
@@ -304,7 +303,7 @@ impl FailureRecord {
         }
     }
 
-    fn of(failure: &InvocationFailure, partial: Option<DecodedResponse>) -> Self {
+    pub(crate) fn of(failure: &InvocationFailure, partial: Option<DecodedResponse>) -> Self {
         let partial = match failure {
             InvocationFailure::Provider(ProviderError::StreamInterrupted { decoded, .. }) => {
                 Some((**decoded).clone())
@@ -331,9 +330,9 @@ impl FailureRecord {
 pub use crate::scope_tools::materialize::StoreMaterializer;
 
 /// A failed stream: why, and what was decoded before the failure.
-struct StreamFailure {
-    reason: InvocationFailure,
-    partial: Option<DecodedResponse>,
+pub(crate) struct StreamFailure {
+    pub(crate) reason: InvocationFailure,
+    pub(crate) partial: Option<DecodedResponse>,
 }
 
 impl StreamFailure {
@@ -358,7 +357,7 @@ pub struct AgentLoop {
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
-    providers: RoleProviders,
+    pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
     state: LoopState,
     cache_plan: Option<(
@@ -527,49 +526,22 @@ impl AgentLoop {
         invocations: &mut Vec<InvocationId>,
         operations: &mut Vec<OperationId>,
     ) -> Result<LoopStop, LoopError> {
-        for _ in 0..self.session.settings()?.loop_config()?.max_iterations.get() {
+        let limit = self.session.settings()?.loop_config()?.max_iterations.get();
+        while invocations.len() < limit {
             self.steering.drain(&mut self.session, None);
             if self.steering.interrupted() {
                 return Ok(LoopStop::Interrupted);
             }
             self.session.include_queued_messages()?;
-            self.enter(LoopState::Preparing);
-            let settings = self.session.settings()?;
-            let role = RoleId::from(settings.role.as_str());
-            let (prepared, provider, resolution) = self.prepare(&role, &settings)?;
-            let invocation_id = prepared.input.invocation_id;
-            let intent = self.record_prepared(&prepared, &resolution)?;
-            invocations.push(invocation_id);
-
-            self.enter(LoopState::Streaming);
-            let streamed = self
-                .stream(invocation_id, prepared.lowered, &provider)
-                .await;
-
-            self.enter(LoopState::Committing);
-            let response = match streamed {
-                Ok(response) => response,
-                Err(failure) => {
-                    let StreamFailure { reason, partial } = *failure;
-                    let (failed, partial) =
-                        self.record_failure(invocation_id, &reason, partial, intent)?;
-                    if self.steering.interrupted() {
-                        if let Some(partial) = partial {
-                            operations.extend(self.balance_interrupted_calls(
-                                &prepared.input,
-                                &partial,
-                                failed,
-                            )?);
-                        }
-                        return Ok(LoopStop::Interrupted);
-                    }
-                    return Err(LoopError::Invocation {
-                        invocation: invocation_id,
-                        reason,
-                    });
-                }
+            let Some((input, output, attempt)) = self
+                .invoke_with_retry(invocations, operations, limit)
+                .await?
+            else {
+                return Ok(LoopStop::Interrupted);
             };
-            let accepted = self.accept(&prepared.input, &response, intent)?;
+            let invocation_id = input.invocation_id;
+            let response = output.response;
+            let accepted = self.accept(&input, &response, output.output_ref, attempt)?;
 
             if !accepted.calls.is_empty() {
                 self.enter(LoopState::RunningOperations);
@@ -603,7 +575,7 @@ impl AgentLoop {
         Ok(LoopStop::IterationLimit)
     }
 
-    fn enter(&mut self, state: LoopState) {
+    pub(crate) fn enter(&mut self, state: LoopState) {
         if self.state != state {
             tracing::debug!(session = %self.session.id(), from = ?self.state, to = ?state, "loop state");
             self.state = state;
@@ -636,11 +608,11 @@ impl AgentLoop {
     }
 
     /// Prepares an invocation from the live path (#100).
-    fn prepare(
+    pub(crate) fn prepare(
         &mut self,
-        role: &RoleId,
+        choice: &Resolution,
         settings: &SessionSettings,
-    ) -> Result<(PreparedInvocation, RoleProvider, Resolution), LoopError> {
+    ) -> Result<(PreparedInvocation, RoleProvider), LoopError> {
         let session = &self.session;
         let state = session.state();
         if let Some(active) = state
@@ -660,7 +632,6 @@ impl AgentLoop {
             .revision
             .or(state.session.created_by)
             .ok_or(LoopError::NoControlRevision)?;
-        let choice = self.providers.candidates(settings, role)?.primary;
         let provider = self
             .providers
             .get(&choice.provider)
@@ -668,10 +639,10 @@ impl AgentLoop {
             .clone();
         let model = model_config(
             &settings.loop_config()?.model,
-            &choice,
+            choice,
             &provider.adapter.info().id,
         )?;
-        let resolution_ref = RecordedResolution::record(session, &choice)?;
+        let resolution_ref = RecordedResolution::record(session, choice)?;
         let input = PrepareInput {
             session_id: session.id(),
             invocation_id: session.next_id(),
@@ -701,23 +672,26 @@ impl AgentLoop {
         )?;
         let plan = placement.into_plan();
         self.cache_plan = plan.map(|plan| (choice.provider.clone(), choice.model.clone(), plan));
-        Ok((prepared, provider, choice))
+        Ok((prepared, provider))
     }
 
     /// Commits the frozen input and the intent to dispatch it, before
     /// anything is sent (spec 13.1). Returns the intent's event.
-    fn record_prepared(
+    pub(crate) fn record_prepared(
         &mut self,
         prepared: &PreparedInvocation,
         resolution: &Resolution,
+        prior_failure: Option<EventRef>,
     ) -> Result<EventRef, LoopError> {
         let invocation_id = prepared.input.invocation_id;
         let attribution = self.attribution(invocation_id, None)?;
         let prepared_id = self.session.next_id();
         let intent_id = self.session.next_id();
+        let mut frozen = EventDraft::new(prepared_id, ActorRef::Harness, prepared.payload())
+            .attributed(attribution.clone());
+        frozen.caused_by.extend(prior_failure);
         let rows = self.session.commit_recorded(vec![
-            EventDraft::new(prepared_id, ActorRef::Harness, prepared.payload())
-                .attributed(attribution.clone()),
+            frozen,
             EventDraft::new(
                 intent_id,
                 ActorRef::Harness,
@@ -737,7 +711,7 @@ impl AgentLoop {
 
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
-    async fn stream(
+    pub(crate) async fn stream(
         &mut self,
         invocation: InvocationId,
         lowered: LoweredRequest,
@@ -801,23 +775,20 @@ impl AgentLoop {
     /// provider received the request, so `invocation.dispatched` with the
     /// acknowledgment is committed first, in the same append (spec 13.1,
     /// 13.3). The failure does not erase that evidence.
-    fn record_failure(
+    pub(crate) fn record_failure(
         &mut self,
         invocation_id: InvocationId,
-        reason: &InvocationFailure,
-        partial: Option<DecodedResponse>,
-        intent: EventRef,
-    ) -> Result<(EventRef, Option<DecodedResponse>), LoopError> {
-        let mut record = FailureRecord::of(reason, partial);
-        record.interrupted = self.steering.interrupted();
+        record: &FailureRecord,
+        error_ref: verona_model::id::ObjectRef,
+        observed: EventRef,
+    ) -> Result<EventRef, LoopError> {
         let started = record
             .partial
             .as_ref()
             .is_some_and(|partial| partial.started);
-        let error_ref = self.session.put_json(&record)?;
         let attribution = self.attribution(invocation_id, None)?;
         let mut drafts = Vec::new();
-        let mut cause = intent;
+        let mut cause = observed;
         if started {
             let acknowledged = self.session.next_id();
             drafts.push(
@@ -851,7 +822,7 @@ impl AgentLoop {
         self.events.durable(&rows[rows.len() - 1], || {
             stream::finished(invocation_id, record.outcome(), record.partial.as_ref())
         });
-        Ok((self.session.event_ref(failed), record.partial))
+        Ok(self.session.event_ref(failed))
     }
 
     /// Records the response against its invocation and accepts its output
@@ -864,11 +835,11 @@ impl AgentLoop {
         &mut self,
         input: &InvocationInput,
         response: &DecodedResponse,
-        intent: EventRef,
+        output_ref: verona_model::id::ObjectRef,
+        observed: EventRef,
     ) -> Result<Accepted, LoopError> {
         let invocation_id = input.invocation_id;
         let attribution = self.attribution(invocation_id, None)?;
-        let output_ref = self.session.put_json(response)?;
         let completed_id = self.session.next_id();
         let completed_at = self.session.event_ref(completed_id);
         let completed = EventDraft::new(
@@ -879,7 +850,7 @@ impl AgentLoop {
                 progress: InvocationProgress::OutputReceived { output_ref },
             }),
         )
-        .caused_by(intent)
+        .caused_by(observed)
         .attributed(attribution.clone());
 
         let calls: Vec<ToolCallBlock> = response
@@ -1328,7 +1299,8 @@ mod tests {
         // Every step is an event, in order.
         let round_trip = [
             "invocation.prepared",
-            "invocation.dispatched",
+            "invocation.dispatched", // intent
+            "invocation.dispatched", // observed attempt
             "invocation.completed",
             "context.transition_committed",
             "operation.requested",
@@ -1345,7 +1317,7 @@ mod tests {
         ];
         expected.extend(round_trip);
         expected.extend(round_trip);
-        expected.extend(&round_trip[..4]);
+        expected.extend(&round_trip[..5]);
         assert_eq!(h.kinds(), expected);
     }
 
@@ -1458,7 +1430,9 @@ mod tests {
     #[tokio::test]
     async fn a_provider_failure_is_recorded_against_its_invocation() {
         let mut h = Harness::new(
-            Script::new().turn(Turn::error(ProviderError::Server(ErrorDetail::new("boom")))),
+            Script::new().turn(Turn::error(ProviderError::InvalidRequest(
+                ErrorDetail::new("boom"),
+            ))),
             10,
         );
         let entries = h.live().len();
@@ -1468,7 +1442,7 @@ mod tests {
         };
         assert!(matches!(
             reason,
-            InvocationFailure::Provider(ProviderError::Server(_))
+            InvocationFailure::Provider(ProviderError::InvalidRequest(_))
         ));
         let record = h.state().invocations.get(invocation).expect("invocation");
         assert_eq!(record.status, DispatchStatus::Failed);

@@ -384,6 +384,38 @@ mod tests {
     }
 
     #[test]
+    fn historical_dispatches_without_attempt_objects_remain_readable() {
+        let old = serde_json::json!({"type":"dispatch_attempted"});
+        let step: InvocationProgress = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(round_trip(&step), old);
+        let mut record = InvocationRecord::prepared(input(&SequentialIdGen::new()));
+        record.record(&step);
+        assert_eq!(record.status, DispatchStatus::DispatchAttempted);
+        assert_eq!(record.transport_attempts, []);
+        assert!(round_trip(&record).get("transport_attempts").is_none());
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn dispatch_history_retains_observed_references_in_order(
+            observations in proptest::collection::vec(proptest::option::of(proptest::prelude::any::<u64>()), 0..64)
+        ) {
+            let mut record = InvocationRecord::prepared(input(&SequentialIdGen::new()));
+            let mut expected = Vec::new();
+            for sample in observations {
+                let attempt_ref = sample.map(|value| ObjectRef::of(&value.to_le_bytes()));
+                record.record(&InvocationProgress::DispatchIntended);
+                record.record(&InvocationProgress::DispatchAttempted { attempt_ref });
+                expected.extend(attempt_ref);
+            }
+            record.record(&InvocationProgress::OutcomeUnknown);
+            proptest::prop_assert_eq!(&record.transport_attempts, &expected);
+            proptest::prop_assert!(!record.model_received());
+            round_trip(&record);
+        }
+    }
+
+    #[test]
     fn progress_round_trips_and_maps_to_status() {
         let ids = SequentialIdGen::new();
         let invocation_id: InvocationId = ids.next_id();
