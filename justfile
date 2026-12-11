@@ -38,6 +38,10 @@ fmt-check:
 config-reference:
     VERONA_UPDATE_CONFIG_REFERENCE=1 cargo test --locked -p verona-config --test reference
 
+# Compare Agent Skills fixture acceptance with the isolated upstream validator.
+skill-conformance:
+    python3 crates/verona-skills/tests/reference/check.py
+
 # Build the docs, failing on any rustdoc warning.
 doc *args:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps {{ args }}
