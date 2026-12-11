@@ -13,6 +13,7 @@
 //! 3. The file named by [`ProviderCredentials::file`].
 //! 4. The helper command named by [`ProviderCredentials::helper`], whose
 //!    standard output is the key.
+//! 5. The Verona credential store (OS keychain or headless Linux private file).
 //!
 //! A blank value (empty or only whitespace) counts as absent at every step,
 //! so `ANTHROPIC_API_KEY=""` falls through to the next source. Values are
@@ -22,7 +23,7 @@
 //! falling through, so a misconfiguration is reported instead of hidden.
 //!
 //! Errors and [`KeySource`] values name where a key came from, never the key.
-//! Keychain storage (#164) and OAuth (#199) are later sources in this chain.
+//! OAuth (#199) is a later source in this chain.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -39,7 +40,11 @@ use secrecy::ExposeSecret;
 use secrecy::zeroize::Zeroize;
 use serde::{Deserialize, Serialize};
 
-use crate::secret::ApiKey;
+use crate::{
+    keychain::{CredentialStore, StoreError},
+    secret::ApiKey,
+};
+use verona_config::paths::{PathsError, StorageLayout};
 
 /// Default environment variable names, by provider id.
 ///
@@ -177,11 +182,14 @@ pub enum KeySource {
     File(PathBuf),
     /// The helper command with this program name.
     Helper(String),
+    /// The host-owned credential store.
+    Stored,
 }
 
 impl fmt::Display for KeySource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stored => f.write_str("credential store"),
             Self::Override => f.write_str("explicit override"),
             Self::Env(name) => write!(f, "environment variable {name}"),
             Self::File(path) => write!(f, "file {}", path.display()),
@@ -206,6 +214,12 @@ pub struct ResolvedKey {
 /// Messages name providers, variables, paths and programs, never a key.
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError {
+    /// The host-owned storage layout could not be resolved.
+    #[error("cannot locate host credential storage: {0}")]
+    Layout(#[from] PathsError),
+    /// The configured credential store failed its privacy checks or was unavailable.
+    #[error(transparent)]
+    Store(#[from] StoreError),
     /// No source yielded a non-blank key.
     #[error("no credentials for provider `{provider}`; checked {}", describe(.checked))]
     NotFound {
@@ -318,7 +332,15 @@ pub trait CredentialCheck {
 pub struct CredentialResolver<E = ProcessEnv> {
     config: CredentialsConfig,
     env: E,
+    store: StoreLookup,
     overrides: BTreeMap<String, ApiKey>,
+}
+
+#[derive(Debug, Clone)]
+enum StoreLookup {
+    None,
+    Process,
+    Provided(CredentialStore),
 }
 
 /// Shows the configuration and which providers have overrides. The
@@ -328,6 +350,7 @@ impl<E> fmt::Debug for CredentialResolver<E> {
         f.debug_struct("CredentialResolver")
             .field("config", &self.config)
             .field("env", &format_args!("<omitted>"))
+            .field("store", &self.store)
             .field("overrides", &self.overrides.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -337,19 +360,30 @@ impl CredentialResolver<ProcessEnv> {
     /// Creates a resolver over the process environment.
     #[must_use]
     pub fn new(config: CredentialsConfig) -> Self {
-        Self::with_env(config, ProcessEnv)
+        let mut resolver = Self::with_env(config, ProcessEnv);
+        resolver.store = StoreLookup::Process;
+        resolver
     }
 }
 
 impl<E: EnvSource> CredentialResolver<E> {
-    /// Creates a resolver over a custom environment source.
+    /// Creates an isolated resolver over a custom environment source.
+    /// Use [`Self::with_store`] to attach a specific credential store.
     #[must_use]
     pub fn with_env(config: CredentialsConfig, env: E) -> Self {
         Self {
             config,
             env,
+            store: StoreLookup::None,
             overrides: BTreeMap::new(),
         }
+    }
+
+    /// Adds a specific host store as the final source in the resolver chain.
+    #[must_use]
+    pub fn with_store(mut self, store: CredentialStore) -> Self {
+        self.store = StoreLookup::Provided(store);
+        self
     }
 
     /// Sets an explicit key for `provider`, which wins over every other
@@ -391,7 +425,7 @@ impl<E: EnvSource> CredentialResolver<E> {
 
     /// Resolves the key for `provider`.
     ///
-    /// This may read a file or run a helper command.
+    /// This may read a file, run a helper command, or access the OS keychain.
     ///
     /// # Errors
     ///
@@ -420,11 +454,8 @@ impl<E: EnvSource> CredentialResolver<E> {
             checked.push(KeySource::Env(name));
         }
 
-        let Some(settings) = self.config.provider(provider) else {
-            return Err(not_found(provider, checked));
-        };
-
-        if let Some(file) = &settings.file {
+        let settings = self.config.provider(provider);
+        if let Some(file) = settings.and_then(|config| config.file.as_ref()) {
             let path = self.expand_home(file);
             let contents =
                 std::fs::read_to_string(&path).map_err(|source| CredentialError::ReadFile {
@@ -441,7 +472,9 @@ impl<E: EnvSource> CredentialResolver<E> {
             checked.push(KeySource::File(path));
         }
 
-        if let Some(argv) = &settings.helper {
+        if let Some(settings) = settings
+            && let Some(argv) = &settings.helper
+        {
             let Some((program, args)) = argv.split_first() else {
                 return Err(CredentialError::EmptyHelper {
                     provider: provider.to_owned(),
@@ -455,6 +488,24 @@ impl<E: EnvSource> CredentialResolver<E> {
             checked.push(source);
         }
 
+        let platform;
+        let store = match &self.store {
+            StoreLookup::None => return Err(not_found(provider, checked)),
+            StoreLookup::Provided(store) => store,
+            StoreLookup::Process => {
+                platform = CredentialStore::new(&StorageLayout::from_env()?);
+                &platform
+            }
+        };
+        if let Some(key) = store.get(provider)?
+            && !key.is_blank()
+        {
+            return Ok(ResolvedKey {
+                key,
+                source: KeySource::Stored,
+            });
+        }
+        checked.push(KeySource::Stored);
         Err(not_found(provider, checked))
     }
 

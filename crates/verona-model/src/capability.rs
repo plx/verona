@@ -52,6 +52,12 @@ pub enum Error {
 }
 
 impl Manual {
+    /// This manual's single model-visible index line.
+    #[must_use]
+    pub fn listing_line(&self) -> String {
+        listing_line(&self.name, &self.description)
+    }
+
     /// Validates the index text and the full manual.
     ///
     /// # Errors
@@ -82,6 +88,9 @@ impl Manual {
 }
 
 impl Index {
+    /// Header sent for a nonempty capability index, including its line ending.
+    pub const HEADING: &'static str = "Available capabilities:\n";
+
     /// Validates a manual and adds its content reference. A rejected entry
     /// leaves any prior listing untouched.
     ///
@@ -121,10 +130,14 @@ impl Index {
     pub fn lines(&self) -> String {
         self.0
             .iter()
-            .map(|(name, listing)| format!("{name}: {}", listing.description))
+            .map(|(name, listing)| listing_line(name, &listing.description))
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+fn listing_line(name: &str, description: &str) -> String {
+    format!("{name}: {description}")
 }
 
 /// An original capability entry with the requested lifetime. Region retention
