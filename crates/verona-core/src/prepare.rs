@@ -233,6 +233,10 @@ pub struct FrozenModelConfig {
     /// The configuration the request was built with.
     #[serde(flatten)]
     pub config: ModelConfig,
+    /// The recorded role resolution for an engine invocation (#109).
+    /// Older frozen inputs and standalone preparation have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_resolution_ref: Option<ObjectRef>,
     /// The adapter's semantic headers, such as an API version. Never
     /// credentials.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1031,6 +1035,17 @@ pub fn prepare(
     adapter: &dyn ProviderAdapter,
     store: &dyn ObjectStore,
 ) -> Result<PreparedInvocation, PrepareError> {
+    prepare_resolved(input, materializer, hooks, adapter, store, None)
+}
+
+pub(crate) fn prepare_resolved(
+    input: &PrepareInput<'_>,
+    materializer: &dyn Materialize,
+    hooks: &dyn PrepareHooks,
+    adapter: &dyn ProviderAdapter,
+    store: &dyn ObjectStore,
+    role_resolution_ref: Option<ObjectRef>,
+) -> Result<PreparedInvocation, PrepareError> {
     let preamble_ref = input.preamble.object_ref().map_err(PrepareError::Encode)?;
     if preamble_ref != input.epoch.preamble_ref {
         return Err(PrepareError::PreambleMismatch {
@@ -1086,6 +1101,7 @@ pub fn prepare(
         store,
         &FrozenModelConfig {
             config: input.config.clone(),
+            role_resolution_ref,
             headers: lowered.headers.clone(),
         },
     )?;

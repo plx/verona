@@ -47,6 +47,13 @@ impl InvocationEvents {
         }
     }
 
+    pub(crate) fn role_error(&self, session: SessionId, error: &crate::roles::RoleError) {
+        let event = Ephemeral::Error {
+            error: ErrorInfo::new(ErrorKind::RoleResolution, error.to_string()),
+        };
+        let _ = self.0.send(EphemeralEvent::new(session, event).into());
+    }
+
     pub(crate) fn durable(&self, row: &RawEvent, build: impl FnOnce() -> Durable) {
         if self.0.receiver_count() != 0 {
             let event = DurableEvent::new(
@@ -115,7 +122,11 @@ fn live_update(
     })
 }
 
-pub(crate) fn started(prepared: &PreparedInvocation, attempt: Option<AttemptId>) -> Durable {
+pub(crate) fn started(
+    prepared: &PreparedInvocation,
+    attempt: Option<AttemptId>,
+    resolution: &verona_roles::resolve::Resolution,
+) -> Durable {
     let effort = prepared
         .request
         .reasoning
@@ -124,8 +135,8 @@ pub(crate) fn started(prepared: &PreparedInvocation, attempt: Option<AttemptId>)
     Durable::InvocationStarted {
         invocation: prepared.input.invocation_id,
         attempt,
-        role: "main".into(),
-        provider: prepared.input.adapter_id.clone(),
+        role: resolution.role.to_string(),
+        provider: resolution.provider.to_string(),
         model: prepared.lowered.model.to_string(),
         effort: effort.map(|effort| match effort {
             ReasoningEffort::None => Effort::None,
