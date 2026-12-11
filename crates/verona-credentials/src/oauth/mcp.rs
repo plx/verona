@@ -142,6 +142,18 @@ impl TokenStore {
         Ok(self.account(target).access_token()?)
     }
 
+    /// Reads the scopes granted by the issuer so a scope upgrade can retain earlier access.
+    /// Older records and absent grants return an empty list.
+    ///
+    /// # Errors
+    /// Reports an invalid credential record or native storage failure.
+    pub fn granted_scopes(&self, target: &Target) -> Result<Vec<String>, McpError> {
+        Ok(self
+            .account(target)
+            .read()?
+            .map_or_else(Vec::new, |record| record.scopes.clone()))
+    }
+
     /// Removes the selected grant. Registrations shared by other resources remain usable.
     ///
     /// # Errors
@@ -164,6 +176,26 @@ impl TokenStore {
         scopes: &[String],
         present: impl FnOnce(&Url) -> Result<(), OAuthError>,
     ) -> Result<(), McpError> {
+        self.sign_in_while(target, server, metadata, scopes, || true, present)
+    }
+
+    /// Signs in while a host request remains active. Cancelling the request stops the
+    /// loopback listener and prevents a later callback from replacing the stored grant.
+    ///
+    /// # Errors
+    /// Returns a cancellation, authorization or storage error.
+    pub fn sign_in_while(
+        &self,
+        target: &Target,
+        server: &ServerMetadata,
+        metadata: &ClientMetadata,
+        scopes: &[String],
+        active: impl Fn() -> bool,
+        present: impl FnOnce(&Url) -> Result<(), OAuthError>,
+    ) -> Result<(), McpError> {
+        if !active() {
+            return Err(OAuthError::Cancelled.into());
+        }
         if server.issuer != target.issuer {
             return Err(McpError::Issuer);
         }
@@ -177,9 +209,10 @@ impl TokenStore {
             server.authorization_response_iss_parameter_supported,
         ));
         client.scopes = scopes.to_vec();
-        Ok(client.sign_in_browser(
+        Ok(client.sign_in_browser_while(
             &self.account(target),
             &server.authorization_endpoint,
+            active,
             present,
         )?)
     }

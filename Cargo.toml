@@ -93,6 +93,7 @@ serde-saphyr = { version = "3.0.0", default-features = false, features = ["deser
 unicode-normalization = "0.1.26"
 bytes = "1.12"
 http = "1.6"
+sse-stream = "0.2.6"
 uuid = { version = "1.29", features = ["v7", "serde"] }
 base64 = "0.23.1"
 notify = "=9.0.0"

@@ -21,6 +21,7 @@
 //! # }
 //! ```
 
+pub mod authorization;
 pub mod config;
 mod connection;
 
@@ -61,6 +62,8 @@ pub enum Endpoint {
     },
     /// Connect to a Streamable HTTP server.
     Http(Url),
+    /// Connect to an approved OAuth-protected Streamable HTTP server.
+    AuthorizedHttp(authorization::AuthorizedEndpoint),
 }
 
 impl fmt::Debug for Endpoint {
@@ -70,6 +73,7 @@ impl fmt::Debug for Endpoint {
                 .debug_struct("Stdio")
                 .field("program", program)
                 .finish_non_exhaustive(),
+            Self::AuthorizedHttp(endpoint) => fmt::Debug::fmt(endpoint, f),
             Self::Http(url) => f
                 .debug_tuple("Http")
                 .field(&url.origin().ascii_serialization())

@@ -62,6 +62,9 @@ pub enum OAuthError {
     /// A refresh failed. The existing record is preserved.
     #[error("OAuth token refresh failed; sign in again if authorization has expired")]
     Refresh,
+    /// The calling host abandoned an interactive login.
+    #[error("OAuth sign-in cancelled")]
+    Cancelled,
     /// A stored, expired credential has no refresh token.
     #[error("the OAuth credential expired; sign in again")]
     Expired,
@@ -129,8 +132,21 @@ impl OAuthClient {
         authorization_url: &str,
         present: impl FnOnce(&Url) -> Result<(), OAuthError>,
     ) -> Result<(), OAuthError> {
+        self.sign_in_browser_while(account, authorization_url, || true, present)
+    }
+
+    fn sign_in_browser_while(
+        &self,
+        account: &OAuthAccount,
+        authorization_url: &str,
+        active: impl Fn() -> bool,
+        present: impl FnOnce(&Url) -> Result<(), OAuthError>,
+    ) -> Result<(), OAuthError> {
         crate::keychain::check_name(&account.name)?;
-        let tokens = browser::authorize(self, authorization_url, present)?;
+        let tokens = browser::authorize(self, authorization_url, &active, present)?;
+        if !active() {
+            return Err(OAuthError::Cancelled);
+        }
         account.replace(self, &tokens)
     }
 
@@ -247,6 +263,7 @@ impl OAuthAccount {
         // by a synchronous host or from within an existing async runtime.
         let mut client = OAuthClient::new(&record.client_id, &record.token_url)?;
         client.resource.clone_from(&record.resource);
+        client.scopes.clone_from(&record.scopes);
         let token = RefreshToken::new(record.refresh_token.clone().ok_or(OAuthError::Expired)?);
         let tokens = thread::scope(|scope| {
             scope
@@ -324,6 +341,8 @@ struct Record {
     token_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scopes: Vec<String>,
     access_token: String,
     refresh_token: Option<String>,
     expires_at: Option<u64>,
@@ -358,6 +377,15 @@ impl Record {
             client_id: client.client_id.clone(),
             token_url: client.token_url.to_string(),
             resource: client.resource.clone(),
+            scopes: response.scopes().map_or_else(
+                || client.scopes.clone(),
+                |scopes| {
+                    scopes
+                        .iter()
+                        .map(|scope| scope.as_str().to_owned())
+                        .collect()
+                },
+            ),
             access_token: access.clone(),
             refresh_token: response
                 .refresh_token()
