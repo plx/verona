@@ -1,7 +1,7 @@
 //! Project engine, session command dispatch and the active writer (#116).
 
 mod children;
-pub use children::{ChildLimits, ChildResult, ChildSession, ChildStatus};
+pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
 
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;
@@ -336,11 +336,20 @@ impl Engine {
         }
         let mut agent = self.start(session)?;
         if let Some(child) = child {
-            agent
-                .session_mut()
-                .inherit_child_settings(child.mode, child.allowance, child.parent.cause)
+            let session = agent.session_mut();
+            session
+                .inherit_child_settings(
+                    child.initial.parent_mode,
+                    child.initial.allowance,
+                    child.parent.cause,
+                )
                 .map_err(storage)?;
-            children::receive(agent.session_mut(), &child.task)?;
+            if let Some(role) = &child.initial.selection {
+                session
+                    .inherit_child_role(role, &child.initial.overrides, child.parent.cause)
+                    .map_err(storage)?;
+            }
+            children::receive(session, &child.task)?;
         }
         let rows = staging.read_events(&id, Seq::ZERO).map_err(storage)?;
         env.journal

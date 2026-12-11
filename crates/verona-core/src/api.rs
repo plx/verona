@@ -258,5 +258,6 @@ impl Cursor {
 mod approvals;
 mod engine;
 pub use engine::{
-    ChildLimits, ChildResult, ChildSession, ChildStatus, Engine, EngineBuilder, SessionHandle,
+    ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus, Engine, EngineBuilder,
+    SessionHandle,
 };

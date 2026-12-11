@@ -84,6 +84,10 @@ enum Values {
     User {
         control: Control,
     },
+    ChildRole {
+        role: String,
+        overrides: BTreeMap<String, ModelOverride>,
+    },
 }
 
 pub(crate) fn loop_catalog_ref(
@@ -101,7 +105,7 @@ pub(crate) fn loop_catalog_ref(
 }
 
 /// A role's current model pin.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOverride {
     /// The required adapter.
     pub provider: String,
@@ -165,6 +169,10 @@ impl SessionSettings {
                     }
                 }
                 self.apply_layer(&values)?;
+            }
+            Values::ChildRole { role, overrides } => {
+                self.role = role;
+                self.overrides.extend(overrides);
             }
             Values::User { control } => match control {
                 Control::Role { role } => self.role = role,
@@ -338,6 +346,29 @@ impl Session {
     pub fn apply_config(&mut self, config: &Config) -> Result<Vec<EventRef>, SettingsError> {
         let drafts = self.config_drafts(config)?;
         Ok(self.commit(drafts)?)
+    }
+
+    pub(crate) fn inherit_child_role(
+        &mut self,
+        selection: &crate::api::ChildRole,
+        inherited: &BTreeMap<String, ModelOverride>,
+        cause: EventRef,
+    ) -> Result<(), SettingsError> {
+        let role = selection.role.to_string();
+        let mut overrides = inherited.clone();
+        if let Some(pin) = &selection.model {
+            overrides.insert(role.clone(), pin.clone());
+        }
+        let draft = self
+            .settings_draft(
+                &Values::ChildRole { role, overrides },
+                ConfigLayer::Invocation,
+                ActorRef::Harness,
+                "child role selection".into(),
+            )?
+            .caused_by(cause);
+        self.commit(vec![draft])?;
+        Ok(())
     }
 
     pub(crate) fn inherit_child_settings(
