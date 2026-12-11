@@ -63,8 +63,9 @@ impl Tool for PatchTool {
         let text = args["patch"]
             .as_str()
             .ok_or_else(|| ToolError::invalid_arguments("patch must be a string"))?;
-        let patch = Patch::parse(text).map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
-        let applied = patch
+        let operations =
+            Patch::parse(text).map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
+        let applied = operations
             .apply(access.env.as_ref(), &self.0, |given, real| {
                 !ctx.cancellation().is_cancelled()
                     && access.paths.get(given).is_some_and(|p| p == real)

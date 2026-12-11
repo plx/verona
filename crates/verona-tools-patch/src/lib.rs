@@ -36,6 +36,17 @@ struct ApplyPatchArgs {
 #[derive(Debug)]
 pub struct Patch(ApplyPatchArgs);
 
+/// One path that a host must authorize before permitting a patch.
+#[derive(Debug)]
+pub struct PlannedPath<'a> {
+    /// Original spelling, available to path-based tool rules.
+    pub given: &'a Path,
+    /// Absolute, normalized spelling inside the environment.
+    pub absolute: PathBuf,
+    /// Outermost ancestor that an earlier hunk will unlink, if any.
+    pub removed_ancestor: Option<PathBuf>,
+}
+
 /// A filesystem mutation that completed, including those preceding a failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -87,6 +98,36 @@ impl Patch {
             let (source, dest) = hunk.paths();
             std::iter::once(source).chain(dest)
         })
+    }
+
+    /// Resolve each source and destination before dispatch, accounting for earlier unlinks.
+    ///
+    /// # Errors
+    /// Returns an environment error if a supplied path is outside the allowed roots.
+    pub fn plan_paths(&self, env: &dyn Environment) -> Result<Vec<PlannedPath<'_>>, EnvError> {
+        let mut removed = BTreeSet::new();
+        let mut paths = Vec::new();
+        for hunk in &self.0.hunks {
+            let (source, dest) = hunk.paths();
+            for given in std::iter::once(source).chain(dest) {
+                let absolute = env.resolve(given)?;
+                let removed_ancestor = absolute
+                    .ancestors()
+                    .skip(1)
+                    .filter(|a| removed.contains(*a))
+                    .last()
+                    .map(Path::to_owned);
+                paths.push(PlannedPath {
+                    given,
+                    absolute,
+                    removed_ancestor,
+                });
+            }
+            if matches!(hunk, Hunk::DeleteFile { .. }) || dest.is_some_and(|d| d != source) {
+                removed.insert(env.resolve(source)?);
+            }
+        }
+        Ok(paths)
     }
 
     /// Apply this patch through the environment and shared file tracker.
@@ -256,18 +297,15 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
         Ok(())
     }
 
-    async fn preflight(&self, given: &Path, removed: &BTreeSet<PathBuf>) -> Result<(), String> {
-        let path = self.env.resolve(given).map_err(|e| e.to_string())?;
+    async fn preflight(&self, planned: &PlannedPath<'_>) -> Result<(), String> {
+        let given = planned.given;
+        let path = &planned.absolute;
         // A preceding unlink can turn a file (or a symlink to one) into a
         // directory. In that case the future target is relative to the real
         // parent of the unlinked entry, independent of its old link target.
-        if let Some(ancestor) = path
-            .ancestors()
-            .skip(1)
-            .filter(|a| removed.contains(*a))
-            .last()
+        if let Some(ancestor) = &planned.removed_ancestor
             && matches!(
-                self.env.physical_path(&path).await,
+                self.env.physical_path(path).await,
                 Err(EnvError::NotADirectory { .. })
             )
             && let Some(parent) = ancestor.parent()
@@ -283,7 +321,7 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                 return Err(format!("Permission denied for {}", given.display()));
             }
             self.files
-                .check_write(&path, None)
+                .check_write(path, None)
                 .map_err(|e| e.to_string())?;
             return Ok(());
         }
@@ -301,16 +339,9 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
         // Refuse a stale or denied later path before mutating an earlier file.
         // A never-created path is valid here since an earlier hunk may create it.
         let mut checked_paths = BTreeSet::new();
-        let mut removed = BTreeSet::new();
-        for hunk in &patch.0.hunks {
-            let (source, dest) = hunk.paths();
-            for given in std::iter::once(source).chain(dest) {
-                if checked_paths.insert(given) {
-                    self.preflight(given, &removed).await?;
-                }
-            }
-            if matches!(hunk, Hunk::DeleteFile { .. }) || dest.is_some_and(|d| d != source) {
-                removed.insert(self.env.resolve(source).map_err(|e| e.to_string())?);
+        for planned in patch.plan_paths(self.env).map_err(|e| e.to_string())? {
+            if checked_paths.insert(planned.given) {
+                self.preflight(&planned).await?;
             }
         }
         for hunk in &patch.0.hunks {

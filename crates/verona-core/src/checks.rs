@@ -33,6 +33,15 @@ use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::result::ToolResult;
 
 pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
+    if call.name == "apply_patch"
+        && let Some(files) = result
+            .structured
+            .as_ref()
+            .and_then(|v| v["files"].as_array())
+    {
+        // A later hunk can fail after earlier mutations have committed.
+        return !files.is_empty();
+    }
     !result.is_error
         && matches!(
             call.name.as_str(),

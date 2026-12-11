@@ -150,7 +150,7 @@ fn translate(
     }
     let paths = path_patterns(effect, source, spec)?;
     let names: &[&str] = match (name, effect) {
-        ("Edit", _) => &["edit", "multi_edit", "write"],
+        ("Edit", _) => &["edit", "multi_edit", "write", "apply_patch"],
         ("Read", Effect::Ask) => &["read", "grep", "glob", "list"],
         _ => &["read"],
     };

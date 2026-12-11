@@ -54,6 +54,7 @@ impl ModelFamily {
 
     /// Select the longest registered family matching a model component, then try
     /// the catalog family for aliases such as the OpenAI reasoning models.
+    #[must_use]
     pub fn select<'a, T>(
         families: &'a std::collections::BTreeMap<Self, T>,
         model: &str,

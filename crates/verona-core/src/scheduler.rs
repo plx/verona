@@ -296,8 +296,8 @@ impl AgentLoop {
                 .execute_batch(&pending, invocation, interrupted)
                 .await?;
             for (op, (result, end, report)) in pending.into_iter().zip(results) {
-                if matches!(end, End::Known) && !result.is_error {
-                    self.observe_local_file(op.call);
+                if matches!(end, End::Known) {
+                    self.observe_local_file(op.call, &result);
                 }
                 edited |=
                     matches!(end, End::Known) && crate::checks::changed_file(op.call, &result);
@@ -674,25 +674,7 @@ impl AgentLoop {
             decision,
             mut denied,
             access,
-        } = if call.name == "apply_patch"
-            && self
-                .setup
-                .tools
-                .get(&call.name)
-                .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
-        {
-            patch::evaluate(&info, call, matcher, paths, env, mode)
-        } else {
-            let mut args = call.arguments.clone();
-            let denied = paths.and_then(|p| check_argument_path(&info, &mut args, p, env).err());
-            let decision = call_decision(matcher, &info, call, &args, mode);
-            patch::Arguments {
-                args,
-                decision,
-                denied,
-                access: None,
-            }
-        };
+        } = self.checked_arguments(&info, call, matcher, paths, env, mode);
         denied = denied.or_else(|| self.edit_denial(invocation, &call.name));
         if !self.setup.tools.contains(&call.name) {
             denied = Some(format!("unknown tool {}", call.name));

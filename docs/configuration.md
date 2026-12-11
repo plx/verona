@@ -140,7 +140,7 @@ deny = ["Bash(git clean:*)"]
 | `Bash(git:*)` or `Bash(git *)` | Shell command pattern `git *`, including bare `git` |
 | `Bash(printf 'two words')` | Shell command with a single argument containing a space |
 | `Read(~/notes/**)` in an allow list | The `read` tool on the home-relative `notes` directory and its descendants |
-| `Edit(/src/**)` in a project ask list | The `edit`, `multi_edit` and `write` tools on the workspace's `src` directory and its descendants |
+| `Edit(/src/**)` in a project ask list | The `edit`, `multi_edit`, `write` and `apply_patch` tools on the workspace's `src` directory and its descendants |
 | `Edit(//tmp/notes/**)` | File edits anchored at the absolute directory `/tmp/notes` |
 | `mcp__issues__list_*` | Registered MCP tool names matching the `list_` prefix on the `issues` server |
 
