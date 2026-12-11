@@ -207,6 +207,17 @@ impl AdapterInfo {
     }
 }
 
+/// Known request-wide limits on native media supplied by a provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MediaLimits {
+    /// Maximum number of native images.
+    pub images: usize,
+    /// Maximum total pages in inline PDFs.
+    pub pdf_pages: usize,
+    /// Maximum aggregate size of encoded inline media.
+    pub inline_bytes: usize,
+}
+
 /// What a model supports through an adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[expect(
@@ -224,6 +235,9 @@ pub struct Capabilities {
     pub images: bool,
     /// Whether document blocks are accepted as input.
     pub documents: bool,
+    /// Aggregate limits used to choose which retained tool results can still be sent natively.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_limits: Option<MediaLimits>,
     /// Whether the model can call several tools in one turn.
     pub parallel_tool_calls: bool,
 }

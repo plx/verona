@@ -119,6 +119,15 @@ fn output(result: ToolResult) -> Result<ToolOutput, ApiError> {
         content.push(match block {
             ResultContent::Text { text } => ToolContent::Text { text },
             ResultContent::Image { media_type, data } => ToolContent::Image { media_type, data },
+            ResultContent::Document {
+                media_type,
+                data,
+                title,
+            } => ToolContent::Document {
+                media_type,
+                data,
+                title,
+            },
             _ => return Err(ApiError::Unsupported("tool output block")),
         });
     }
