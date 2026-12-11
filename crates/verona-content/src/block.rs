@@ -335,6 +335,10 @@ pub struct ReasoningBlock {
     /// The provider's id for this reasoning, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
+    /// The provider's final replay item, including part order and native fields.
+    /// Older recordings contain only the canonical fields above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativePayload>,
     /// Where this reasoning may be replayed, if it is provider-bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<ProviderBinding>,

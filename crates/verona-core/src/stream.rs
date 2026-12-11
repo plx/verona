@@ -134,6 +134,7 @@ fn live_update(
             usage: usage(counts),
         },
         ProviderEvent::ResponseStart { .. }
+        | ProviderEvent::ReasoningMetadata { .. }
         | ProviderEvent::Stop { .. }
         | ProviderEvent::Passthrough(_) => return None,
     })

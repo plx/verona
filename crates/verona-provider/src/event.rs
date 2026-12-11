@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verona_content::block::{Citation, ContentBlock};
+use verona_content::block::{Citation, ContentBlock, NativePayload};
 
 use crate::error::EventSequenceError;
 
@@ -66,6 +66,15 @@ pub enum ProviderEvent {
         /// The block's index.
         index: usize,
     },
+    /// A finalized provider snapshot for stateless replay. It may enrich a
+    /// completed reasoning block before the response stops. It never reopens
+    /// the block or changes the canonical text, ciphertext or completion state.
+    ReasoningMetadata {
+        /// Index of the reasoning block.
+        index: usize,
+        /// Complete provider-tagged native item.
+        payload: NativePayload,
+    },
     /// Token counts so far.
     Usage(Usage),
     /// The response is complete.
@@ -86,6 +95,7 @@ impl ProviderEvent {
             Self::BlockStart { .. } => "block_start",
             Self::BlockDelta { .. } => "block_delta",
             Self::BlockStop { .. } => "block_stop",
+            Self::ReasoningMetadata { .. } => "reasoning_metadata",
             Self::Usage(_) => "usage",
             Self::Stop { .. } => "stop",
             Self::Passthrough(_) => "passthrough",
@@ -434,6 +444,21 @@ impl ResponseAccumulator {
                 let (block, slot) = self.open_block(*index)?;
                 finish_block(block, slot);
                 slot.stopped = true;
+            }
+            ProviderEvent::ReasoningMetadata { index, payload } => {
+                let block = self
+                    .response
+                    .blocks
+                    .get_mut(*index)
+                    .ok_or(EventSequenceError::UnknownBlock { index: *index })?;
+                let ContentBlock::Reasoning(reasoning) = block else {
+                    return Err(EventSequenceError::DeltaMismatch {
+                        index: *index,
+                        delta: event.kind(),
+                        block: block.kind(),
+                    });
+                };
+                reasoning.native = Some(payload.clone());
             }
             ProviderEvent::Usage(usage) => self.response.usage.merge(usage),
             ProviderEvent::Stop { reason } => {

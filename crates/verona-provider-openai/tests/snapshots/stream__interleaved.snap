@@ -145,6 +145,29 @@ expression: "serde_json::to_string_pretty(&golden(fixture)).expect(\"fixture dec
       "index": 2
     },
     {
+      "event": "reasoning_metadata",
+      "index": 2,
+      "payload": {
+        "provider": "openai",
+        "value": {
+          "encrypted_content": "encrypted-fixture",
+          "id": "rs_fixture",
+          "status": "completed",
+          "summary": [
+            {
+              "text": "Checked the inputs.",
+              "type": "summary_text"
+            },
+            {
+              "text": "Ready.",
+              "type": "summary_text"
+            }
+          ],
+          "type": "reasoning"
+        }
+      }
+    },
+    {
       "event": "block_stop",
       "index": 2
     },
@@ -216,6 +239,25 @@ expression: "serde_json::to_string_pretty(&golden(fixture)).expect(\"fixture dec
           "provider": "openai"
         },
         "encrypted": "encrypted-fixture",
+        "native": {
+          "provider": "openai",
+          "value": {
+            "encrypted_content": "encrypted-fixture",
+            "id": "rs_fixture",
+            "status": "completed",
+            "summary": [
+              {
+                "text": "Checked the inputs.",
+                "type": "summary_text"
+              },
+              {
+                "text": "Ready.",
+                "type": "summary_text"
+              }
+            ],
+            "type": "reasoning"
+          }
+        },
         "provider_id": "rs_fixture",
         "summary": [
           "Checked the inputs.",

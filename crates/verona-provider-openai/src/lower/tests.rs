@@ -369,3 +369,101 @@ fn structured_responses_preserve_verbosity_and_fall_back_for_unsupported_shapes(
         assert!(checked(&request).1.get("text").is_none());
     }
 }
+
+#[test]
+fn nonreasoning_catalog_models_omit_replay_and_reject_active_controls() {
+    let mut req = CanonicalRequest::new("gpt-4.1");
+    let block = ReasoningBlock {
+        encrypted: Some("opaque".into()),
+        binding: Some(ProviderBinding::provider(PROVIDER)),
+        ..Default::default()
+    };
+    req.items.push(RequestItem::new(
+        "a",
+        Item::assistant(vec![block.into(), ContentBlock::text("Visible")]),
+    ));
+    let (frozen, wire) = checked(&req);
+    assert!(wire.get("include").is_none());
+    assert!(wire.get("reasoning").is_none());
+    assert!(!wire.to_string().contains("opaque"));
+    assert_eq!(frozen.transformations.len(), 1);
+    for controls in [
+        ReasoningControls {
+            effort: Some(ReasoningEffort::High),
+            ..Default::default()
+        },
+        ReasoningControls {
+            summary: Some(ReasoningSummary::Auto),
+            ..Default::default()
+        },
+    ] {
+        req.reasoning = Some(controls);
+        assert!(
+            matches!(lower(&req),Err(Rejection::Setting(message)) if message.contains("does not support reasoning"))
+        );
+    }
+    req.reasoning = Some(ReasoningControls {
+        effort: Some(ReasoningEffort::None),
+        summary: Some(ReasoningSummary::Omitted),
+        ..Default::default()
+    });
+    assert!(checked(&req).1.get("reasoning").is_none());
+}
+
+#[test]
+fn authoritative_native_item_must_belong_to_the_bound_reasoning() {
+    let mut req = CanonicalRequest::new("gpt-6.2-astra");
+    for (provider, raw) in [
+        (
+            "other",
+            json!({"type":"reasoning","encrypted_content":"cipher","id":"rs"}),
+        ),
+        (
+            PROVIDER,
+            json!({"type":"message","encrypted_content":"cipher","id":"rs"}),
+        ),
+        (
+            PROVIDER,
+            json!({"type":"reasoning","encrypted_content":"changed","id":"rs"}),
+        ),
+        (
+            PROVIDER,
+            json!({"type":"reasoning","encrypted_content":"cipher","id":"other"}),
+        ),
+    ] {
+        let block = ReasoningBlock {
+            encrypted: Some("cipher".into()),
+            provider_id: Some("rs".into()),
+            native: Some(verona_content::block::NativePayload {
+                provider: provider.into(),
+                value: raw,
+            }),
+            binding: Some(ProviderBinding::provider(PROVIDER)),
+            ..Default::default()
+        };
+        req.items = vec![RequestItem::new("a", Item::assistant(vec![block.into()]))];
+        assert!(matches!(lower(&req), Err(Rejection::Element { .. })));
+    }
+}
+
+proptest! {
+    #[test]
+    fn persisted_reasoning_replays_unknown_native_metadata(
+        extension in prop::collection::btree_map(".{0,12}", prop::collection::vec(".{0,24}", 0..5), 0..5),
+        ciphertext in "[A-Za-z0-9+/=]{1,64}",
+    ) {
+        let raw = json!({"type":"reasoning","id":"rs","summary":[],"encrypted_content":ciphertext,"metadata":extension});
+        let reasoning = ReasoningBlock {
+            provider_id: Some("rs".into()),
+            encrypted: Some(ciphertext),
+            binding: Some(ProviderBinding::provider(PROVIDER)),
+            native: Some(verona_content::block::NativePayload {provider: PROVIDER.into(), value: raw.clone()}),
+            ..Default::default()
+        };
+        let bytes = serde_json::to_vec(&Item::assistant(vec![reasoning.into()])).unwrap();
+        let mut req = base();
+        req.items.push(RequestItem::new("a", serde_json::from_slice(&bytes).unwrap()));
+        let (_, body) = checked(&req);
+        prop_assert_eq!(&body["input"][0], &raw);
+    }
+}

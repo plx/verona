@@ -755,7 +755,11 @@ fn block_events(index: usize, block: ContentBlock, chunking: Chunking) -> Vec<Pr
                     .into_iter()
                     .map(|data| Delta::Encrypted { data }),
             );
-            streamed(index, start.into(), deltas)
+            let mut events = streamed(index, start.into(), deltas);
+            if let Some(payload) = reasoning.native {
+                events.push(ProviderEvent::ReasoningMetadata { index, payload });
+            }
+            events
         }
         ContentBlock::ToolCall(call) => {
             let text = call.arguments.to_string();
@@ -1409,6 +1413,10 @@ mod tests {
     #[tokio::test]
     async fn reasoning_streams_every_part() {
         let block = ReasoningBlock {
+            native: Some(verona_content::block::NativePayload {
+                provider: "fixture".into(),
+                value: serde_json::json!({"status":"completed"}),
+            }),
             text: "First, the shape of the problem.".into(),
             summary: vec!["Shape".into(), String::new(), "Then the answer".into()],
             signature: Some("c2lnbmF0dXJlLWJ5dGVz".into()),
