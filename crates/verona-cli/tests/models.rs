@@ -99,9 +99,7 @@ fn explains_every_skipped_provider_fallback_and_field_layer_in_both_formats() {
         "providers.priority.global=['openai','anthropic']",
     ];
     let report = json(
-        p.models(&args)
-            .env("ANTHROPIC_API_KEY", "fixture-secret")
-            .env("OPENAI_API_KEY", "ignored-fixture"),
+        p.models(&args).env("ANTHROPIC_API_KEY", "fixture-secret"),
         0,
     );
     assert_eq!(report["served_by"], "main");
@@ -115,7 +113,7 @@ fn explains_every_skipped_provider_fallback_and_field_layer_in_both_formats() {
             && s["reason"]["detail"]
                 .as_str()
                 .unwrap()
-                .contains("no headless transport")
+                .contains("OPENAI_API_KEY")
     }));
     assert!(trace.iter().any(|s| s["step"] == "skip"
         && s["provider"] == "anthropic"
@@ -200,4 +198,39 @@ fn project_credential_helpers_do_not_run_and_invalid_role_settings_are_json_erro
     fs::write(file, "[roles.missing]\nfallback = 'other-role'\n").expect("invalid fallback");
     let failure = json(&mut p.models(&["roles"]), 1);
     assert!(failure["error"].as_str().unwrap().contains("other-role"));
+}
+
+#[test]
+fn both_available_transports_follow_priority_and_skip_an_invalid_endpoint() {
+    let project = Project::new();
+    let args = [
+        "resolve",
+        "main",
+        "--explain",
+        "-c",
+        "providers.priority.global=['openai','anthropic']",
+    ];
+    let report = json(
+        project
+            .models(&args)
+            .env("OPENAI_API_KEY", "fixture-o")
+            .env("ANTHROPIC_API_KEY", "fixture-a"),
+        0,
+    );
+    assert_eq!(report["provider"], "openai");
+    let fallback = json(
+        project
+            .models(&args)
+            .env("OPENAI_API_KEY", "fixture-o")
+            .env("ANTHROPIC_API_KEY", "fixture-a")
+            .env("OPENAI_BASE_URL", "file:///fixture"),
+        0,
+    );
+    assert_eq!(fallback["provider"], "anthropic");
+    assert!(fallback["trace"].as_array().unwrap().iter().any(|step| {
+        step["provider"] == "openai"
+            && step["reason"]["detail"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("transport settings"))
+    }));
 }
