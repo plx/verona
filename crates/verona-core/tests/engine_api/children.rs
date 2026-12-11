@@ -644,24 +644,33 @@ async fn pin_child_model(parent: &SessionHandle, role: &str, model: &str) {
             },
         ))
         .await
-        .unwrap();
+        .expect("set child model override");
 }
 
 fn child_resolutions(handle: &SessionHandle) -> Vec<(String, String)> {
     let reader = handle.reader();
-    let state = reader.state().unwrap();
+    let state = reader.state().expect("replay child session state");
     state
         .invocations
         .records()
         .map(|record| {
-            let get = |reference| reader.object(reference).unwrap().bytes;
+            let get = |reference| {
+                reader
+                    .object(reference)
+                    .expect("read an immutable invocation object")
+                    .bytes
+            };
             let frozen: verona_core::prepare::FrozenModelConfig =
-                serde_json::from_slice(&get(record.input.model_config_ref)).unwrap();
+                serde_json::from_slice(&get(record.input.model_config_ref))
+                    .expect("decode frozen model config");
             let selection: verona_core::roles::RecordedResolution =
-                serde_json::from_slice(&get(frozen.role_resolution_ref.unwrap())).unwrap();
+                serde_json::from_slice(&get(frozen
+                    .role_resolution_ref
+                    .expect("role resolution is recorded")))
+                .expect("decode role resolution");
             let trace: verona_roles::resolve::Trace =
-                serde_json::from_slice(&get(selection.trace_ref)).unwrap();
-            assert!(!trace.steps().is_empty());
+                serde_json::from_slice(&get(selection.trace_ref)).expect("decode selection trace");
+            assert_ne!(trace.steps(), []);
             assert_eq!(selection.model.as_str(), frozen.config.model.as_str());
             (selection.role.to_string(), selection.model.to_string())
         })
