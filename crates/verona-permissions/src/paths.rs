@@ -712,6 +712,26 @@ mod tests {
         assert!(matches!(err, PathViolation::Unresolvable { .. }), "{err}");
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn protected_patterns_use_the_host_default_case_policy() {
+        let (_tmp, ws, _) = fixture();
+        let policy = policy(&ws);
+        assert!(matches!(
+            policy.check(Path::new(".env"), Access::Write),
+            Err(PathViolation::Protected { .. })
+        ));
+        let upper = policy.check(Path::new(".ENV"), Access::Write);
+        if cfg!(target_os = "macos") {
+            assert!(
+                matches!(upper, Err(PathViolation::Protected { .. })),
+                "{upper:?}"
+            );
+        } else {
+            upper.expect("case-sensitive globs on Linux");
+        }
+    }
+
     #[test]
     fn refuses_a_write_to_a_protected_path() {
         let (_tmp, ws, _) = fixture();
