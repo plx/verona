@@ -141,6 +141,10 @@ impl RoleProviders {
         }
     }
 
+    pub(crate) fn pricing_catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
     pub(crate) fn supports_structured_output(&self, choice: &Resolution) -> bool {
         self.catalog
             .get(choice.provider.as_str(), choice.model.as_str())

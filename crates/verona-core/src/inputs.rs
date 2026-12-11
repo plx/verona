@@ -110,12 +110,9 @@ impl Incoming {
         Ok(incoming)
     }
 
-    pub(crate) fn notice(notice: Notice) -> Result<Self, ErrorInfo> {
-        let internal = |e: verona_prompt::template::TemplateError| {
-            ErrorInfo::new(ErrorKind::Internal, e.to_string())
-        };
-        let registry = notice_registry().map_err(internal)?;
-        let rendered = notice.render(&registry).map_err(internal)?;
+    pub(crate) fn notice(notice: Notice) -> Result<Self, verona_prompt::template::TemplateError> {
+        let registry = notice_registry()?;
+        let rendered = notice.render(&registry)?;
         Ok(Self {
             actor: rendered.actor,
             item: rendered.item,

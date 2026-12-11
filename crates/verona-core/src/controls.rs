@@ -345,6 +345,7 @@ impl Session {
         // This keeps credentials, unknown sections and shadowed values out
         // of the journal, including an overridden secret from a lower layer.
         load_roles(config)?;
+        crate::budgets::Limits::parse(config.get(&KeyPath::new(["budgets"])))?;
         let mode_path = KeyPath::new(["permissions", "default_mode"]);
         if let Some(value) = config.get(&mode_path) {
             parse_mode(value)?;
@@ -354,7 +355,7 @@ impl Session {
         for (key, provenance) in config.provenance_under(&KeyPath::root()) {
             if !matches!(
                 key.segments().first().map(String::as_str),
-                Some("roles" | "providers" | "permissions")
+                Some("roles" | "providers" | "permissions" | "budgets")
             ) {
                 continue;
             }

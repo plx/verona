@@ -125,6 +125,8 @@ pub(crate) struct RunInput {
     handle: Steering,
     commands: mpsc::Receiver<Command>,
     interrupted: bool,
+    pub(crate) budget_deadline: Option<(tokio::time::Instant, crate::budgets::BudgetStop)>,
+    pub(crate) budget_stop: Option<crate::budgets::BudgetStop>,
 }
 
 impl Default for RunInput {
@@ -134,6 +136,8 @@ impl Default for RunInput {
             handle: Steering(sender),
             commands,
             interrupted: false,
+            budget_deadline: None,
+            budget_stop: None,
         }
     }
 }
@@ -147,6 +151,11 @@ impl AgentLoop {
 }
 
 impl RunInput {
+    pub(crate) fn stop_for_budget(&mut self, reason: crate::budgets::BudgetStop) {
+        self.interrupted = true;
+        self.budget_stop = Some(reason);
+    }
+
     pub(crate) fn interrupted(&self) -> bool {
         self.interrupted
     }
@@ -172,8 +181,19 @@ impl RunInput {
             return None;
         }
         tokio::pin!(future);
+        let deadline = self.budget_deadline.clone();
+        let timer = async {
+            if let Some((at, reason)) = deadline {
+                tokio::time::sleep_until(at).await;
+                reason
+            } else {
+                std::future::pending().await
+            }
+        };
+        tokio::pin!(timer);
         loop {
             tokio::select! {
+                reason = &mut timer => { self.stop_for_budget(reason); return None; }
                 Some(command) = self.commands.recv() => {
                     self.apply(session, invocation, command);
                     if self.interrupted { return None; }

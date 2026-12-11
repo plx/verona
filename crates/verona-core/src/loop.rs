@@ -193,6 +193,8 @@ pub enum LoopStop {
     /// The iteration guard was reached. The context is still valid: every
     /// tool call made has its result.
     IterationLimit,
+    /// A configured session or scope budget stopped further work.
+    BudgetLimit(crate::budgets::BudgetStop),
 }
 
 /// What one [`AgentLoop::run`] did.
@@ -211,6 +213,15 @@ pub struct RunOutcome {
 /// Why a run stopped with an error. The loop is idle again.
 #[derive(Debug, thiserror::Error)]
 pub enum LoopError {
+    /// The versioned budget notice could not be rendered.
+    #[error(transparent)]
+    BudgetNotice(#[from] verona_prompt::template::TemplateError),
+    /// Usage history or a referenced price/response could not be read.
+    #[error("could not read budget history: {0}")]
+    BudgetHistory(#[from] crate::api::ApiError),
+    /// A cumulative budget stopped further dispatch.
+    #[error("{0}")]
+    BudgetReached(crate::budgets::BudgetStop),
     /// The final output contract was invalid or the correction budget was exhausted.
     #[error(transparent)]
     Output(#[from] OutputError),
@@ -377,6 +388,7 @@ pub struct AgentLoop {
     pub(crate) scheduler: SchedulerConfig,
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
+    pub(crate) budgets: crate::budgets::Meter,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
     cache_plan: Option<(
@@ -498,6 +510,7 @@ impl AgentLoop {
             events: InvocationEvents::new(),
             scheduler: SchedulerConfig::default(),
             steering: RunInput::default(),
+            budgets: crate::budgets::Meter::default(),
         })
     }
 
@@ -560,6 +573,13 @@ impl AgentLoop {
         let stop = self
             .iterate(&mut invocations, &mut operations, &mut structured_output)
             .await;
+        let stop = match (self.steering.budget_stop.take(), stop) {
+            (Some(reason), Ok(LoopStop::Interrupted)) => self
+                .finish_budget(&reason)
+                .map(|()| LoopStop::BudgetLimit(reason)),
+            (_, Err(LoopError::BudgetReached(reason))) => Ok(LoopStop::BudgetLimit(reason)),
+            (_, result) => result,
+        };
         self.steering = RunInput::default();
         self.enter(LoopState::Idle);
         if let Err(LoopError::Role(error)) = &stop {
@@ -598,8 +618,10 @@ impl AgentLoop {
             let invocation_id = input.invocation_id;
             let response = output.response;
             let accepted = self.accept(&input, &response, output.output_ref, attempt)?;
-
             if !accepted.calls.is_empty() {
+                if let Some(reason) = self.check_budgets()? {
+                    self.steering.stop_for_budget(reason);
+                }
                 self.enter(LoopState::RunningOperations);
                 operations.extend(
                     self.run_operations(
@@ -620,6 +642,9 @@ impl AgentLoop {
                 return Ok(LoopStop::Interrupted);
             }
             let pending = self.session.include_queued_messages()?;
+            if let Some(reason) = self.check_budgets()? {
+                return Ok(LoopStop::BudgetLimit(reason));
+            }
             if matches!(
                 response.stop,
                 Some(StopReason::EndTurn | StopReason::StopSequence { .. })

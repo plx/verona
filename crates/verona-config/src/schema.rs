@@ -68,9 +68,16 @@ pub const LSP: SectionSpec = SectionSpec {
     summary: "Language server commands and file detection.",
 };
 
+/// Cumulative engine limits for sessions and scopes.
+pub const BUDGETS: SectionSpec = SectionSpec {
+    name: "budgets",
+    owner: "verona-core",
+    summary: "Cumulative token, cost, elapsed time and invocation limits for sessions and scopes.",
+};
+
 /// The sections every [`Schema::builtin`] knows.
 pub const BUILTIN_SECTIONS: &[SectionSpec] =
-    &[ROLES, PROVIDERS, PERMISSIONS, CHECKS, DECISION, LSP];
+    &[ROLES, PROVIDERS, PERMISSIONS, CHECKS, DECISION, LSP, BUDGETS];
 
 /// The set of known top-level sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +173,8 @@ pub struct TopLevel {
     pub providers: Table,
     /// The `permissions` section.
     pub permissions: Table,
+    /// The `budgets` section.
+    pub budgets: Table,
     /// The `checks` section.
     pub checks: Table,
     /// The `decision` section.
