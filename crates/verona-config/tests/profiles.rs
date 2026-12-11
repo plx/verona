@@ -127,7 +127,7 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
     fs::write(&path, "# comment\n[sample]\na=1\nb=[{ x=nan }]\nmasked=3\n").unwrap();
     let masked = watch.poll().unwrap().unwrap();
     assert_eq!(masked.keys, [key("sample.masked")]);
-    assert!(masked.effective_keys.is_empty());
+    assert_eq!(masked.effective_keys, Vec::<KeyPath>::new());
     fs::write(
         dir.join("atomic"),
         "[sample]\na=2\nb=[{ x=nan }]\nmasked=3\n",
@@ -158,7 +158,7 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
     fs::remove_file(&path).unwrap();
     let shadowed = watch.poll().unwrap().unwrap();
     assert_eq!(shadowed.keys, [key("sample.a.nested")]);
-    assert!(shadowed.effective_keys.is_empty());
+    assert_eq!(shadowed.effective_keys, Vec::<KeyPath>::new());
     fs::remove_file(local_file(&dir)).unwrap();
     assert_eq!(
         watch.poll().unwrap().unwrap().effective_keys,

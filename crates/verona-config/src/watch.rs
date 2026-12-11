@@ -189,7 +189,7 @@ fn changed_layer_keys(before: &Config, after: &Config) -> BTreeSet<KeyPath> {
             let path = prefix.child(key);
             match value {
                 Value::Table(children) if !children.is_empty() => {
-                    leaves(layer, &path, children, out)
+                    leaves(layer, &path, children, out);
                 }
                 _ => {
                     out.insert((layer, path), value);
