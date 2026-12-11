@@ -75,7 +75,8 @@ fn store(temp: &TempDir, native: &Arc<Memory>, files: bool) -> CredentialStore {
         directory: temp.path().join("credentials"),
         native: native.clone(),
         platform: if files {
-            Platform::LinuxHeadless { session_bus: false }
+            native.service_absent.store(true, Ordering::SeqCst);
+            Platform::LinuxHeadless
         } else {
             Platform::LinuxDesktop
         },
@@ -131,7 +132,7 @@ fn a_headless_session_bus_may_have_a_service_no_service_or_a_locked_collection()
         native.service_absent.store(absent, Ordering::SeqCst);
         native.locked.store(locked, Ordering::SeqCst);
         let mut store = store(&home, &native, false);
-        store.platform = Platform::LinuxHeadless { session_bus: true };
+        store.platform = Platform::LinuxHeadless;
         assert_eq!(
             store
                 .add("custom", &ApiKey::new("synthetic"))

@@ -58,7 +58,7 @@ pub struct CredentialStore {
 enum Platform {
     Native,
     LinuxDesktop,
-    LinuxHeadless { session_bus: bool },
+    LinuxHeadless,
 }
 
 impl std::fmt::Debug for CredentialStore {
@@ -79,10 +79,7 @@ impl CredentialStore {
         } else if set("DISPLAY") || set("WAYLAND_DISPLAY") {
             Platform::LinuxDesktop
         } else {
-            let session_bus = set("DBUS_SESSION_BUS_ADDRESS")
-                || std::env::var_os("XDG_RUNTIME_DIR")
-                    .is_some_and(|dir| PathBuf::from(dir).join("bus").exists());
-            Platform::LinuxHeadless { session_bus }
+            Platform::LinuxHeadless
         };
         Self {
             directory: layout.data_dir().join("credentials"),
@@ -106,8 +103,8 @@ impl CredentialStore {
         let dir = Directory::create(&self.directory)?;
         let backend = match self.backend(&dir)? {
             Some(backend) => backend,
-            None if matches!(self.platform, Platform::LinuxHeadless { session_bus }
-                if !session_bus || !self.native.service_available()) =>
+            None if matches!(self.platform, Platform::LinuxHeadless)
+                && !self.native.service_available() =>
             {
                 dir.write("backend", b"linux-files-v1")?;
                 Backend::PrivateFile

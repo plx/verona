@@ -9,6 +9,10 @@ fn command(home: &TempDir) -> Command {
     cmd.env_clear()
         .env("VERONA_HOME", home.path())
         .env("HOME", home.path())
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", home.path().join("absent-bus").display()),
+        )
         .current_dir(home.path());
     cmd
 }
