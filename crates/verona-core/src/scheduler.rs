@@ -1,1 +1,527 @@
-//! Stub owned by #111: Tool scheduling with permission checks.
+//! Tool scheduling with permission checks, ordered results, and output spill (#111).
+//!
+//! Adjacent read calls form a batch. Every write is a barrier. Requests are
+//! recorded before approval, and only allowed calls get a started event.
+//! Results are appended in model call order even if reads finish out of order.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::future::join_all;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use verona_content::block::{ToolCallBlock, ToolResultBlock};
+use verona_content::item::Item;
+use verona_context::spill::{SpillError, SpillPolicy, Spiller, TruncationRecord};
+use verona_exec::shell_tool::SharedEnvironment;
+use verona_model::apply::Payload;
+use verona_model::control::{Grant, GrantScope};
+use verona_model::entry::EntryBody;
+use verona_model::event::Attribution;
+use verona_model::id::{InvocationId, OperationId, ProtocolGroupId};
+use verona_model::operation::{OperationRecord, OperationSettled, OperationStarted};
+use verona_model::refs::{ActorRef, EventRef, SourceRef};
+use verona_model::transition::{Append, NewEntry, append};
+use verona_permissions::approval::{
+    ApprovalConfig, ApprovalFlow, ApprovalOutcome, ApprovalRequest, RememberedRule,
+};
+use verona_permissions::matcher::{Decision, Matcher, MatcherError, PathBases, ToolInfo};
+use verona_permissions::mode::Mode;
+use verona_permissions::paths::{Access, PathPolicy, PathPolicyError, RootAccess};
+use verona_permissions::rule::{Effect, RuleSet};
+use verona_store::objects::Digest;
+use verona_tokens::heuristic::HeuristicEstimator;
+use verona_tools::context::{ReadPathFilter, ToolContext};
+use verona_tools::meta::ConcurrencyClass;
+use verona_tools::registry::ToolRegistry;
+use verona_tools::result::ToolResult;
+
+use crate::r#loop::{AgentLoop, LoopError, result_blocks};
+use crate::session::{EventDraft, SessionError};
+
+/// How a loop schedules calls. The default uses normal permission rules and
+/// a headless approver that denies requests requiring a person.
+#[derive(Debug, Clone)]
+pub struct SchedulerConfig {
+    /// The layered rules and managed ceiling.
+    pub rules: RuleSet,
+    /// The approver for calls that require a decision.
+    pub approvals: ApprovalFlow,
+    /// Custom protected paths. By default the scheduler derives a policy
+    /// from the local execution environment's roots.
+    pub paths: Option<Arc<PathPolicy>>,
+    /// The home directory for home-relative permission rules.
+    pub home: Option<PathBuf>,
+    /// The time each tool may execute, excluding approval.
+    pub timeout: Duration,
+    /// Output limits, including per-tool overrides.
+    pub spill: SpillPolicy,
+}
+
+impl Default for SchedulerConfig {
+    fn default() -> Self {
+        Self {
+            rules: RuleSet::new(),
+            approvals: ApprovalFlow::headless(ApprovalConfig::default()),
+            paths: None,
+            home: None,
+            timeout: verona_exec::shell_tool::DEFAULT_MAX_TIMEOUT,
+            spill: SpillPolicy::default(),
+        }
+    }
+}
+
+/// A policy or storage error that prevents the scheduler from running.
+#[derive(Debug, thiserror::Error)]
+pub enum ScheduleError {
+    /// A permission rule could not be compiled.
+    #[error(transparent)]
+    Rules(#[from] MatcherError),
+    /// An execution root could not be protected.
+    #[error(transparent)]
+    Paths(#[from] PathPolicyError),
+    /// Large output could not be spilled.
+    #[error(transparent)]
+    Spill(#[from] SpillError),
+}
+
+#[derive(Debug)]
+struct WalkPolicy {
+    paths: Arc<PathPolicy>,
+    matcher: Arc<Matcher>,
+    info: ToolInfo,
+    args: Value,
+    decision: Decision,
+}
+
+impl ReadPathFilter for WalkPolicy {
+    fn allows(&self, path: &Path) -> bool {
+        let Ok(checked) = self.paths.check(path, Access::Read) else {
+            return false;
+        };
+        let mut args = self.args.clone();
+        let Some(path) = checked.canonical.to_str() else {
+            return false;
+        };
+        args["path"] = Value::String(path.to_owned());
+        let decision = self
+            .matcher
+            .decide(&self.info, &args, self.decision.requested_mode);
+        decision.effect == Effect::Allow
+            || (decision.effect == Effect::Ask && decision.reason == self.decision.reason)
+    }
+}
+
+struct Pending<'a> {
+    id: OperationId,
+    call: &'a ToolCallBlock,
+    at: EventRef,
+    attribution: Attribution,
+    decision: Decision,
+    approval: Option<ApprovalOutcome>,
+    denied: Option<String>,
+    context: ToolContext,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ToolGrant {
+    remembered_tool_rule: RememberedRule,
+}
+
+#[derive(Serialize)]
+struct RecordedResult<'a> {
+    #[serde(flatten)]
+    result: &'a ToolResult,
+    decision: &'a Decision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval: Option<&'a ApprovalOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    denial: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    truncation: Option<TruncationRecord>,
+}
+
+impl AgentLoop {
+    /// Sets the rules, approver and limits for subsequent tool batches.
+    pub fn set_scheduler(&mut self, config: SchedulerConfig) {
+        self.scheduler = config;
+    }
+
+    pub(crate) async fn run_operations(
+        &mut self,
+        mut calls: &[ToolCallBlock],
+        invocation: InvocationId,
+        group: Option<ProtocolGroupId>,
+        mut cause: EventRef,
+    ) -> Result<Vec<OperationId>, LoopError> {
+        let paths = self.tool_paths().map_err(ScheduleError::from)?;
+        let bases = PathBases {
+            workspace: paths.as_ref().map(|p| p.workspace().to_owned()),
+            home: self.scheduler.home.clone(),
+        };
+        let mut rules = self.scheduler.rules.clone();
+        for grant in self.session.state().grants.active() {
+            let object = self
+                .session
+                .store()
+                .get(&Digest::from_bytes(*grant.permits_ref.digest()))
+                .map_err(SessionError::from)?;
+            if let Ok(rule) = serde_json::from_slice::<ToolGrant>(&object.bytes) {
+                rule.remembered_tool_rule.apply(&mut rules);
+            }
+        }
+        let mut matcher =
+            Arc::new(Matcher::new(&rules, bases.clone()).map_err(ScheduleError::from)?);
+        let spiller = Spiller::new(
+            self.session.env().store.clone(),
+            Arc::new(HeuristicEstimator::default()),
+            self.scheduler.spill.clone(),
+        );
+        let mut operations = Vec::with_capacity(calls.len());
+        while !calls.is_empty() {
+            let reads = calls
+                .iter()
+                .take_while(|call| {
+                    self.setup
+                        .tools
+                        .get(&call.name)
+                        .is_some_and(|tool| tool.meta().concurrency == ConcurrencyClass::Read)
+                })
+                .count();
+            let (batch, rest) = calls.split_at(reads.max(1));
+            calls = rest;
+            let mut pending = Vec::with_capacity(batch.len());
+            for call in batch {
+                let op = self
+                    .authorize(call, invocation, cause, &matcher, paths.as_ref())
+                    .await?;
+                if let Some(rule) = op.approval.as_ref().and_then(|a| a.remembered.as_ref()) {
+                    rule.apply(&mut rules);
+                    matcher =
+                        Arc::new(Matcher::new(&rules, bases.clone()).map_err(ScheduleError::from)?);
+                }
+                operations.push(op.id);
+                pending.push(op);
+            }
+            self.start_operations(&mut pending)?;
+            let results = join_all(
+                pending
+                    .iter()
+                    .map(|op| execute(&self.setup.tools, op, self.scheduler.timeout)),
+            )
+            .await;
+            for (op, result) in pending.into_iter().zip(results) {
+                let spill = spiller
+                    .spill_result(&op.call.name, result)
+                    .map_err(ScheduleError::from)?;
+                cause = self.settle(&op, group, &spill.result, spill.record)?;
+            }
+        }
+        Ok(operations)
+    }
+
+    fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {
+        if let Some(paths) = &self.scheduler.paths {
+            return Ok(Some(paths.clone()));
+        }
+        let Some(env) = self
+            .setup
+            .environment
+            .as_ref()
+            .and_then(|e| e.downcast_ref::<SharedEnvironment>())
+        else {
+            return Ok(None);
+        };
+        let mut builder = PathPolicy::builder(env.roots().primary());
+        for root in env.roots().additional() {
+            builder = builder.allow_root(root, RootAccess::ReadWrite);
+        }
+        Ok(Some(Arc::new(builder.build()?)))
+    }
+
+    async fn authorize<'a>(
+        &mut self,
+        call: &'a ToolCallBlock,
+        invocation: InvocationId,
+        cause: EventRef,
+        matcher: &Arc<Matcher>,
+        paths: Option<&Arc<PathPolicy>>,
+    ) -> Result<Pending<'a>, LoopError> {
+        let id = self.session.next_id();
+        let attribution = self.attribution(invocation, Some(id))?;
+        let requested = self.session.next_id();
+        let request_ref = self.session.put_json(call)?;
+        let record = OperationRecord::requested(
+            id,
+            self.session.id(),
+            attribution.attempt_id,
+            Some(invocation),
+            request_ref,
+        );
+        let mut at = self.session.commit(vec![
+            EventDraft::new(
+                requested,
+                ActorRef::Harness,
+                Payload::OperationRequested(record),
+            )
+            .caused_by(cause)
+            .attributed(attribution.clone()),
+        ])?[0];
+
+        let info = tool_info(&self.setup.tools, &call.name);
+        let mode = Mode::Default;
+        let mut args = call.arguments.clone();
+        let mut denied = None;
+        if let Some(paths) = paths {
+            let env = self
+                .setup
+                .environment
+                .as_ref()
+                .and_then(|e| e.downcast_ref::<SharedEnvironment>());
+            denied = check_argument_path(&info, &mut args, paths, env).err();
+        }
+        let mut decision = matcher.decide(&info, &args, mode);
+        let lexical = matcher.decide(&info, &call.arguments, mode);
+        if lexical.effect == Effect::Deny
+            || (lexical.effect == Effect::Ask && decision.effect == Effect::Allow)
+        {
+            decision = lexical;
+        }
+        if !self.setup.tools.contains(&call.name) {
+            denied = Some(format!("unknown tool {}", call.name));
+        }
+        let mut approval = None;
+        if denied.is_none() {
+            match decision.effect {
+                Effect::Deny => denied = Some(decision.explanation()),
+                Effect::Ask => {
+                    let request =
+                        ApprovalRequest::new(id.to_string(), &info, &args, &decision, matcher);
+                    let outcome = self.scheduler.approvals.ask(&request).await;
+                    if !outcome.is_allowed() {
+                        denied = Some(
+                            outcome
+                                .deny_message()
+                                .map_or_else(|| "approval denied".into(), str::to_owned),
+                        );
+                    }
+                    approval = Some(outcome);
+                }
+                Effect::Allow => {}
+            }
+        }
+        let mut context = ToolContext::new(id.to_string());
+        if let Some(env) = &self.setup.environment {
+            context = context.with_environment(env.clone());
+        }
+        if let Some(paths) = paths
+            && matches!(call.name.as_str(), "list" | "glob" | "grep")
+        {
+            context = context.with_read_filter(Arc::new(WalkPolicy {
+                paths: paths.clone(),
+                matcher: matcher.clone(),
+                info,
+                args,
+                decision: decision.clone(),
+            }));
+        }
+        if let Some(rule) = approval.as_ref().and_then(|a| a.remembered.as_ref()) {
+            at = self.remember(rule, &attribution, at)?;
+        }
+        Ok(Pending {
+            id,
+            call,
+            at,
+            attribution,
+            decision,
+            approval,
+            denied,
+            context,
+        })
+    }
+
+    /// A remembered decision becomes a session grant. The stored rule
+    /// retains the requested persistence scope for the settings writer (#214).
+    fn remember(
+        &mut self,
+        rule: &RememberedRule,
+        attribution: &Attribution,
+        at: EventRef,
+    ) -> Result<EventRef, LoopError> {
+        let event = self.session.next_id();
+        let grant = Grant {
+            id: self.session.next_id(),
+            permits_ref: self.session.put_json(&ToolGrant {
+                remembered_tool_rule: rule.clone(),
+            })?,
+            scope: GrantScope::Session,
+            granted_by: ActorRef::User,
+            defined_by: self.session.event_ref(event),
+        };
+        let rows = self.session.commit(vec![
+            EventDraft::new(event, ActorRef::User, Payload::GrantGiven(grant))
+                .attributed(attribution.clone())
+                .caused_by(at),
+        ])?;
+        Ok(rows[0])
+    }
+
+    /// Publish starts in one append, once the entire read batch is ready.
+    fn start_operations(&mut self, pending: &mut [Pending<'_>]) -> Result<(), LoopError> {
+        let mut drafts = Vec::new();
+        for op in pending.iter_mut().filter(|op| op.denied.is_none()) {
+            let started = self.session.next_id();
+            drafts.push(
+                EventDraft::new(
+                    started,
+                    ActorRef::Harness,
+                    Payload::OperationStarted(OperationStarted {
+                        operation_id: op.id,
+                    }),
+                )
+                .caused_by(op.at)
+                .attributed(op.attribution.clone()),
+            );
+            op.at = self.session.event_ref(started);
+        }
+        self.session.commit(drafts)?;
+        Ok(())
+    }
+
+    fn settle(
+        &mut self,
+        op: &Pending<'_>,
+        group: Option<ProtocolGroupId>,
+        result: &ToolResult,
+        truncation: Option<TruncationRecord>,
+    ) -> Result<EventRef, LoopError> {
+        let result_ref = self.session.put_json(&RecordedResult {
+            result,
+            decision: &op.decision,
+            approval: op.approval.as_ref(),
+            denial: op.denied.as_deref(),
+            truncation,
+        })?;
+        let settled = OperationSettled {
+            operation_id: op.id,
+            result_ref: Some(result_ref),
+        };
+        let payload = if result.is_error {
+            Payload::OperationFailed(settled)
+        } else {
+            Payload::OperationCompleted(settled)
+        };
+        let mut block = ToolResultBlock::new(op.call.id.clone(), result_blocks(result));
+        block.is_error = result.is_error;
+        let content_ref = self.session.put_json(&Item::user(vec![block.into()]))?;
+        let settled_id = self.session.next_id();
+        let committed = self.session.next_id();
+        let transition = append(
+            self.session.state(),
+            Append {
+                expected_head: self.session.state().head_revision_id,
+                revision_id: self.session.next_id(),
+                added: vec![NewEntry::new(
+                    self.session.next_id(),
+                    EntryBody::Content {
+                        content_ref,
+                        source_refs: vec![SourceRef::Operation {
+                            operation_id: op.id,
+                        }],
+                        origin_attempt_id: op.attribution.attempt_id,
+                        protocol_group_id: group,
+                    },
+                )],
+                defined_by: self.session.event_ref(committed),
+            },
+        )?;
+        let refs = self.session.commit(vec![
+            EventDraft::new(settled_id, ActorRef::Harness, payload)
+                .caused_by(op.at)
+                .attributed(op.attribution.clone()),
+            EventDraft::new(
+                committed,
+                ActorRef::Harness,
+                Payload::ContextTransitionCommitted(Box::new(transition)),
+            )
+            .caused_by(self.session.event_ref(settled_id))
+            .attributed(op.attribution.clone()),
+        ])?;
+        Ok(refs[1])
+    }
+}
+
+async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> ToolResult {
+    if let Some(reason) = &op.denied {
+        return ToolResult::error(format!("Permission denied for {}: {reason}", op.call.name));
+    }
+    let running = tools.call(&op.call.name, &op.context, op.call.arguments.clone());
+    tokio::pin!(running);
+    if let Ok(result) = tokio::time::timeout(timeout, &mut running).await {
+        return result;
+    }
+    op.context.cancellation().cancel();
+    // Let cooperative calls reap subprocesses and finish their cleanup.
+    let _ = tokio::time::timeout(
+        verona_exec::shell_tool::DEFAULT_KILL_GRACE + Duration::from_secs(1),
+        running,
+    )
+    .await;
+    ToolResult::error(format!("{} timed out after {timeout:?}", op.call.name))
+}
+
+/// The permission vocabulary of the built-in tools. Names from external
+/// registries are qualified, so they cannot claim a built-in tool's shape.
+fn tool_info(tools: &ToolRegistry, name: &str) -> ToolInfo {
+    let mut info = ToolInfo::new(name);
+    if tools
+        .get(name)
+        .is_some_and(|registered| registered.meta().read_only)
+    {
+        info = info.read_only();
+    }
+    match name {
+        "read" | "glob" | "list" | "grep" => info.path_arg("path"),
+        "write" | "edit" | "multi_edit" => info.path_arg("path").edits_files(),
+        "shell" => info.path_arg("cwd").command_arg("command"),
+        _ => info,
+    }
+}
+
+fn check_argument_path(
+    info: &ToolInfo,
+    args: &mut Value,
+    paths: &PathPolicy,
+    env: Option<&SharedEnvironment>,
+) -> Result<(), String> {
+    let Some(field) = info.path_args.first() else {
+        return Ok(());
+    };
+    let path = match args.get(field) {
+        None | Some(Value::Null) => ".",
+        Some(Value::String(s)) => s,
+        Some(_) => return Err(format!("{field} must be a path string")),
+    };
+    let access = if info.edits_files {
+        Access::Write
+    } else {
+        Access::Read
+    };
+    let target = env.map_or_else(
+        || Ok(PathBuf::from(path)),
+        |env| env.resolve(Path::new(path)).map_err(|e| e.to_string()),
+    )?;
+    let checked = paths.check(&target, access).map_err(|e| e.to_string())?;
+    let path = checked
+        .canonical
+        .to_str()
+        .ok_or_else(|| format!("{field} does not resolve to a UTF-8 path"))?;
+    if let Some(fields) = args.as_object_mut() {
+        fields.insert(field.clone(), Value::String(path.to_owned()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

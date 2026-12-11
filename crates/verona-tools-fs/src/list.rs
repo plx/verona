@@ -228,6 +228,7 @@ impl Tool for ListTool {
         ctx.check_cancelled()?;
 
         let scan = ListScan {
+            read_filter: ctx.read_filter(),
             dir: dir.clone(),
             ignore,
             depth,
@@ -348,6 +349,7 @@ struct Entry {
 
 /// One list walk, ready to run on a blocking thread.
 struct ListScan {
+    read_filter: Option<std::sync::Arc<dyn verona_tools::context::ReadPathFilter>>,
     dir: PathBuf,
     ignore: IgnoreOptions,
     depth: usize,
@@ -369,7 +371,7 @@ struct Walked {
 
 impl ListScan {
     fn run(self, cancel: &CancellationToken) -> Result<Walked, ToolError> {
-        let mut builder = self.ignore.walk_builder(&self.dir);
+        let mut builder = self.ignore.filtered_walk(&self.dir, self.read_filter);
         builder
             .follow_links(false)
             .max_depth(Some(self.depth))
