@@ -111,6 +111,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
         View::Validate => {
             let roles = load_roles(&config)?;
             verona_decision::rules::RulesBackend::from_config(&config)?;
+            verona_decision::local::LocalBackend::from_config(&host)?;
             verona_lsp::registry::Registry::from_config(&host)?;
             settings::permission_mode(&config)?;
             settings::permission_mode(&host)?;
