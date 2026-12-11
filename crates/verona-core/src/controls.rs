@@ -74,7 +74,7 @@ pub enum SettingsError {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "verona_settings", rename_all = "snake_case")]
 enum Values {
     Loop {
         provider: String,
@@ -142,14 +142,7 @@ impl SessionSettings {
                         self.permission_mode = PermissionMode::default();
                     }
                 }
-                if let Some(mode) = values
-                    .get("permissions")
-                    .and_then(|p| p.get("default_mode"))
-                {
-                    self.permission_mode = parse_mode(mode)?;
-                    self.mode_from_user = false;
-                }
-                merge(&mut self.ambient, &values);
+                self.apply_layer(&values)?;
             }
             Values::User { control } => match control {
                 Control::Role { role } => self.role = role,
@@ -178,6 +171,18 @@ impl SessionSettings {
                 _ => return Err(SettingsError::UnsupportedControl),
             },
         }
+        Ok(())
+    }
+
+    fn apply_layer(&mut self, values: &toml::Table) -> Result<(), SettingsError> {
+        if let Some(mode) = values
+            .get("permissions")
+            .and_then(|p| p.get("default_mode"))
+        {
+            self.permission_mode = parse_mode(mode)?;
+            self.mode_from_user = false;
+        }
+        merge(&mut self.ambient, values);
         Ok(())
     }
 
@@ -251,7 +256,16 @@ impl Session {
     pub fn settings(&self) -> Result<SessionSettings, SettingsError> {
         let mut settings = SessionSettings::default();
         for layer in self.state().config.applied() {
-            settings.apply(read_object(self, layer.config.values_ref)?)?;
+            // The store also accepts plain resolved layer objects (spec 3.1).
+            // Their fields merge in exactly the order recorded by the reducer.
+            let object = layer.config.values_ref;
+            let raw: serde_json::Value = read_object(self, object)?;
+            let decode = |source| SettingsError::Decode { object, source };
+            if raw.get("verona_settings").is_some() {
+                settings.apply(serde_json::from_value(raw).map_err(decode)?)?;
+            } else {
+                settings.apply_layer(&serde_json::from_value(raw).map_err(decode)?)?;
+            }
         }
         Ok(settings)
     }
@@ -296,7 +310,9 @@ impl Session {
             ActorRef::Harness,
             "loop setup".into(),
         )?];
-        if let Some(ambient) = ambient {
+        if self.state().config.is_empty()
+            && let Some(ambient) = ambient
+        {
             drafts.extend(self.config_drafts(ambient)?);
         }
         self.commit(drafts)?;
@@ -655,6 +671,33 @@ mod tests {
         let settings = session.settings().expect("settings");
         assert!(!settings.ambient.contains_key("providers"));
         assert_eq!(settings.permission_mode, PermissionMode::AcceptEdits);
+    }
+
+    #[test]
+    fn starting_a_store_created_session_preserves_its_existing_configuration() {
+        let mut session = Session::create(env()).expect("session");
+        let initial = serde_json::json!({ "permissions": { "default_mode": "plan" }, "kind": "ordinary setting" });
+        let values_ref = session.put_json(&initial).expect("store values");
+        session
+            .commit(vec![EventDraft::new(
+                session.next_id(),
+                ActorRef::Harness,
+                Payload::ConfigApplied(ConfigApplied {
+                    layer: ConfigLayer::Project,
+                    values_ref,
+                    source: None,
+                }),
+            )])
+            .expect("config applied");
+        let agent = AgentLoop::start_configured(
+            session,
+            setup(Arc::new(ScriptedProvider::new(Script::new())), "scripted"),
+            Some(&config("bypass")),
+        )
+        .expect("start");
+        let settings = agent.session().settings().expect("settings");
+        assert_eq!(settings.permission_mode, PermissionMode::Plan);
+        assert_eq!(settings.ambient["kind"].as_str(), Some("ordinary setting"));
     }
 
     #[test]

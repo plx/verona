@@ -43,7 +43,7 @@
 //!
 //! # Not yet here
 //!
-//! Streaming deltas to clients (#110), permission checks and parallel tool
+//! Permission checks and parallel tool
 //! scheduling (#111), retry and fallback (#112), the scope tools (#113),
 //! and interrupts and cancellation are later work. Preparation places cache
 //! breakpoints with [`CachePlacement`] but does not yet run the fit check
@@ -57,6 +57,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 use verona_config::load::Config;
 use verona_content::block::{
     ContentBlock, ImageBlock, MediaSource, ToolCallBlock, ToolResultBlock,
@@ -73,6 +74,7 @@ use verona_model::invocation::{
 use verona_model::operation::{OperationRecord, OperationSettled, OperationStarted};
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
+use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
 use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
@@ -87,6 +89,7 @@ use crate::prepare::{
     PreparedInvocation, RequestPreamble, ResultLowering, ScopeResultRef, load_item, prepare,
 };
 use crate::session::{EventDraft, Session, SessionError};
+use crate::stream::{self, InvocationEvents};
 
 /// Where the loop is (#105).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -258,13 +261,23 @@ pub enum InvocationFailure {
 }
 
 /// The object an `invocation.failed` event's `error_ref` names.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FailureRecord {
     /// The failure, as text.
     pub message: String,
+    /// The failure category shown to clients. Older records omit it.
+    #[serde(default = "provider_failure_kind")]
+    pub kind: ErrorKind,
+    /// The provider request id, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     /// What was decoded before the failure, if anything was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial: Option<DecodedResponse>,
+}
+
+const fn provider_failure_kind() -> ErrorKind {
+    ErrorKind::Provider
 }
 
 impl FailureRecord {
@@ -277,8 +290,15 @@ impl FailureRecord {
             | InvocationFailure::Sequence(_)
             | InvocationFailure::Incomplete => partial,
         };
+        let ErrorInfo {
+            kind,
+            message,
+            request_id,
+        } = stream::failure_info(failure);
         Self {
-            message: failure.to_string(),
+            message,
+            kind,
+            request_id,
             partial,
         }
     }
@@ -358,6 +378,7 @@ pub struct AgentLoop {
     setup: LoopSetup,
     state: LoopState,
     cache_plan: Option<CachePlan>,
+    events: InvocationEvents,
 }
 
 impl AgentLoop {
@@ -395,7 +416,16 @@ impl AgentLoop {
             setup,
             state: LoopState::Idle,
             cache_plan: None,
+            events: InvocationEvents::new(),
         })
+    }
+
+    /// Subscribes to subsequent live invocation events. A slow receiver gets
+    /// a lag notification when it falls behind the bounded channel. The
+    /// journal retains invocation boundaries and the coalesced output.
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<ClientEvent> {
+        self.events.subscribe()
     }
 
     /// Where the loop is.
@@ -467,7 +497,7 @@ impl AgentLoop {
             invocations.push(invocation_id);
 
             self.enter(LoopState::Streaming);
-            let streamed = self.stream(prepared.lowered).await;
+            let streamed = self.stream(invocation_id, prepared.lowered).await;
 
             self.enter(LoopState::Committing);
             let response = match streamed {
@@ -593,7 +623,7 @@ impl AgentLoop {
         let attribution = self.attribution(invocation_id, None)?;
         let prepared_id = self.session.next_id();
         let intent_id = self.session.next_id();
-        let refs = self.session.commit(vec![
+        let rows = self.session.commit_recorded(vec![
             EventDraft::new(prepared_id, ActorRef::Harness, prepared.payload())
                 .attributed(attribution.clone()),
             EventDraft::new(
@@ -607,12 +637,19 @@ impl AgentLoop {
             .caused_by(self.session.event_ref(prepared_id))
             .attributed(attribution.clone()),
         ])?;
-        Ok(refs[1])
+        self.events.durable(&rows[0], || {
+            stream::started(prepared, attribution.attempt_id)
+        });
+        Ok(self.session.event_ref(intent_id))
     }
 
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
-    async fn stream(&self, lowered: LoweredRequest) -> Result<DecodedResponse, Box<StreamFailure>> {
+    async fn stream(
+        &self,
+        invocation: InvocationId,
+        lowered: LoweredRequest,
+    ) -> Result<DecodedResponse, Box<StreamFailure>> {
         let mut events =
             self.setup
                 .adapter
@@ -621,7 +658,7 @@ impl AgentLoop {
         while let Some(event) = events.next().await {
             let decoded = |accumulator: &ResponseAccumulator| {
                 let snapshot = accumulator.snapshot();
-                snapshot.started.then_some(snapshot)
+                (snapshot != DecodedResponse::default()).then_some(snapshot)
             };
             let event = match event {
                 Ok(event) => event,
@@ -638,6 +675,8 @@ impl AgentLoop {
                     decoded(&accumulator),
                 ));
             }
+            self.events
+                .update(self.session.id(), invocation, &event, accumulator.usage());
         }
         let response = accumulator.finish();
         if response.is_complete() {
@@ -701,7 +740,20 @@ impl AgentLoop {
             .caused_by(cause)
             .attributed(attribution),
         );
-        self.session.commit(drafts)?;
+        let rows = self.session.commit_recorded(drafts)?;
+        self.events.durable(&rows[rows.len() - 1], || {
+            stream::finished(
+                invocation_id,
+                InvocationOutcome::Failed {
+                    error: ErrorInfo {
+                        kind: record.kind,
+                        message: record.message,
+                        request_id: record.request_id,
+                    },
+                },
+                record.partial.as_ref(),
+            )
+        });
         Ok(())
     }
 
@@ -742,7 +794,7 @@ impl AgentLoop {
             })
             .collect();
         if response.blocks.is_empty() {
-            self.session.commit(vec![completed])?;
+            self.commit_completion(vec![completed], invocation_id, response)?;
             return Ok(Accepted {
                 calls,
                 group: None,
@@ -775,27 +827,46 @@ impl AgentLoop {
         let transition = match transition {
             Ok(transition) => transition,
             Err(error) => {
-                self.session.commit(vec![completed])?;
+                self.commit_completion(vec![completed], invocation_id, response)?;
                 return Err(error.into());
             }
         };
-        let refs = self.session.commit(vec![
-            completed,
-            EventDraft::new(
-                committed,
-                ActorRef::Model {
-                    invocation_id: Some(invocation_id),
-                },
-                Payload::ContextTransitionCommitted(Box::new(transition)),
-            )
-            .caused_by(completed_at)
-            .attributed(attribution.clone()),
-        ])?;
+        self.commit_completion(
+            vec![
+                completed,
+                EventDraft::new(
+                    committed,
+                    ActorRef::Model {
+                        invocation_id: Some(invocation_id),
+                    },
+                    Payload::ContextTransitionCommitted(Box::new(transition)),
+                )
+                .caused_by(completed_at)
+                .attributed(attribution.clone()),
+            ],
+            invocation_id,
+            response,
+        )?;
         Ok(Accepted {
             calls,
             group,
-            at: refs[1],
+            at: self.session.event_ref(committed),
         })
+    }
+
+    fn commit_completion(
+        &mut self,
+        drafts: Vec<EventDraft>,
+        invocation: InvocationId,
+        response: &DecodedResponse,
+    ) -> Result<(), LoopError> {
+        let rows = self.session.commit_recorded(drafts)?;
+        if let Some(stop) = &response.stop {
+            self.events.durable(&rows[0], || {
+                stream::finished(invocation, stream::completed(stop), Some(response))
+            });
+        }
+        Ok(())
     }
 
     /// Runs one tool call as an operation and appends its result (spec
@@ -1297,7 +1368,12 @@ mod tests {
         let head = h.journal_head();
         let before = h.state().clone();
 
+        let mut receiver = h.agent.subscribe();
         let error = h.agent.run().await.expect_err("the head moved");
+        assert!(
+            receiver.try_recv().is_err(),
+            "a refused append published a start"
+        );
         assert!(error.is_head_conflict(), "{error}");
         assert_eq!(h.agent.state(), LoopState::Idle);
         assert_eq!(h.state(), &before);
@@ -1399,15 +1475,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invocation_events_arrive_as_blocks_stream() {
+        use verona_provider::event::Usage;
+
+        let mut h = Harness::new(
+            Script::new().turn(
+                Turn::new()
+                    .reasoning("why")
+                    .text("Hi")
+                    .tool_call("c1", "read", json!({"path":"a"}))
+                    .usage(Usage {
+                        input_tokens: Some(5),
+                        ..Usage::default()
+                    })
+                    .usage(Usage {
+                        output_tokens: Some(2),
+                        ..Usage::default()
+                    })
+                    .delay(std::time::Duration::from_millis(20)),
+            ),
+            1,
+        );
+        let mut receiver = h.agent.subscribe();
+        let mut events = Vec::new();
+        {
+            let run = h.agent.run();
+            tokio::pin!(run);
+            assert!(futures::poll!(run.as_mut()).is_pending());
+            while let Ok(event) = receiver.try_recv() {
+                events.push(event);
+            }
+            assert!(events.iter().any(|e| e.kind() == "tool_arguments_delta"));
+            assert!(events.iter().all(|e| e.kind() != "invocation_finished"));
+            run.await.expect("run");
+        }
+        events.push(receiver.try_recv().expect("durable finish"));
+        assert!(receiver.try_recv().is_err());
+
+        let rows = h
+            .env
+            .journal
+            .read_events(&h.agent.session().id(), Seq::ZERO)
+            .expect("journal");
+        for event in &events {
+            assert_eq!(event.session(), Some(h.agent.session().id()));
+            if let ClientEvent::Durable(durable) = event {
+                let row = rows
+                    .iter()
+                    .find(|r| r.seq == durable.seq)
+                    .expect("journal row");
+                assert_eq!(durable.id, row.id);
+                assert_eq!(durable.recorded_at_ms, row.recorded_at.as_millis());
+                assert_eq!(
+                    row.kind.as_str(),
+                    match event.kind() {
+                        "invocation_started" => "invocation.prepared",
+                        "invocation_finished" => "invocation.completed",
+                        kind => panic!("unexpected durable {kind}"),
+                    }
+                );
+            } else {
+                assert_eq!(event.seq(), None);
+                assert!(rows.iter().all(|r| r.kind.as_str() != event.kind()));
+            }
+        }
+        let payloads: Vec<Value> = events
+            .iter()
+            .map(|event| json!(event)["event"].clone())
+            .collect();
+        verona_testkit::assert_golden!("live_invocation", payloads);
+    }
+
+    #[tokio::test]
     async fn a_stream_that_fails_after_it_started_keeps_the_acknowledgment() {
         let mut h = Harness::new(
             Script::new().turn(
                 Turn::new()
                     .text("Partial answer")
-                    .interrupt_after(2, ProviderError::Network(ErrorDetail::new("reset"))),
+                    .chunking(verona_testkit::scripted::Chunking::chars(4))
+                    .interrupt_after(3, ProviderError::Network(ErrorDetail::new("reset"))),
             ),
             10,
         );
+        let mut receiver = h.agent.subscribe();
         let error = h.agent.run().await.expect_err("the stream broke");
         let LoopError::Invocation { invocation, .. } = error else {
             panic!("not an invocation failure: {error}");
@@ -1415,6 +1565,47 @@ mod tests {
         let record = h.state().invocations.get(invocation).expect("invocation");
         assert_eq!(record.status, DispatchStatus::Failed);
         assert!(record.model_received(), "the response had started");
+        let reopened = Session::open(h.env.clone(), h.agent.session().id()).expect("reopen");
+        let error_ref = reopened
+            .state()
+            .invocations
+            .get(invocation)
+            .expect("replayed invocation")
+            .error_ref
+            .expect("retained failure");
+        let bytes = reopened
+            .store()
+            .get(&verona_store::objects::Digest::from_bytes(
+                *error_ref.digest(),
+            ))
+            .expect("failure object")
+            .bytes;
+        let failure: FailureRecord = serde_json::from_slice(&bytes).expect("decode failure");
+        let partial = failure.partial.expect("partial");
+        assert_eq!(partial.blocks, [ContentBlock::text("Part")]);
+        assert_eq!(partial.incomplete, [0]);
+        let mut events = Vec::new();
+        while let Ok(event) = receiver.try_recv() {
+            events.push(event);
+        }
+        let kinds: Vec<_> = events.iter().map(ClientEvent::kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                "invocation_started",
+                "block_started",
+                "text_delta",
+                "invocation_finished"
+            ]
+        );
+        let finished = events.last().expect("finish");
+        assert_eq!(finished.seq(), Some(reopened.head()));
+        let json = json!(finished);
+        assert_eq!(
+            json["event"]["output"],
+            json!([{"kind":"text","text":"Part"}])
+        );
+        assert_eq!(json["event"]["outcome"]["error"]["kind"], "network");
         let kinds = h.kinds();
         assert_eq!(
             kinds[kinds.len() - 2..],

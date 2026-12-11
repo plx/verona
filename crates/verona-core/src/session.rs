@@ -43,7 +43,7 @@ use verona_content::item::Item;
 use verona_model::apply::{AnyEvent, ApplyError, Payload, SCHEMA_VERSION};
 use verona_model::entry::{Anchor, EntryBody, Retention};
 use verona_model::epoch::{Epoch, EpochReason};
-use verona_model::event::{Attribution, DecodeError, JournalEvent, SessionEvent};
+use verona_model::event::{Attribution, DecodeError, JournalEvent, RawEvent, SessionEvent};
 use verona_model::id::{EventId, Id, IdGen, MessageId, ObjectRef, Seq, SessionId};
 use verona_model::message::MessageReceived;
 use verona_model::refs::{ActorRef, EventRef, SourceRef, Timestamp};
@@ -341,12 +341,23 @@ impl Session {
     /// and otherwise when an event cannot be encoded or appended. In every
     /// case nothing is appended and the state is unchanged.
     pub fn commit(&mut self, drafts: Vec<EventDraft>) -> Result<Vec<EventRef>, SessionError> {
+        Ok(self
+            .commit_recorded(drafts)?
+            .into_iter()
+            .map(|event| self.event_ref(event.id))
+            .collect())
+    }
+
+    /// The exact envelopes of a successful append, for live client delivery.
+    pub(crate) fn commit_recorded(
+        &mut self,
+        drafts: Vec<EventDraft>,
+    ) -> Result<Vec<RawEvent>, SessionError> {
         let expected = self.head();
         let mut state = self.state.clone();
         let mut epoch = self.epoch.clone();
         let mut seq = expected;
         let mut stored = Vec::with_capacity(drafts.len());
-        let mut refs = Vec::with_capacity(drafts.len());
         for draft in drafts {
             seq = seq
                 .next()
@@ -373,10 +384,9 @@ impl Session {
                 .map_err(|source| SessionError::Refused { seq, source })?;
             track_epoch(&mut epoch, &event);
             stored.push(event.to_raw().map_err(SessionError::Encode)?);
-            refs.push(self.event_ref(draft.id));
         }
         if stored.is_empty() {
-            return Ok(refs);
+            return Ok(stored);
         }
         match self.env.journal.append_events(&self.id, expected, &stored) {
             Ok(_) => {}
@@ -387,7 +397,7 @@ impl Session {
         }
         self.state = state;
         self.epoch = epoch;
-        Ok(refs)
+        Ok(stored)
     }
 
     /// Starts the session's first epoch with `preamble` (spec 4.3): stores

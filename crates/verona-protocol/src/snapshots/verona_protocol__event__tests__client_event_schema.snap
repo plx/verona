@@ -906,6 +906,128 @@ expression: event_schema()
       "description": "A live-only update, as a client sees it. Tagged by `type`.",
       "oneOf": [
         {
+          "description": "An output block opened. The part carries any initial content, such\nas a tool call's id and name, before its first delta.",
+          "properties": {
+            "index": {
+              "description": "The block's position in the finished output.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "invocation": {
+              "$ref": "#/$defs/InvocationId",
+              "description": "The invocation producing the block."
+            },
+            "part": {
+              "$ref": "#/$defs/OutputPart",
+              "description": "The block as it arrived."
+            },
+            "type": {
+              "const": "block_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "invocation",
+            "index",
+            "part"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An output block closed. Other blocks can still be open.",
+          "properties": {
+            "index": {
+              "description": "The block's position in the finished output.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "invocation": {
+              "$ref": "#/$defs/InvocationId",
+              "description": "The invocation producing the block."
+            },
+            "type": {
+              "const": "block_stopped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "invocation",
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A fragment of the JSON arguments for a tool call.",
+          "properties": {
+            "index": {
+              "description": "The tool call's block.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "invocation": {
+              "$ref": "#/$defs/InvocationId",
+              "description": "The invocation producing the call."
+            },
+            "json": {
+              "description": "The fragment, which can end in the middle of a JSON token.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_arguments_delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "invocation",
+            "index",
+            "json"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "More text for a numbered part of a provider's reasoning summary.",
+          "properties": {
+            "index": {
+              "description": "The reasoning block.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "invocation": {
+              "$ref": "#/$defs/InvocationId",
+              "description": "The invocation producing the summary."
+            },
+            "part": {
+              "description": "The summary part in that block.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "description": "The new text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "reasoning_summary_delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "invocation",
+            "index",
+            "part",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
           "description": "More text for an output part.",
           "properties": {
             "index": {

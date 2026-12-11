@@ -456,6 +456,12 @@ impl ResponseAccumulator {
         Ok(())
     }
 
+    /// The running counts, including all usage reports applied so far.
+    #[must_use]
+    pub const fn usage(&self) -> &Usage {
+        &self.response.usage
+    }
+
     /// What has been decoded so far. Blocks that have not stopped are
     /// finished as far as possible and listed as incomplete.
     #[must_use]
