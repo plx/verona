@@ -1,0 +1,174 @@
+//! Layer precedence, value inspection and offline validation through the CLI (#193).
+
+use serde_json::{Value, json};
+use std::{fs, path::PathBuf, process::Command};
+use verona_model::id::{IdGen, SessionId, SystemIdGen};
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "verona-config-cli-{}",
+            SystemIdGen.next_id::<SessionId>()
+        ));
+        fs::create_dir_all(root.join("work/.verona")).expect("create project");
+        fs::create_dir_all(root.join("home/config")).expect("create user config");
+        Self(root)
+    }
+
+    fn run(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
+        cmd.env_clear()
+            .env("HOME", &self.0)
+            .env("VERONA_HOME", self.0.join("home"))
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .arg("config")
+            .arg("-C")
+            .arg(self.0.join("work"))
+            .args(args);
+        cmd
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        fs::write(self.0.join(file), text).expect("write fixture");
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn output(cmd: &mut Command, status: i32) -> String {
+    let out = cmd.output().expect("execute CLI");
+    assert_eq!(out.status.code(), Some(status), "{out:?}");
+    String::from_utf8(out.stdout).expect("UTF-8")
+}
+
+fn report(cmd: &mut Command, status: i32) -> Value {
+    serde_json::from_str(&output(cmd.arg("--json"), status)).expect("one JSON result")
+}
+
+#[test]
+fn explain_a_key_or_subtree_across_files_env_and_flags() {
+    let p = Project::new();
+    p.write("home/config/config.toml", "[sample]\nvalue = 1\n");
+    p.write(
+        "work/.verona/config.toml",
+        "[sample]\nvalue = 2\n'with.dot' = false\n",
+    );
+    p.write("work/.verona/config.local.toml", "[sample]\nvalue = 3\n");
+    let data = report(
+        p.run(&["explain", "sample", "-c", "sample.value=5"])
+            .env("VERONA_SAMPLE__VALUE", "4"),
+        0,
+    );
+    let leaves = data["values"].as_array().unwrap();
+    assert_eq!(leaves.len(), 2);
+    let v = &leaves[0];
+    assert_eq!(v["key"], "sample.value");
+    assert_eq!(v["value"], 5);
+    assert_eq!(v["effective"]["layer"], "flags");
+    let history = v["overridden"].as_array().unwrap();
+    assert_eq!(
+        history
+            .iter()
+            .map(|v| v["layer"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["user", "project", "local", "env"]
+    );
+    assert_eq!(history[3]["variable"], "VERONA_SAMPLE__VALUE");
+    assert!(
+        history[1]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with(".verona/config.toml")
+    );
+    assert_eq!(history[1]["line"], 2);
+    assert_eq!(history[1]["column"], 1);
+    let explained = output(&mut p.run(&["explain", "sample.'with.dot'"]), 0);
+    assert!(explained.contains("false"));
+    assert!(explained.contains("config.toml:3:"));
+    assert!(explained.contains("project layer"));
+    let missing = report(&mut p.run(&["explain", "sample.missing"]), 1);
+    assert!(missing["error"].as_str().unwrap().contains("unset"));
+}
+
+#[test]
+fn merged_toml_and_json_preserve_arrays_dates_special_floats_and_empty_tables() {
+    let p = Project::new();
+    p.write(
+        "home/config/config.toml",
+        "[sample]\nvalues=[1,2]\nkeep=true\n",
+    );
+    p.write(
+        "work/.verona/config.toml",
+        "[sample]\nvalues=[3]\nday=2026-01-19\nlimit=inf\n[sample.empty]\n",
+    );
+    let value = report(&mut p.run(&["show"]), 0);
+    assert_eq!(
+        value["sample"],
+        json!({"values":[3],"keep":true,"day":"2026-01-19","limit":"inf","empty":{}})
+    );
+    let printed = output(&mut p.run(&["show"]), 0)
+        .parse::<toml::Table>()
+        .unwrap();
+    assert!(printed["sample"]["day"].is_datetime());
+    assert_eq!(printed["sample"]["values"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report(&mut p.run(&["explain", "sample.empty"]), 0)["values"][0]["value"],
+        json!({})
+    );
+}
+
+#[test]
+fn offline_validation_reports_warnings_and_rejects_runtime_configuration_errors() {
+    let p = Project::new();
+    p.write("home/config/config.toml",
+        "[credentials.anthropic]\nhelper=['this-program-does-not-exist']\n[custom-section]\nvalue=1\n");
+    let valid = report(&mut p.run(&["validate"]), 0);
+    assert_eq!(valid["valid"], true);
+    assert_eq!(valid["warnings"].as_array().unwrap().len(), 1);
+    assert!(
+        valid["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("custom-section")
+    );
+    for setting in [
+        "permissions.default_mode=garbage",
+        "checks.after_edit=0",
+        "credentials.anthropic.env=4",
+        "permissions.rules=42",
+    ] {
+        let bad = report(&mut p.run(&["validate", "-c", setting]), 1);
+        assert!(bad["error"].is_string(), "{setting}");
+        assert_eq!(bad["valid"], false);
+    }
+    p.write("work/.verona/config.toml", "[broken");
+    let invalid = report(&mut p.run(&["validate"]), 1);
+    assert!(
+        invalid["error"]
+            .as_str()
+            .unwrap()
+            .contains("config.toml:1:")
+    );
+}
+
+#[test]
+fn home_anchored_permission_validation_uses_the_headless_runtime_home() {
+    let project = Project::new();
+    project.write("home/config/config.toml", "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nargs=[{path={anchor='home',glob='private/**'}}]\n");
+    let missing = report(project.run(&["validate"]).env_remove("HOME"), 1);
+    assert_eq!(missing["valid"], false);
+    assert!(
+        missing["error"]
+            .as_str()
+            .unwrap()
+            .contains("home directory")
+    );
+    let present = report(&mut project.run(&["validate"]), 0);
+    assert_eq!(present["valid"], true);
+}

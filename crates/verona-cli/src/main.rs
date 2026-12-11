@@ -19,6 +19,7 @@
 //! [`EXIT_CODES_HELP`]. Keep the two in step with [`Exit`].
 
 mod args;
+mod config;
 mod doctor;
 mod inspect;
 mod models;
@@ -110,6 +111,15 @@ where
             Ok(()) => Exit::Success,
             Err(error) => {
                 eprintln!("verona inspect: {error:#}");
+                Exit::Failure
+            }
+        };
+    }
+    if let args::Command::Config(args) = &cli.command {
+        return match config::run(args, &mut std::io::stdout().lock()) {
+            Ok(exit) => exit,
+            Err(error) => {
+                eprintln!("verona config: {error:#}");
                 Exit::Failure
             }
         };

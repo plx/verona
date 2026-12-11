@@ -72,6 +72,11 @@ pub(crate) fn anthropic() -> Result<AnthropicClient> {
     Ok(adapter)
 }
 
+/// Home base supplied to the runtime permission matcher and its validator.
+pub(crate) fn permission_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
 pub(crate) fn permission_mode(config: &Config) -> Result<PermissionMode> {
     match config.get(&KeyPath::new(["permissions", "default_mode"])) {
         Some(value) => Ok(value.clone().try_into()?),

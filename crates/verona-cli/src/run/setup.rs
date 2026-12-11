@@ -120,7 +120,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let controls = controls(args, &config, &host)?;
     let scheduler = SchedulerConfig {
         rules: settings::rules(&config)?,
-        home: std::env::var_os("HOME").map(Into::into),
+        home: settings::permission_home(),
         ..SchedulerConfig::default()
     };
     let store = Arc::new(ProjectStore::open(paths.dir(), Arc::new(ModelIndexer))?);
