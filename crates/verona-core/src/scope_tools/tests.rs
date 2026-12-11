@@ -388,6 +388,11 @@ async fn rewind_and_fold_accept_only_issued_live_cut_handles() {
             "lookup",
             json!({"text":"abandoned search path"}),
         )));
+        let config = verona_config::load::Loader::new()
+            .flag("budgets.session.iterations=5")
+            .load()
+            .unwrap();
+        agent.session_mut().apply_config(&config).unwrap();
         agent.run().await.unwrap();
         p.push(Turn::new().tool_call(
             "forged",
@@ -420,7 +425,16 @@ async fn rewind_and_fold_accept_only_issued_live_cut_handles() {
                 .expect(Matcher::contains_text("read the new logs"))
                 .text("done"),
         );
-        agent.run().await.unwrap();
+        let run = agent.run().await.unwrap();
+        assert!(matches!(
+            run.stop,
+            LoopStop::BudgetLimit(crate::budgets::BudgetStop {
+                metric: crate::budgets::Metric::Iterations,
+                spent: Some(5),
+                limit: 5,
+                ..
+            })
+        ));
         let requests = p.canonical_requests();
         let after = serde_json::to_string(&requests.last().unwrap().items).unwrap();
         assert!(!after.contains("abandoned search path"));
@@ -812,4 +826,51 @@ async fn a_nullable_scope_contract_requires_a_present_structured_value() {
         Value::Null
     );
     provider.assert_finished();
+}
+
+#[tokio::test]
+async fn budget_counts_nested_attempts_and_preserves_spend_across_scope_retry() {
+    let (mut agent, p) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "parent",
+        "scope_enter",
+        json!({"goal": "parent work"}),
+    )));
+    agent.run().await.unwrap();
+    let state = agent.session.state();
+    let attempt = state.context.stack().unwrap().top().unwrap().attempt_id;
+    let scope = state.attempts.get(attempt).unwrap().scope_id;
+    let config = verona_config::load::Loader::new()
+        .flag("budgets.session.iterations=15")
+        .flag("budgets.scope.iterations=12")
+        .flag(format!("budgets.scopes.{scope}.iterations=4"))
+        .load()
+        .unwrap();
+    agent.session_mut().apply_config(&config).unwrap();
+    p.push(Turn::new().tool_call("child", "scope_enter", json!({"goal":"child work"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("retry", "scope_retry", json!({"lessons":"new attempt"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("finish", "scope_finish", json!({"narrative":"done"})));
+    agent.run().await.unwrap();
+    p.push(Turn::new().tool_call("again", "scope_enter", json!({"goal":"must not start"})));
+    let run = agent.run().await.unwrap();
+    assert_eq!(
+        run.stop,
+        LoopStop::BudgetLimit(crate::budgets::BudgetStop {
+            scope: Some(scope),
+            metric: crate::budgets::Metric::Iterations,
+            spent: Some(4),
+            limit: 4
+        })
+    );
+    assert_eq!(
+        agent.session.state().controls.budgets["session/iterations"].spent,
+        5
+    );
+    let state = agent.session.state();
+    assert_eq!(
+        state.context.stack().unwrap().top().unwrap().attempt_id,
+        attempt
+    );
+    assert_eq!(recorded(&agent, run.operations[0])["is_error"], true);
 }

@@ -5,17 +5,18 @@
 //! Elapsed time starts at session creation or scope declaration and includes idle
 //! time. The writer arms a timer during provider, approval and tool waits.
 
+pub(crate) mod timer;
+
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    time::Duration,
 };
 use verona_catalog::{model::Catalog, usage::UsageTotals};
 use verona_model::{
-    apply::Payload,
+    apply::{AnyEvent, Payload},
     control::ControlChange,
-    event::EventKind,
+    event::{EventKind, JournalEvent},
     id::{AttemptId, InvocationId, ScopeId, Seq},
     invocation::DispatchStatus,
     refs::{ActorRef, Timestamp},
@@ -23,7 +24,7 @@ use verona_model::{
 use verona_prompt::notices::Notice;
 
 use crate::{
-    api::{self, ApiError},
+    api,
     controls::SettingsError,
     inputs::Incoming,
     r#loop::{AgentLoop, LoopError},
@@ -202,47 +203,117 @@ pub(crate) struct Meter {
     started: BTreeMap<Option<ScopeId>, Timestamp>,
     spend: BTreeMap<Option<ScopeId>, Spend>,
     dispatched: BTreeSet<InvocationId>,
+    unknown_notices: BTreeSet<String>,
     unsettled: BTreeMap<InvocationId, Vec<Option<ScopeId>>>,
 }
 
 impl Meter {
-    fn refresh(&mut self, s: &Session, catalog: &Catalog) -> Result<(), ApiError> {
+    fn configure(&mut self, session: &mut Session) -> Result<(), LoopError> {
+        let version = session.state().config.applied().len();
+        if self.config_version == Some(version) {
+            return Ok(());
+        }
+        let limits = Limits::parse(session.settings()?.ambient.get("budgets"))?;
+        // A refresh that removes a ceiling also clears its control in archived scopes.
+        let mut removed = vec![];
+        for scope in
+            std::iter::once(None).chain(session.state().scopes.scopes().map(|sc| Some(sc.id())))
+        {
+            for metric in Metric::ALL {
+                let name = key(scope, metric);
+                if limits.limit(scope, metric).is_none()
+                    && session
+                        .state()
+                        .controls
+                        .budgets
+                        .get(&name)
+                        .is_some_and(|old| old.limit.is_some())
+                {
+                    removed.push(EventDraft::new(
+                        session.next_id(),
+                        ActorRef::Harness,
+                        Payload::ControlChanged(ControlChange::BudgetLimit {
+                            budget: name,
+                            limit: None,
+                        }),
+                    ));
+                }
+            }
+        }
+        if !removed.is_empty() {
+            session.commit(removed)?;
+        }
+        self.limits = limits;
+        self.config_version = Some(version);
+        Ok(())
+    }
+
+    fn refresh(&mut self, s: &Session, catalog: &Catalog) -> Result<(), LoopError> {
         let state = s.state();
-        let starts: BTreeMap<_, _> = state
+        let mut starts = BTreeMap::<_, Vec<_>>::new();
+        for sc in state
             .scopes
             .scopes()
             .filter(|sc| !self.started.contains_key(&Some(sc.id())))
-            .map(|sc| (sc.defined_by().event_id, sc.id()))
-            .collect();
-        for row in s.env().journal.read_events(&s.id(), self.since)? {
+        {
+            starts
+                .entry(sc.defined_by().event_id)
+                .or_default()
+                .push(sc.id());
+        }
+        for row in s
+            .env()
+            .journal
+            .read_events(&s.id(), self.since)
+            .map_err(api::ApiError::from)?
+        {
             if row.kind == EventKind::SessionCreated {
                 self.started.insert(None, row.recorded_at);
             }
-            if let Some(id) = starts.get(&row.id) {
-                self.started.insert(Some(*id), row.recorded_at);
+            if let Some(ids) = starts.get(&row.id) {
+                for id in ids {
+                    self.started.insert(Some(*id), row.recorded_at);
+                }
             }
-            self.since = row.seq;
+            let seq = row.seq;
+            if row.kind == EventKind::MessageReceived && row.actor == ActorRef::Harness {
+                if let JournalEvent::Known(event) =
+                    AnyEvent::from_raw(row).map_err(api::ApiError::from)?
+                    && let Payload::MessageReceived(recv) = event.data
+                    && let Some(report) =
+                        crate::inputs::metadata(s, recv.content_ref)?.budget_notice
+                    && report.spent.is_none()
+                {
+                    self.unknown_notices.insert(report.to_string());
+                }
+                self.since = seq;
+                continue;
+            }
             if row.kind != EventKind::InvocationDispatched {
+                self.since = seq;
                 continue;
             }
-            let Some(attr) = row.attribution else {
+            let attempt = row.attribution.as_ref().and_then(|a| a.attempt_id);
+            let event = AnyEvent::from_raw(row).map_err(api::ApiError::from)?;
+            self.since = seq;
+            let JournalEvent::Known(event) = event else {
                 continue;
             };
-            let Some(inv) = attr.invocation_id else {
+            let Payload::InvocationDispatched(step) = event.data else {
                 continue;
             };
+            let inv = step.invocation_id;
             if !self.dispatched.insert(inv) {
                 continue;
             }
-            let scopes = scope_chain(s, attr.attempt_id);
+            let scopes = scope_chain(s, attempt);
             for scope in &scopes {
                 let tally = self.spend.entry(*scope).or_default();
                 tally.iterations = tally.iterations.saturating_add(1);
             }
             self.unsettled.insert(inv, scopes);
         }
-        let mut charged = Vec::new();
-        for (&id, scopes) in &self.unsettled {
+        for id in self.unsettled.keys().copied().collect::<Vec<_>>() {
             let Some(record) = state.invocations.get(id) else {
                 continue;
             };
@@ -254,8 +325,8 @@ impl Meter {
             }
             let usage = api::invocation_usage(s.store(), record)?;
             let u = &usage.usage;
-            for scope in scopes {
-                let tally = self.spend.entry(*scope).or_default();
+            for scope in self.unsettled.remove(&id).unwrap_or_default() {
+                let tally = self.spend.entry(scope).or_default();
                 tally.unknown_tokens |= u.input_tokens.is_none()
                     || u.output_tokens.is_none()
                     || (u.cache_write_tokens.is_none()
@@ -263,10 +334,6 @@ impl Meter {
                             != u.cache_write_extended_ttl_tokens.is_some());
                 tally.usage.add(&usage, catalog);
             }
-            charged.push(id);
-        }
-        for id in charged {
-            self.unsettled.remove(&id);
         }
         Ok(())
     }
@@ -274,43 +341,53 @@ impl Meter {
 
 fn scope_chain(s: &Session, mut attempt: Option<AttemptId>) -> Vec<Option<ScopeId>> {
     let mut scopes = vec![None];
-    while let Some(frame) = attempt.and_then(|id| s.state().attempts.get(id)) {
+    let mut visited = BTreeSet::new();
+    while let Some(frame) = attempt
+        .filter(|id| visited.insert(*id))
+        .and_then(|id| s.state().attempts.get(id))
+    {
         let scope = Some(frame.scope_id);
-        if scopes.contains(&scope) {
-            break;
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
         }
-        scopes.push(scope);
         attempt = frame.parent_attempt_id;
     }
     scopes
 }
 
-fn notice(s: &Session, text: String) -> Result<EventDraft, LoopError> {
-    let input = Incoming::notice(Notice::Reminder { text })?;
+impl BudgetStop {
+    pub(crate) fn notice_text(&self) -> String {
+        match self.spent {
+            Some(value) if value < self.limit => {
+                format!("Budget {} is at {value} of {}.", self.key(), self.limit)
+            }
+            _ => self.to_string(),
+        }
+    }
+}
+
+fn notice(s: &Session, reason: &BudgetStop) -> Result<EventDraft, LoopError> {
+    let mut input = Incoming::notice(Notice::Reminder {
+        text: reason.notice_text(),
+    })?;
+    input.budget_notice = Some(reason.clone());
     Ok(s.receipt(&input)?.1)
 }
 
 impl AgentLoop {
     pub(crate) fn check_budgets(&mut self) -> Result<Option<BudgetStop>, LoopError> {
-        let version = self.session.state().config.applied().len();
-        if self.budgets.config_version != Some(version) {
-            let settings = self.session.settings()?;
-            self.budgets.limits = Limits::parse(settings.ambient.get("budgets"))?;
-            self.budgets.config_version = Some(version);
-        }
-        self.steering.budget_deadline = None;
-        if self.budgets.limits == Limits::default()
-            && self.session.state().controls.budgets.is_empty()
-        {
+        self.budgets.configure(&mut self.session)?;
+        self.steering.budget_timers = timer::Timers::default();
+        if self.budgets.limits == Limits::default() {
             return Ok(None);
         }
         self.budgets
-            .refresh(&self.session, self.providers.pricing_catalog())?;
+            .refresh(&self.session, &self.providers.catalog)?;
         let active = scope_chain(&self.session, self.top_attempt()?);
         let now = self.session.env().clock.now().as_millis();
         let mut drafts = vec![];
         let mut stop = None;
-        let mut deadline: Option<(Duration, BudgetStop)> = None;
+        let timer_now = tokio::time::Instant::now();
         for scope in active {
             let started = self
                 .budgets
@@ -335,7 +412,7 @@ impl AgentLoop {
                         self.session.next_id(),
                         ActorRef::Harness,
                         Payload::ControlChanged(change),
-                    ))
+                    ));
                 };
                 if old.limit != limit {
                     control(ControlChange::BudgetLimit {
@@ -362,73 +439,37 @@ impl AgentLoop {
                     limit,
                 };
                 if spent.is_none_or(|v| v >= limit) {
-                    if old.limit != Some(limit) || !old.is_exhausted() {
-                        drafts.push(notice(&self.session, reason.to_string())?);
+                    if old.limit != Some(limit)
+                        || (!old.is_exhausted()
+                            && (spent.is_some()
+                                || !self.budgets.unknown_notices.contains(&reason.to_string())))
+                    {
+                        drafts.push(notice(&self.session, &reason)?);
                     }
                     stop.get_or_insert(reason);
                     continue;
                 }
                 let value = spent.unwrap_or_default();
-                // ceil(80% of the limit), without overflowing a u64.
-                let warn_at = limit - limit / 5;
+                // Warn by 80%, including before spending a one-unit allowance.
+                let warn_at = limit - limit.div_ceil(5);
                 if value >= warn_at && (old.limit != Some(limit) || old.spent < warn_at) {
-                    drafts.push(notice(
-                        &self.session,
-                        format!("Budget {name} is at {value} of {limit}."),
-                    )?);
+                    drafts.push(notice(&self.session, &reason)?);
                 }
                 if metric == Metric::ElapsedMs {
-                    let remaining = Duration::from_millis(limit - value);
-                    if deadline
-                        .as_ref()
-                        .is_none_or(|(earlier, _)| remaining < *earlier)
-                    {
-                        deadline = Some((
-                            remaining,
-                            BudgetStop {
-                                spent: Some(limit),
-                                ..reason
-                            },
-                        ));
+                    if warn_at < limit {
+                        self.steering
+                            .budget_timers
+                            .schedule(timer_now, value, warn_at, &reason);
                     }
+                    self.steering
+                        .budget_timers
+                        .schedule(timer_now, value, limit, &reason);
                 }
             }
         }
         if !drafts.is_empty() {
             self.session.commit(drafts)?;
         }
-        if let Some((duration, reason)) = deadline {
-            self.steering.budget_deadline = tokio::time::Instant::now()
-                .checked_add(duration)
-                .map(|at| (at, reason));
-        }
         Ok(stop)
-    }
-
-    pub(crate) fn finish_budget(&mut self, reason: &BudgetStop) -> Result<(), LoopError> {
-        let name = reason.key();
-        if reason.metric == Metric::ElapsedMs {
-            let old = self
-                .session
-                .state()
-                .controls
-                .budgets
-                .get(&name)
-                .copied()
-                .unwrap_or_default();
-            if old.spent < reason.limit {
-                let spent = EventDraft::new(
-                    self.session.next_id(),
-                    ActorRef::Harness,
-                    Payload::ControlChanged(ControlChange::BudgetSpent {
-                        budget: name,
-                        amount: reason.limit - old.spent,
-                    }),
-                );
-                self.session
-                    .commit(vec![spent, notice(&self.session, reason.to_string())?])?;
-            }
-        }
-        Ok(())
     }
 }

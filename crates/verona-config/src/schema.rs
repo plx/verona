@@ -76,8 +76,15 @@ pub const BUDGETS: SectionSpec = SectionSpec {
 };
 
 /// The sections every [`Schema::builtin`] knows.
-pub const BUILTIN_SECTIONS: &[SectionSpec] =
-    &[ROLES, PROVIDERS, PERMISSIONS, CHECKS, DECISION, LSP, BUDGETS];
+pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
+    ROLES,
+    PROVIDERS,
+    PERMISSIONS,
+    CHECKS,
+    DECISION,
+    LSP,
+    BUDGETS,
+];
 
 /// The set of known top-level sections.
 #[derive(Debug, Clone, PartialEq, Eq)]
