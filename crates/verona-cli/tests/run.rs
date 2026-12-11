@@ -3,6 +3,8 @@
 mod documents;
 #[path = "run/file_changes.rs"]
 mod file_changes;
+#[path = "run/mcp.rs"]
+mod mcp;
 #[path = "run/plan.rs"]
 mod plan;
 #[path = "run/secret_output.rs"]

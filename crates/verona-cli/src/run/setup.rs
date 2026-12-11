@@ -43,21 +43,25 @@ use verona_tools_fs::{
     write::WriteTool,
 };
 
-pub(super) fn engine(
+pub(super) async fn engine(
     args: &RunArgs,
     logging: &LoggingArgs,
     existing: Option<verona_model::id::SessionId>,
 ) -> Result<(Engine, super::Opening, bool)> {
-    let (builder, opening, structured) = builder(args, logging, existing, false)?;
+    let (builder, opening, structured) = builder(args, logging, existing, false).await?;
     Ok((builder.build(), opening, structured))
 }
 
 pub(crate) fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
-    let (builder, _, _) = builder(args, logging, None, true)?;
+    // The synchronous wire open callback runs on serve's multithreaded runtime.
+    // Yield its worker while an external server completes its handshake.
+    let (builder, _, _) = tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(builder(args, logging, None, true))
+    })?;
     Ok(builder.interactive_approvals().build())
 }
 
-fn builder(
+async fn builder(
     args: &RunArgs,
     logging: &LoggingArgs,
     existing: Option<verona_model::id::SessionId>,
@@ -92,8 +96,17 @@ fn builder(
     let secrets = provider_logging(&providers, logging)?;
     let lsp = verona_lsp::registry::Registry::from_config(&config)?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
-    let (tools, files) = tools(diagnostics.as_deref())?;
+    let (mut tools, files) = tools(diagnostics.as_deref())?;
     let instructions = settings::instruction_settings(&config, &host)?;
+    mount_mcp(
+        &mut tools,
+        &config,
+        &host,
+        &layout,
+        &cwd,
+        &providers.secret_env,
+    )
+    .await?;
     let claude = instructions.sources.claude;
     let store = match &recorded {
         Some(recorded) => recorded.store.clone(),
@@ -152,6 +165,42 @@ fn builder(
         opening,
         structured,
     ))
+}
+
+async fn mount_mcp(
+    tools: &mut ToolRegistry,
+    config: &verona_config::load::Config,
+    host: &verona_config::load::Config,
+    layout: &StorageLayout,
+    cwd: &Path,
+    secrets: &verona_credentials::environment::SecretEnvironment,
+) -> Result<()> {
+    use verona_instructions::imports::InstructionSettings;
+    let host_claude = host
+        .section::<InstructionSettings>("instructions")?
+        .unwrap_or_default()
+        .sources
+        .claude;
+    let allowed = config.execution_settings()?;
+    let claude = host_claude
+        && allowed
+            .section::<InstructionSettings>("instructions")?
+            .unwrap_or_default()
+            .sources
+            .claude;
+    let homes = HarnessHomes::from_env();
+    let state = homes.claude_state.as_deref().filter(|_| claude);
+    let servers = verona_mcp::config::Servers::discover(
+        config,
+        &settings::config_root(cwd),
+        layout.config_dir(),
+        claude,
+        state,
+        secrets,
+    )?;
+    servers
+        .attach(tools, std::time::Duration::from_secs(30))
+        .await
 }
 
 fn opening(recorded: Option<Recorded>, args: &RunArgs, provider: &str) -> (super::Opening, bool) {

@@ -100,6 +100,11 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     INSTRUCTIONS,
     BUDGETS,
     PROMPT_CACHE,
+    SectionSpec {
+        name: "mcp",
+        owner: "verona-mcp",
+        summary: "MCP server transports, enablement and tool filters.",
+    },
 ];
 
 /// The set of known top-level sections.
