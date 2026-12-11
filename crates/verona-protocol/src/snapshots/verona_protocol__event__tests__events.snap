@@ -346,8 +346,28 @@ expression: samples(&ids)
   {
     "delivery": "durable",
     "session": "ses_00000000000070008000000000000000",
+    "seq": 13,
+    "id": "evt_00000000001870008000000000000018",
+    "recorded_at_ms": 1765000000013,
+    "event": {
+      "type": "peer_message_received",
+      "message": "msg_00000000001570008000000000000015",
+      "sender": "ses_00000000001470008000000000000014",
+      "origin": "evt_00000000001670008000000000000016",
+      "in_reply_to": "msg_00000000001770008000000000000017",
+      "content": [
+        {
+          "kind": "text",
+          "text": "Child finished the test run."
+        }
+      ]
+    }
+  },
+  {
+    "delivery": "durable",
+    "session": "ses_00000000000070008000000000000000",
     "seq": 14,
-    "id": "evt_00000000001470008000000000000014",
+    "id": "evt_00000000001970008000000000000019",
     "recorded_at_ms": 1765000000014,
     "event": {
       "type": "session_resumed"
@@ -357,7 +377,7 @@ expression: samples(&ids)
     "delivery": "durable",
     "session": "ses_00000000000070008000000000000000",
     "seq": 15,
-    "id": "evt_00000000001570008000000000000015",
+    "id": "evt_00000000001a7000800000000000001a",
     "recorded_at_ms": 1765000000015,
     "event": {
       "type": "session_ended",

@@ -100,6 +100,16 @@ Use the other scope tools when the next step changes the direction of the work.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
+## Delegate to a child session
+
+An engine client can start a child with `Engine::spawn_child(&parent, task_id, task_text)`. Use a fresh `MessageId` for each task and reuse it when retrying the same request. The child starts in the same project with its own journal. It receives the supplied task, the project's preamble and the more restrictive of the parent's permission mode and its own starting mode. Its model cannot read the parent's transcript through the delegation.
+
+Use `ChildSession::handle` to follow the child's ordinary events and answer its permission requests. `ChildSession::send` takes the sender session ID, a stable message ID and the message text. Either session can send to the other. If the receiver is idle, it sees the message on its next turn.
+
+Call `ChildSession::join` to deliver the outcome to the parent's inbox and obtain the child's status, final text, structured output when applicable, and result message ID. Once the child finishes a turn, it records its outcome locally. Reopening and joining the same task delivers the original reply once. A writer crash before the outcome was recorded can leave its status unknown.
+
+`EngineBuilder::child_limits` sets the maximum depth below a root and the number of distinct children a parent can start over its lifetime. The defaults are four levels and eight immediate children. Either cap can disable spawning when set to zero.
+
 ## Resume after a writer stops
 
 Engine clients reopen a session with `resume_session`. The engine acquires its writer lock, replays the journal, and records what it can establish about interrupted work. A tool that was requested but never started is cancelled. A tool that was running has an unknown external outcome. Inspect its effect before deciding whether to repeat it. Earlier completed operations keep their recorded results.

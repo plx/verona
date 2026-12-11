@@ -41,7 +41,10 @@ use crate::policy::PolicySet;
 use crate::pressure::PressureMeasured;
 use crate::refs::{EventRef, Timestamp};
 use crate::scope::{Scope, ScopeAttempt};
-use crate::session::{SessionContinuedFrom, SessionProjectAssigned, SessionSealed};
+use crate::session::{
+    SessionChildOf, SessionChildStarted, SessionContinuedFrom, SessionProjectAssigned,
+    SessionSealed,
+};
 use crate::transition::ContextState;
 use crate::unwind::SignalIndex;
 
@@ -128,6 +131,10 @@ pub struct SessionInfo {
     /// The `session.created` event, once applied. It is the journal's first
     /// event.
     pub created_by: Option<EventRef>,
+    /// The parent creation link, when this is a child session.
+    pub parent: Option<SessionChildOf>,
+    /// Each reserved child and the event that authorized its creation.
+    pub children: BTreeMap<SessionId, (SessionChildStarted, EventRef)>,
     /// The latest project assignment. A later `session.project_assigned`
     /// corrects an earlier one, so only the latest is kept.
     pub project: Option<ProjectAssignment>,

@@ -469,6 +469,59 @@ expression: event_schema()
           "type": "object"
         },
         {
+          "description": "A message arrived from a peer session with the sender's original stable ID.",
+          "properties": {
+            "content": {
+              "description": "The received message in order.",
+              "items": {
+                "$ref": "#/$defs/InputPart"
+              },
+              "type": "array"
+            },
+            "in_reply_to": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MessageId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The message this answers."
+            },
+            "message": {
+              "$ref": "#/$defs/MessageId",
+              "description": "The message ID shared by both journals."
+            },
+            "origin": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EventId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its message.sent event when the source was recorded."
+            },
+            "sender": {
+              "$ref": "#/$defs/SessionId",
+              "description": "The sending session."
+            },
+            "type": {
+              "const": "peer_message_received",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message",
+            "sender",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A session control took effect, from a client command or the\nsession's starting configuration.",
           "properties": {
             "control": {

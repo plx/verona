@@ -34,8 +34,16 @@ pub enum SteeringError {
 
 type Reply<T> = oneshot::Sender<Result<T, SteeringError>>;
 
+/// Work serialized through the current session writer at a steering boundary.
+pub(crate) struct WriterTask(Box<dyn FnOnce(&mut Session) + Send>);
+impl std::fmt::Debug for WriterTask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WriterTask")
+    }
+}
 #[derive(Debug)]
 enum Action {
+    Host(WriterTask),
     Message(std::sync::Arc<crate::inputs::Incoming>, Reply<MessageId>),
     Interrupt(Reply<EventRef>),
     SetControl(Control, Reply<EventRef>),
@@ -101,6 +109,23 @@ impl Steering {
     ) -> Result<EventRef, SteeringError> {
         self.request(id, |reply| Action::SetControl(control, reply))
             .await
+    }
+
+    pub(crate) async fn with_writer<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Session) -> T + Send + 'static,
+    ) -> Result<T, SteeringError> {
+        let (tx, rx) = oneshot::channel();
+        self.0
+            .send(Command {
+                id: None,
+                action: Action::Host(WriterTask(Box::new(move |s| {
+                    let _ = tx.send(f(s));
+                }))),
+            })
+            .await
+            .map_err(|_| SteeringError::RunEnded)?;
+        rx.await.map_err(|_| SteeringError::RunEnded)
     }
 
     async fn request<T>(
@@ -229,6 +254,7 @@ impl RunInput {
 
     fn apply(&mut self, session: &mut Session, invocation: Option<InvocationId>, command: Command) {
         let apply = |session: &mut Session| match command.action {
+            Action::Host(task) => (task.0)(session),
             Action::Message(item, reply) => {
                 let _ = reply.send(session.queue_input(&item).map_err(Into::into));
             }
