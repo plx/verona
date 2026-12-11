@@ -49,10 +49,14 @@ impl Fixture {
         self.subcommand(url, "run")
     }
     fn subcommand(&self, url: &str, subcommand: &str) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+        let mut command = self.process(url, std::ffi::OsStr::new(env!("CARGO_BIN_EXE_verona")));
+        command.arg(subcommand);
+        command
+    }
+    fn process(&self, url: &str, program: &std::ffi::OsStr) -> Command {
+        let mut command = Command::new(program);
         command
             .current_dir(&self.0)
-            .arg(subcommand)
             .env("VERONA_HOME", self.0.join("home"))
             .env("HOME", self.0.join("user"))
             .env_remove("CODEX_HOME")
@@ -1718,3 +1722,6 @@ mod sessions;
 
 #[path = "run/serve.rs"]
 mod serve;
+
+#[path = "run/acp.rs"]
+mod acp;

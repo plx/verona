@@ -13,6 +13,8 @@ name = "verona"
 path = "src/main.rs"
 
 [dependencies]
+verona-acp = { workspace = true }
+async-trait = { workspace = true }
 verona-commands = { workspace = true }
 verona-core = { workspace = true }
 verona-content = { workspace = true }

@@ -729,6 +729,33 @@ impl SessionHandle {
         self.dispatch(&command.id, &action).await
     }
 
+    /// Resolves a new user prompt while the caller may still cancel attachment
+    /// preparation. Returns false if cancelled before submission. Once the
+    /// message is accepted, interrupt it through the usual session command.
+    ///
+    /// # Errors
+    ///
+    /// Returns an attachment, storage or writer error if acceptance fails.
+    pub async fn send_interruptible_prompt(
+        &self,
+        parts: Vec<verona_protocol::command::InputPart>,
+        mut cancelled: watch::Receiver<bool>,
+    ) -> Result<bool, ErrorInfo> {
+        let input = tokio::select! {
+            biased;
+            _ = cancelled.wait_for(|cancel| *cancel) => return Ok(false),
+            input = Incoming::user(parts, self.inner.environment.as_ref()) => input?,
+        };
+        let id = CommandId::from(
+            SystemIdGen
+                .next_id::<verona_model::id::CommandId>()
+                .to_string(),
+        );
+        self.dispatch(&id, &Action::Message(Arc::new(input)))
+            .await?;
+        Ok(true)
+    }
+
     /// Record a notice observed by the host. A notice arriving in flight is
     /// durably queued until the tool round settles. An idle session presents it
     /// with the next user turn. The host supplies the observation, never a client actor label.

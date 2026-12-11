@@ -1,0 +1,302 @@
+//! ACP v1 JSON-RPC framing, prompt dispatch and client permission responses (#287).
+use super::{Project, SessionHost, invalid};
+use futures::StreamExt;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt},
+    sync::{mpsc, oneshot},
+    task::JoinSet,
+};
+use tokio_util::codec::{FramedRead, LinesCodec};
+use verona_model::id::{CommandId, IdGen, SessionId, SystemIdGen};
+use verona_protocol::wire::MAX_FRAME_LEN;
+
+#[derive(Serialize)]
+pub(super) struct Error {
+    code: i32,
+    message: String,
+}
+impl Error {
+    pub(super) fn new(code: i32, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+impl From<io::Error> for Error {
+    fn from(value: io::Error) -> Self {
+        Self::new(-32603, value.to_string())
+    }
+}
+impl From<serde_json::Error> for Error {
+    fn from(value: serde_json::Error) -> Self {
+        invalid(value.to_string())
+    }
+}
+pub(super) type Result<T> = std::result::Result<T, Error>;
+
+type Questions = Mutex<BTreeMap<String, oneshot::Sender<Value>>>;
+#[derive(Clone)]
+pub(super) struct Peer {
+    output: mpsc::Sender<Vec<u8>>,
+    questions: Arc<Questions>,
+}
+
+// An interrupted prompt drops its future while the dialog may still be open.
+struct Question<'a> {
+    id: String,
+    questions: &'a Questions,
+}
+impl Drop for Question<'_> {
+    fn drop(&mut self) {
+        self.questions
+            .lock()
+            .expect("permission replies")
+            .remove(&self.id);
+    }
+}
+
+impl Peer {
+    async fn write(&self, frame: &Value) -> io::Result<()> {
+        let mut bytes = serde_json::to_vec(frame)?;
+        bytes.push(b'\n');
+        self.output
+            .send(bytes)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "ACP output closed"))
+    }
+    async fn reply(&self, id: Value, result: Result<Value>) -> io::Result<()> {
+        let frame = match result {
+            Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
+            Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error}),
+        };
+        self.write(&frame).await
+    }
+    pub(super) async fn update(&self, id: SessionId, update: Value) -> io::Result<()> {
+        self.write(&json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":id,"update":update}})).await
+    }
+    pub(super) async fn permission(&self, params: Value) -> io::Result<Value> {
+        let question = Question {
+            id: format!("permission/{}", SystemIdGen.next_id::<CommandId>()),
+            questions: &self.questions,
+        };
+        let (tx, rx) = oneshot::channel();
+        self.questions
+            .lock()
+            .expect("permission replies")
+            .insert(question.id.clone(), tx);
+        self.write(&json!({"jsonrpc":"2.0","id":question.id,"method":"session/request_permission","params":params})).await?;
+        rx.await
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "permission connection closed"))
+    }
+    fn answer(&self, frame: &Value) {
+        if let Some(id) = frame["id"].as_str()
+            && let Some(tx) = self
+                .questions
+                .lock()
+                .expect("permission replies")
+                .remove(id)
+        {
+            // Error and malformed replies fail closed in the approval adapter.
+            let result = if frame.get("error").is_none() {
+                frame["result"].clone()
+            } else {
+                Value::Null
+            };
+            let _ = tx.send(result);
+        }
+    }
+}
+
+pub(super) async fn serve<H: SessionHost>(
+    project: Arc<Project<H>>,
+    input: impl AsyncRead + Unpin,
+    output: impl AsyncWrite + Unpin + Send + 'static,
+) -> io::Result<()> {
+    let (frames, receiver) = mpsc::channel(32);
+    let peer = Peer {
+        output: frames,
+        questions: Arc::default(),
+    };
+    tokio::try_join!(
+        read_frames(project, input, peer),
+        write_frames(output, receiver)
+    )?;
+    Ok(())
+}
+
+// A prompt may drop a pending permission future at any await. The connection
+// writer owns each complete line once queued, including while stdout is slow.
+async fn write_frames(
+    mut output: impl AsyncWrite + Unpin,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+) -> io::Result<()> {
+    while let Some(frame) = frames.recv().await {
+        output.write_all(&frame).await?;
+        output.flush().await?;
+    }
+    Ok(())
+}
+
+async fn read_frames<H: SessionHost>(
+    project: Arc<Project<H>>,
+    input: impl AsyncRead + Unpin,
+    peer: Peer,
+) -> io::Result<()> {
+    let mut lines = FramedRead::new(input, LinesCodec::new_with_max_length(MAX_FRAME_LEN));
+    let mut tasks = JoinSet::new();
+    loop {
+        tokio::select! {
+            result = tasks.join_next(), if !tasks.is_empty() => {
+                result.expect("pending prompt").map_err(io::Error::other)??;
+            }
+            line = lines.next() => {
+                let Some(line) = line else { break };
+                let line = line.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                match serde_json::from_str::<Value>(&line) {
+                    Ok(frame) => dispatch(&project, &peer, &mut tasks, &frame).await?,
+                    Err(error) => peer.reply(Value::Null, Err(Error::new(-32700, error.to_string()))).await?,
+                }
+            }
+        }
+    }
+    tasks.shutdown().await;
+    Ok(())
+}
+
+async fn dispatch<H: SessionHost>(
+    project: &Arc<Project<H>>,
+    peer: &Peer,
+    tasks: &mut JoinSet<io::Result<()>>,
+    frame: &Value,
+) -> io::Result<()> {
+    let id = frame.get("id");
+    let invalid_frame = frame["jsonrpc"] != "2.0"
+        || id.is_some_and(|v| !(v.is_i64() || v.is_u64() || v.is_string() || v.is_null()));
+    if invalid_frame {
+        return peer
+            .reply(
+                Value::Null,
+                Err(Error::new(-32600, "invalid JSON-RPC request")),
+            )
+            .await;
+    }
+    let Some(method) = frame["method"].as_str() else {
+        if frame.get("method").is_none()
+            && id.is_some()
+            && (frame.get("result").is_some() || frame.get("error").is_some())
+        {
+            peer.answer(frame);
+            return Ok(());
+        }
+        return peer
+            .reply(
+                Value::Null,
+                Err(Error::new(-32600, "invalid JSON-RPC request")),
+            )
+            .await;
+    };
+    let params = &frame["params"];
+    if method == "session/cancel" && id.is_none() {
+        if let Some(id) = params["sessionId"].as_str()
+            && let Ok(session) = project.get(id)
+            && let Some(cancelled) = session
+                .active_prompt
+                .lock()
+                .expect("active prompt")
+                .as_ref()
+        {
+            cancelled.send_replace(true);
+        }
+        return Ok(());
+    }
+    let Some(id) = id else { return Ok(()) };
+    if method == "session/prompt" {
+        let turn = match serde_json::from_value(params.clone()) {
+            Ok(request) => project.reserve_prompt(request),
+            Err(error) => Err(error.into()),
+        };
+        match turn {
+            Ok(turn) => {
+                // Reserve the turn in receive order. Resolve attachments and run
+                // the turn independently so this reader can keep dispatching.
+                let (project, peer, id) = (Arc::clone(project), peer.clone(), id.clone());
+                tasks.spawn(async move {
+                    let result = project.finish_prompt(turn, &peer).await;
+                    peer.reply(id, result).await
+                });
+            }
+            Err(error) => peer.reply(id.clone(), Err(error)).await?,
+        }
+        return Ok(());
+    }
+    let result = match method {
+        "initialize" if params["protocolVersion"].as_u64().is_none() => {
+            Err(invalid("protocolVersion must be an integer"))
+        }
+        "initialize"
+            if project
+                .initialized
+                .swap(true, std::sync::atomic::Ordering::AcqRel) =>
+        {
+            Err(invalid("connection is already initialized"))
+        }
+        "initialize" => Ok(
+            json!({"protocolVersion":1,"agentInfo":{"name":"verona","version":env!("CARGO_PKG_VERSION")},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}}}),
+        ),
+        "session/new" => serde_json::from_value(params.clone())
+            .map_err(Error::from)
+            .and_then(|request| project.new_session(&request)),
+        "session/load" => match serde_json::from_value(params.clone()) {
+            Ok(request) => project.load_session(request, peer).await,
+            Err(error) => Err(error.into()),
+        },
+        _ => Err(Error::new(-32601, "method not found")),
+    };
+    peer.reply(id.clone(), result).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn withdrawing_a_permission_during_a_partial_write_preserves_both_frames() {
+        let (output, mut input) = tokio::io::duplex(1);
+        let (frames, receiver) = mpsc::channel(2);
+        let peer = Peer {
+            output: frames,
+            questions: Arc::default(),
+        };
+        let writer = tokio::spawn(write_frames(output, receiver));
+        let mut permission = Box::pin(peer.permission(json!({"question":"permission"})));
+        assert!(futures::poll!(&mut permission).is_pending());
+        let mut prefix = [0u8; 4];
+        input.read_exact(&mut prefix).await.unwrap();
+        drop(permission);
+        peer.reply(json!(3), Ok(json!({"stopReason":"cancelled"})))
+            .await
+            .unwrap();
+        drop(peer);
+        let mut bytes = prefix.to_vec();
+        input.read_to_end(&mut bytes).await.unwrap();
+        writer.await.unwrap().unwrap();
+        let decoded = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(serde_json::from_str::<Value>)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(decoded.len(), 2);
+        assert_eq!(decoded[0]["method"], "session/request_permission");
+        assert_eq!(decoded[1]["result"]["stopReason"], "cancelled");
+    }
+}

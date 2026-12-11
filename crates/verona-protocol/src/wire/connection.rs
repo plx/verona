@@ -64,7 +64,7 @@ impl<E: WireEngine> Connection<'_, E> {
                     Ok(FeedItem::Event(event)) if event.is_durable() || previews => {
                         Some(note("session/event", event))
                     }
-                    Ok(FeedItem::Event(_)) => None,
+                    Ok(FeedItem::Event(_) | FeedItem::PreviewGap) => None,
                     Ok(FeedItem::Approvals(snapshot)) => Some(note("session/approvals", snapshot)),
                     Err(error) => Some(note(
                         "session/subscription_error",

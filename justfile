@@ -46,6 +46,10 @@ protocol-bindings:
 skill-conformance:
     python3 crates/verona-skills/tests/reference/check.py
 
+# Exercise the production ACP launcher with the isolated, pinned official SDK.
+acp-conformance:
+    python3 crates/verona-acp/tests/sdk-client/check.py
+
 # Build the docs, failing on any rustdoc warning.
 doc *args:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps {{ args }}
