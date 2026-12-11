@@ -93,6 +93,8 @@ pub struct SessionState {
     pub invocations: InvocationIndex,
     /// The latest context pressure measurement (spec 10.1, 12), if any.
     pub pressure: Option<PressureMeasured>,
+    /// The journal event that recorded the latest pressure measurement.
+    pub pressure_event: Option<EventRef>,
 
     /// Scopes, by id. Filled by scope lifecycle events.
     pub scopes: ScopeIndex,
@@ -107,6 +109,13 @@ pub struct SessionState {
     /// Signals raised, their resolutions, and the unwinds that carried them
     /// out (spec 8.3). Filled by `signal.*` events and unwinds (#102).
     pub signals: SignalIndex,
+}
+
+impl SessionState {
+    pub(crate) fn record_pressure(&mut self, pressure: PressureMeasured, at: EventRef) {
+        self.pressure = Some(pressure);
+        self.pressure_event = Some(at);
+    }
 }
 
 /// What the `session.*` events say about the session itself (spec 3.8).
