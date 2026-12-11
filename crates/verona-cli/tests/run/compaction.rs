@@ -30,7 +30,7 @@ fn object<T: serde::de::DeserializeOwned>(s: &ProjectStore, r: ObjectRef) -> T {
     .expect("recorded fixture object")
 }
 
-fn fixture() -> Fixture {
+fn fixture(auxiliary_input: u64) -> Fixture {
     let f = Fixture::new();
     let cache = StorageLayout::under_home(f.0.join("home"))
         .cache_dir()
@@ -39,7 +39,7 @@ fn fixture() -> Fixture {
     let model = |context, input, output| json!({"tool_call":true,"limit":{"context":context,"input":input,"output":output}});
     let catalog = json!({"anthropic":{"models":{
         "claude-opus-5-5":model(100_000,16_000,60_000),
-        "claude-sonnet-5-5":model(240_000,200_000,16_000)
+        "claude-sonnet-5-5":model(240_000,auxiliary_input,16_000)
     }}});
     std::fs::write(cache.join("models-dev.json"), catalog.to_string())
         .expect("write local catalog");
@@ -76,7 +76,7 @@ fn historical_response(input_tokens: u64) -> String {
 
 #[tokio::test]
 async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources() {
-    let f = fixture();
+    let f = fixture(200_000);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -285,7 +285,7 @@ async fn inspect_diff(f: &Fixture, url: &str, id: SessionId, before: &str, after
 
 #[tokio::test]
 async fn an_oversized_user_input_is_kept_without_invoking_the_summarizer() {
-    let f = fixture();
+    let f = fixture(200_000);
     let server = MockServer::start().await;
     let mut child = f
         .command(&server.uri())
@@ -306,7 +306,7 @@ async fn an_oversized_user_input_is_kept_without_invoking_the_summarizer() {
 
 #[tokio::test]
 async fn calibrated_main_overhead_rejects_a_summary_before_replacing_the_epoch() {
-    let f = fixture();
+    let f = fixture(200_000);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -346,7 +346,7 @@ async fn calibrated_main_overhead_rejects_a_summary_before_replacing_the_epoch()
 
 #[tokio::test]
 async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
-    let f = fixture();
+    let f = fixture(12_000);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -359,7 +359,8 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
                         "partial_json":r#"{"command":"touch unexpected-effect"}"#,
                     }),
                     "tool_use",
-                ),
+                )
+                .replace("\"input_tokens\":8", "\"input_tokens\":13000"),
                 2 => scripted_turn(1),
                 n => scripted_turn(n),
             };
@@ -400,6 +401,31 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
         String::from_utf8_lossy(&continued.stderr)
     );
     let events = store.read_events(&id, Seq::ZERO).unwrap();
+    let predictions: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.data["progress"]["attempt_ref"].as_str())
+        .map(|reference| {
+            let attempt: verona_core::retry::TransportAttempt =
+                object(&store, reference.parse().expect("recorded transport"));
+            attempt
+                .input_reconciliation
+                .expect("fixture input usage")
+                .prediction
+        })
+        .filter(|input| input.preamble_override.is_some())
+        .collect();
+    let [first, retried] = predictions.as_slice() else {
+        panic!("two auxiliary dispatches")
+    };
+    assert!(
+        retried.baseline < first.baseline,
+        "reserve the observed overhead before selecting text"
+    );
+    assert!(retried.estimated > retried.baseline);
+    assert!(
+        retried.estimated <= 12_000,
+        "bounded auxiliary input after restart"
+    );
     assert_eq!(
         events
             .iter()

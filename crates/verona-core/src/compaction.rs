@@ -53,18 +53,26 @@ pub(crate) struct Pending {
 }
 
 impl AgentLoop {
-    pub(crate) fn pending_compaction(
+    pub(crate) fn check_input(
         &mut self,
         prepared: &PreparedInvocation,
         provider: &str,
-        estimate: &InputEstimate,
-    ) -> Result<Option<Pending>, LoopError> {
+        adapter: &verona_provider::adapter::AdapterInfo,
+        auxiliary: bool,
+    ) -> Result<(InputEstimate, Option<Pending>), LoopError> {
+        let estimate = self.input_estimate(
+            &prepared.request,
+            provider,
+            adapter,
+            prepared.input.preamble_ref,
+            auxiliary,
+        )?;
         let Some(model) = self
             .providers
             .catalog
             .get(provider, prepared.request.model.as_str())
         else {
-            return Ok(None);
+            return Ok((estimate, None));
         };
         let thresholds = fit_thresholds(
             model,
@@ -73,7 +81,12 @@ impl AgentLoop {
         )
         .expect("valid percentage");
         if thresholds.tier(estimate.estimated) != PressureTier::Hard {
-            return Ok(None);
+            return Ok((estimate, None));
+        }
+        if auxiliary {
+            return Err(LoopError::Compaction(
+                "the calibrated compaction request exceeds the role's input budget".into(),
+            ));
         }
         let measurement = Measurement {
             estimated_tokens: estimate.estimated,
@@ -97,13 +110,14 @@ impl AgentLoop {
                 ..Default::default()
             }),
         ])?;
-        Ok(Some(Pending::from_pressure(
+        let pending = Pending::from_pressure(
             &self.session,
             prepared,
-            estimate,
+            &estimate,
             measurement.budget_tokens,
             self.session.event_ref(measured),
-        )?))
+        )?;
+        Ok((estimate, Some(pending)))
     }
 }
 
@@ -254,18 +268,19 @@ impl Pending {
     }
     pub(crate) fn selection(
         &self,
-        s: &Session,
+        agent: &AgentLoop,
         input: &PrepareInput<'_>,
-        adapter: &str,
+        adapter: &verona_provider::adapter::AdapterInfo,
         model: &verona_catalog::model::Model,
     ) -> Result<BuiltRequest, LoopError> {
+        let s = &agent.session;
         let mut request = CanonicalRequest::new(input.config.model.clone());
         input.config.apply_to(&mut request);
         request.tool_choice = ToolChoice::None;
         let limit = fit_thresholds(model, &request.output, crate::prepare::DEFAULT_SOFT_PERCENT)
             .expect("valid percentage")
             .budget_tokens();
-        let est = EstimatorRegistry::default().estimator_for(adapter, request.model.as_str());
+        let est = EstimatorRegistry::default().estimator_for(&adapter.id, request.model.as_str());
         let prompt_ref = s.put_json(&INSTRUCTION)?;
         request
             .preamble
@@ -291,8 +306,14 @@ impl Pending {
             });
             entries.push(*entry);
         }
-        let remaining =
-            limit.saturating_sub(RequestCosts::count(&request, est.as_ref()).total_tokens());
+        let fixed = agent.input_estimate(
+            &request,
+            model.provider.as_str(),
+            adapter,
+            input.epoch.preamble_ref,
+            true,
+        )?;
+        let remaining = limit.saturating_sub(fixed.estimated);
         let inputs = fit_excerpts(&self.excerpts, remaining, est.as_ref());
         if inputs.is_empty() {
             return Err(LoopError::Compaction(

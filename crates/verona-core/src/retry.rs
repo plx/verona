@@ -12,15 +12,16 @@ use verona_model::apply::Payload;
 use verona_model::id::{InvocationId, ObjectRef, OperationId};
 use verona_model::invocation::{InvocationInput, InvocationProgress, InvocationProgressed};
 use verona_model::refs::{ActorRef, EventRef};
-use verona_provider::adapter::LoweredRequest;
+use verona_provider::adapter::{AdapterInfo, LoweredRequest};
 use verona_provider::error::ProviderError;
 use verona_provider::event::DecodedResponse;
+use verona_provider::request::CanonicalRequest;
 use verona_provider::retry::{DelaySource, GiveUpReason, RetryPolicy, RetrySchedule};
 use verona_roles::role::RoleId;
 use verona_tokens::endpoint::{InputEstimate, Reconciliation};
 use verona_tokens::estimator::EstimatorRegistry;
 
-use crate::prepare::{PreparedInvocation, RequestCosts};
+use crate::prepare::RequestCosts;
 
 use crate::r#loop::{
     AgentLoop, FailureRecord, InvocationFailure, LoopError, LoopState, StreamFailure,
@@ -262,12 +263,13 @@ impl AgentLoop {
                 return Err(error);
             };
             let (prepared, provider) = self.prepare(&choice, &settings, compaction)?;
-            let estimate =
-                self.input_estimate(&prepared, choice.provider.as_str(), compaction.is_some())?;
-            if compaction.is_none()
-                && let Some(plan) =
-                    self.pending_compaction(&prepared, choice.provider.as_str(), &estimate)?
-            {
+            let (estimate, pending) = self.check_input(
+                &prepared,
+                choice.provider.as_str(),
+                &provider.adapter.info(),
+                compaction.is_some(),
+            )?;
+            if let Some(plan) = pending {
                 return Ok(AttemptResult::Pressure(Box::new(plan)));
             }
             let invocation = prepared.input.invocation_id;
@@ -339,26 +341,23 @@ impl AgentLoop {
         })
     }
 
-    fn input_estimate(
+    pub(crate) fn input_estimate(
         &self,
-        prepared: &PreparedInvocation,
+        request: &CanonicalRequest,
         provider: &str,
+        adapter: &AdapterInfo,
+        epoch_preamble: ObjectRef,
         auxiliary: bool,
     ) -> Result<InputEstimate, LoopError> {
-        let input = &prepared.input;
-        let model = prepared.request.model.as_str();
-        let estimator = EstimatorRegistry::default().estimator_for(&input.adapter_id, model);
-        let baseline = RequestCosts::count(&prepared.request, estimator.as_ref()).total_tokens();
+        let model = request.model.as_str();
+        let estimator = EstimatorRegistry::default().estimator_for(&adapter.id, model);
+        let baseline = RequestCosts::count(request, estimator.as_ref()).total_tokens();
         let mut estimate = InputEstimate {
             provider: provider.to_owned(),
             model: model.to_owned(),
             family: estimator.family().clone(),
             preamble_override: if auxiliary {
-                Some(
-                    self.session
-                        .put_json(&prepared.request.preamble)?
-                        .to_string(),
-                )
+                Some(self.session.put_json(&request.preamble)?.to_string())
             } else {
                 None
             },
@@ -375,9 +374,9 @@ impl AgentLoop {
             .invocations
             .records()
             .filter(|record| {
-                record.input.preamble_ref == input.preamble_ref
-                    && record.input.adapter_id == input.adapter_id
-                    && record.input.adapter_version == input.adapter_version
+                record.input.preamble_ref == epoch_preamble
+                    && record.input.adapter_id == adapter.id
+                    && record.input.adapter_version == adapter.version
             })
             .filter_map(|record| {
                 Some((
