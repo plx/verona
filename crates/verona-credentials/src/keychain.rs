@@ -88,6 +88,27 @@ impl CredentialStore {
         }
     }
 
+    /// OAuth refresh tokens have a separate native-only namespace.
+    pub(crate) fn oauth_vault(&self) -> Self {
+        Self {
+            directory: self.directory.with_file_name("oauth"),
+            platform: Platform::Native,
+            ..self.clone()
+        }
+    }
+
+    /// Serializes a read/refresh/replace sequence for one credential across processes.
+    pub(crate) fn account_lock(&self, name: &str) -> Result<std::fs::File, StoreError> {
+        check_name(name)?;
+        let file = Directory::create(&self.directory)?.account_lock(name)?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    pub(crate) fn same_location(&self, other: &Self) -> bool {
+        self.directory == other.directory
+    }
+
     /// Adds or replaces a credential. Leading and trailing whitespace is trimmed.
     ///
     /// # Errors
@@ -198,7 +219,7 @@ fn filename(name: &str) -> String {
     format!("key.{}", hex::encode(name))
 }
 
-fn check_name(name: &str) -> Result<(), StoreError> {
+pub(crate) fn check_name(name: &str) -> Result<(), StoreError> {
     if (1..=120).contains(&name.len())
         && name.as_bytes()[0].is_ascii_alphanumeric()
         && name
