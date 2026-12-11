@@ -4,9 +4,12 @@
 //! Application rechecks the current target and the session's read record before
 //! each mutation. Completed operations survive later errors, as in Codex.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
-use verona_exec::env::{Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind};
 use verona_tools_fs::state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck};
 
 mod file_update;
@@ -210,11 +213,15 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
         current: &Current,
         bytes: &[u8],
         seen: ReadRange,
+        move_source: Option<&Current>,
     ) -> Result<(), String> {
         if bytes.len() > MAX_BYTES {
             return Err("patched file exceeds 16 MiB".into());
         }
         self.recheck(current).await?;
+        if let Some(source) = move_source {
+            self.recheck(source).await?;
+        }
         self.env
             .write_atomic(&current.physical, bytes)
             .await
@@ -246,6 +253,40 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
         Ok(())
     }
 
+    async fn preflight(&self, given: &Path, removed: &BTreeSet<PathBuf>) -> Result<(), String> {
+        let path = self.env.resolve(given).map_err(|e| e.to_string())?;
+        // A preceding unlink can turn a file (or a symlink to one) into a
+        // directory. In that case the future target is relative to the real
+        // parent of the unlinked entry, independent of its old link target.
+        if let Some(ancestor) = path
+            .ancestors()
+            .skip(1)
+            .filter(|a| removed.contains(*a))
+            .last()
+            && matches!(
+                self.env.physical_path(&path).await,
+                Err(EnvError::NotADirectory { .. })
+            )
+            && let Some(parent) = ancestor.parent()
+        {
+            let physical_parent = self
+                .env
+                .physical_path(parent)
+                .await
+                .map_err(|e| e.to_string())?;
+            let suffix = path.strip_prefix(parent).map_err(|e| e.to_string())?;
+            let projected = physical_parent.join(suffix);
+            if !(self.allows)(given, &projected) {
+                return Err(format!("Permission denied for {}", given.display()));
+            }
+            self.files
+                .check_write(&path, None)
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        self.current(given, false).await.map(|_| ())
+    }
+
     async fn run(&mut self, patch: &Patch) -> Result<(), String> {
         if let Some(id) = &patch.0.environment_id
             && id != self.env.id().as_str()
@@ -256,17 +297,24 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
         }
         // Refuse a stale or denied later path before mutating an earlier file.
         // A never-created path is valid here since an earlier hunk may create it.
-        let mut checked_paths = std::collections::BTreeSet::new();
-        for path in patch.paths() {
-            if checked_paths.insert(path) {
-                self.current(path, false).await?;
+        let mut checked_paths = BTreeSet::new();
+        let mut removed = BTreeSet::new();
+        for hunk in &patch.0.hunks {
+            let (source, dest) = hunk.paths();
+            for given in std::iter::once(source).chain(dest) {
+                if checked_paths.insert(given) {
+                    self.preflight(given, &removed).await?;
+                }
+            }
+            if matches!(hunk, Hunk::DeleteFile { .. }) || dest.is_some_and(|d| d != source) {
+                removed.insert(self.env.resolve(source).map_err(|e| e.to_string())?);
             }
         }
         for hunk in &patch.0.hunks {
             match hunk {
                 Hunk::AddFile { path, contents } => {
                     let target = self.current(path, true).await?;
-                    self.write(&target, contents.as_bytes(), ReadRange::Full)
+                    self.write(&target, contents.as_bytes(), ReadRange::Full, None)
                         .await?;
                 }
                 Hunk::DeleteFile { path } => {
@@ -291,12 +339,19 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                         if target.path != source.path && target.physical == source.physical {
                             return Err("Move source and destination refer to the same file".into());
                         }
-                        self.write(&target, updated.as_bytes(), source.seen).await?;
+                        self.write(
+                            &target,
+                            updated.as_bytes(),
+                            source.seen,
+                            (target.path != source.path).then_some(&source),
+                        )
+                        .await?;
                         if target.path != source.path {
                             self.remove(&source).await?;
                         }
                     } else {
-                        self.write(&source, updated.as_bytes(), source.seen).await?;
+                        self.write(&source, updated.as_bytes(), source.seen, None)
+                            .await?;
                     }
                 }
             }

@@ -286,3 +286,81 @@ async fn named_environment_and_ordered_changes_are_preserved() {
             .is_ok()
     );
 }
+
+#[tokio::test]
+async fn move_rechecks_source_after_destination_inspection() {
+    let dir = tempdir().unwrap();
+    let env = LocalEnvironment::new(dir.path()).unwrap();
+    let tracker = FileStateTracker::new();
+    for file in ["src", "dst"] {
+        seed(&env, &tracker, file, b"original\n", ReadRange::Full).await;
+    }
+    let inspections = std::cell::Cell::new(0);
+    let change = patch("*** Update File: src\n*** Move to: dst\n@@\n-original\n+moved");
+    let err = change
+        .apply(&env, &tracker, |given, _| {
+            if given == Path::new("dst") {
+                inspections.set(inspections.get() + 1);
+                if inspections.get() == 2 {
+                    fs::write(dir.path().join("src"), "concurrent").unwrap();
+                }
+            }
+            true
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.completed, []);
+    assert_eq!(fs::read(dir.path().join("dst")).unwrap(), b"original\n");
+    assert_eq!(fs::read(dir.path().join("src")).unwrap(), b"concurrent");
+}
+
+#[tokio::test]
+async fn an_unlinked_file_can_be_replaced_with_an_authorized_directory_tree() {
+    for first in [
+        "*** Delete File: a",
+        "*** Update File: a\n*** Move to: b\n@@\n-old\n+moved",
+    ] {
+        for allowed in [true, false] {
+            let dir = tempdir().unwrap();
+            let env = LocalEnvironment::new(dir.path()).unwrap();
+            let tracker = FileStateTracker::new();
+            seed(&env, &tracker, "a", b"old\n", ReadRange::Full).await;
+            let leaf = env.resolve(Path::new("a/nested/child")).unwrap();
+            let outcome = patch(&format!("{first}\n*** Add File: a/nested/child\n+child"))
+                .apply(&env, &tracker, |_, physical| allowed || physical != leaf)
+                .await;
+            if allowed {
+                outcome.unwrap();
+                assert_eq!(fs::read(leaf).unwrap(), b"child\n");
+            } else {
+                assert_eq!(outcome.unwrap_err().completed, []);
+                assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"old\n");
+                assert!(!dir.path().join("b").exists());
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn replacing_a_symlink_uses_the_future_directorys_physical_parent() {
+    use std::os::unix::fs::symlink;
+    let dir = tempdir().unwrap();
+    let env = LocalEnvironment::new(dir.path()).unwrap();
+    let tracker = FileStateTracker::new();
+    seed(&env, &tracker, "old-target", b"known", ReadRange::Full).await;
+    let alias = env.resolve(Path::new("alias")).unwrap();
+    symlink("old-target", &alias).unwrap();
+    tracker.record_read(&alias, FileSnapshot::new(b"known", None), ReadRange::Full);
+    let change = patch("*** Delete File: alias\n*** Add File: alias/new\n+new");
+    let projected = alias.join("new");
+    let denied = change
+        .apply(&env, &tracker, |_, actual| actual != projected)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.completed, []);
+    assert!(alias.is_symlink());
+    change.apply(&env, &tracker, |_, _| true).await.unwrap();
+    assert_eq!(fs::read(projected).unwrap(), b"new\n");
+    assert_eq!(fs::read(dir.path().join("old-target")).unwrap(), b"known");
+}
