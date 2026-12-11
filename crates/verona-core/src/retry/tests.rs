@@ -300,3 +300,76 @@ async fn user_interrupt_during_retry_after_leaves_one_observed_send() {
     assert_eq!(h.first.requests().len(), 1);
     assert_eq!(h.next.requests(), []);
 }
+
+#[tokio::test]
+async fn reports_input_error_once_and_uses_previous_overhead_on_resume() {
+    use verona_provider::event::Usage;
+    let mut h = harness(
+        vec![
+            Turn::error(overload(Duration::ZERO)),
+            Turn::new().text("first").usage(Usage {
+                input_tokens: Some(150),
+                cache_read_tokens: Some(40),
+                cache_write_tokens: Some(10),
+                cache_write_default_ttl_tokens: Some(10),
+                ..Usage::default()
+            }),
+            Turn::new().text("second").tokens(260, 5),
+        ],
+        vec![],
+    );
+    let first_id = h.agent.run().await.unwrap().invocations[0];
+    let setup = h.agent.setup.clone();
+    let providers = h.agent.providers.clone();
+    let session = h.agent.into_session();
+    let reopened = Session::open(session.env().clone(), session.id()).unwrap();
+    let first = attempts(&reopened, first_id);
+    assert!(first[0].input_reconciliation.is_none());
+    let sample = first[1].input_reconciliation.as_ref().unwrap();
+    assert_eq!(sample.reported, 200);
+    assert_eq!(sample.margin, 16);
+    assert!(sample.outside_margin);
+    assert_eq!(sample.prediction.baseline, sample.prediction.estimated);
+    let mut agent = AgentLoop::start_with_providers(reopened, setup, None, providers).unwrap();
+    agent.submit(&Item::text(Role::User, "continue")).unwrap();
+    let id = agent.run().await.unwrap().invocations[0];
+    let next = attempts(agent.session(), id)[0]
+        .input_reconciliation
+        .clone()
+        .unwrap();
+    assert_eq!(next.prediction.provider, "one");
+    assert_eq!(next.prediction.model, "alpha");
+    assert_eq!(next.reported, 260);
+    assert_eq!(
+        next.prediction.estimated,
+        next.prediction.baseline + 200 - sample.prediction.baseline
+    );
+}
+
+#[tokio::test]
+async fn partial_responses_record_known_input_and_preserve_missing_counts() {
+    for input in [None, Some(0), Some(70)] {
+        let turn = Turn::new()
+            .usage(verona_provider::event::Usage {
+                input_tokens: input,
+                output_tokens: Some(8),
+                ..Default::default()
+            })
+            .fail(ProviderError::Network(ErrorDetail::new("closed")));
+        let mut h = harness(vec![turn], vec![]);
+        h.agent.run().await.unwrap_err();
+        let record = h
+            .agent
+            .session()
+            .state()
+            .invocations
+            .records()
+            .next()
+            .unwrap();
+        let history = attempts(h.agent.session(), record.invocation_id());
+        assert_eq!(
+            history[0].input_reconciliation.as_ref().map(|r| r.reported),
+            input
+        );
+    }
+}

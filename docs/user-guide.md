@@ -118,6 +118,8 @@ Context inspection uses the last received invocation’s model in the displayed 
 
 ## Report recorded token usage
 
+For a recorded model call, `verona inspect invocation ID --json` includes `input_reconciliation` when the provider reported input usage. It shows the local baseline, the prediction calibrated from the preceding comparable dispatch, total reported input (including cache reads and writes), and their absolute difference. The report flags differences greater than 16 tokens and 5% of the reported input. A new model, tokenizer, adapter version or preamble starts from its own baseline.
+
 Run `verona usage` for the current project. Use `-C DIR` to select another project, `--session ID` for one session in that project, or `--all` to aggregate every project in this Verona data directory. Add `--json` to read exact recorded token counts and estimated USD costs programmatically.
 
 ```sh
