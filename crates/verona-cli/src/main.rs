@@ -49,7 +49,6 @@ pub(crate) enum Exit {
     /// The command is not implemented yet.
     NotImplemented,
     /// The run was interrupted, for example by Ctrl-C.
-    #[allow(dead_code, reason = "returned once runs handle signals (#118)")]
     Interrupted,
 }
 
@@ -94,6 +93,15 @@ where
             };
         }
     };
+    if let args::Command::Run(args) = &cli.command {
+        return match run::run(args, &cli.logging) {
+            Ok(exit) => exit,
+            Err(err) => {
+                eprintln!("verona run: {err:#}");
+                Exit::Failure
+            }
+        };
+    }
     if let args::Command::Inspect(args) = &cli.command {
         return match inspect::run(args, &mut std::io::stdout().lock()) {
             Ok(()) => Exit::Success,
@@ -138,7 +146,7 @@ mod tests {
 
     #[test]
     fn stub_commands_exit_not_implemented() {
-        for name in ["run", "sessions", "models", "doctor"] {
+        for name in ["sessions", "models", "doctor"] {
             assert_eq!(dispatch(["verona", name]), Exit::NotImplemented, "{name}");
         }
     }
