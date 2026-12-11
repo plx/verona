@@ -66,12 +66,11 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     let layout = StorageLayout::from_env()?;
     let project = ProjectIdentity::resolve(&cwd)?;
     let (config, host) = settings::load(&cwd, &layout, &args.config)?;
-    let providers = settings::providers::HeadlessProviders::load(
-        &host,
-        verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
-            .load()?
-            .catalog,
-    )?;
+    let catalog = verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
+        .load()?
+        .catalog;
+    let aliases = super::profiles::aliases(&catalog);
+    let providers = settings::providers::HeadlessProviders::load(&host, catalog)?;
     let role = verona_roles::role::RoleId::from(args.role.as_deref().unwrap_or("main"));
     let selection = providers.select(&config, &role, args.model.as_deref())?;
     let selected = providers
@@ -101,6 +100,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         "claude"
     };
     let instructions = settings::instruction_settings(&config, &host)?;
+    let claude = instructions.sources.claude;
     let preamble = preamble(
         &cwd,
         &layout,
@@ -122,6 +122,7 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
         config: loop_config,
     }
     .with_scope_tools()?;
+    let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
     let paths = layout.project_data(&project);
     let basis = match paths.source() {
         ProjectSource::Origin(_) => ProjectBasis::OriginUrl,
@@ -151,24 +152,13 @@ pub(super) fn engine(args: &RunArgs, logging: &LoggingArgs) -> Result<(Engine, V
     Ok((
         EngineBuilder::new(store, assignment, setup)
             .with_archive_tools()
-            .with_child_tools(child_profiles(&layout, project.root()))
+            .with_child_tools(profiles)
             .roles(providers.registry)
             .config(config)
             .permissions(scheduler)
             .build(),
         controls,
     ))
-}
-
-fn child_profiles(
-    layout: &StorageLayout,
-    project: &Path,
-) -> impl Iterator<Item = verona_commands::agent::Agent> {
-    let profiles = verona_commands::discover::discover_agents(layout, project);
-    for problem in profiles.problems {
-        tracing::warn!(%problem, "skipping invalid child agent profile");
-    }
-    profiles.agents.into_iter().map(|p| p.agent)
 }
 
 fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {

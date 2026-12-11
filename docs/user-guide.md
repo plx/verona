@@ -120,7 +120,7 @@ Cut handles belong to the requesting operation. The engine checks the selected p
 
 In headless runs the model can call `child_spawn` with a task, an optional role and an optional named agent. It receives a `task_id` that belongs to the delegating session. `child_send` queues follow-up guidance using that ID, and `child_wait` returns the child's status, final text and any structured result. The parent can continue other work between starting and collecting a child.
 
-Named agents are Markdown profiles under `.verona/agents/` or the Verona user config's `agents/` directory. When names coincide, the headless engine uses the project profile. Its prompt, model pin and tool ceiling are frozen for that child. An explicit spawn role overrides the profile's role. Nested delegates inherit the tool ceiling, and host permission checks apply when tools run. [Agent profile format](../crates/verona-commands/README.md#named-child-agent-profiles)
+Headless runs discover named Markdown profiles in four locations. In precedence order, they are the project's `.verona/agents/`, its `.claude/agents/`, the Verona user config's `agents/`, and the personal Claude `agents/` directory (normally `~/.claude/agents/`, or `$CLAUDE_CONFIG_DIR/agents/`). The first profile with a given name wins. Use `-c instructions.sources.claude=false` to disable Claude profile discovery. The selected profile's prompt, model pin and tool ceiling are frozen for that child. An explicit spawn role overrides the profile's role. Nested delegates inherit the tool ceiling, and host permission checks apply when tools run. [Agent profile format](../crates/verona-commands/README.md#named-child-agent-profiles)
 
 To expose these tools in an embedding, call `EngineBuilder::with_child_tools` with the allowed profiles. An empty profile list enables unnamed children.
 
@@ -176,6 +176,14 @@ Context inspection uses the last received invocation’s model in the displayed 
 In a headless session, ask the model to find a note or outcome from earlier work. The model can call `archive_search` with a literal phrase such as `{"query":"migration plan"}`. Each hit includes a short excerpt and a handle. Passing the handle to `archive_load` brings the indexed text into the current conversation as a fresh tool result. The result entry and the next invocation record the source event. A closed scope stays closed.
 
 Each load returns up to 8 KiB of UTF-8 text. Pass the page’s `next_offset` as `offset` with the same handle to continue. Both tools read only the current session in its assigned project. Engine clients can enable them with `EngineBuilder::with_archive_tools()` when building or reopening the engine. Existing sessions retain their frozen tool list.
+
+### Manage and transfer sessions from Rust
+
+An open `verona_store::layout::ProjectStore` can rename an idle session with `rename_session(id, expected_head, title)` or archive it with `archive_session(id, expected_head)`. Use the current journal head for `expected_head`. If another writer owns the session or the head has advanced, reload before retrying. Archiving seals the journal. Its history remains available to inspect and export.
+
+`export_session(id, writer)` writes a versioned JSON-lines bundle containing the journal through one consistent head and its referenced immutable objects, including frozen settings and attachments. Write to a temporary file and publish it after the call succeeds. Bundles include conversation content and tool results. A linked parent or child has its own journal and can be exported separately.
+
+`import_session(reader)` verifies the bundle and restores its original session ID and recorded project assignment in the destination store. Import before opening the session for writing. Importing the same history twice succeeds. A conflicting existing history returns an error. Restore a session into storage for its recorded project if you intend to resume it there.
 
 ### Search archived work from Rust
 

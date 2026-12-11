@@ -107,6 +107,13 @@ async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
         .mount(&server)
         .await;
     let f = Fixture::new();
+    let agents = f.0.join(".claude/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("agent.md"),
+        "---\nname: fixture-reader\ndescription: Read the fixture\ntools: Read\n---\nInspect it.",
+    )
+    .unwrap();
     for mode in ["text", "json", "stream-json"] {
         let out = f.run(&server.uri(), mode).await;
         assert!(
@@ -150,6 +157,14 @@ async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
                 .contains("Use the fixture greeting.")
         );
         assert!(body["messages"].to_string().contains("Read the greeting."));
+        assert!(body["tools"].as_array().unwrap().iter().any(|tool| {
+            tool["name"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("child_spawn"))
+                && tool["description"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("fixture-reader"))
+        }));
         let tools: Vec<_> = body["tools"]
             .as_array()
             .unwrap()

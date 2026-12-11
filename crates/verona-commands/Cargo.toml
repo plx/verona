@@ -14,6 +14,7 @@ serde-saphyr = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 verona-config = { workspace = true }
+verona-permissions = { workspace = true }
 verona-prompt = { workspace = true }
 verona-roles = { workspace = true }
 verona-tools = { workspace = true }
