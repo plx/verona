@@ -113,7 +113,6 @@ async-trait = "0.1.92"
 jsonrpsee = { version = "0.26.2", default-features = false, features = ["jsonrpsee-types"] }
 interprocess = { version = "2.4.11", features = ["tokio"] }
 tokio-util = { version = "0.7.20", features = ["codec"] }
-rustix = { version = "1.1.6", features = ["process"] }
 
 # Storage (#6).
 rusqlite = { version = "0.43.0", features = ["bundled"] }
