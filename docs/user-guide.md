@@ -114,7 +114,7 @@ Invocation comparisons search all sessions in the project unless you supply `--s
 
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
 
-Context inspection uses the last received invocation’s model in the displayed epoch. For OpenAI models recognized by the pinned tiktoken vocabulary, `verona inspect context --json` names the encoding and reports offline text counts plus estimated message framing. Unmapped model names, sessions without an observed model, and other providers use the heuristic.
+Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
 
 ## Report recorded token usage
 

@@ -226,8 +226,8 @@ where
 ///
 /// Lookup for a provider and model tries, in order: an exact model mapping,
 /// the longest matching model prefix, then the provider's default family.
-/// The default registry also recognizes OpenAI names from its pinned
-/// tokenizer. Unmapped models and unregistered families use the fallback.
+/// The default registry also recognizes versioned Claude models and the
+/// names supported by its pinned OpenAI tokenizer. Unmapped models and unregistered families use the fallback.
 #[derive(Debug, Clone)]
 pub struct EstimatorRegistry {
     fallback: Arc<dyn TokenEstimator>,
@@ -240,6 +240,7 @@ pub struct EstimatorRegistry {
 impl Default for EstimatorRegistry {
     fn default() -> Self {
         let mut registry = Self::new(Arc::new(HeuristicEstimator::new()));
+        crate::ctok::ClaudeEstimator::register_all(&mut registry);
         crate::tiktoken::TiktokenEstimator::register_all(&mut registry);
         registry
     }
@@ -321,8 +322,15 @@ impl EstimatorRegistry {
         by_prefix
             .or_else(|| self.providers.get(provider))
             .or_else(|| {
-                let family =
-                    crate::tiktoken::TiktokenEstimator::for_model(provider, model)?.family();
+                let family = match provider {
+                    "anthropic" => {
+                        crate::ctok::ClaudeEstimator::for_model(provider, model)?.family()
+                    }
+                    "openai" => {
+                        crate::tiktoken::TiktokenEstimator::for_model(provider, model)?.family()
+                    }
+                    _ => return None,
+                };
                 self.estimators
                     .get_key_value(family)
                     .map(|(registered, _)| registered)
@@ -431,9 +439,9 @@ mod tests {
     #[test]
     fn registry_falls_back_to_heuristic() {
         let registry = EstimatorRegistry::default();
-        let est = registry.estimator_for("anthropic", "claude-opus-5-5");
+        let est = registry.estimator_for("anthropic", "claude-unknown");
         assert_eq!(est.family(), &TokenizerFamily::HEURISTIC);
-        assert_eq!(registry.family_for("anthropic", "claude-opus-5-5"), None);
+        assert_eq!(registry.family_for("anthropic", "claude-unknown"), None);
     }
 
     #[test]
