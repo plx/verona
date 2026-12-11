@@ -15,6 +15,7 @@ blake3 = { workspace = true }
 ctok-rs = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+tiktoken-rs = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
