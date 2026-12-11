@@ -27,6 +27,7 @@ verona-instructions = { workspace = true }
 verona-context = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-fs = { workspace = true }
+verona-tools-session = { workspace = true }
 verona-exec = { workspace = true }
 verona-permissions = { workspace = true }
 verona-config = { workspace = true }

@@ -193,6 +193,8 @@ struct AuthorizedRequest<'a> {
     #[serde(flatten)]
     call: &'a ToolCallBlock,
     authorization: Authorization<'a>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    session_plan: bool,
 }
 
 #[derive(Serialize)]
@@ -657,6 +659,9 @@ impl AgentLoop {
         if !self.setup.tools.contains(&call.name) {
             denied = Some(format!("unknown tool {}", call.name));
         }
+        if call.name == verona_tools_session::plan::NAME && !self.has_plan(&call.name) {
+            denied = Some("the session plan tool is unavailable in this epoch".into());
+        }
         let diagnostic_path = self.diagnostic_path(call, env, paths, matcher, mode);
         let readable = diagnostic_path
             .as_ref()
@@ -691,6 +696,16 @@ impl AgentLoop {
             },
         )?;
         let mut context = self.tool_context(id, &call.name, diagnostic_path.as_ref());
+        if denied.is_none()
+            && self.has_plan(&call.name)
+            && call
+                .arguments
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+        {
+            let plan = self.session.plan()?;
+            context = context.with_environment(verona_tools::context::EnvironmentHandle::new(plan));
+        }
         if let Some(paths) = paths
             && matches!(call.name.as_str(), "list" | "glob" | "grep")
         {
@@ -719,6 +734,22 @@ impl AgentLoop {
             context,
             diagnostic_path,
         })
+    }
+
+    fn has_plan(&self, name: &str) -> bool {
+        name == verona_tools_session::plan::NAME
+            && self
+                .setup
+                .tools
+                .get(name)
+                .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
+            && self
+                .setup
+                .preamble
+                .base
+                .tools
+                .iter()
+                .any(|t| t.spec.name() == name)
     }
 
     fn tool_context(
@@ -817,6 +848,7 @@ impl AgentLoop {
         let request_ref = self.session.put_json(&AuthorizedRequest {
             call,
             authorization,
+            session_plan: self.has_plan(&call.name),
         })?;
         let mut record = OperationRecord::requested(
             id,

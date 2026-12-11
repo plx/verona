@@ -4132,6 +4132,7 @@ dependencies = [
  "verona-tokens",
  "verona-tools",
  "verona-tools-fs",
+ "verona-tools-session",
  "wiremock",
 ]
 
@@ -4230,6 +4231,7 @@ dependencies = [
  "verona-tokens",
  "verona-tools",
  "verona-tools-fs",
+ "verona-tools-session",
 ]
 
 [[package]]
@@ -4628,6 +4630,13 @@ version = "0.1.0"
 [[package]]
 name = "verona-tools-session"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "proptest",
+ "serde",
+ "serde_json",
+ "verona-tools",
+]
 
 [[package]]
 name = "verona-tools-web"

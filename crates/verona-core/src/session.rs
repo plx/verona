@@ -34,6 +34,8 @@
 //! prepares invocations and runs tools is `AgentLoop`, in the `loop`
 //! module.
 
+mod plan;
+
 use std::fmt;
 use std::sync::Arc;
 
@@ -237,6 +239,9 @@ pub enum SessionError {
     /// A value could not be encoded.
     #[error("could not encode: {0}")]
     Encode(#[source] serde_json::Error),
+    /// A successful plan operation has invalid recorded arguments.
+    #[error("invalid recorded session plan: {0}")]
+    Plan(#[source] verona_tools::result::ToolError),
     /// The object store failed.
     #[error("the object store failed: {0}")]
     Store(#[from] ObjectError),
@@ -257,6 +262,7 @@ impl SessionError {
 /// One session: the single writer of its journal, and the state derived
 /// from it (spec 3.1, 14.1).
 pub struct Session {
+    plan_cache: (Seq, verona_tools_session::plan::Plan),
     pub(crate) archive: Option<verona_context::archive::ArchiveTools>,
     id: SessionId,
     env: SessionEnv,
@@ -303,6 +309,7 @@ impl Session {
             epoch: None,
             command: None,
             archive: None,
+            plan_cache: (Seq::ZERO, verona_tools_session::plan::Plan::default()),
             notices: tokio::sync::broadcast::channel(256).0,
         }
     }

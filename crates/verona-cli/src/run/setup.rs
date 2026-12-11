@@ -194,6 +194,7 @@ fn tools(
         Arc::new(ListTool::new()),
         Arc::new(GrepTool::new()),
         Arc::new(ShellTool::new()),
+        Arc::new(verona_tools_session::plan::PlanTool),
     ];
     for tool in builtins {
         registry.register(ToolOrigin::Builtin, tool)?;
