@@ -17,7 +17,7 @@ use crate::{
 use futures::FutureExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{File, OpenOptions, TryLockError},
+    fs::File,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
@@ -281,25 +281,13 @@ impl Engine {
     }
 
     fn lease(&self, id: SessionId) -> Result<File, ErrorInfo> {
-        let path = self
-            .builder
+        self.builder
             .store
-            .sessions_dir()
-            .join(format!("{id}.writer-lock"));
-        let lease = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .map_err(storage)?;
-        lease.try_lock().map_err(|e| match e {
-            TryLockError::WouldBlock => {
-                invalid(format!("session {id} already has an active writer"))
-            }
-            TryLockError::Error(e) => storage(e),
-        })?;
-        Ok(lease)
+            .try_session_writer(id)
+            .map_err(|error| match error {
+                verona_store::sessions::SessionError::ActiveWriter(_) => invalid(error.to_string()),
+                other => storage(other),
+            })
     }
 
     fn create(

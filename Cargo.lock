@@ -4056,6 +4056,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "verona-config",
+ "verona-permissions",
  "verona-prompt",
  "verona-roles",
  "verona-tools",
@@ -4404,12 +4405,14 @@ dependencies = [
 name = "verona-store"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "blake3",
  "proptest",
  "rusqlite",
  "rusqlite_migration",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "verona-content",
  "verona-model",

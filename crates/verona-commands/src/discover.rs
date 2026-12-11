@@ -60,6 +60,9 @@ pub enum Cause {
     /// A named agent file has invalid metadata or prompt.
     #[error(transparent)]
     Agent(#[from] agent::Error),
+    /// A Claude command or subagent includes malformed or unsupported behavior.
+    #[error(transparent)]
+    Claude(#[from] crate::claude::Error),
     /// The source resolves outside the user configuration or project boundary.
     #[error("command source resolves outside its discovery boundary")]
     Outside,
@@ -140,7 +143,7 @@ fn files(
             layout.config_dir().join(subdir),
         ),
     ] {
-        if let Err(cause) = scan(&mut problems, boundary, &directory, |path, text| {
+        if let Err(cause) = scan(&mut problems, boundary, &directory, false, |path, text| {
             load(origin, path, text)
         }) {
             problems.push(Problem {
@@ -152,10 +155,11 @@ fn files(
     problems
 }
 
-fn scan(
+pub(crate) fn scan(
     problems: &mut Vec<Problem>,
     boundary: &Path,
     directory: &Path,
+    recursive: bool,
     mut load: impl FnMut(&Path, &str) -> Result<(), Cause>,
 ) -> Result<(), Cause> {
     let resolved = match directory.canonicalize() {
@@ -167,18 +171,33 @@ fn scan(
         return Err(Cause::Outside);
     }
     let mut paths = Vec::new();
-    for entry in fs::read_dir(&resolved)? {
-        match entry {
-            Ok(entry) => {
-                let path = directory.join(entry.file_name());
-                if path.extension().is_some_and(|e| e == "md") {
-                    paths.push(path);
-                }
+    let mut directories = vec![directory.to_owned()];
+    while let Some(current) = directories.pop() {
+        let entries = match fs::read_dir(&current) {
+            Ok(entries) => entries,
+            Err(err) => {
+                problems.push(Problem {
+                    path: current,
+                    cause: err.into(),
+                });
+                continue;
             }
-            Err(err) => problems.push(Problem {
-                path: directory.to_owned(),
-                cause: err.into(),
-            }),
+        };
+        for entry in entries {
+            match entry {
+                Ok(entry) => {
+                    let path = current.join(entry.file_name());
+                    if recursive && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                        directories.push(path);
+                    } else if path.extension().is_some_and(|e| e == "md") {
+                        paths.push(path);
+                    }
+                }
+                Err(err) => problems.push(Problem {
+                    path: current.clone(),
+                    cause: err.into(),
+                }),
+            }
         }
     }
     paths.sort();

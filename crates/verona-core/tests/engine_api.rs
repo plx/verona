@@ -856,3 +856,6 @@ mod children;
 
 #[path = "engine_api/archive.rs"]
 mod archive;
+
+#[path = "engine_api/bundle.rs"]
+mod bundle;

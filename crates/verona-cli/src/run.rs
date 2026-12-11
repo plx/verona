@@ -21,6 +21,7 @@ use crate::{
     Exit,
     args::{LoggingArgs, OutputFormat, PromptSource, RunArgs},
 };
+mod profiles;
 mod setup;
 
 pub(crate) fn run(args: &RunArgs, logging: &LoggingArgs) -> Result<Exit> {
