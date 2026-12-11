@@ -241,7 +241,7 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
     let env = SessionEnv::new(store.clone(), store.objects().clone());
     let session = Session::create(env.clone()).unwrap();
     let provider = Arc::new(ScriptedProvider::new(
-        Script::new().turn(Turn::new().text("Checked.")),
+        Script::new().turn(Turn::new().text("Checked.").tokens(2241, 3)),
     ));
     let mut agent = AgentLoop::start(
         session,
@@ -290,12 +290,12 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
         sent[0].body.as_ref()
     );
     assert_eq!(input["request"]["encoding"], "utf-8");
+    assert_eq!(input["input_reconciliation"]["reported"], 2241);
+    assert_eq!(input["input_reconciliation"]["outside_margin"], true);
+    let rendered = fixture.output(&["invocation", &invocation]);
+    assert!(rendered.contains("outside margin"));
     assert!(!input["source_map"].as_object().unwrap().is_empty());
-    assert!(
-        fixture
-            .output(&["invocation", &invocation])
-            .contains("Source map")
-    );
+    assert!(rendered.contains("Source map"));
 
     let first = fixture.json(&["context", "--revision", &first_revision]);
     assert_eq!(first["entries"].as_array().unwrap().len(), 1);
