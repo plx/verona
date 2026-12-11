@@ -243,6 +243,7 @@ pub struct Session {
     env: SessionEnv,
     state: SessionState,
     epoch: Option<Epoch>,
+    pub(crate) notices: tokio::sync::broadcast::Sender<crate::api::Notice>,
     command: Option<(verona_model::id::CommandId, ClientCommandId)>,
 }
 
@@ -282,6 +283,7 @@ impl Session {
             state: SessionState::default(),
             epoch: None,
             command: None,
+            notices: tokio::sync::broadcast::channel(256).0,
         }
     }
 
@@ -344,6 +346,11 @@ impl Session {
         }
         self.state = state;
         self.epoch = epoch;
+        if count != 0 {
+            let _ = self
+                .notices
+                .send(crate::api::Notice::Committed(self.head()));
+        }
         Ok(count)
     }
 
@@ -424,6 +431,7 @@ impl Session {
         }
         self.state = state;
         self.epoch = epoch;
+        let _ = self.notices.send(crate::api::Notice::Committed(seq));
         Ok(stored)
     }
 
