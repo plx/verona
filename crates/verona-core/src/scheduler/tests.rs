@@ -640,3 +640,51 @@ async fn interrupts_and_mode_changes_take_effect_while_waiting_for_approval() {
         }
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reaped_shell_keeps_the_output_captured_before_an_interrupt() {
+    use verona_exec::shell_tool::ShellTool;
+    use verona_model::id::{IdGen, SessionId, SystemIdGen};
+    let unique: SessionId = SystemIdGen.next_id();
+    let dir = std::env::temp_dir().join(format!("verona-interrupt-{unique}"));
+    std::fs::create_dir(&dir).unwrap();
+    let environment: SharedEnvironment = Arc::new(LocalEnvironment::new(&dir).unwrap());
+    let turn = Turn::new().tool_call(
+        "shell-call",
+        "shell",
+        json!({
+            "command": "echo 'started'; touch ready; exec sleep 30"
+        }),
+    );
+    let mut agent = agent(
+        two_turns(turn, "shell-call"),
+        vec![Arc::new(ShellTool::new())],
+        Some(EnvironmentHandle::new(environment)),
+    );
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::allow(ToolSelector::name("shell")));
+    let steer = agent.steering();
+    let (run, _) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(agent.run(), async {
+            while !dir.join("ready").is_file() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            steer.interrupt(None).await.unwrap()
+        })
+    })
+    .await
+    .unwrap();
+    let outcome = run.unwrap();
+    assert_eq!(outcome.stop, LoopStop::Interrupted);
+    let id = outcome.operations[0];
+    assert_eq!(
+        agent.session.state().operations.get(id).unwrap().state,
+        OperationState::Cancelled
+    );
+    assert_eq!(recorded(&agent, id)["structured"]["output"], "started\n");
+    assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
+    std::fs::remove_dir_all(dir).unwrap();
+}

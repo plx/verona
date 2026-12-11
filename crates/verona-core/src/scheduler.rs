@@ -644,8 +644,23 @@ enum End {
     Unknown,
 }
 
-fn tool_outcome(value: Result<ToolResult, ToolError>) -> (ToolResult, End) {
+fn tool_outcome(op: &Pending<'_>, value: Result<ToolResult, ToolError>) -> (ToolResult, End) {
     match value {
+        // The built-in shell reports process-manager confirmation in its
+        // structured result so the caller can still see captured output.
+        Ok(result)
+            if op.call.name == "shell"
+                && op.context.is_cancelled()
+                && result.is_error
+                && result
+                    .structured
+                    .as_ref()
+                    .and_then(|v| v.get("outcome"))
+                    .and_then(Value::as_str)
+                    == Some("cancelled") =>
+        {
+            (result, End::Cancelled)
+        }
         Ok(result) => (result, End::Known),
         Err(ToolError::Cancelled) => (ToolError::Cancelled.into_result(), End::Cancelled),
         Err(error) => (error.into_result(), End::Known),
@@ -663,7 +678,7 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
     let running = tools.try_call(&op.call.name, &op.context, op.call.arguments.clone());
     tokio::pin!(running);
     let interrupted = tokio::select! {
-        result = &mut running => return tool_outcome(result),
+        result = &mut running => return tool_outcome(op, result),
         () = token.cancelled() => true,
         () = tokio::time::sleep(timeout) => false,
     };
@@ -686,7 +701,7 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
                     End::Unknown,
                 )
             },
-            tool_outcome,
+            |result| tool_outcome(op, result),
         );
     }
     (
