@@ -67,6 +67,11 @@ impl Tool for Probe {
             "first" => self.timeline.second.notified().await,
             "second" => self.timeline.second.notify_one(),
             "wait" => ctx.cancellation().cancelled().await,
+            "cooperate" => {
+                ctx.cancellation().cancelled().await;
+                return Err(ToolError::Cancelled);
+            }
+            "unresponsive" => std::future::pending::<()>().await,
             _ => {}
         }
         self.timeline
@@ -438,4 +443,200 @@ async fn a_recorded_plan_control_prevents_an_explicitly_allowed_write() {
     assert_eq!(request["authorization"]["decision"]["effect"], "deny");
     assert_eq!(request["authorization"]["control_revision"], json!(control));
     assert!(trace.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn interrupt_during_tools_preserves_completed_results_and_answers_unstarted_calls() {
+    let trace = Arc::new(Timeline::default());
+    let turn = Turn::new()
+        .tool_call("done", "probe", json!({"label":"ready"}))
+        .tool_call("active", "probe", json!({"label":"cooperate"}))
+        .tool_call("later", "change", json!({}));
+    let mut agent = agent(two_turns(turn, "later"), probes(&trace), None);
+    let steer = agent.steering();
+    let env = agent.session.env().clone();
+    let id = agent.session.id();
+    let (outcome, message) = tokio::join!(agent.run(), async {
+        while !trace
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| s == "start cooperate")
+        {
+            tokio::task::yield_now().await;
+        }
+        let message = steer
+            .send(Item::text(Role::User, "Check that again"), None)
+            .await
+            .unwrap();
+        steer.interrupt(None).await.unwrap();
+        message
+    });
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.stop, LoopStop::Interrupted);
+    assert_eq!(outcome.operations.len(), 3);
+    assert_eq!(
+        trace.seen.lock().unwrap().as_slice(),
+        ["start ready", "end ready", "start cooperate"]
+    );
+    let states: Vec<_> = outcome
+        .operations
+        .iter()
+        .map(|id| agent.session.state().operations.get(*id).unwrap().state)
+        .collect();
+    assert_eq!(
+        states,
+        [
+            OperationState::Completed,
+            OperationState::Cancelled,
+            OperationState::Cancelled
+        ]
+    );
+    let setup = agent.setup.clone();
+    drop(agent);
+    let mut agent = AgentLoop::start(Session::open(env, id).unwrap(), setup).unwrap();
+    assert!(
+        agent
+            .session
+            .state()
+            .inbox
+            .get(message)
+            .unwrap()
+            .presented_in
+            .is_empty()
+    );
+    let later = agent.submit(&Item::text(Role::User, "Then stop")).unwrap();
+    let messages: Vec<_> = agent
+        .session
+        .state()
+        .context
+        .head()
+        .unwrap()
+        .entries()
+        .iter()
+        .flat_map(|entry| match &entry.body {
+            EntryBody::Content { source_refs, .. } => source_refs.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|source| match source {
+            SourceRef::Message { message_id } => Some(*message_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(&messages[1..], &[message, later]);
+    let next = agent.run().await.unwrap();
+    assert_eq!(next.stop, LoopStop::EndTurn);
+    assert_eq!(
+        agent
+            .session
+            .state()
+            .inbox
+            .get(message)
+            .unwrap()
+            .presented_in,
+        next.invocations
+    );
+}
+
+#[tokio::test]
+async fn an_unresponsive_tool_has_an_unknown_outcome_and_a_model_visible_answer() {
+    let trace = Arc::new(Timeline::default());
+    let mut agent = agent(
+        two_turns(
+            Turn::new().tool_call("slow", "probe", json!({"label":"unresponsive"})),
+            "slow",
+        ),
+        probes(&trace),
+        None,
+    );
+    let steer = agent.steering();
+    let (outcome, _) = tokio::join!(agent.run(), async {
+        while trace.seen.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        steer.interrupt(None).await.unwrap()
+    });
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.stop, LoopStop::Interrupted);
+    assert_eq!(
+        agent
+            .session
+            .state()
+            .operations
+            .get(outcome.operations[0])
+            .unwrap()
+            .state,
+        OperationState::Unknown
+    );
+    assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
+}
+
+#[derive(Debug, Default)]
+struct DelayedApproval {
+    waiting: Notify,
+    release: Notify,
+}
+
+#[async_trait]
+impl verona_permissions::approval::Approver for DelayedApproval {
+    async fn approve(
+        &self,
+        _: &ApprovalRequest,
+    ) -> Result<
+        verona_permissions::approval::ApprovalDecision,
+        verona_permissions::approval::ApproverUnavailable,
+    > {
+        self.waiting.notify_one();
+        self.release.notified().await;
+        Ok(verona_permissions::approval::ApprovalDecision::AllowOnce)
+    }
+}
+
+#[tokio::test]
+async fn interrupts_and_mode_changes_take_effect_while_waiting_for_approval() {
+    use verona_protocol::command::{Control, PermissionMode};
+    for interrupt in [true, false] {
+        let trace = Arc::new(Timeline::default());
+        let mut agent = agent(
+            two_turns(Turn::new().tool_call("asked", "change", json!({})), "asked"),
+            probes(&trace),
+            None,
+        );
+        let approver = Arc::new(DelayedApproval::default());
+        agent.scheduler.approvals =
+            ApprovalFlow::interactive(ApprovalConfig::default(), approver.clone());
+        let steer = agent.steering();
+        let (run, ()) = tokio::join!(agent.run(), async {
+            approver.waiting.notified().await;
+            if interrupt {
+                steer.interrupt(None).await.unwrap();
+            } else {
+                steer
+                    .set_control(
+                        Control::PermissionMode {
+                            mode: PermissionMode::Plan,
+                        },
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                approver.release.notify_one();
+            }
+        });
+        let outcome = run.unwrap();
+        assert!(trace.seen.lock().unwrap().is_empty());
+        if interrupt {
+            assert_eq!(outcome.stop, LoopStop::Interrupted);
+            assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
+        } else {
+            assert_eq!(outcome.stop, LoopStop::EndTurn);
+            assert!(
+                recorded(&agent, outcome.operations[0])["denial"]
+                    .as_str()
+                    .unwrap()
+                    .contains("changed")
+            );
+        }
+    }
 }

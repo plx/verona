@@ -1,1 +1,339 @@
-//! Stub owned by #115: Interrupt and steering.
+//! Interruption and user input during a running turn (#115).
+//!
+//! The loop remains the only writer. A sender receives its acknowledgement
+//! after the command's journal append. Input entries are added between
+//! complete provider protocol groups, including after reopening a session.
+
+use std::future::Future;
+
+use tokio::sync::{mpsc, oneshot};
+use verona_content::item::Item;
+use verona_model::apply::Payload;
+use verona_model::control::{CancellationRequested, CancellationTarget};
+use verona_model::id::{InvocationId, MessageId};
+use verona_model::refs::{ActorRef, EventRef};
+use verona_protocol::command::{CommandId, Control};
+
+use crate::controls::SettingsError;
+use crate::r#loop::AgentLoop;
+use crate::session::{EventDraft, Session, SessionError};
+
+/// A command could not be committed.
+#[derive(Debug, thiserror::Error)]
+pub enum SteeringError {
+    /// The associated run finished before it could accept this command.
+    #[error("the run has ended")]
+    RunEnded,
+    /// The session refused or could not persist the command.
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    /// The requested control could not be applied.
+    #[error(transparent)]
+    Control(#[from] SettingsError),
+}
+
+type Reply<T> = oneshot::Sender<Result<T, SteeringError>>;
+
+#[derive(Debug)]
+enum Action {
+    Message(Item, Reply<MessageId>),
+    Interrupt(Reply<EventRef>),
+    SetControl(Control, Reply<EventRef>),
+}
+
+#[derive(Debug)]
+struct Command {
+    id: Option<CommandId>,
+    action: Action,
+}
+
+/// A cloneable input handle for one run. Obtain it before polling
+/// [`AgentLoop::run`]. A handle from a finished run cannot affect its successor.
+#[derive(Debug, Clone)]
+pub struct Steering(mpsc::Sender<Command>);
+
+impl Steering {
+    /// Queues a user item. The returned ID identifies the durable receipt.
+    ///
+    /// # Errors
+    ///
+    /// If the run ended or the receipt could not be committed.
+    pub async fn send(
+        &self,
+        item: Item,
+        id: Option<CommandId>,
+    ) -> Result<MessageId, SteeringError> {
+        self.request(id, |reply| Action::Message(item, reply)).await
+    }
+
+    /// Requests interruption. The return value identifies the journaled
+    /// request. Await the run itself to observe completion of cleanup.
+    ///
+    /// # Errors
+    ///
+    /// If the run ended or the request could not be committed.
+    pub async fn interrupt(&self, id: Option<CommandId>) -> Result<EventRef, SteeringError> {
+        self.request(id, Action::Interrupt).await
+    }
+
+    /// Applies a control to the running session.
+    ///
+    /// # Errors
+    ///
+    /// If the run ended or the control could not be committed.
+    pub async fn set_control(
+        &self,
+        control: Control,
+        id: Option<CommandId>,
+    ) -> Result<EventRef, SteeringError> {
+        self.request(id, |reply| Action::SetControl(control, reply))
+            .await
+    }
+
+    async fn request<T>(
+        &self,
+        id: Option<CommandId>,
+        action: impl FnOnce(Reply<T>) -> Action,
+    ) -> Result<T, SteeringError> {
+        let (reply, response) = oneshot::channel();
+        self.0
+            .send(Command {
+                id,
+                action: action(reply),
+            })
+            .await
+            .map_err(|_| SteeringError::RunEnded)?;
+        response.await.map_err(|_| SteeringError::RunEnded)?
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct RunInput {
+    handle: Steering,
+    commands: mpsc::Receiver<Command>,
+    interrupted: bool,
+}
+
+impl Default for RunInput {
+    fn default() -> Self {
+        let (sender, commands) = mpsc::channel(64);
+        Self {
+            handle: Steering(sender),
+            commands,
+            interrupted: false,
+        }
+    }
+}
+
+impl AgentLoop {
+    /// Gets a steering handle for the upcoming run.
+    #[must_use]
+    pub fn steering(&self) -> Steering {
+        self.steering.handle.clone()
+    }
+}
+
+impl RunInput {
+    pub(crate) fn interrupted(&self) -> bool {
+        self.interrupted
+    }
+
+    pub(crate) fn drain(&mut self, session: &mut Session, invocation: Option<InvocationId>) {
+        // Bound one drain so producers cannot starve the work they steer.
+        for _ in 0..self.commands.max_capacity() {
+            let Ok(command) = self.commands.try_recv() else {
+                break;
+            };
+            self.apply(session, invocation, command);
+        }
+    }
+
+    /// Drive an interruptible wait without holding a second journal writer.
+    pub(crate) async fn wait<T>(
+        &mut self,
+        session: &mut Session,
+        invocation: Option<InvocationId>,
+        future: impl Future<Output = T>,
+    ) -> Option<T> {
+        if self.interrupted {
+            return None;
+        }
+        tokio::pin!(future);
+        loop {
+            tokio::select! {
+                Some(command) = self.commands.recv() => {
+                    self.apply(session, invocation, command);
+                    if self.interrupted { return None; }
+                }
+                value = &mut future => return Some(value),
+            }
+        }
+    }
+
+    /// While cooperative tools wind down, additional input can still be received.
+    pub(crate) async fn cleanup<T>(
+        &mut self,
+        session: &mut Session,
+        invocation: InvocationId,
+        future: impl Future<Output = T>,
+    ) -> T {
+        tokio::pin!(future);
+        loop {
+            tokio::select! {
+                Some(command) = self.commands.recv() => self.apply(session, Some(invocation), command),
+                value = &mut future => return value,
+            }
+        }
+    }
+
+    fn apply(&mut self, session: &mut Session, invocation: Option<InvocationId>, command: Command) {
+        let apply = |session: &mut Session| match command.action {
+            Action::Message(item, reply) => {
+                let _ = reply.send(session.queue_user_message(&item).map_err(Into::into));
+            }
+            Action::SetControl(control, reply) => {
+                let _ = reply.send(session.set_control(control).map_err(Into::into));
+            }
+            Action::Interrupt(reply) => {
+                let event = session.next_id();
+                let result = session.commit(vec![EventDraft::new(
+                    event,
+                    ActorRef::User,
+                    Payload::CancellationRequested(CancellationRequested {
+                        target: invocation
+                            .map(|invocation_id| CancellationTarget::Invocation { invocation_id }),
+                        reason_ref: None,
+                    }),
+                )]);
+                self.interrupted |= result.is_ok();
+                let _ = reply.send(result.map(|rows| rows[0]).map_err(Into::into));
+            }
+        };
+        if let Some(id) = command.id {
+            session.with_command(&id, apply);
+        } else {
+            apply(session);
+        }
+    }
+}
+
+impl AgentLoop {
+    /// Preserve completed calls from an interrupted stream without running
+    /// them. The assistant item and all answers become visible together.
+    /// Unfinished blocks remain in the invocation's immutable partial output.
+    pub(crate) fn balance_interrupted_calls(
+        &mut self,
+        input: &verona_model::invocation::InvocationInput,
+        partial: &verona_provider::event::DecodedResponse,
+        cause: EventRef,
+    ) -> Result<Vec<verona_model::id::OperationId>, crate::r#loop::LoopError> {
+        use verona_content::block::{ContentBlock, ToolResultBlock};
+        use verona_model::entry::EntryBody;
+        use verona_model::operation::{OperationRecord, OperationSettled};
+        use verona_model::refs::SourceRef;
+        use verona_model::transition::{Append, NewEntry, append};
+        use verona_tools::result::ToolError;
+
+        let invocation_id = input.invocation_id;
+        let blocks: Vec<_> = partial
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(i, block)| {
+                !partial.incomplete.contains(i)
+                    && matches!(
+                        block,
+                        ContentBlock::ToolCall(_)
+                            | ContentBlock::Reasoning(_)
+                            | ContentBlock::Text(_)
+                    )
+            })
+            .map(|(_, block)| block.clone())
+            .collect();
+        let output = Item::assistant(blocks);
+        if output.tool_calls().next().is_none() {
+            return Ok(Vec::new());
+        }
+        let group = self.session.next_id();
+        let attribution = self.attribution(invocation_id, None)?;
+        let entry = |item: &Item, source| -> Result<_, SessionError> {
+            Ok(NewEntry::new(
+                self.session.next_id(),
+                EntryBody::Content {
+                    content_ref: self.session.put_json(item)?,
+                    source_refs: vec![source],
+                    origin_attempt_id: attribution.attempt_id,
+                    protocol_group_id: Some(group),
+                },
+            ))
+        };
+        let mut added = vec![entry(&output, SourceRef::Invocation { invocation_id })?];
+        let mut operations = Vec::new();
+        let mut drafts = Vec::new();
+        let mut causes = Vec::new();
+        let error = ToolError::Cancelled.into_result();
+        let result_ref = self.session.put_json(&error)?;
+        for call in output.tool_calls() {
+            let id = self.session.next_id();
+            operations.push(id);
+            let requested = self.session.next_id();
+            let cancelled = self.session.next_id();
+            let record = OperationRecord::requested(
+                id,
+                self.session.id(),
+                attribution.attempt_id,
+                Some(invocation_id),
+                self.session.put_json(call)?,
+            );
+            let owner = self.attribution(invocation_id, Some(id))?;
+            drafts.push(
+                EventDraft::new(
+                    requested,
+                    ActorRef::Harness,
+                    Payload::OperationRequested(record),
+                )
+                .caused_by(cause)
+                .attributed(owner.clone()),
+            );
+            drafts.push(
+                EventDraft::new(
+                    cancelled,
+                    ActorRef::Harness,
+                    Payload::OperationCancelled(OperationSettled {
+                        operation_id: id,
+                        result_ref: Some(result_ref),
+                    }),
+                )
+                .caused_by(self.session.event_ref(requested))
+                .attributed(owner),
+            );
+            causes.push(self.session.event_ref(cancelled));
+            let result =
+                ToolResultBlock::error(call.id.clone(), crate::r#loop::result_blocks(&error));
+            added.push(entry(
+                &Item::user(vec![result.into()]),
+                SourceRef::Operation { operation_id: id },
+            )?);
+        }
+        let committed = self.session.next_id();
+        let transition = append(
+            self.session.state(),
+            Append {
+                expected_head: Some(input.context_revision_id),
+                revision_id: self.session.next_id(),
+                added,
+                defined_by: self.session.event_ref(committed),
+            },
+        )?;
+        let mut draft = EventDraft::new(
+            committed,
+            ActorRef::Harness,
+            Payload::ContextTransitionCommitted(Box::new(transition)),
+        )
+        .attributed(attribution);
+        draft.caused_by = causes;
+        drafts.push(draft);
+        self.session.commit(drafts)?;
+        Ok(operations)
+    }
+}
