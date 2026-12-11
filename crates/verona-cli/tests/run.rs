@@ -1671,5 +1671,8 @@ async fn image_tools_reach_the_next_responses_request_and_respect_read_denials()
     image_tool_round("view_image", true).await;
 }
 
+#[path = "run/cache.rs"]
+mod cache;
+
 #[path = "run/sessions.rs"]
 mod sessions;
