@@ -6,6 +6,7 @@ tracks the build, and each task issue names the crate and files it owns.
 
 ## Working agreement
 
+- A PR that changes user-visible behavior updates the relevant page in [the documentation](docs/README.md).
 - One issue, one pull request. The PR description says `Closes #N`.
 - Stay inside the crate and files the issue names. If you must change
   something elsewhere, keep it minimal and call it out in the PR.
