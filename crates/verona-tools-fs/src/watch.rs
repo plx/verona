@@ -192,6 +192,15 @@ impl FileWatch {
         );
     }
 
+    /// Record the session's own successful unlink of a watched file.
+    /// A later external recreation still produces a creation notice.
+    pub fn observe_removal(&mut self, path: &Path) {
+        if let Some(file) = self.files.get_mut(path) {
+            file.seen = Seen::Missing;
+            file.rearm = true;
+        }
+    }
+
     /// Whether no file has been enrolled.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -374,6 +383,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[tokio::test]
+    async fn an_own_removal_is_quiet_and_external_recreation_is_reported() {
+        let mut f = Fixture::new();
+        f.enroll(b"observed", true).await;
+        assert_eq!(f.changes().await, []);
+        fs::remove_file(&f.path).unwrap();
+        f.tracker.forget(&f.path);
+        f.watch.observe_removal(&f.path);
+        assert_eq!(f.changes().await, []);
+        fs::write(&f.path, "new").unwrap();
+        assert_eq!(f.changes().await, [FileChange::Created]);
     }
 
     #[tokio::test]

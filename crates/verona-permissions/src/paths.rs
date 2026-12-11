@@ -473,7 +473,56 @@ impl PathPolicy {
     pub fn check(&self, path: &Path, access: Access) -> Result<CheckedPath, PathViolation> {
         let absolute = self.workspace.join(path);
         let (canonical, exists) = resolve(&absolute)?;
+        self.check_target(canonical, exists, access)
+    }
 
+    /// Authorize a target which may become reachable after an earlier unlink.
+    /// A regular file can become a directory during a multi-file patch. Its
+    /// replacement occupies the entry in its real parent, even for a final symlink.
+    ///
+    /// # Errors
+    /// Returns the ordinary path violation for inaccessible or protected targets.
+    pub fn check_after_unlink(
+        &self,
+        path: &Path,
+        removed: &Path,
+        access: Access,
+    ) -> Result<CheckedPath, PathViolation> {
+        let failed = match self.check(path, access) {
+            Ok(checked) => return Ok(checked),
+            Err(err) => err,
+        };
+        if !matches!(&failed, PathViolation::Unresolvable { source, .. } if source.kind() == io::ErrorKind::NotADirectory)
+        {
+            return Err(failed);
+        }
+        let absolute = self.workspace.join(path);
+        let removed = self.workspace.join(removed);
+        let Some(parent) = removed.parent() else {
+            return Err(failed);
+        };
+        if !absolute.starts_with(&removed) || absolute == removed {
+            return Err(failed);
+        }
+        let Ok(suffix) = absolute.strip_prefix(parent) else {
+            return Err(failed);
+        };
+        if !suffix
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(failed);
+        }
+        let (real_parent, _) = resolve(parent)?;
+        self.check_target(real_parent.join(suffix), false, access)
+    }
+
+    fn check_target(
+        &self,
+        canonical: PathBuf,
+        exists: bool,
+        access: Access,
+    ) -> Result<CheckedPath, PathViolation> {
         if !canonical.starts_with(&self.workspace) {
             let root = self
                 .allowed
