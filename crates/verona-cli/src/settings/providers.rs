@@ -7,8 +7,7 @@ use verona_catalog::model::Catalog;
 use verona_config::load::Config;
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
-use verona_credentials::secret::ExposeSecret;
-use verona_provider::adapter::{Credentials, ProviderAdapter, Secret};
+use verona_provider::adapter::ProviderAdapter;
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
@@ -77,8 +76,7 @@ impl HeadlessProviders {
                     continue;
                 }
             };
-            let credentials = Credentials::ApiKey(Secret::new(key.key.expose_secret()));
-            registry.register(provider, transport, credentials);
+            registry.register_resolved(provider, transport, key);
         }
         Ok(Self {
             registry,

@@ -139,6 +139,7 @@ http-body-util = "0.1.5"
 secrecy = "0.10.3"
 hex = "0.4.3"
 keyring = "=4.2.0"
+oauth2 = { version = "5.0.0", default-features = false, features = ["timing-resistant-secret-traits"] }
 keyring-core = "1.1.0"
 rpassword = "7.5.5"
 rustix = { version = "1.1.6", features = ["fs", "process"] }

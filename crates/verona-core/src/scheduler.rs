@@ -43,6 +43,7 @@ use verona_permissions::paths::{Access, PathPolicy, PathPolicyError, RootAccess}
 use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
 use verona_store::objects::Digest;
+use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::context::{ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
@@ -214,6 +215,8 @@ struct RecordedResult<'a> {
     denial: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     truncation: Option<TruncationRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_update: Option<verona_tools_session::plan::Plan>,
 }
 
 impl AgentLoop {
@@ -669,16 +672,15 @@ impl AgentLoop {
         }
     }
 
+    fn shared_environment(&self) -> Option<&SharedEnvironment> {
+        self.setup.environment.as_ref()?.downcast_ref()
+    }
+
     fn tool_paths(&self) -> Result<Option<Arc<PathPolicy>>, PathPolicyError> {
         if let Some(paths) = &self.scheduler.paths {
             return Ok(Some(paths.clone()));
         }
-        let Some(env) = self
-            .setup
-            .environment
-            .as_ref()
-            .and_then(|e| e.downcast_ref::<SharedEnvironment>())
-        else {
+        let Some(env) = self.shared_environment() else {
             return Ok(None);
         };
         let mut builder = PathPolicy::builder(env.roots().primary());
@@ -703,11 +705,7 @@ impl AgentLoop {
             attribution.invocation_id = None;
             attribution.policy_id = Some(crate::checks::policy_id());
         }
-        let env = self
-            .setup
-            .environment
-            .as_ref()
-            .and_then(|e| e.downcast_ref::<SharedEnvironment>());
+        let env = self.shared_environment();
         let info = tool_info(&self.setup.tools, &call.name, env);
         let mode = self.permission_mode()?;
         let control_revision = self.session.state().controls.revision.or(self
@@ -728,6 +726,9 @@ impl AgentLoop {
         let decision = call_decision(matcher, &info, call, &args, mode);
         if !self.setup.tools.contains(&call.name) {
             denied = Some(format!("unknown tool {}", call.name));
+        }
+        if call.name == verona_tools_session::plan::NAME && !self.has_plan(&call.name) {
+            denied = Some("the session plan tool is unavailable in this epoch".into());
         }
         let diagnostic_path = self.diagnostic_path(call, env, paths, matcher, mode);
         let readable = diagnostic_path
@@ -763,6 +764,9 @@ impl AgentLoop {
             },
         )?;
         let mut context = self.tool_context(id, &call.name, diagnostic_path.as_ref());
+        if let Some(plan) = self.plan_context(call, denied.is_none())? {
+            context = context.with_environment(plan);
+        }
         if let Some(paths) = paths
             && matches!(call.name.as_str(), "list" | "glob" | "grep")
         {
@@ -791,6 +795,61 @@ impl AgentLoop {
             context,
             diagnostic_path,
         })
+    }
+
+    fn plan_context(
+        &mut self,
+        call: &ToolCallBlock,
+        allowed: bool,
+    ) -> Result<Option<verona_tools::context::EnvironmentHandle>, SessionError> {
+        if allowed
+            && self.has_plan(&call.name)
+            && call
+                .arguments
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty)
+        {
+            return Ok(Some(verona_tools::context::EnvironmentHandle::new(
+                self.session.plan()?,
+            )));
+        }
+        Ok(None)
+    }
+
+    fn settled_plan(
+        &self,
+        call: &ToolCallBlock,
+        successful: bool,
+    ) -> Result<Option<verona_tools_session::plan::Plan>, SessionError> {
+        if !successful || !self.has_plan(&call.name) || call.arguments.get("items").is_none() {
+            return Ok(None);
+        }
+        let mut plan = verona_tools_session::plan::Plan::from_update(call.arguments.clone())
+            .map_err(SessionError::Plan)?;
+        // Keep the typed state readable even if a credential coincides
+        // with a field name or status in the model-visible JSON.
+        for item in &mut plan.items {
+            if let std::borrow::Cow::Owned(clean) = self.scheduler.secrets.redact(&item.text) {
+                item.text = clean;
+            }
+        }
+        Ok(Some(plan))
+    }
+
+    fn has_plan(&self, name: &str) -> bool {
+        name == verona_tools_session::plan::NAME
+            && self
+                .setup
+                .tools
+                .get(name)
+                .is_some_and(|t| t.origin() == &verona_tools::registry::ToolOrigin::Builtin)
+            && self
+                .setup
+                .preamble
+                .base
+                .tools
+                .iter()
+                .any(|t| t.spec.name() == name)
     }
 
     fn tool_context(
@@ -992,6 +1051,8 @@ impl AgentLoop {
             approval: op.approval.as_ref(),
             denial: op.denied.as_deref(),
             truncation,
+            plan_update: self
+                .settled_plan(op.call, matches!(end, End::Known) && !result.is_error)?,
         })?;
         let settled = OperationSettled {
             operation_id: op.id,

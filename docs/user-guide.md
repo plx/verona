@@ -261,3 +261,10 @@ verona usage -C ./example --session ses_00000000000070008000000000000000
 ```
 
 The report groups invocations by project, session, role, provider and responding model. Input excludes cache reads and writes. Output includes reasoning. The report uses each session’s frozen catalog prices (the bundled snapshot for older sessions without a recorded version) and includes completed and partial responses with recorded usage. A group with missing usage or pricing keeps its recorded token counts and reports an unknown cost (`null` in JSON). An empty report has zero invocations and zero cost. Reading usage works offline and does not require provider credentials.
+
+
+## Session task list
+
+The `update_plan` tool records an ordered task list for the session. The client receives each task's text and status along with a plain-text checklist. A call with an `items` array replaces the list, including completed tasks that should remain visible. An empty array clears it. A call with `{}` returns the latest committed list.
+
+The list survives a context rewind and reopening the session. A failed or denied update leaves the previous list available.

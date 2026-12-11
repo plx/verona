@@ -18,6 +18,17 @@ Run `verona credentials add openai` to enter a key at a hidden terminal prompt. 
 
 Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service. On a headless Linux host without a session bus or an available Secret Service, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. The home keeps using its selected backend when reopened.
 
+## OAuth sign-in
+
+Register Verona as a public client with your service. For browser sign-in, use a registration that accepts a loopback redirect on a dynamic port and the path `/oauth/callback`. Supply the endpoints published by your service and any requested scopes.
+
+```sh
+verona credentials login SERVICE --client-id CLIENT_ID --authorization-url AUTHORIZATION_URL --token-url TOKEN_URL --scope SCOPE
+verona credentials login SERVICE --client-id CLIENT_ID --device-url DEVICE_AUTHORIZATION_URL --token-url TOKEN_URL
+```
+
+The browser command prints an authorization link. The device command prints a verification link and user code. Both save the resulting grant in the native OS keychain under the service name. Verona resolves the grant after explicit keys, environment, file, helper, and stored API-key sources. Provider requests use the OAuth bearer token and refresh it before expiry when the service supplies a refresh token. Concurrent refreshes for one service share an account lock. Use `verona credentials list` to see names and `verona credentials remove SERVICE` to remove that service’s stored key and OAuth grant.
+
 ## Inspecting configuration
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
@@ -168,6 +179,20 @@ A nonzero exit opens a repair scope with the check output. Later edits rerun the
 A double underscore separates nested configuration keys. For example, `VERONA_PROVIDERS__ANTHROPIC__ROLES__MAIN__EFFORT=high` sets `providers.anthropic.roles.main.effort`.
 
 `VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging. The loader reserves those names and uses `VERONA_PROFILE` to select a named profile. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
+
+## Anthropic reasoning controls
+
+A role’s `effort` setting is checked against the selected Messages model before Verona sends the request. For example, `high` works on Opus 4.5, but that model rejects `max` and `xhigh`. Sonnet 4.6 and Opus 4.6 accept `max` and reject `xhigh`. On a deployment that Verona does not recognize, omit explicit reasoning settings to use the provider defaults.
+
+| Model | Thinking configuration |
+| --- | --- |
+| Opus 5.5, Fable 5.x and Mythos 5.x | Adaptive thinking is always active. Use omitted display to hide the summary. |
+| Sonnet 5.5 | Adaptive thinking, with the provider-specific `between_tools` alternative at low, medium or high effort. |
+| Opus 5, Haiku 5.5, Sonnet 5, Opus 4.7 and 4.8 | Adaptive thinking. Opus 5 and Haiku 5.5 allow disabled thinking at high effort or below. |
+| Sonnet 4.6 and Opus 4.6 | Adaptive or manual thinking. Both support summarized and omitted display. |
+| Claude 4.5 models and earlier supported manual models | Supply a manual token budget to enable thinking. Opus 4.5 also accepts low, medium or high effort independently. |
+
+Manual budgets start at 1,024 tokens and normally must leave room within `max_tokens`. With tools and the interleaved-thinking beta, a supported manual model such as Sonnet 4.6 can use a larger budget across tool calls. Opus 4.6 only interleaves in adaptive mode. The same checks apply to provider-specific extras. [Thinking configurations](https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting) · [Manual budget rules](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) · [Effort levels](https://platform.claude.com/docs/en/build-with-claude/effort)
 
 ## Offline decision rules
 

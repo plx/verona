@@ -11,9 +11,11 @@
 //! - [`MemoryObjectStore`] keeps objects in a map, for tests and ephemeral
 //!   sessions.
 //! - [`FsObjectStore`] keeps one file per object under a root directory. A
-//!   write goes to a temporary file that is synced and then renamed into
+//!   write goes to a temporary file that is synced and then linked into
 //!   place, so an object is durable before [`ObjectStore::put`] returns. The
 //!   spec requires this before an event that references the object commits.
+//!   Project storage has used this layout for all sizes since #71. Existing
+//!   large objects already have their final digest paths (#152).
 //!
 //! The digest covers the payload bytes only. The media type is metadata, and
 //! the first `put` of a payload decides it: a later `put` of the same bytes
@@ -570,7 +572,11 @@ impl FsObjectStore {
 
     /// Writes a new object file. Returns `false`, leaving the existing file
     /// alone, if another writer published the same digest first.
-    fn write_new(&self, meta: &ObjectMeta, bytes: &[u8]) -> io::Result<bool> {
+    fn write_new(
+        &self,
+        meta: &ObjectMeta,
+        write_payload: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> io::Result<bool> {
         let final_path = self.object_path(&meta.digest);
         let shard = final_path
             .parent()
@@ -585,23 +591,17 @@ impl FsObjectStore {
                 .open(&temp_path)?;
             writeln!(file, "{FILE_MAGIC}")?;
             writeln!(file, "{}", meta.media_type)?;
-            file.write_all(bytes)?;
+            write_payload(&mut file)?;
             file.sync_all()?;
             drop(file);
             // A hard link publishes the file atomically and, unlike a rename,
             // fails instead of replacing a file another writer published
             // first. That writer's metadata wins.
-            let created = match fs::hard_link(&temp_path, &final_path) {
-                Ok(()) => true,
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => false,
-                Err(err) => return Err(err),
-            };
-            // Sync the shard for the object's entry, and the root for the
-            // shard's entry, which may be new. Another writer may have just
-            // created the shard, so the root is synced every time.
-            sync_dir(shard)?;
-            sync_dir(&self.root)?;
-            Ok(created)
+            match fs::hard_link(&temp_path, &final_path) {
+                Ok(()) => Ok(true),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+                Err(err) => Err(err),
+            }
         })();
         let _ = fs::remove_file(&temp_path);
         result
@@ -624,32 +624,34 @@ fn sync_dir(_dir: &Path) -> io::Result<()> {
 impl ObjectStore for FsObjectStore {
     fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
         let digest = Digest::of(bytes);
-        match self.meta(&digest) {
-            Ok(meta) => {
-                return Ok(PutOutcome {
-                    meta,
-                    created: false,
-                });
-            }
-            Err(ObjectError::NotFound(_)) => {}
-            Err(err) => return Err(err),
-        }
-        let meta = ObjectMeta {
-            digest,
-            media_type: media_type.clone(),
-            size: len_u64(bytes),
-        };
-        if self.write_new(&meta, bytes)? {
-            Ok(PutOutcome {
+        let outcome = match self.meta(&digest) {
+            Ok(meta) => PutOutcome {
                 meta,
-                created: true,
-            })
-        } else {
-            Ok(PutOutcome {
-                meta: self.meta(&digest)?,
                 created: false,
-            })
-        }
+            },
+            Err(ObjectError::NotFound(_)) => {
+                let meta = ObjectMeta {
+                    digest,
+                    media_type: media_type.clone(),
+                    size: len_u64(bytes),
+                };
+                let created = self.write_new(&meta, |file| file.write_all(bytes))?;
+                PutOutcome {
+                    meta: if created { meta } else { self.meta(&digest)? },
+                    created,
+                }
+            }
+            Err(err) => return Err(err),
+        };
+        // Even an existing entry may have been linked by a writer that stopped
+        // before it synced the directories. Make it safe to journal the digest.
+        let path = self.object_path(&digest);
+        sync_dir(
+            path.parent()
+                .ok_or_else(|| io::Error::other("object path has no parent"))?,
+        )?;
+        sync_dir(&self.root)?;
+        Ok(outcome)
     }
 
     fn get(&self, digest: &Digest) -> Result<Object, ObjectError> {
@@ -880,6 +882,75 @@ mod tests {
             assert_eq!(object.bytes.len(), blob.len());
             assert!(object.bytes == blob);
         });
+    }
+
+    #[test]
+    fn interrupted_large_write_can_be_reopened_and_retried() {
+        use std::process::{Command, exit};
+
+        const CHILD_ROOT: &str = "VERONA_TEST_INTERRUPTED_OBJECT_ROOT";
+        const PHASE: &str = "VERONA_TEST_INTERRUPTED_OBJECT_PHASE";
+        const STOPPED: i32 = 73;
+        let bytes = noise(2 * 1024 * 1024 + 7);
+        let digest = Digest::of(&bytes);
+        if let Some(path) = std::env::var_os(CHILD_ROOT) {
+            let store = FsObjectStore::open(path).unwrap();
+            let meta = ObjectMeta {
+                digest,
+                media_type: MediaType::OCTET_STREAM,
+                size: len_u64(&bytes),
+            };
+            let phase = std::env::var(PHASE).unwrap();
+            let published = store
+                .write_new(&meta, |file| {
+                    let (first, rest) = bytes.split_at(bytes.len() / 2);
+                    file.write_all(first)?;
+                    if phase == "partial" {
+                        exit(STOPPED);
+                    }
+                    file.write_all(rest)
+                })
+                .unwrap();
+            assert!(published);
+            // Stop after publication and before put's directory syncs.
+            exit(STOPPED);
+        }
+
+        for phase in ["partial", "published"] {
+            let root = tempfile::tempdir().unwrap();
+            let store = FsObjectStore::open(root.path()).unwrap();
+            let small = store.put(&MediaType::TEXT_UTF8, b"saved").unwrap().meta;
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "objects::tests::interrupted_large_write_can_be_reopened_and_retried",
+                ])
+                .env(CHILD_ROOT, root.path())
+                .env(PHASE, phase)
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(STOPPED));
+            let reopened = FsObjectStore::open(root.path()).unwrap();
+            if phase == "partial" {
+                assert!(!reopened.exists(&digest).unwrap());
+                assert!(matches!(
+                    reopened.get(&digest),
+                    Err(ObjectError::NotFound(_))
+                ));
+            } else {
+                assert!(reopened.get(&digest).unwrap().bytes == bytes);
+            }
+            let retried = reopened.put(&MediaType::JSON, &bytes).unwrap();
+            assert_eq!(retried.created, phase == "partial");
+            let expected_type = if retried.created {
+                MediaType::JSON
+            } else {
+                MediaType::OCTET_STREAM
+            };
+            assert_eq!(retried.meta.media_type, expected_type);
+            assert!(reopened.get(&digest).unwrap().bytes == bytes);
+            assert_eq!(reopened.get(&small.digest).unwrap().bytes, b"saved");
+        }
     }
 
     #[test]
