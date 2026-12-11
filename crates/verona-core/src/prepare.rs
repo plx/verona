@@ -127,6 +127,10 @@ pub struct RequestPreamble {
         skip_serializing_if = "verona_model::capability::Index::is_empty"
     )]
     pub(crate) capability_index: verona_model::capability::Index,
+    /// Recorded inventory and selection of installed skills. The provider receives
+    /// only the corresponding metadata block in the base preamble.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skill_catalog_ref: Option<ObjectRef>,
 }
 
 impl From<Preamble> for RequestPreamble {
@@ -135,6 +139,7 @@ impl From<Preamble> for RequestPreamble {
             base,
             variants: BTreeMap::new(),
             capability_index: verona_model::capability::Index::default(),
+            skill_catalog_ref: None,
         }
     }
 }
@@ -174,6 +179,7 @@ impl RequestPreamble {
             base: Preamble { system, tools },
             variants,
             capability_index: verona_model::capability::Index::default(),
+            skill_catalog_ref: None,
         }
     }
 
@@ -497,6 +503,7 @@ impl PrepareHooks for NoHooks {}
 #[derive(Debug, Default)]
 pub struct CachePlacement<'a> {
     previous: Option<&'a CachePlan>,
+    ttl: verona_provider::request::CacheTtl,
     plan: RefCell<Option<CachePlan>>,
 }
 
@@ -511,6 +518,13 @@ impl<'a> CachePlacement<'a> {
     #[must_use]
     pub fn with_previous(mut self, previous: &'a CachePlan) -> Self {
         self.previous = Some(previous);
+        self
+    }
+
+    /// Use this lifetime at all planned breakpoints.
+    #[must_use]
+    pub fn with_ttl(mut self, ttl: verona_provider::request::CacheTtl) -> Self {
+        self.ttl = ttl;
         self
     }
 
@@ -533,7 +547,7 @@ impl PrepareHooks for CachePlacement<'_> {
             .filter_map(|&index| request.items.get(index))
             .map(|item| item.source.clone())
             .collect();
-        let policy = CachePolicy::from_capabilities(capabilities);
+        let policy = CachePolicy::from_capabilities(capabilities).with_ttl(self.ttl);
         let plan = {
             let placement = Placement::new(request).with_boundaries(&boundaries);
             match self.previous {

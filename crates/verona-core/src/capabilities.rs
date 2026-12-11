@@ -25,6 +25,9 @@ pub enum Error {
     /// A capability definition or index was invalid.
     #[error(transparent)]
     Manual(#[from] capability::Error),
+    /// A preamble already has a skill catalog.
+    #[error("the preamble already has a recorded skill catalog")]
+    AlreadyIndexed,
     /// The object store is unavailable or a manual cannot be found.
     #[error(transparent)]
     Store(#[from] ObjectError),
@@ -73,11 +76,50 @@ impl RequestPreamble {
             let reference = store_manual(store, manual)?;
             next.insert(manual, reference)?;
         }
+        self.set_index(next);
+        Ok(())
+    }
+
+    /// Stores the complete inventory and the selection made under the listing cap.
+    /// The installed skill bodies are loaded by immutable reference. New epochs can
+    /// take a new snapshot without changing earlier requests.
+    ///
+    /// # Errors
+    /// On an invalid manual, duplicate indexed name, repeated snapshot, or storage
+    /// failure the preamble is unchanged.
+    pub fn index_skills(
+        &mut self,
+        store: &dyn ObjectStore,
+        discovery: &verona_skills::discover::Discovery,
+        max_listing_bytes: usize,
+    ) -> Result<ObjectRef, Error> {
+        use verona_skills::snapshot::{Inclusion, Snapshot};
+        if self.skill_catalog_ref.is_some() {
+            return Err(Error::AlreadyIndexed);
+        }
+        let mut next = self.capability_index.clone();
+        let snapshot = Snapshot::capture(
+            discovery,
+            max_listing_bytes,
+            |manual, inclusion| -> Result<_, Error> {
+                let reference = store_manual(store, manual)?;
+                if inclusion == Inclusion::Listed {
+                    next.insert(manual, reference)?;
+                }
+                Ok(reference)
+            },
+        )?;
+        let object = store.put(&MediaType::JSON, &serde_json::to_vec(&snapshot)?)?;
+        let reference = ObjectRef::from_digest(*object.meta.digest.as_bytes());
+        self.set_index(next);
+        self.skill_catalog_ref = Some(reference);
+        Ok(reference)
+    }
+
+    fn set_index(&mut self, next: Index) {
         if !next.is_empty() {
-            let block = SystemBlock::new(
-                INDEX_SOURCE,
-                format!("Available capabilities:\n{}", next.lines()),
-            );
+            let block =
+                SystemBlock::new(INDEX_SOURCE, format!("{}{}", Index::HEADING, next.lines()));
             if let Some(old) = self
                 .base
                 .system
@@ -90,7 +132,6 @@ impl RequestPreamble {
             }
         }
         self.capability_index = next;
-        Ok(())
     }
 
     /// Named manuals frozen in this epoch. Their references remain valid
@@ -98,6 +139,12 @@ impl RequestPreamble {
     #[must_use]
     pub const fn capability_index(&self) -> &Index {
         &self.capability_index
+    }
+
+    /// The recorded inventory and listing decisions for this epoch's installed skills.
+    #[must_use]
+    pub const fn skill_catalog_ref(&self) -> Option<ObjectRef> {
+        self.skill_catalog_ref
     }
 }
 

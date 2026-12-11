@@ -1,6 +1,43 @@
 # Protocol reference
 
-A client sends a command envelope with a client-chosen string ID and a tagged command. The ID correlates a command with its durable effects or rejection. For example, this envelope changes the permission mode on an existing session.
+## Out-of-process clients
+
+Verona protocol version 1 uses JSON-RPC 2.0. Each UTF-8 line contains one frame and ends in a newline. A host can serve one client on process stdin and stdout with `wire::serve_stdio`, or accept Unix filesystem socket connections with `wire::LocalListener` and pass each stream to `wire::serve`. The socket listener accepts clients with the server’s effective user ID. Reserve stdout for protocol frames when using stdio. The CLI launcher is tracked in [#295](https://github.com/plx/verona/issues/295).
+
+Initialize each connection and inspect the returned `commands` and `capabilities` arrays. Version 1 offers optional `live_previews` for ephemeral events and `pending_approvals` for interactive hosts. The following exchange uses one JSON object per line. Send the first two requests, then use the returned session ID in the remaining requests.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version":1,"capabilities":["live_previews","pending_approvals"]}}
+{"jsonrpc":"2.0","id":2,"method":"session/start_session","params":{"command_id":"start/project-review"}}
+```
+
+For example, a successful start reply has this form.
+
+```json
+{"jsonrpc":"2.0","id":2,"result":{"session":"ses_00112233445566778899aabbccddeeff"}}
+```
+
+```jsonl
+{"jsonrpc":"2.0","id":3,"method":"session/subscribe","params":{"session":"ses_00112233445566778899aabbccddeeff","after":0}}
+{"jsonrpc":"2.0","id":4,"method":"session/send_message","params":{"command_id":"message/1","session":"ses_00112233445566778899aabbccddeeff","content":[{"kind":"text","text":"Summarize the project."}]}}
+```
+
+Each command uses the Rust command fields below as named parameters, with `command_id` in the parameters and the command type in the method name. Supported methods include `session/start_session`, `session/resume_session`, `session/send_message`, `session/invoke_command`, `session/set_control`, `session/interrupt` and the negotiated `session/answer_approval`. An RPC `id` correlates a single reply. Reuse the original `command_id` when retrying a command whose reply was lost. A command rejection carries the correlated engine rejection in `error.data`. Match replies by RPC ID when multiple requests are outstanding. The host keeps processing events and approvals while another command waits for an idle boundary.
+
+| Server notification | Parameters |
+| --- | --- |
+| `session/event` | One canonical client event from this session |
+| `session/approvals` | `session` and the full `pending` array of unanswered questions |
+| `session/subscription_error` | `session` and the typed read `error` |
+| `session/subscription_closed` | The session whose feed ended |
+
+Subscribe again from the last processed durable sequence to reconnect. A live writer includes pending questions when that capability was negotiated. A closed writer replays its durable journal and closes the feed. To answer a pending question, send `session/answer_approval` with `command_id`, `session`, the question’s `approval` ID and an `answer` such as `{"kind":"allow_once"}`. Pending approvals belong to the active writer. `session/unsubscribe` takes the session ID and stops its feed. Closing the transport releases the connection’s handles. [Wire API](../crates/verona-protocol/src/wire.rs)
+
+The inbound frame limit is 16 MiB. Invalid JSON receives a parse error. Invalid UTF-8 or an oversized frame receives an error and closes the connection. JSON-RPC notifications omit the request ID and receive no reply. A batch returns one array of replies, while server events are separate frames. [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification)
+
+## Rust client commands
+
+An in-process client sends a command envelope with a client-chosen string ID and a tagged command. The ID correlates a command with its durable effects or rejection. For example, this envelope changes the permission mode on an existing session.
 
 ```json
 {
@@ -32,3 +69,9 @@ The `scope_entered.goal` field contains the display text of the scope’s brief,
 The Rust protocol types and their JSON Schema exports define the fields and variants. The session reader exposes committed state, immutable objects and the event subscription. [Commands](../crates/verona-protocol/src/command.rs) · [Events](../crates/verona-protocol/src/event.rs) · [Session reader](../crates/verona-core/src/api.rs)
 
 A `peer_message_received` event reports a message from another session. Its `sender` and `origin` identify the sending session and its journal event. Its stable `message` and optional `in_reply_to` link the two sides of a task or reply. The event records receipt. The receiving session's frozen invocation records show when it presented that input to the model.
+
+## Client bindings
+
+Validate a JSON-RPC line with the checked-in JSON Schema, or import `Frame`, `Request`, `Reply`, `Notification` and the domain types from the TypeScript module. `Request` includes notifications sent by clients when the RPC ID is omitted. Generated numeric fields use JavaScript numbers. Keep sequence numbers and numeric request IDs within JavaScript's safe integer range in a JavaScript client. String RPC IDs can cover a larger range. [JSON Schema](../crates/verona-protocol/bindings/protocol.schema.json) · [TypeScript](../crates/verona-protocol/bindings/protocol.ts) · [Client example](../crates/verona-protocol/tests/typescript/client.ts)
+
+After changing a Rust protocol type or wire method, run `just protocol-bindings` and commit both artifacts. The workspace tests regenerate them in memory and compare their contents. CI also type-checks a client that constructs requests and narrows events by their delivery type.

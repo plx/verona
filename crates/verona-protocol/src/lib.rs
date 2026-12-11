@@ -5,3 +5,7 @@
 
 pub mod command;
 pub mod event;
+pub mod wire;
+
+#[cfg(test)]
+mod bindings;

@@ -575,6 +575,32 @@ async fn a_failed_config_write_keeps_the_recorded_decision_and_does_not_execute(
 }
 
 #[tokio::test]
+async fn spill_objects_and_journal_results_contain_only_redacted_output() {
+    let trace = Arc::new(Timeline::default());
+    let original = "0123456789".repeat(1000);
+    let scrubbed = original.replace("3456", "[REDACTED]");
+    let handle = SpillHandle::from_digest(Digest::of(scrubbed.as_bytes()));
+    let script = Script::new()
+        .turn(Turn::new().tool_call("a", "probe", json!({"label":"large"})))
+        .turn(
+            Turn::new()
+                .expect(RequestMatcher::contains_text(handle.to_string()))
+                .text("done"),
+        );
+    let mut agent = agent(script, probes(&trace), None);
+    agent.scheduler.secrets.add_credential("3456");
+    agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(400, 200));
+    let outcome = agent.run().await.unwrap();
+    let store = agent.session.store();
+    assert!(!store.exists(&Digest::of(original.as_bytes())).unwrap());
+    let bytes = store.get(&Digest::of(scrubbed.as_bytes())).unwrap();
+    assert_eq!(bytes.bytes.as_slice(), scrubbed.as_bytes());
+    let stored = recorded(&agent, outcome.operations[0]);
+    assert!(!stored.to_string().contains("0123456789"));
+    assert!(stored.to_string().contains("[REDACTED]"));
+}
+
+#[tokio::test]
 async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
     let trace = Arc::new(Timeline::default());
     let output = "0123456789".repeat(1000);
@@ -1003,4 +1029,48 @@ async fn shell_dispatch_requires_permission_for_every_command_before_any_member_
         }
     }
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let env: Arc<dyn verona_exec::env::Environment> =
+        Arc::new(LocalEnvironment::new(dir.path()).unwrap());
+    let tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(verona_tools_fs::write::WriteTool::new(Arc::new(
+            verona_tools_fs::state::FileStateTracker::new(),
+        ))),
+        Arc::new(verona_exec::shell_tool::ShellTool::new()),
+    ];
+    let write =
+        |id: &str| Turn::new().tool_call(id, "write", json!({"path":id,"content":"updated"}));
+    let script = Script::new()
+        .turn(write("draft"))
+        .turn(write("marker"))
+        .turn(Turn::new().text("done"));
+    let mut agent = agent(script, tools, Some(EnvironmentHandle::new(env)));
+    agent
+        .session_mut()
+        .apply_config(
+            &verona_config::load::Loader::new()
+                .flags([
+                    "checks.after_edit=test -f marker",
+                    "permissions.default_mode=bypass",
+                ])
+                .load()
+                .unwrap(),
+        )
+        .unwrap();
+    agent.scheduler.secrets.add_credential("1");
+    agent.scheduler.secrets.add_credential("0");
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.operations.len(), 4);
+    for index in [1, 3] {
+        let check = recorded(&agent, outcome.operations[index]);
+        assert_eq!(check["structured"]["exit_code"], "[REDACTED]");
+    }
+    let state = agent.session().state();
+    assert!(state.context.stack().unwrap().top().is_none());
+    assert_eq!(state.scopes.scopes().count(), 1);
 }

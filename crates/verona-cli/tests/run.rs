@@ -5,6 +5,8 @@ mod documents;
 mod file_changes;
 #[path = "run/plan.rs"]
 mod plan;
+#[path = "run/secret_output.rs"]
+mod secret_output;
 
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +25,8 @@ struct Fixture(PathBuf);
 
 #[path = "run/commands.rs"]
 mod commands;
+#[path = "run/skill_catalog.rs"]
+mod skill_catalog;
 
 impl Fixture {
     fn new() -> Self {
@@ -1670,6 +1674,9 @@ async fn image_tools_reach_the_next_responses_request_and_respect_read_denials()
     image_tool_round("view_image", false).await;
     image_tool_round("view_image", true).await;
 }
+
+#[path = "run/cache.rs"]
+mod cache;
 
 #[path = "run/sessions.rs"]
 mod sessions;

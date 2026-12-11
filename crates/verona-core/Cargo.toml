@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = { workspace = true }
 verona-commands = { workspace = true }
 verona-lsp = { workspace = true }
 verona-model = { workspace = true }
@@ -23,6 +24,7 @@ verona-decision = { workspace = true }
 verona-credentials = { workspace = true }
 verona-tokens = { workspace = true }
 verona-prompt = { workspace = true }
+verona-skills = { workspace = true }
 verona-instructions = { workspace = true }
 verona-context = { workspace = true }
 verona-tools = { workspace = true }
@@ -58,3 +60,9 @@ workspace = true
 [[test]]
 name = "e2e"
 path = "../verona-testkit/tests/e2e/scenarios.rs"
+
+# Re-execute the test as a scripted engine peer with stdout reserved for RPC.
+[[test]]
+name = "wire_stdio"
+path = "tests/wire_stdio/main.rs"
+harness = false

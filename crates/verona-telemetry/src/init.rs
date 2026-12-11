@@ -172,18 +172,27 @@ pub trait Redact: fmt::Debug + Send + Sync {
 /// Secrets can be added after the subscriber is installed, for example once
 /// credentials are resolved. Values shorter than [`SecretList::MIN_LEN`] are
 /// ignored, since replacing them would mangle ordinary text.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SecretList {
     inner: RwLock<Secrets>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Secrets {
     /// The secrets as added.
     values: Vec<String>,
     /// Every form to replace, longest first, so a secret that contains
     /// another is replaced whole.
     patterns: Vec<String>,
+}
+
+impl fmt::Debug for SecretList {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SecretList")
+            .field("count", &self.len())
+            .finish()
+    }
 }
 
 impl SecretList {
@@ -200,9 +209,16 @@ impl SecretList {
     /// [`SecretList::MIN_LEN`] and values already present are not.
     pub fn add(&self, secret: impl Into<String>) -> bool {
         let secret = secret.into();
-        if secret.len() < Self::MIN_LEN {
+        secret.len() >= Self::MIN_LEN && self.add_credential(&secret)
+    }
+
+    /// Add an explicitly identified credential, including short local tokens.
+    /// Blank values do not identify credentials. Returns whether it was added.
+    pub fn add_credential(&self, value: &str) -> bool {
+        if value.trim().is_empty() {
             return false;
         }
+        let secret = value.to_owned();
         let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         if inner.values.contains(&secret) {
             return false;
@@ -217,6 +233,17 @@ impl SecretList {
         inner.patterns.sort_by_key(|s| std::cmp::Reverse(s.len()));
         inner.values.push(secret);
         true
+    }
+
+    /// Whether binary data contains the literal bytes of a known credential.
+    #[must_use]
+    pub fn contains_bytes(&self, bytes: &[u8]) -> bool {
+        let inner = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        inner.values.iter().any(|value| {
+            bytes
+                .windows(value.len())
+                .any(|chunk| chunk == value.as_bytes())
+        })
     }
 
     /// The number of secrets in the list.
@@ -834,6 +861,17 @@ pub(crate) mod tests {
         });
         assert!(out.contains("prompt=<14 bytes, 1 line>"), "{out}");
         assert!(!out.contains("private"), "{out}");
+    }
+
+    #[test]
+    fn explicit_short_credentials_and_the_redactor_debug_output_are_scrubbed() {
+        let secrets = SecretList::new();
+        assert!(secrets.add_credential("a!"));
+        assert!(!secrets.add_credential("a!"));
+        assert!(!secrets.add_credential(" "));
+        assert_eq!(secrets.redact("printed: a!"), "printed: [REDACTED]");
+        assert!(secrets.contains_bytes(b"\xffa!"));
+        assert!(!format!("{secrets:?}").contains("a!"));
     }
 
     #[test]

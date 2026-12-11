@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+verona-credentials = { workspace = true }
 serde = { workspace = true }
 url = { workspace = true }
 verona-config = { workspace = true }

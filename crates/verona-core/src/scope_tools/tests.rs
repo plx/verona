@@ -965,6 +965,20 @@ async fn budget_counts_nested_attempts_and_preserves_spend_across_scope_retry() 
 }
 
 #[tokio::test]
+async fn reopening_a_plan_does_not_recover_a_previously_redacted_label() {
+    let secret = "synthetic-plan-credential";
+    let (mut agent, _) = one_turn(Script::new().turn(Turn::new().tool_call(
+        "save",
+        verona_tools_session::plan::NAME,
+        json!({"items":[{"text":format!("review {secret}"),"status":"pending"}]}),
+    )));
+    agent.scheduler.secrets.add_credential(secret);
+    agent.run().await.unwrap();
+    let mut reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+    assert_eq!(reopened.plan().unwrap().items[0].text, "review [REDACTED]");
+}
+
+#[tokio::test]
 async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal() {
     use verona_tools_session::plan::{NAME, Status};
     let items = |status| json!({"items":[{"text":"independent plan item","status":status}]});

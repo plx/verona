@@ -68,10 +68,14 @@ pub fn standard_roots(
 pub struct LocatedSkill {
     /// Path to the actual skill manifest as discovered.
     pub path: PathBuf,
+    /// Physical package directory resolved inside the host's discovery boundary.
+    pub package_root: PathBuf,
     /// Root from which the skill was discovered.
     pub root: Root,
     /// Validated skill content.
     pub skill: Skill,
+    /// Exact source bytes, decoded as UTF-8 in the same read used for validation.
+    pub source: String,
 }
 
 /// One file or root that could not be loaded.
@@ -209,8 +213,10 @@ fn scan_package(
         seen.insert(canonical);
         found.skills.push(LocatedSkill {
             path,
+            package_root: physical,
             root: root.clone(),
             skill,
+            source: text,
         });
         break;
     }

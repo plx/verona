@@ -15,7 +15,20 @@ schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+async-trait = { workspace = true }
+futures = { workspace = true }
+jsonrpsee = { workspace = true }
+tokio = { workspace = true, features = ["io-std"] }
+tokio-util = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+interprocess = { workspace = true }
+rustix = { workspace = true }
+
 [dev-dependencies]
+ts-rs = { workspace = true }
+proptest = { workspace = true }
+tempfile = { workspace = true }
 insta = { workspace = true }
 jsonschema = { workspace = true }
 

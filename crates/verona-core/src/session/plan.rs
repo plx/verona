@@ -2,17 +2,14 @@
 
 use super::{Session, SessionError};
 use serde::Deserialize;
-use serde_json::Value;
 use verona_model::operation::OperationSettled;
 use verona_store::objects::{Digest, MediaType};
 use verona_tools_session::plan::Plan;
 
 #[derive(Deserialize)]
-struct Request {
+struct RecordedPlan {
     #[serde(default)]
-    session_plan: bool,
-    #[serde(default)]
-    arguments: Value,
+    plan_update: Option<Plan>,
 }
 
 impl Session {
@@ -40,22 +37,19 @@ impl Session {
             {
                 let completed: OperationSettled =
                     serde_json::from_value(row.data).map_err(SessionError::Encode)?;
-                let Some(op) = self.state().operations.get(completed.operation_id) else {
+                let Some(reference) = completed.result_ref else {
                     continue;
                 };
-                let object = self
-                    .store()
-                    .get(&Digest::from_bytes(*op.request_ref.digest()))?;
+                let object = self.store().get(&Digest::from_bytes(*reference.digest()))?;
                 if object.meta.media_type != MediaType::JSON {
                     continue;
                 }
-                // Other operation kinds may record any JSON request shape.
-                let Ok(request) = serde_json::from_slice::<Request>(&object.bytes) else {
-                    continue;
-                };
-                if request.session_plan && request.arguments.get("items").is_some() {
-                    newest =
-                        Some(Plan::from_update(request.arguments).map_err(SessionError::Plan)?);
+                // Only the built-in plan tool records a typed update at settlement.
+                if let Ok(RecordedPlan {
+                    plan_update: Some(plan),
+                }) = serde_json::from_slice(&object.bytes)
+                {
+                    newest = Some(plan);
                     break;
                 }
             }

@@ -117,6 +117,28 @@ pub(crate) fn contract(s: &Session, scope: &Scope) -> Result<Option<FrozenCheck>
         }))
 }
 
+/// Process status used for policy transitions, captured before text and
+/// structured output are redacted for persistence.
+#[derive(Clone, Copy)]
+pub(crate) enum CheckStatus {
+    Unknown,
+    Known { exit: Option<i64> },
+}
+
+impl CheckStatus {
+    pub(crate) fn from_result(result: &ToolResult, known: bool) -> Self {
+        if !known {
+            return Self::Unknown;
+        }
+        let exit = result
+            .structured
+            .as_ref()
+            .filter(|v| v["outcome"] == "completed")
+            .and_then(|v| v["exit_code"].as_i64());
+        Self::Known { exit }
+    }
+}
+
 pub(crate) struct Check {
     pub(crate) command: String,
     checkout: bool,
@@ -175,7 +197,7 @@ impl Check {
         operation: OperationId,
         settled: EventRef,
         result: &ToolResult,
-        known: bool,
+        status: CheckStatus,
     ) -> Result<Vec<EventDraft>, LoopError> {
         let set = policies(state);
         let mut events = Vec::new();
@@ -186,13 +208,9 @@ impl Check {
                 Payload::PolicySelected(set),
             ));
         }
-        if !known {
+        let CheckStatus::Known { exit } = status else {
             return Ok(events);
-        }
-        let details = result.structured.as_ref();
-        let exit = details
-            .filter(|v| v["outcome"] == "completed")
-            .and_then(|v| v["exit_code"].as_i64());
+        };
         let at = s.event_ref(s.next_id());
         let check = Evidence {
             s,

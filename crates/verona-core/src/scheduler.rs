@@ -5,6 +5,7 @@
 //! Results are appended in model call order even if reads finish out of order.
 
 mod file_changes;
+mod redact;
 mod spill_reader;
 
 pub(crate) use spill_reader::install_spill_reader;
@@ -40,6 +41,7 @@ use verona_permissions::paths::{Access, PathPolicy, PathPolicyError, RootAccess}
 use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
 use verona_store::objects::Digest;
+use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::context::{ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
@@ -58,6 +60,8 @@ pub struct SchedulerConfig {
     pub file_tracker: Option<Arc<verona_tools_fs::state::FileStateTracker>>,
     /// Optional local language servers for post-edit diagnostics.
     pub diagnostics: Option<Arc<crate::diagnostics::DiagnosticFeedback>>,
+    /// Known credentials removed from tool output before storage and projection.
+    pub secrets: Arc<verona_telemetry::init::SecretList>,
     /// The layered rules and managed ceiling.
     pub rules: RuleSet,
     /// The approver for calls that require a decision.
@@ -80,8 +84,9 @@ pub struct SchedulerConfig {
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
-            diagnostics: None,
             file_tracker: None,
+            diagnostics: None,
+            secrets: Arc::default(),
             rules: RuleSet::new(),
             approvals: ApprovalFlow::headless(ApprovalConfig::default()),
             approval_files: None,
@@ -193,8 +198,6 @@ struct AuthorizedRequest<'a> {
     #[serde(flatten)]
     call: &'a ToolCallBlock,
     authorization: Authorization<'a>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    session_plan: bool,
 }
 
 #[derive(Serialize)]
@@ -208,11 +211,14 @@ struct RecordedResult<'a> {
     denial: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     truncation: Option<TruncationRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_update: Option<verona_tools_session::plan::Plan>,
 }
 
 impl AgentLoop {
     /// Sets the rules, approver and limits for subsequent tool batches.
     pub fn set_scheduler(&mut self, config: SchedulerConfig) {
+        self.providers.register_secrets(&config.secrets);
         if !self
             .scheduler
             .file_tracker
@@ -339,7 +345,11 @@ impl AgentLoop {
         if let Some(report) = report {
             let notice =
                 crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
-                    report: report.text(),
+                    report: verona_telemetry::init::Redact::redact(
+                        self.scheduler.secrets.as_ref(),
+                        &report.text(),
+                    )
+                    .into_owned(),
                 })
                 .map_err(ScheduleError::DiagnosticNotice)?;
             self.session.queue_input(&notice)?;
@@ -394,6 +404,10 @@ impl AgentLoop {
             .await?
             .pop()
             .expect("one check");
+        let status = crate::checks::CheckStatus::from_result(
+            &result,
+            matches!(end, End::Known) && !self.steering.interrupted(),
+        );
         let spill = self.visible_result(spiller, "shell", result)?;
         self.settle(
             &op,
@@ -401,7 +415,7 @@ impl AgentLoop {
             &spill.result,
             spill.record,
             end,
-            ResultContext::Check(check),
+            ResultContext::Check(check, status),
         )?;
         Ok(op.id)
     }
@@ -412,6 +426,7 @@ impl AgentLoop {
         name: &str,
         result: ToolResult,
     ) -> Result<SpilledResult, ScheduleError> {
+        let result = redact::result(&self.scheduler.secrets, result);
         if spill_reader::advertised(&self.setup) && name != spill_reader::NAME {
             Ok(spill_output(spiller, name, result)?)
         } else {
@@ -519,7 +534,7 @@ impl AgentLoop {
         self.settle(
             op,
             group,
-            &action.result,
+            &redact::result(&self.scheduler.secrets, action.result),
             None,
             End::Known,
             ResultContext::Scope(action.events, action.replaces_result),
@@ -879,7 +894,6 @@ impl AgentLoop {
         let request_ref = self.session.put_json(&AuthorizedRequest {
             call,
             authorization,
-            session_plan: self.has_plan(&call.name),
         })?;
         let mut record = OperationRecord::requested(
             id,
@@ -979,12 +993,31 @@ impl AgentLoop {
         end: End,
         context: ResultContext,
     ) -> Result<EventRef, LoopError> {
+        let plan_update = if matches!(end, End::Known)
+            && !result.is_error
+            && self.has_plan(&op.call.name)
+            && op.call.arguments.get("items").is_some()
+        {
+            let mut plan = verona_tools_session::plan::Plan::from_update(op.call.arguments.clone())
+                .map_err(SessionError::Plan)?;
+            // Keep the typed state readable even if a credential coincides
+            // with a field name or status in the model-visible JSON.
+            for item in &mut plan.items {
+                if let std::borrow::Cow::Owned(clean) = self.scheduler.secrets.redact(&item.text) {
+                    item.text = clean;
+                }
+            }
+            Some(plan)
+        } else {
+            None
+        };
         let result_ref = self.session.put_json(&RecordedResult {
             result,
             decision: &op.decision,
             approval: op.approval.as_ref(),
             denial: op.denied.as_deref(),
             truncation,
+            plan_update,
         })?;
         let settled = OperationSettled {
             operation_id: op.id,
@@ -1018,16 +1051,10 @@ impl AgentLoop {
         let (events, replaces_result) = match context {
             ResultContext::Tool(_) => (Vec::new(), false),
             ResultContext::Scope(events, replaces) => (events, replaces),
-            ResultContext::Check(check) => {
+            ResultContext::Check(check, status) => {
                 let state = self.session.preview(&drafts)?;
-                let events = check.after_result(
-                    &self.session,
-                    &state,
-                    op.id,
-                    cause,
-                    result,
-                    matches!(end, End::Known) && !self.steering.interrupted(),
-                )?;
+                let events =
+                    check.after_result(&self.session, &state, op.id, cause, result, status)?;
                 (events, true)
             }
         };
@@ -1112,7 +1139,7 @@ fn spill_output(
 enum ResultContext {
     Tool(Option<EventRef>),
     Scope(Vec<EventDraft>, bool),
-    Check(crate::checks::Check),
+    Check(crate::checks::Check, crate::checks::CheckStatus),
 }
 
 #[derive(Clone, Copy)]

@@ -55,6 +55,7 @@ string_id!(
 );
 
 /// One command from a client.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ClientCommand {
     /// The command's id. Submitting the same id again does nothing more.
@@ -75,6 +76,7 @@ impl ClientCommand {
 }
 
 /// What a client asks the engine to do. Tagged by `type`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -94,6 +96,7 @@ pub enum Command {
     /// `session_resumed` event.
     ResumeSession {
         /// The session.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "SessionIdSchema")]
         session: SessionId,
     },
@@ -101,6 +104,7 @@ pub enum Command {
     /// is received at once and reaches the model at the next opportunity.
     SendMessage {
         /// The session.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "SessionIdSchema")]
         session: SessionId,
         /// The message, in order.
@@ -109,12 +113,14 @@ pub enum Command {
     /// Run a named local command as a plain expansion or contracted scope.
     InvokeCommand {
         /// The session that will run a registered local command.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "SessionIdSchema")]
         session: SessionId,
         /// Exact registered name, optionally prefixed with a slash.
         name: String,
         /// Positional arguments after tokenization.
         #[serde(default)]
+        #[cfg_attr(test, ts(optional, as = "Option<_>"))]
         arguments: Vec<String>,
         /// Original argument text when available for whole-input substitutions.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,12 +133,14 @@ pub enum Command {
     /// session stays open and waits for the next message.
     Interrupt {
         /// The session.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "SessionIdSchema")]
         session: SessionId,
     },
     /// Answer a pending approval request.
     AnswerApproval {
         /// The session.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "SessionIdSchema")]
         session: SessionId,
         /// The request being answered.
@@ -143,6 +151,7 @@ pub enum Command {
     /// Change a session control.
     SetControl {
         /// The session.
+        #[cfg_attr(test, ts(as = "String"))]
         #[schemars(with = "SessionIdSchema")]
         session: SessionId,
         /// The control and its new value.
@@ -153,6 +162,7 @@ pub enum Command {
     Shutdown {
         /// The session to stop. Every session when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(as = "Option<String>"))]
         #[schemars(with = "Option<SessionIdSchema>")]
         session: Option<SessionId>,
     },
@@ -192,6 +202,7 @@ impl Command {
 }
 
 /// One part of a message from the person.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -225,6 +236,7 @@ impl InputPart {
 
 /// A session control: a setting a person can change while the session runs.
 /// Tagged by `kind`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -261,6 +273,7 @@ pub enum Control {
 
 /// How much reasoning effort to ask of a model. A provider adapter maps each
 /// level to the nearest one its API supports.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -286,6 +299,7 @@ pub enum Effort {
 ///
 /// Modes are spelled as in configuration: `default`, `accept-edits`, `plan`
 /// and `bypass`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum PermissionMode {
@@ -315,6 +329,7 @@ impl PermissionMode {
 }
 
 /// A person's answer to an approval request. Tagged by `kind`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -340,6 +355,7 @@ pub enum ApprovalAnswer {
 ///
 /// Scopes are spelled as in configuration: `session`, `project`,
 /// `shared-project` and `user`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]

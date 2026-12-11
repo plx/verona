@@ -38,6 +38,10 @@ fmt-check:
 config-reference:
     VERONA_UPDATE_CONFIG_REFERENCE=1 cargo test --locked -p verona-config --test reference
 
+# Refresh checked-in out-of-process client bindings from Rust.
+protocol-bindings:
+    VERONA_UPDATE_PROTOCOL_BINDINGS=1 cargo test --locked -p verona-protocol --lib bindings::checked_in_client_bindings_match_the_protocol
+
 # Compare Agent Skills fixture acceptance with the isolated upstream validator.
 skill-conformance:
     python3 crates/verona-skills/tests/reference/check.py

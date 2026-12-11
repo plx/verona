@@ -82,6 +82,13 @@ pub const BUDGETS: SectionSpec = SectionSpec {
     summary: "Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions.",
 };
 
+/// Prompt cache lifetimes for provider requests.
+pub const PROMPT_CACHE: SectionSpec = SectionSpec {
+    name: "prompt_cache",
+    owner: "verona-provider-anthropic",
+    summary: "Cache lifetime for Anthropic prompt breakpoints.",
+};
+
 /// The sections every [`Schema::builtin`] knows.
 pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     ROLES,
@@ -92,6 +99,7 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     LSP,
     INSTRUCTIONS,
     BUDGETS,
+    PROMPT_CACHE,
 ];
 
 /// The set of known top-level sections.
@@ -198,6 +206,8 @@ pub struct TopLevel {
     pub lsp: Table,
     /// The `instructions` section.
     pub instructions: Table,
+    /// The `prompt_cache` section.
+    pub prompt_cache: Table,
 }
 
 #[cfg(test)]

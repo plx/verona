@@ -64,6 +64,8 @@ The default output is the validated JSON value. With `-o json`, the result envel
 
 Choose another configured role with `--role`, override the model on its selected provider with `--model`, or pass a configuration override such as `-c providers.anthropic.roles.main.effort=low`. The CLI reads credential helpers from host-controlled settings. A project's own permission settings can restrict a headless run. Use your user or personal settings, or an explicit command-line option, to grant additional access.
 
+Verona removes its built-in provider credential variables and configured credential-variable aliases from child commands. Tool output, including structured results and spilled text, is checked for known provider credentials before it enters the journal or the next model request. Log sinks replace those values with `[REDACTED]`.
+
 A completed turn exits with code 0. A setup error, model failure or iteration limit exits with code 1. Invalid command-line arguments exit with code 2. Press Ctrl-C to interrupt an active turn and wait for cleanup before the command exits with code 130. A turn that already finished retains its result.
 
 Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
@@ -129,6 +131,8 @@ Use the other scope tools when the next step changes the direction of the work.
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
 ### Load capability manuals in an embedding
+
+At startup, headless runs discover local Agent Skills in the active project and user layouts. The closest project directory wins a name collision, and a native `.verona/skills` package takes precedence within its directory. `instructions.sources.agents`, `.claude` and `.codex` control their respective compatibility layouts. The model receives skill names and one-line descriptions in a listing capped at 8,192 UTF-8 bytes. The journal's epoch preamble identifies a snapshot of all valid manifests, including the sources omitted by the cap or shadowed by another package. The frozen invocation request shows which text reached that provider. [Skill discovery and snapshots](../crates/verona-skills/README.md)
 
 Use `RequestPreamble::index_manuals` with the session's object store before the epoch starts. Each manual has a name, a one-line description and a full body. Startup requests show the names and descriptions. Look up a name with `RequestPreamble::capability_index` and pass its reference to `Session::change_capability` to add or remove the manual at the current context position. A host can also store a newly created manual during the session and load its immutable reference. [Capability indexes and loads](spec/data-model.md#111-an-index-in-the-preamble-loads-in-the-sequence)
 

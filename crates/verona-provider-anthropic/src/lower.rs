@@ -173,7 +173,7 @@ impl ModelRules {
 }
 
 /// `claude-...` with any platform prefix, version and date suffix removed.
-fn base_model_id(model: &str) -> &str {
+pub(crate) fn base_model_id(model: &str) -> &str {
     let id = model.find("claude-").map_or(model, |start| &model[start..]);
     let id = id.split(['@', ':']).next().unwrap_or(id);
     let id = strip_numbered_suffix(id, "-v", 1);

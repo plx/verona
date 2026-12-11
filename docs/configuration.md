@@ -12,6 +12,12 @@ Verona merges configuration from lowest to highest precedence.
 
 Tables merge recursively by key. For other values, including arrays, the value from the higher layer wins. Missing files are skipped. The loader records which layer set each value. Unknown top-level keys produce warnings and remain available to callers. A known section must be a TOML table.
 
+## Stored provider credentials
+
+Run `verona credentials add openai` to enter a key at a hidden terminal prompt. The command also accepts a key from piped standard input. Use `verona credentials list` to see provider names and `verona credentials remove openai` to delete an entry. An explicit override, an environment variable, a configured file and a configured helper take precedence over the stored credential, in that order.
+
+Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service. On a headless Linux host without a session bus or an available Secret Service, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. The home keeps using its selected backend when reopened.
+
 ## Inspecting configuration
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
@@ -59,6 +65,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[lsp]` | `verona-lsp` | Language server commands and file detection. |
 | `[instructions]` | `verona-instructions` | Instruction file precedence and external imports. |
 | `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
+| `[prompt_cache]` | `verona-provider-anthropic` | Cache lifetime for Anthropic prompt breakpoints. |
 
 <!-- END generated configuration sections -->
 
@@ -75,6 +82,17 @@ Run `verona trust -C <checkout>` to review the exact directory and answer the pr
 Verona stores trust under its host state directory. Each canonical checkout root has its own record, including linked Git worktrees. Reopening a session after a trust change re-evaluates executable settings and the configured permission mode. An active repair scope pauses its checkout-supplied check after revocation unless the host independently configures the same command. Explicit session controls remain recorded.
 
 Embedders can call `Config::execution_settings` for the hook and server configuration authorized by the host. For credential resolution, use `Config::host_settings`.
+
+## Anthropic prompt cache
+
+Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
+
+```toml
+[prompt_cache]
+anthropic_ttl = "1h"
+```
+
+Run `verona inspect cache` to see reported cache reads and writes in session order. Add `--session ID` to select a session or `--json` for structured output. The inspector compares the frozen wire bodies and reports a JSON pointer for the first different block. It flags repeated zero reads when a previously written prefix appears reusable. Missing counters stay unknown, and the report contains positions and counts without prompt text.
 
 ## Remembered approvals
 
