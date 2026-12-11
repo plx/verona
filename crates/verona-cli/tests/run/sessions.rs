@@ -124,11 +124,40 @@ async fn sessions_list_show_and_resume_continue_the_selected_journal() {
     assert!(!history.contains("unrelated second prompt"));
 }
 
-#[tokio::test]
-async fn sealed_sessions_keep_their_titles_and_never_win_latest_active() {
+fn archive_with_stale_catalog(f: &Fixture, archived: &str) -> (PathBuf, Vec<u8>) {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
+    let id: SessionId = archived.parse().expect("session archive fixture");
+    let project = StorageLayout::under_home(f.0.join("home"))
+        .project_data(&ProjectIdentity::resolve(&f.0).expect("session archive fixture"));
+    // Capture the catalog at the moment both sessions were active. Replace
+    // it below after the seal commits to simulate the crash window.
+    let catalog = project.dir().join(verona_store::layout::CATALOG_FILE);
+    let outdated = std::fs::read(&catalog).expect("session archive fixture");
+    let store =
+        ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("session archive fixture");
+    let named = store
+        .rename_session(
+            id,
+            store.head(archived).expect("session archive fixture"),
+            "Release Notes".into(),
+        )
+        .expect("session archive fixture");
+    store
+        .archive_session(
+            id,
+            named.applied_through_seq.expect("session archive fixture"),
+        )
+        .expect("session archive fixture");
+    drop(store);
+    std::fs::write(&catalog, &outdated).expect("session archive fixture");
+
+    (catalog, outdated)
+}
+
+#[tokio::test]
+async fn sealed_sessions_keep_their_titles_and_never_win_latest_active() {
     let f = Fixture::new();
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -141,17 +170,7 @@ async fn sealed_sessions_keep_their_titles_and_never_win_latest_active() {
     let active = start(&f, &url, "open work").await;
     let closed = start(&f, &url, "finished work").await;
     let archived = closed["session"].as_str().unwrap();
-    let id: SessionId = archived.parse().unwrap();
-    let project = StorageLayout::under_home(f.0.join("home"))
-        .project_data(&ProjectIdentity::resolve(&f.0).unwrap());
-    let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).unwrap();
-    let named = store
-        .rename_session(id, store.head(archived).unwrap(), "Release Notes".into())
-        .unwrap();
-    store
-        .archive_session(id, named.applied_through_seq.unwrap())
-        .unwrap();
-    drop(store);
+    let (catalog, outdated) = archive_with_stale_catalog(&f, archived);
     let rows = read(&f, &["list", "--status", "sealed", "--title", "RELEASE"]).await;
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(rows[0]["session"], archived);
@@ -159,6 +178,13 @@ async fn sealed_sessions_keep_their_titles_and_never_win_latest_active() {
         read(&f, &["show", archived]).await["sealed"]["reason"],
         "archived"
     );
+    assert_eq!(std::fs::read(&catalog).unwrap(), outdated);
+    // No catalog row need exist yet. The read-only list still discovers
+    // both durable journals and leaves the derived DB absent.
+    std::fs::remove_file(&catalog).unwrap();
+    assert_eq!(read(&f, &["list"]).await.as_array().unwrap().len(), 2);
+    assert!(!catalog.exists());
+    std::fs::write(&catalog, &outdated).unwrap();
     let rejected = sessions(&f, &url, false)
         .args(["resume", archived, "--prompt", "should stay sealed"])
         .output()

@@ -4,14 +4,16 @@ use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     io::Write,
     path::{Path, PathBuf},
 };
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
-use verona_model::id::SessionId;
+use verona_model::id::{Seq, SessionId};
 use verona_store::{
-    catalog::{Catalog, SessionRecord},
-    layout::CATALOG_FILE,
+    catalog::{Catalog, CatalogFact, CatalogIndexer, ModelIndexer, SessionRecord},
+    journal::{Journal, SqliteJournal},
+    layout::{CATALOG_FILE, ProjectStore, SESSIONS_DIR, session_file},
     projections::open_read_only,
     schema::StoreOptions,
 };
@@ -99,14 +101,7 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
         }
         _ => {}
     }
-    let file = project.dir().join(CATALOG_FILE);
-    let mut rows = if file.try_exists()? {
-        Catalog::read_sessions(&open_read_only(&file, &StoreOptions::default())?)?
-    } else {
-        Vec::new()
-    };
-    rows.retain(|r| r.created_at.is_some());
-    rows.sort_by_key(|r| std::cmp::Reverse((r.last_used_at, r.session_id)));
+    let mut rows = list_current(project.dir())?;
     if let Some(Action::Resume { prompt, .. }) = &args.command {
         let id = rows
             .iter()
@@ -153,6 +148,74 @@ pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
         }
     }
     Ok(Exit::Success)
+}
+
+// A committed journal is authoritative even if its later catalog update
+// failed. Reconcile into memory so listing can run on a read-only project.
+fn list_current(project: &Path) -> Result<Vec<SessionRecord>> {
+    if !project.join(SESSIONS_DIR).try_exists()? {
+        return Ok(Vec::new());
+    }
+    let options = StoreOptions::default();
+    let catalog = project.join(CATALOG_FILE);
+    let mut cached = BTreeMap::new();
+    if catalog.try_exists()? {
+        let conn = open_read_only(&catalog, &options)?;
+        cached.extend(
+            Catalog::read_sessions(&conn)?
+                .into_iter()
+                .map(|r| (r.session_id, r)),
+        );
+    }
+    let mut rows = Vec::new();
+    for id in ProjectStore::session_ids_in(project)? {
+        let key = id.to_string();
+        let file = session_file(&id);
+        let journal = SqliteJournal::open_read_only(&project.join(&file), &options)?;
+        let head = journal.head(&key)?;
+        if head == Seq::ZERO {
+            continue;
+        }
+        let mut row = cached
+            .remove(&id)
+            .filter(|r| r.head <= head)
+            .unwrap_or(SessionRecord {
+                session_id: id,
+                file,
+                head: Seq::ZERO,
+                created_at: None,
+                last_used_at: None,
+                status: None,
+                title: None,
+                working_dir: None,
+            });
+        if row.head != head {
+            for event in journal.read(&key, row.head)? {
+                anyhow::ensure!(
+                    row.head.next() == Some(event.seq),
+                    "gap in journal for session {id}"
+                );
+                for fact in ModelIndexer
+                    .facts(&event)
+                    .map_err(anyhow::Error::from_boxed)?
+                {
+                    match fact {
+                        CatalogFact::Status(s) => row.status = Some(s),
+                        CatalogFact::Title(t) => row.title = Some(t),
+                        CatalogFact::WorkingDir(d) => row.working_dir = Some(d),
+                        CatalogFact::ClearWorkingDir => row.working_dir = None,
+                        _ => {} // Other catalog facts do not affect the list columns.
+                    }
+                }
+                row.head = event.seq;
+                row.created_at.get_or_insert(event.recorded_at);
+                row.last_used_at = Some(event.recorded_at);
+            }
+        }
+        rows.push(row);
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse((r.last_used_at, r.session_id)));
+    Ok(rows)
 }
 
 fn show(project: &Path, id: SessionId, json_output: bool, out: &mut impl Write) -> Result<()> {
