@@ -15,6 +15,21 @@ use verona_instructions::find_git_root;
 use verona_permissions::rule::{Effect, Layer as RuleLayer, Rule, RuleSet};
 use verona_protocol::command::PermissionMode;
 
+pub(crate) fn instruction_settings(
+    config: &Config,
+    host: &Config,
+) -> Result<verona_instructions::imports::InstructionSettings> {
+    use verona_instructions::imports::InstructionSettings;
+    let mut settings = config
+        .section::<InstructionSettings>("instructions")?
+        .unwrap_or_default();
+    settings.external_imports = host
+        .section::<InstructionSettings>("instructions")?
+        .unwrap_or_default()
+        .external_imports;
+    Ok(settings)
+}
+
 pub(crate) fn working_directory(dir: Option<&Path>) -> Result<PathBuf> {
     let cwd = dir
         .unwrap_or(Path::new("."))
