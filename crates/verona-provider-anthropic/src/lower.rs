@@ -271,11 +271,10 @@ pub enum Violation {
         /// How many it carries.
         count: usize,
     },
-    /// A thinking budget below [`MIN_THINKING_BUDGET`] or not below
-    /// `max_tokens`.
+    /// A thinking budget below the minimum or above the allowed output budget.
     #[error(
         "thinking budget {budget_tokens} must be at least {MIN_THINKING_BUDGET} \
-         and less than max_tokens ({max_tokens})"
+         and below max_tokens ({max_tokens}) unless interleaved thinking is active"
     )]
     InvalidThinkingBudget {
         /// The budget asked for.
@@ -2430,6 +2429,45 @@ mod tests {
             let mut req = with_extras(&extra);
             req.model = model.into();
             assert_eq!(lower(&req).is_ok(), valid, "{model} {extra}");
+        }
+    }
+
+    #[test]
+    fn manual_interleaved_budget_spans_tool_calls_only_on_supported_models() {
+        for (model, tools, beta, valid) in [
+            ("claude-sonnet-4-6", true, true, true),
+            ("claude-haiku-4-5-20251001", true, true, true),
+            ("claude-sonnet-4-6", false, true, false),
+            ("claude-sonnet-4-6", true, false, false),
+            ("claude-opus-4-6", true, true, false),
+            ("claude-opus-4-7", true, true, false),
+        ] {
+            for raw in [true, false] {
+                let mut extra = json!({});
+                if beta {
+                    extra["betas"] = json!(["interleaved-thinking-2025-05-14"]);
+                }
+                if raw {
+                    extra["thinking"] = json!({"type":"enabled","budget_tokens":16000});
+                }
+                let mut req = with_extras(&extra);
+                req.model = model.into();
+                req.output.max_output_tokens = Some(8192);
+                if !tools {
+                    req.preamble.tools.clear();
+                }
+                if !raw {
+                    req.reasoning = Some(ReasoningControls {
+                        budget_tokens: Some(16000),
+                        ..ReasoningControls::default()
+                    });
+                }
+                assert_eq!(
+                    lower(&req).is_ok(),
+                    valid,
+                    "{model}, tools={tools}, beta={beta}, raw={raw}"
+                );
+            }
         }
     }
 

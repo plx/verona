@@ -67,6 +67,22 @@ pub struct Reasoning {
 }
 
 impl Reasoning {
+    /// Whether the interleaved-thinking beta permits a manual token budget
+    /// to span multiple tool calls on this deployment.
+    #[must_use]
+    pub fn supports_manual_interleaving(deployment: &str) -> bool {
+        matches!(
+            base_model_id(deployment),
+            "claude-sonnet-4-6"
+                | "claude-opus-4-5"
+                | "claude-sonnet-4-5"
+                | "claude-haiku-4-5"
+                | "claude-opus-4-1"
+                | "claude-sonnet-4"
+                | "claude-opus-4"
+        )
+    }
+
     /// Find the documented capabilities for a model or its dated deployment name.
     /// Unknown models have no published settings in this catalog.
     #[must_use]

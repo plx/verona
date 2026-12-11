@@ -25,7 +25,12 @@ pub(super) fn validate(
         return;
     }
     if let Some(ThinkingParam::Enabled { budget_tokens, .. }) = thinking {
-        if budget_tokens < MIN_THINKING_BUDGET || budget_tokens >= body.max_tokens {
+        let interleaved = !body.tools.is_empty()
+            && body.max_tokens > 0
+            && Reasoning::supports_manual_interleaving(&body.model)
+            && has_beta(headers, "interleaved-thinking-2025-05-14");
+        if budget_tokens < MIN_THINKING_BUDGET || (!interleaved && budget_tokens >= body.max_tokens)
+        {
             violations.push(Violation::InvalidThinkingBudget {
                 budget_tokens,
                 max_tokens: body.max_tokens,
@@ -51,6 +56,12 @@ pub(super) fn validate(
     }
 }
 
+fn has_beta(headers: &[(String, String)], beta: &str) -> bool {
+    headers
+        .iter()
+        .any(|(name, value)| name == "anthropic-beta" && value.split(',').any(|v| v.trim() == beta))
+}
+
 /// Canonical controls and provider-specific extras take the same validation path.
 /// The original extras are still serialized verbatim.
 fn settings(
@@ -68,11 +79,7 @@ fn settings(
         }
         let mut shape = raw.clone();
         if raw["display"] == "updates" {
-            if !headers.iter().any(|(k, v)| {
-                k == "anthropic-beta"
-                    && v.split(',')
-                        .any(|beta| beta.trim() == "thinking-display-updates-2026-08-18")
-            }) {
+            if !has_beta(headers, "thinking-display-updates-2026-08-18") {
                 return Err("updates display requires the thinking-display-updates beta");
             }
             // Validate the mode as an enabled display. Keep the beta value on the wire.
