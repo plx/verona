@@ -169,4 +169,5 @@ clap = { version = "4.6", features = ["derive"] }
 proptest = "1.12.0"
 tempfile = "3.27.0"
 insta = { version = "1.49.0", features = ["json", "redactions"] }
+turmoil = "0.7.2"
 wiremock = "0.6.5"
