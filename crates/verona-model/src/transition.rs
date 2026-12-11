@@ -903,6 +903,16 @@ impl ContextState {
         self.proposals.get(&id)
     }
 
+    /// The proposal carried out by a committed transition, if it carried
+    /// one. Its surface identifies scopes entered through a model tool call.
+    #[must_use]
+    pub fn proposal_committed_at(&self, at: EventRef) -> Option<&Proposal> {
+        self.proposals
+            .values()
+            .find(|record| record.committed_by == Some(at))
+            .map(|record| &record.proposal)
+    }
+
     /// Starts an epoch: a new, empty tree, selected at its start.
     fn start_epoch(&mut self, epoch_id: EpochId) {
         self.live = Some(LiveContext {
