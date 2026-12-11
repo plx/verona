@@ -3529,11 +3529,14 @@ dependencies = [
  "futures",
  "insta",
  "proptest",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "verona-content",
  "verona-provider",
+ "wiremock",
 ]
 
 [[package]]

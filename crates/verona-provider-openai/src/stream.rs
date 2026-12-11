@@ -292,27 +292,7 @@ impl StreamDecoder {
                 .unwrap_or("Responses request failed"),
             code,
         );
-        match code {
-            Some("rate_limit_exceeded" | "rate_limit_error") => ProviderError::RateLimited {
-                detail,
-                retry_after: None,
-            },
-            Some("server_overloaded" | "overloaded") => ProviderError::Overloaded {
-                detail,
-                retry_after: None,
-            },
-            Some(
-                "invalid_api_key"
-                | "insufficient_permissions"
-                | "authentication_error"
-                | "permission_denied",
-            ) => ProviderError::Auth(detail),
-            Some("context_length_exceeded") => ProviderError::ContextTooLong(detail),
-            Some("invalid_request_error" | "invalid_prompt") => {
-                ProviderError::InvalidRequest(detail)
-            }
-            _ => ProviderError::Server(detail),
-        }
+        crate::error::classify(detail, None)
     }
 
     fn apply(
