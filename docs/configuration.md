@@ -12,6 +12,12 @@ Verona merges configuration from lowest to highest precedence.
 
 Tables merge recursively by key. For other values, including arrays, the value from the higher layer wins. Missing files are skipped. The loader records which layer set each value. Unknown top-level keys produce warnings and remain available to callers. A known section must be a TOML table.
 
+## Stored provider credentials
+
+Run `verona credentials add openai` to enter a key at a hidden terminal prompt. The command also accepts a key from piped standard input. Use `verona credentials list` to see provider names and `verona credentials remove openai` to delete an entry. An explicit override, an environment variable, a configured file and a configured helper take precedence over the stored credential, in that order.
+
+Each Verona home selects its store when you first add a credential. macOS uses Keychain Services. Linux uses Secret Service when a session bus is present. On a headless Linux host without a session bus, Verona reports that it saved the credential in a private file. That directory uses mode `0700` and its records use mode `0600`. The home keeps using its selected backend when reopened.
+
 ## Inspecting configuration
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.

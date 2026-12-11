@@ -1,0 +1,95 @@
+//! Isolated credential CLI behavior (#164).
+
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+fn command(home: &TempDir) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
+    cmd.env_clear()
+        .env("VERONA_HOME", home.path())
+        .env("HOME", home.path())
+        .current_dir(home.path());
+    cmd
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[test]
+fn listing_an_empty_home_never_initializes_or_prompts_for_a_keychain() {
+    let home = TempDir::new().unwrap();
+    let output = command(&home)
+        .args(["credentials", "list"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).is_empty());
+    assert!(!home.path().join("data/credentials").exists());
+    let output = command(&home)
+        .args(["credentials", "remove", "missing"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(text(&output).contains("not found"));
+    assert!(!home.path().join("data/credentials").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn headless_cli_stores_resolves_lists_and_removes_a_synthetic_key() {
+    use std::{io::Write, process::Stdio};
+    let home = TempDir::new().unwrap();
+    let value = "a-synthetic-test-credential";
+    let mut add = command(&home)
+        .args(["credentials", "add", "openai"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(add.stdin.take().unwrap(), "{value}").unwrap();
+    let output = add.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(text(&output).contains("private Linux credential file"));
+    assert!(!text(&output).contains(value));
+    let list = command(&home)
+        .args(["credentials", "list"])
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    assert_eq!(text(&list), "openai\n");
+    let doctor = command(&home).args(["doctor", "--json"]).output().unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let check = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "credentials.openai")
+        .unwrap();
+    assert_eq!(check["status"], "ok");
+    assert!(
+        check["message"]
+            .as_str()
+            .unwrap()
+            .contains("credential store")
+    );
+    assert!(!text(&doctor).contains(value));
+    let remove = command(&home)
+        .args(["credentials", "remove", "openai"])
+        .output()
+        .unwrap();
+    assert!(remove.status.success());
+    assert!(!text(&remove).contains(value));
+    let list = command(&home)
+        .args(["credentials", "list"])
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    assert!(text(&list).is_empty());
+}

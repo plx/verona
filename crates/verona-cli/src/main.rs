@@ -21,6 +21,7 @@
 mod args;
 mod commands;
 mod config;
+mod credentials;
 mod doctor;
 mod inspect;
 mod models;
@@ -122,6 +123,15 @@ where
             Ok(()) => Exit::Success,
             Err(error) => {
                 eprintln!("verona commands: {error:#}");
+                Exit::Failure
+            }
+        };
+    }
+    if let args::Command::Credentials(args) = &cli.command {
+        return match credentials::run(args, &mut std::io::stdout().lock()) {
+            Ok(()) => Exit::Success,
+            Err(error) => {
+                eprintln!("verona credentials: {error:#}");
                 Exit::Failure
             }
         };
