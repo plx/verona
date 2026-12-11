@@ -360,7 +360,11 @@ async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
         };
         for trusted in [true, false] {
             let script = Script::new()
-                .turn(Turn::new().tool_call("write", "change", json!({"record":"forbidden"})))
+                .turn(Turn::new().tool_call(
+                    format!("write-{trusted}"),
+                    "change",
+                    json!({"record":"forbidden"}),
+                ))
                 .turn(
                     Turn::new()
                         .expect(Matcher::contains_text("denied"))
