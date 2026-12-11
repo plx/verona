@@ -63,7 +63,7 @@ Use `read` or `view_image` to inspect a local screenshot. Both accept a file pat
 
 For PDFs, `read` interprets `offset` as the first page (counting from one) and `limit` as the page count. For example, `{"path":"guide.pdf","offset":4,"limit":2}` returns pages four and five as a PDF. A call can return up to 100 pages from a source up to 32 MiB and 4,096 pages. A partial PDF contains the selected page artwork and the fonts, forms and images it uses. Interactive annotations, attachments and document metadata are omitted from partial reads. A provider without native PDF input gets extracted text from the selected pages. A scan without a text layer reports that no extractable text is available.
 
-For Jupyter notebooks, `offset` and `limit` select cells. The tool returns source and recorded outputs in file order, including stream text, errors, display results and PNG or JPEG images. Notebook reads support nbformat 3 and 4. They display saved results without executing cells.
+For Jupyter notebooks, `offset` and `limit` select cells. The tool returns source and recorded outputs in file order, including stream text, errors, display results and PNG or JPEG images. Each read includes up to 20 image previews within a shared 3.5 MB budget. When images are omitted, the result gives the count and includes their plain-text captions when available. Notebook reads support nbformat 3 and 4. They display saved results without executing cells.
 
 ### Model-specific tool definitions
 

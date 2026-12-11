@@ -5,6 +5,8 @@ use verona_tools::result::{ToolContent, ToolError};
 
 use super::{View, selected};
 
+const MAX_IMAGES: usize = 20;
+
 fn invalid(detail: &str) -> ToolError {
     ToolError::failed(format!("Invalid Jupyter notebook: {detail}"))
 }
@@ -29,6 +31,8 @@ struct Output {
     blocks: Vec<ToolContent>,
     remaining: usize,
     image_budget: usize,
+    images: usize,
+    omitted_images: usize,
     truncated: bool,
 }
 
@@ -54,8 +58,11 @@ impl Output {
     fn display(&mut self, data: &Value) -> Result<(), ToolError> {
         for (media, legacy) in [("image/png", "png"), ("image/jpeg", "jpeg")] {
             if let Some(encoded) = data.get(media).or_else(|| data.get(legacy)) {
-                if self.image_budget < 128 {
-                    self.text("[Image omitted at the notebook image limit]\n");
+                if self.images == MAX_IMAGES || self.image_budget < 128 {
+                    self.omitted_images += 1;
+                    if let Some(caption) = data.get("text/plain").or_else(|| data.get("text")) {
+                        self.text(&multiline(caption)?);
+                    }
                     self.truncated = true;
                 } else {
                     let encoded = multiline(encoded)?;
@@ -63,6 +70,7 @@ impl Output {
                         Ok((block, size)) => {
                             self.blocks.push(block);
                             self.image_budget -= size;
+                            self.images += 1;
                         }
                         Err(error) => {
                             self.text(&format!("[Image unavailable: {error}]\n"));
@@ -168,6 +176,8 @@ pub(super) fn read(
         blocks: vec![],
         remaining: max_text,
         image_budget: 3_500_000,
+        images: 0,
+        omitted_images: 0,
         truncated: false,
     };
     let mut returned = 0;
@@ -206,6 +216,12 @@ pub(super) fn read(
             }
         }
         returned += 1;
+    }
+    if output.omitted_images > 0 {
+        output.blocks.push(ToolContent::text(format!(
+            "[{} notebook image outputs omitted at the image limit]",
+            output.omitted_images
+        )));
     }
     if output.truncated {
         output
