@@ -110,7 +110,7 @@ fn running_hosts_recheck_shared_grants_against_checkout_trust_and_the_file() {
         .with_workspace_trust(true)
         .include_recent(&mut active)
         .unwrap();
-    assert!(active.layer(Layer::Project).is_empty());
+    assert_eq!(active.layer(Layer::Project), []);
 }
 
 #[test]
