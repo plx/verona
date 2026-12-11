@@ -278,6 +278,9 @@ fn resolver_input(settings: &SessionSettings) -> Result<ResolverInput, RoleError
         let provider = ProviderId::from(settings.startup_provider()?);
         let model = settings.loop_config()?.model.model.as_str();
         input.roles.insert("main".into(), RoleDef::default());
+        input
+            .roles
+            .insert(settings.role.as_str().into(), RoleDef::default());
         for pinned in settings.overrides.keys() {
             input
                 .roles

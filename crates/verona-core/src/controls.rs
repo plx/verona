@@ -476,7 +476,8 @@ mod tests {
         let provider = Arc::new(ScriptedProvider::new(
             Script::new()
                 .turn(Turn::new().text("first"))
-                .turn(Turn::new().text("second")),
+                .turn(Turn::new().text("second"))
+                .turn(Turn::new().text("third")),
         ));
         let mut agent = AgentLoop::start_configured(
             session,
@@ -558,16 +559,24 @@ mod tests {
             change
         );
 
-        verify_clear_and_replay(agent);
+        verify_clear_and_replay(agent, &provider).await;
     }
 
-    fn verify_clear_and_replay(mut agent: AgentLoop) {
+    async fn verify_clear_and_replay(mut agent: AgentLoop, provider: &ScriptedProvider) {
         agent
             .session_mut()
             .set_control(Control::ClearModelOverride {
                 role: "reviewer".into(),
             })
             .expect("clear pin");
+        agent
+            .submit(&Item::text(Role::User, "three"))
+            .expect("submit");
+        agent
+            .run()
+            .await
+            .expect("unpinned role uses its default preference");
+        assert_eq!(provider.canonical_requests()[2].model.as_str(), "original");
         let replayed =
             Session::open(agent.session().env().clone(), agent.session().id()).expect("reopen");
         let settings = replayed.settings().expect("load controls");
