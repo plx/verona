@@ -175,6 +175,14 @@ In a headless session, ask the model to find a note or outcome from earlier work
 
 Each load returns up to 8 KiB of UTF-8 text. Pass the page’s `next_offset` as `offset` with the same handle to continue. Both tools read only the current session in its assigned project. Engine clients can enable them with `EngineBuilder::with_archive_tools()` when building or reopening the engine. Existing sessions retain their frozen tool list.
 
+### Manage and transfer sessions from Rust
+
+An open `verona_store::layout::ProjectStore` can rename an idle session with `rename_session(id, expected_head, title)` or archive it with `archive_session(id, expected_head)`. Use the current journal head for `expected_head`. If another writer owns the session or the head has advanced, reload before retrying. Archiving seals the journal. Its history remains available to inspect and export.
+
+`export_session(id, writer)` writes a versioned JSON-lines bundle containing the journal through one consistent head and its referenced immutable objects, including frozen settings and attachments. Write to a temporary file and publish it after the call succeeds. Bundles include conversation content and tool results. A linked parent or child has its own journal and can be exported separately.
+
+`import_session(reader)` verifies the bundle and restores its original session ID and recorded project assignment in the destination store. Import before opening the session for writing. Importing the same history twice succeeds. A conflicting existing history returns an error. Restore a session into storage for its recorded project if you intend to resume it there.
+
 ### Search archived work from Rust
 
 With an open `verona_store::layout::ProjectStore`, call `store.search(&ArchiveQuery::new("migration plan"))` to search a literal phrase across that project's sessions. Import `ArchiveQuery` from `verona_store::search`. Set its `session`, `project`, or `scope` field to narrow the search. A scope search includes descendant attempts and work covered by a retroactive fold, even after an attempt has closed.
