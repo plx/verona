@@ -210,3 +210,59 @@ async fn read_edit_shell_and_finish() {
     normalize_duration(&mut events);
     assert_golden!("read_edit_shell", events);
 }
+
+#[tokio::test]
+async fn interrupt_running_shell_and_continue() {
+    use std::time::Duration;
+    use verona_model::operation::OperationState;
+
+    let script = Script::new()
+        .turn(Turn::new().tool_call(
+            "work",
+            "shell",
+            json!({
+                "command": "echo working; touch ready; exec sleep 30",
+            }),
+        ))
+        .turn(
+            Turn::new()
+                .expect(Matcher::tool_result("work"))
+                .expect(Matcher::contains_text("Cancelled before it finished"))
+                .text("Stopped."),
+        );
+    let mut s = Scenario::start(script, vec![Arc::new(ShellTool::new())]);
+    s.agent
+        .submit(&Item::text(Role::User, "Start the job."))
+        .unwrap();
+    let steering = s.agent.steering();
+    let ready = s.files.0.join("work/ready");
+    let (run, _) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(s.agent.run(), async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            steering.interrupt(Some("cancel-job".into())).await.unwrap()
+        })
+    })
+    .await
+    .unwrap();
+    let run = run.unwrap();
+    assert_eq!(run.stop, LoopStop::Interrupted);
+    assert_eq!(
+        s.agent
+            .session()
+            .state()
+            .operations
+            .get(run.operations[0])
+            .unwrap()
+            .state,
+        OperationState::Cancelled
+    );
+    s.agent
+        .submit(&Item::text(Role::User, "Confirm it stopped."))
+        .unwrap();
+    assert_eq!(s.agent.run().await.unwrap().stop, LoopStop::EndTurn);
+    let mut events = s.replay().await;
+    normalize_duration(&mut events);
+    assert_golden!("interrupt_shell", events);
+}
