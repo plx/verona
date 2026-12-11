@@ -1,5 +1,8 @@
 //! Inspector CLI tests over an on-disk scripted session. Owned by #114.
 
+#[path = "inspect/diffs.rs"]
+mod diffs;
+
 use std::{fs, path::PathBuf, process::Command, sync::Arc};
 
 use serde_json::Value;
@@ -114,10 +117,8 @@ fn accepted(
     }
 }
 
-fn enter(session: &mut Session, goal: &str) -> AttemptId {
-    let at = session.event_ref(session.next_id());
-    let attempt = session.next_id();
-    let scope = Scope::new(ScopeDraft {
+fn scope(session: &Session, goal: &str, declared: Declaration, at: EventRef) -> Scope {
+    Scope::new(ScopeDraft {
         id: session.next_id(),
         goal_ref: session
             .put(&MediaType::TEXT_UTF8, goal.as_bytes())
@@ -126,11 +127,17 @@ fn enter(session: &mut Session, goal: &str) -> AttemptId {
         outcome_contract_ref: None,
         signal_hints: vec![],
         goal_authority: ActorRef::Harness,
-        declared: Declaration::Upfront,
+        declared,
         revises: None,
         template_ref: None,
         defined_by: at,
-    });
+    })
+}
+
+fn enter(session: &mut Session, goal: &str) -> AttemptId {
+    let at = session.event_ref(session.next_id());
+    let attempt = session.next_id();
+    let scope = scope(session, goal, Declaration::Upfront, at);
     let transition = transition::enter(
         session.state(),
         Enter {
@@ -164,8 +171,7 @@ impl ProtocolRules for NoProtocolGroups {
     }
 }
 
-fn finish(session: &mut Session, attempt: AttemptId) {
-    let at = session.event_ref(session.next_id());
+fn outcome(session: &Session, attempt: AttemptId, at: EventRef) -> Outcome {
     let content = session
         .put(&MediaType::TEXT_UTF8, b"Check passed")
         .expect("store outcome");
@@ -180,8 +186,7 @@ fn finish(session: &mut Session, attempt: AttemptId) {
         first_hand: true,
         defined_by: at,
     };
-    let projection_id = projection.id;
-    let outcome = Outcome {
+    Outcome {
         id: session.next_id(),
         attempt_id: attempt,
         narrative_ref: Some(content),
@@ -194,7 +199,13 @@ fn finish(session: &mut Session, attempt: AttemptId) {
         contract_check: None,
         template_ref: None,
         defined_by: at,
-    };
+    }
+}
+
+fn finish(session: &mut Session, attempt: AttemptId) {
+    let at = session.event_ref(session.next_id());
+    let outcome = outcome(session, attempt, at);
+    let projection_id = outcome.projections[0].id;
     let transition = transition::finish(
         session.state(),
         Finish {

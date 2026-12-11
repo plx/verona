@@ -1,6 +1,8 @@
 //! Read-only inspection of frozen invocations, context revisions and the
 //! scope/attempt tree. Owned by #114 (spec 3.5, 13.1 and 16.2).
 
+mod diff;
+
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -29,7 +31,7 @@ use verona_store::{
 };
 use verona_tokens::{estimator::TokenEstimator, heuristic::HeuristicEstimator};
 
-/// Arguments shared by the inspector's three views.
+/// Arguments shared by the inspector's views.
 #[derive(Debug, Args)]
 pub(crate) struct InspectArgs {
     /// Select this session. Context and scopes default to the most recently used session.
@@ -60,6 +62,9 @@ enum View {
     },
     /// Show the scope attempt tree and recorded outcomes.
     Scopes,
+    /// Compare two recorded context revisions or frozen invocation inputs.
+    #[command(subcommand)]
+    Diff(diff::Target),
 }
 
 pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
@@ -85,34 +90,40 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
     let objects = project.join(OBJECTS_DIR);
     match args.view {
         View::Invocation { id } => {
-            let mut unreadable = None;
-            for session in sessions {
-                match find_invocation(project, session, id) {
-                    Ok(Some(record)) => {
-                        return show_invocation(out, args.json, session, &record, &objects);
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        unreadable.get_or_insert(error);
-                    }
-                }
-            }
-            if let Some(error) = unreadable {
-                return Err(
-                    error.context(format!("could not finish searching for invocation {id}"))
-                );
-            }
-            bail!("invocation {id} was not found in the selected sessions")
+            let (session, record) = lookup_invocation(project, &sessions, id)?;
+            show_invocation(out, args.json, session, &record, &objects)
         }
         View::Context { revision } => {
             let state = state_at(project, *first, revision)?;
             show_context(out, args.json, *first, &state, &objects)
         }
+        View::Diff(target) => diff::show(out, args.json, target, project, &sessions, &objects),
         View::Scopes => {
             let state = state_at(project, *first, None)?;
             show_scopes(out, args.json, *first, &state, &objects)
         }
     }
+}
+
+fn lookup_invocation(
+    project: &Path,
+    sessions: &[SessionId],
+    id: InvocationId,
+) -> Result<(SessionId, InvocationRecord)> {
+    let mut unreadable = None;
+    for &session in sessions {
+        match find_invocation(project, session, id) {
+            Ok(Some(record)) => return Ok((session, record)),
+            Ok(None) => {}
+            Err(error) => {
+                unreadable.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(error) = unreadable {
+        return Err(error.context(format!("could not finish searching for invocation {id}")));
+    }
+    bail!("invocation {id} was not found in the selected sessions")
 }
 
 fn find_invocation(
@@ -173,6 +184,13 @@ fn write_json(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+fn encoded_body(bytes: &[u8]) -> Value {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => json!({"encoding":"utf-8", "body":text}),
+        Err(_) => json!({"encoding":"bytes", "body":bytes}),
+    }
+}
+
 fn show_invocation(
     out: &mut impl Write,
     json_output: bool,
@@ -198,16 +216,12 @@ fn show_invocation(
     if json_output {
         // Preserve whitespace, duplicate keys, number spelling, and all
         // bytes, even when a provider's body is not UTF-8.
-        let body = match std::str::from_utf8(&request.bytes) {
-            Ok(text) => json!({"encoding":"utf-8", "body":text}),
-            Err(_) => json!({"encoding":"bytes", "body":request.bytes}),
-        };
         return write_json(
             out,
             &json!({
                 "session_id": session,
                 "invocation": record,
-                "request": body,
+                "request": encoded_body(&request.bytes),
                 "source_map": mappings.as_ref().map(|_| &sources)
             }),
         );
