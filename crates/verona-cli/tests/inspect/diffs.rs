@@ -10,12 +10,13 @@ use verona_core::{
 use verona_model::{
     apply::Payload,
     entry::EntryBody,
-    epoch::{Epoch, EpochReason},
+    epoch::EpochReason,
     fold::{Fold, fold},
     id::{EntryId, IdGen, ObjectRef, RevisionId, SystemIdGen},
     invocation::InvocationInput,
     proposal::ProposalKind,
-    refs::ActorRef,
+    rebuild::{Disposition, Dropped, Rebuild, Style, rebuild},
+    refs::{ActorRef, EntryRef},
     revision::{Trigger, TriggerKind},
     scope::{ClosureDisposition, Declaration},
     transition::{Append, ContextTransition, NewEntry, append},
@@ -202,21 +203,41 @@ fn diff_tracks_planned_scope_and_reads_an_earlier_epoch_after_rebuild() {
     );
 
     let at = s.event_ref(s.next_id());
-    s.commit(vec![EventDraft::new(
-        at.event_id,
-        ActorRef::Harness,
-        Payload::EpochStarted(Epoch {
-            id: s.next_id(),
-            session_id: s.id(),
-            preamble_ref: s
-                .put_json(&RequestPreamble::default())
-                .expect("store preamble"),
+    let change = rebuild(
+        s.state(),
+        Rebuild {
+            from_revision: s.state().head_revision_id.unwrap(),
+            to_epoch: s.next_id(),
+            revision_id: s.next_id(),
+            preamble_ref: s.put_json(&RequestPreamble::default()).unwrap(),
             reason: EpochReason::Rebuild,
-            rebuilt_from: s.state().head_revision_id,
+            style: Style::Selective,
+            layout: vec![],
+            dropped: vec![Dropped {
+                entry: EntryRef {
+                    session_id: s.id(),
+                    entry_id: result,
+                },
+                disposition: Disposition::Archived,
+            }],
+            opened: vec![],
+            closed: vec![],
+            decision: None,
+            trigger: Trigger {
+                kind: TriggerKind::Manual,
+                evidence: vec![],
+            },
+            focus_ref: None,
+            cost: verona_model::policy::TransitionCost {
+                tokens_billed_again: 0,
+                bound_content_dropped: vec![],
+            },
             defined_by: at,
-        }),
-    )])
+        },
+        &NoProtocolGroups,
+    )
     .unwrap();
+    commit(&mut s, change);
     let [fresh] = append_entries(&mut s);
     let rebuilt = revision(&s);
     let chosen = s.id().to_string();
