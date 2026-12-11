@@ -131,6 +131,8 @@ pub enum CatalogFact {
     Title(String),
     /// The session's working directory.
     WorkingDir(String),
+    /// The latest project assignment supplies no working directory.
+    ClearWorkingDir,
     /// A link from this session to another.
     Link {
         /// How this session relates to the other.
@@ -186,7 +188,7 @@ impl CatalogIndexer for EnvelopeOnly {
 /// - status from `session.created` and `session.resumed` (`active`) and
 ///   `session.sealed` (`sealed`), as spec 3.8 derives it;
 /// - the title from `session.renamed`, and the working directory from
-///   `session.project_assigned` when it records one;
+///   the latest `session.project_assigned`;
 /// - [`LinkKind::ContinuedFrom`] from `session.continued_from`;
 /// - [`LinkKind::MessageSent`] from `message.sent`, to its target, and
 ///   [`LinkKind::MessageReceived`] from `message.received`, to the sender:
@@ -255,11 +257,11 @@ impl CatalogIndexer for ModelIndexer {
             }
             Payload::SessionSealed(_) => vec![CatalogFact::Status("sealed".to_owned())],
             Payload::SessionRenamed(renamed) => vec![CatalogFact::Title(renamed.title)],
-            Payload::SessionProjectAssigned(assigned) => assigned
-                .working_directory
-                .map(CatalogFact::WorkingDir)
-                .into_iter()
-                .collect(),
+            Payload::SessionProjectAssigned(assigned) => vec![
+                assigned
+                    .working_directory
+                    .map_or(CatalogFact::ClearWorkingDir, CatalogFact::WorkingDir),
+            ],
             Payload::SessionContinuedFrom(continued) => {
                 vec![link(
                     LinkKind::ContinuedFrom,
@@ -792,13 +794,13 @@ fn index_events(
 
     if let (Some(first), Some(latest)) = (
         events.first().map(|event| event.recorded_at.0),
-        events.iter().map(|event| event.recorded_at.0).max(),
+        events.last().map(|event| event.recorded_at.0),
     ) {
         tx.prepare_cached(
             "UPDATE sessions
              SET head = ?2,
                  created_at = COALESCE(created_at, ?3),
-                 last_used_at = MAX(COALESCE(last_used_at, ?4), ?4)
+                 last_used_at = ?4
              WHERE session_id = ?1",
         )?
         .execute((&id, to_sql_seq(next)?, first, latest))?;
@@ -812,7 +814,7 @@ fn apply_fact(
     event_id: &str,
     fact: CatalogFact,
 ) -> Result<(), CatalogError> {
-    let set = |column: &str, value: String| -> Result<(), CatalogError> {
+    let set = |column: &str, value: Option<String>| -> Result<(), CatalogError> {
         tx.prepare_cached(&format!(
             "UPDATE sessions SET {column} = ?2 WHERE session_id = ?1"
         ))?
@@ -820,9 +822,10 @@ fn apply_fact(
         Ok(())
     };
     match fact {
-        CatalogFact::Status(status) => set("status", status),
-        CatalogFact::Title(title) => set("title", title),
-        CatalogFact::WorkingDir(dir) => set("working_dir", dir),
+        CatalogFact::Status(status) => set("status", Some(status)),
+        CatalogFact::Title(title) => set("title", Some(title)),
+        CatalogFact::WorkingDir(dir) => set("working_dir", Some(dir)),
+        CatalogFact::ClearWorkingDir => set("working_dir", None),
         CatalogFact::Link { kind, to } => {
             tx.prepare_cached(
                 "INSERT OR IGNORE INTO links (from_session, event_id, kind, to_session)
@@ -1052,6 +1055,42 @@ mod tests {
                 event_id: event_id.to_string(),
                 kind,
                 to,
+            }
+        }
+
+        proptest::proptest! {
+            // Index both overlapping and fresh batches, with a clock free to
+            // move in either direction. A rebuild must agree with the last
+            // assignment and timestamp in journal order.
+            #[test]
+            fn lists_latest_assignment_and_event_time(
+                events in proptest::collection::vec((proptest::option::of("[a-z]{1,8}"), proptest::num::i64::ANY), 1..12),
+                split in 0usize..12,
+            ) {
+                let ids = SequentialIdGen::new();
+                let mut b = Builder::new(&ids);
+                b.event("session.created", json!({}));
+                for (dir, time) in &events {
+                    b.event("session.project_assigned", json!({
+                        "project_id": "p", "basis": "declared", "working_directory": dir
+                    }));
+                    b.events.last_mut().unwrap().recorded_at = verona_model::refs::Timestamp::from_millis(*time);
+                }
+                let journal = SqliteJournal::open_in_memory().unwrap();
+                let catalog = Catalog::open_in_memory().unwrap();
+                let split = split.min(b.events.len());
+                let first = journal.append_events(&b.session, Seq::ZERO, &b.events[..split]).unwrap();
+                let file = Path::new("session.db");
+                catalog.catch_up(&b.session, file, &journal, &ModelIndexer).unwrap();
+                journal.append_events(&b.session, first.head, &b.events[split..]).unwrap();
+                catalog.catch_up(&b.session, file, &journal, &ModelIndexer).unwrap();
+                let incremental = catalog.session(&b.session).unwrap().unwrap();
+                let (dir, time) = events.last().unwrap();
+                proptest::prop_assert_eq!(incremental.working_dir.as_ref(), dir.as_ref());
+                proptest::prop_assert_eq!(incremental.created_at, Some(UnixMillis(1001)));
+                proptest::prop_assert_eq!(incremental.last_used_at, Some(UnixMillis(*time)));
+                catalog.rebuild([CatalogSource { session_id: b.session, file, journal: &journal }], &ModelIndexer).unwrap();
+                proptest::prop_assert_eq!(catalog.session(&b.session).unwrap(), Some(incremental));
             }
         }
 
