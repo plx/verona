@@ -2,5 +2,6 @@
 //!
 //! [`command`] parses and renders a command as a scope template (#180).
 
+pub mod agent;
 pub mod command;
 pub mod discover;
