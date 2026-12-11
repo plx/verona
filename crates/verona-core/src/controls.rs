@@ -115,6 +115,7 @@ pub struct SessionSettings {
     pub ambient: toml::Table,
     startup: Option<(String, LoopConfig)>,
     mode_from_user: bool,
+    has_config_snapshot: bool,
 }
 
 impl Default for SessionSettings {
@@ -126,6 +127,7 @@ impl Default for SessionSettings {
             ambient: toml::Table::new(),
             startup: None,
             mode_from_user: false,
+            has_config_snapshot: false,
         }
     }
 }
@@ -179,9 +181,12 @@ impl SessionSettings {
             .get("permissions")
             .and_then(|p| p.get("default_mode"))
         {
-            self.permission_mode = parse_mode(mode)?;
-            self.mode_from_user = false;
+            let mode = parse_mode(mode)?;
+            if !self.mode_from_user {
+                self.permission_mode = mode;
+            }
         }
+        self.has_config_snapshot = true;
         merge(&mut self.ambient, values);
         Ok(())
     }
@@ -298,7 +303,8 @@ impl Session {
         config: &LoopConfig,
         ambient: Option<&Config>,
     ) -> Result<(), SettingsError> {
-        if self.settings()?.startup.is_some() {
+        let existing = self.settings()?;
+        if existing.startup.is_some() {
             return Ok(());
         }
         let mut drafts = vec![self.settings_draft(
@@ -310,7 +316,7 @@ impl Session {
             ActorRef::Harness,
             "loop setup".into(),
         )?];
-        if self.state().config.is_empty()
+        if !existing.has_config_snapshot
             && let Some(ambient) = ambient
         {
             drafts.extend(self.config_drafts(ambient)?);
@@ -671,6 +677,59 @@ mod tests {
         let settings = session.settings().expect("settings");
         assert!(!settings.ambient.contains_key("providers"));
         assert_eq!(settings.permission_mode, PermissionMode::AcceptEdits);
+    }
+
+    #[test]
+    fn initial_controls_do_not_suppress_the_configuration_snapshot() {
+        for starting_mode in [None, Some(PermissionMode::Plan)] {
+            let mut session = Session::create(env()).expect("session");
+            session
+                .set_control(Control::Role {
+                    role: "reviewer".into(),
+                })
+                .expect("initial role");
+            if let Some(mode) = starting_mode {
+                session
+                    .set_control(Control::PermissionMode { mode })
+                    .expect("initial permission mode");
+            }
+            let config = Loader::new()
+                .flags([
+                    "permissions.default_mode=bypass",
+                    "providers.scripted.default.model=test-model",
+                ])
+                .load()
+                .expect("config");
+            let agent = AgentLoop::start_configured(
+                session,
+                setup(Arc::new(ScriptedProvider::new(Script::new())), "scripted"),
+                Some(&config),
+            )
+            .expect("start");
+            let settings = agent.session().settings().expect("settings");
+            assert_eq!(settings.role, "reviewer");
+            assert_eq!(
+                settings.permission_mode,
+                starting_mode.unwrap_or(PermissionMode::Bypass)
+            );
+            assert_eq!(
+                settings.ambient["providers"]["scripted"]["default"]["model"].as_str(),
+                Some("test-model")
+            );
+            assert_eq!(
+                settings.ambient["permissions"]["default_mode"].as_str(),
+                Some("bypass")
+            );
+            let reopened =
+                Session::open(agent.session().env().clone(), agent.session().id()).expect("replay");
+            assert_eq!(
+                reopened
+                    .settings()
+                    .expect("replayed settings")
+                    .permission_mode,
+                settings.permission_mode
+            );
+        }
     }
 
     #[test]
