@@ -257,8 +257,8 @@ impl Cursor {
 
 mod approvals;
 mod engine;
-pub(crate) use engine::apply_child_profile;
 pub use engine::{
     ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus, Engine, EngineBuilder,
     SessionHandle,
 };
+pub(crate) use engine::{apply_child_profile, child_permission_ceiling};

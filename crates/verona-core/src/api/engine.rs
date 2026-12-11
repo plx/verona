@@ -2,8 +2,8 @@
 
 mod child_tools;
 mod children;
-pub(crate) use children::apply_child_profile;
 pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
+pub(crate) use children::{apply_child_profile, child_permission_ceiling};
 
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;

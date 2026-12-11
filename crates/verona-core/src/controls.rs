@@ -290,6 +290,12 @@ impl Session {
                 settings.apply_layer(&serde_json::from_value(raw).map_err(decode)?)?;
             }
         }
+        // The initial task records the parent's authority even when the
+        // child's original configuration was already more restrictive.
+        if let Some(parent) = crate::api::child_permission_ceiling(self)? {
+            settings.permission_mode = settings.permission_mode.limited_by(parent);
+            trust::limit_recorded_mode(&mut settings.ambient, parent)?;
+        }
         Ok(settings)
     }
 
@@ -341,7 +347,10 @@ impl Session {
             return Ok(());
         }
         if trust_changed {
-            let effective = trust::refresh(existing.ambient, ambient)?;
+            let mut effective = trust::refresh(existing.ambient, ambient)?;
+            if let Some(parent) = crate::api::child_permission_ceiling(self)? {
+                trust::limit_recorded_mode(&mut effective, parent)?;
+            }
             drafts.push(self.settings_draft(
                 &Values::Layer {
                     reset: true,

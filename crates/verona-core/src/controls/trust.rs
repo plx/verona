@@ -81,6 +81,23 @@ pub(super) fn record_leaf(
     insert(&mut output[index], key.segments(), value);
 }
 
+pub(super) fn limit_recorded_mode(
+    values: &mut toml::Table,
+    ceiling: PermissionMode,
+) -> Result<(), SettingsError> {
+    let key = KeyPath::new(["permissions", "default_mode"]);
+    let requested = key
+        .lookup(values)
+        .map(parse_mode)
+        .transpose()?
+        .unwrap_or_default();
+    let limited = requested.limited_by(ceiling);
+    if requested != limited {
+        insert(values, key.segments(), toml::Value::try_from(limited)?);
+    }
+    Ok(())
+}
+
 /// Re-evaluate only policy settings on a trust transition. Role history, budgets
 /// and unrelated recorded configuration keep their session-scoped values.
 pub(super) fn refresh(

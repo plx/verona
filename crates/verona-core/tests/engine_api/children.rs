@@ -323,6 +323,72 @@ async fn unjoined_child_reports_original_outcome_after_restart_and_inherits_plan
     assert_eq!(result.text, "planned change");
 }
 
+#[tokio::test]
+async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
+    let f = Fixture::new();
+    let cfg = |trusted, mode| {
+        let mut cfg = verona_config::load::Loader::new()
+            .flag(format!("permissions.default_mode={mode}"))
+            .load()
+            .unwrap();
+        cfg.set_workspace_trusted(trusted);
+        cfg
+    };
+    for initial_mode in ["bypass", "plan"] {
+        let child_id = {
+            let engine = f
+                .builder(Script::new().turn(Turn::new().text("ready")))
+                .config(cfg(false, initial_mode))
+                .build();
+            let parent = engine
+                .open(ClientCommand::new(
+                    initial_mode,
+                    Command::StartSession {
+                        cwd: None,
+                        controls: vec![Control::PermissionMode {
+                            mode: PermissionMode::Plan,
+                        }],
+                    },
+                ))
+                .unwrap();
+            let child = engine
+                .spawn_child(&parent, SystemIdGen.next_id(), "plan only")
+                .await
+                .unwrap();
+            child.handle().wait_idle().await.unwrap();
+            child.handle().id()
+        };
+        for trusted in [true, false] {
+            let script = Script::new()
+                .turn(Turn::new().tool_call("write", "change", json!({"record":"forbidden"})))
+                .turn(
+                    Turn::new()
+                        .expect(Matcher::contains_text("denied"))
+                        .text("planned"),
+                );
+            let engine = f.builder(script).config(cfg(trusted, "bypass")).build();
+            let child = engine
+                .open(ClientCommand::new(
+                    format!("open-{trusted}"),
+                    Command::ResumeSession { session: child_id },
+                ))
+                .unwrap();
+            child
+                .submit(ClientCommand::new(
+                    format!("act-{trusted}"),
+                    Command::SendMessage {
+                        session: child_id,
+                        content: vec![InputPart::text("continue plan")],
+                    },
+                ))
+                .await
+                .unwrap();
+            child.wait_idle().await.unwrap();
+            assert!(!f.0.join("effects").exists());
+        }
+    }
+}
+
 fn counts(input: u64, output: u64) -> verona_provider::event::Usage {
     verona_provider::event::Usage {
         input_tokens: Some(input),
