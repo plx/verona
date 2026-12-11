@@ -1,0 +1,58 @@
+---
+source: crates/verona-cli/src/args.rs
+expression: "long_help(&[name])"
+---
+Inspect and validate layered configuration
+
+Usage: verona config [OPTIONS] <COMMAND>
+
+Commands:
+  show      Print the merged configuration
+  explain   Show the effective and overridden sources of a dotted key
+  validate  Check the configuration and report warnings
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --json
+          Print machine-readable JSON
+
+  -C, --cwd <DIR>
+          Read configuration for this working directory
+
+  -c, --config <KEY=VALUE>
+          Override a configuration value. Later overrides win
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Logging:
+  -v, --verbose...
+          Log more. Repeat for more detail: -v info, -vv debug, -vvv trace
+
+  -q, --quiet
+          Log errors only
+
+      --log-level <LEVEL>
+          Set the log level, overriding -v and -q
+
+          Possible values:
+          - error: Errors only
+          - warn:  Errors and warnings
+          - info:  Progress messages
+          - debug: Detail for debugging Verona
+          - trace: Everything, including per-event detail
+
+      --log-format <FORMAT>
+          Log line format
+
+          Possible values:
+          - text: Human-readable lines
+          - json: One JSON object per line
+
+          [default: text]
+
+      --log-file <PATH>
+          Write logs to this file instead of standard error

@@ -12,6 +12,14 @@ Verona merges configuration from lowest to highest precedence.
 
 Tables merge recursively by key. For other values, including arrays, the value from the higher layer wins. Missing files are skipped. The loader records which layer set each value. Unknown top-level keys produce warnings and remain available to callers. A known section must be a TOML table.
 
+## Inspecting configuration
+
+Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
+
+`verona config validate` checks roles, provider preferences, permission rule examples, credential source settings and the configured after-edit command. It prints warnings for unknown sections, and exits with status 1 when a configuration check fails. These commands read local settings without invoking credential helpers or sending provider requests.
+
+All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+
 ## Built-in sections
 
 <!-- BEGIN generated configuration sections -->

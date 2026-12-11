@@ -45,7 +45,12 @@ pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
             != Some(false)
 }
 
-pub(crate) fn command(values: &toml::Table) -> Result<Option<&str>, SettingsError> {
+/// Read the optional after-edit command from configuration values.
+///
+/// # Errors
+///
+/// Returns an error if the configured command is not a nonempty string.
+pub fn command(values: &toml::Table) -> Result<Option<&str>, SettingsError> {
     values
         .get("checks")
         .and_then(|section| section.get("after_edit"))

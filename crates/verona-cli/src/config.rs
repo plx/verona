@@ -1,0 +1,211 @@
+//! Inspect and validate the same layered configuration as headless runs (#193).
+
+use std::{io::Write, path::PathBuf};
+
+use anyhow::{Context, Result};
+use clap::{Args, Subcommand};
+use serde_json::{Value, json};
+use verona_config::{
+    layer::{KeyPath, Origin, Source},
+    load::WarningKind,
+    paths::StorageLayout,
+};
+use verona_credentials::resolve::CredentialsConfig;
+use verona_permissions::matcher::{Matcher, PathBases};
+use verona_roles::config::load_roles;
+
+use crate::{Exit, args::ConfigOverride, settings};
+
+/// Options shared by configuration inspection commands.
+#[derive(Debug, Args)]
+pub(crate) struct ConfigArgs {
+    /// Print machine-readable JSON.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Read configuration for this working directory.
+    #[arg(short = 'C', long, global = true, value_name = "DIR")]
+    cwd: Option<PathBuf>,
+    /// Override a configuration value. Later overrides win.
+    #[arg(short = 'c', long = "config", global = true, value_name = "KEY=VALUE")]
+    overrides: Vec<ConfigOverride>,
+    #[command(subcommand)]
+    view: View,
+}
+
+#[derive(Debug, Subcommand)]
+enum View {
+    /// Print the merged configuration.
+    Show,
+    /// Show the effective and overridden sources of a dotted key.
+    Explain {
+        /// Dotted TOML key, including quoted segments when needed.
+        key: String,
+    },
+    /// Check the configuration and report warnings.
+    Validate,
+}
+
+pub(crate) fn run(args: &ConfigArgs, out: &mut impl Write) -> Result<Exit> {
+    match inspect(args, out) {
+        Ok(()) => Ok(Exit::Success),
+        Err(err) if args.json => {
+            let mut report = json!({"error":format!("{err:#}")});
+            if matches!(args.view, View::Validate) {
+                report["valid"] = json!(false);
+            }
+            write_json(out, &report)?;
+            Ok(Exit::Failure)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
+    let cwd = settings::working_directory(args.cwd.as_deref())?;
+    let (config, host) = settings::load(&cwd, &StorageLayout::from_env()?, &args.overrides)?;
+    match &args.view {
+        View::Show => {
+            if args.json {
+                write_json(
+                    out,
+                    &config_json(&toml::Value::Table(config.values().clone())),
+                )
+            } else {
+                write!(out, "{}", toml::to_string_pretty(config.values())?)?;
+                Ok(())
+            }
+        }
+        View::Explain { key } => {
+            let key = KeyPath::parse(key)?;
+            config
+                .get(&key)
+                .with_context(|| format!("configuration key {key} is unset"))?;
+            let mut leaves = Vec::new();
+            for (leaf, provenance) in config.provenance_under(&key) {
+                let value = config
+                    .get(leaf)
+                    .context("missing configuration value for recorded source")?;
+                if args.json {
+                    leaves.push(json!({"key":leaf.to_string(), "value":config_json(value),
+                        "effective":origin(&provenance.effective),
+                        "overridden":provenance.overridden.iter().map(origin).collect::<Vec<_>>() }));
+                } else {
+                    writeln!(out, "{leaf} = {value}")?;
+                    writeln!(out, "  Set by {}", source_label(&provenance.effective))?;
+                    for source in &provenance.overridden {
+                        writeln!(out, "  Overrides {}", source_label(source))?;
+                    }
+                }
+            }
+            if args.json {
+                write_json(out, &json!({"key":key.to_string(), "values":leaves}))?;
+            }
+            Ok(())
+        }
+        View::Validate => {
+            let roles = load_roles(&config)?;
+            settings::permission_mode(&config)?;
+            settings::permission_mode(&host)?;
+            let mut bases = PathBases::new(cwd);
+            bases.home = std::env::home_dir();
+            Matcher::new(&settings::rules(&config)?, bases)?;
+            host.section::<CredentialsConfig>("credentials")?;
+            verona_core::checks::command(host.values())?;
+            let mut warnings: Vec<_> = config.warnings().iter().filter(|w| !matches!(
+                &w.kind, WarningKind::UnknownKey{key} if key == &KeyPath::new(["credentials"])
+            )).map(ToString::to_string).collect();
+            warnings.extend(
+                roles
+                    .warnings
+                    .iter()
+                    .map(|w| format!("Suspicious role setting at {}.", w.key)),
+            );
+            if args.json {
+                write_json(out, &json!({"valid":true, "warnings":warnings}))
+            } else {
+                for warning in warnings {
+                    writeln!(out, "Warning: {warning}")?;
+                }
+                writeln!(out, "Configuration is valid.")?;
+                Ok(())
+            }
+        }
+    }
+}
+
+fn source_label(source: &Source) -> String {
+    if matches!(source.origin, Origin::Flag { .. }) {
+        "command-line override (flags layer)".into()
+    } else {
+        source.to_string()
+    }
+}
+
+fn origin(source: &Source) -> Value {
+    let mut value = match &source.origin {
+        Origin::Builtin | Origin::Flag { .. } => json!({}),
+        Origin::Env { var } => json!({"variable":var}),
+        Origin::File { path, location } => {
+            let mut detail = json!({"file":path});
+            if let Some(location) = location {
+                detail["line"] = json!(location.line);
+                detail["column"] = json!(location.column);
+            }
+            detail
+        }
+    };
+    value["layer"] = json!(source.layer.name());
+    value
+}
+
+// JSON has no native date, NaN or infinity. Preserve their TOML spelling.
+fn config_json(value: &toml::Value) -> Value {
+    match value {
+        toml::Value::Datetime(date) => json!(date.to_string()),
+        toml::Value::Float(number) if !number.is_finite() => json!(value.to_string()),
+        toml::Value::Array(values) => values.iter().map(config_json).collect(),
+        toml::Value::Table(table) => Value::Object(
+            table
+                .iter()
+                .map(|(key, value)| (key.clone(), config_json(value)))
+                .collect(),
+        ),
+        scalar => json!(scalar),
+    }
+}
+
+fn write_json(out: &mut impl Write, value: &Value) -> Result<()> {
+    serde_json::to_writer_pretty(&mut *out, value)?;
+    writeln!(out)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::config_json;
+    use proptest::prelude::*;
+    use serde_json::{Value, json};
+
+    fn json_settings() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            any::<bool>().prop_map(|v| json!(v)),
+            any::<i64>().prop_map(|v| json!(v)),
+            ".{0,20}".prop_map(Value::String),
+        ]
+        .prop_recursive(4, 40, 5, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..5).prop_map(Value::Array),
+                prop::collection::btree_map(".{0,10}", inner, 0..5)
+                    .prop_map(|map| Value::Object(map.into_iter().collect())),
+            ]
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn nested_json_compatible_settings_keep_their_keys_values_and_types(expected in json_settings()) {
+            let value = toml::Value::try_from(&expected).expect("TOML-compatible value");
+            prop_assert_eq!(config_json(&value), expected);
+        }
+    }
+}

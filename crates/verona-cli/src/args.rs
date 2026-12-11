@@ -53,6 +53,8 @@ pub(crate) enum Command {
     Inspect(crate::inspect::InspectArgs),
     /// List models and show how roles resolve to them.
     Models(crate::models::ModelsArgs),
+    /// Inspect and validate layered configuration.
+    Config(crate::config::ConfigArgs),
     /// Check the installation, configuration, and credentials.
     Doctor(DoctorArgs),
 }
@@ -65,6 +67,7 @@ impl Command {
             Self::Sessions(_) => "sessions",
             Self::Inspect(_) => "inspect",
             Self::Models(_) => "models",
+            Self::Config(_) => "config",
             Self::Doctor(_) => "doctor",
         }
     }
@@ -591,7 +594,7 @@ mod tests {
 
     #[test]
     fn help_snapshot_for_each_command() {
-        for name in ["run", "sessions", "inspect", "models", "doctor"] {
+        for name in ["run", "sessions", "inspect", "models", "config", "doctor"] {
             insta::assert_snapshot!(format!("help_{name}"), long_help(&[name]));
         }
     }
