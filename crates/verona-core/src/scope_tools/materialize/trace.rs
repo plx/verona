@@ -23,67 +23,8 @@ impl StoreMaterializer<'_> {
         answer: Option<&str>,
         disposition: ClosureDisposition,
     ) -> Result<ResultLowering, MaterializeError> {
-        let state = self.state()?;
-        let tree = state
-            .context
-            .tree()
-            .ok_or_else(|| MaterializeError("missing archive tree".into()))?;
-        let selected = self.selected(outcome.attempt_id, &projection.selected_entries)?;
-        let expanded = sequence::materialize(&selected, tree.epoch_id(), &self)
-            .map_err(|(id, error)| MaterializeError(format!("trace entry {id}: {error}")))?;
-        let mut archived = Vec::new();
-        for ((reference, _), items) in projection
-            .selected_entries
-            .iter()
-            .zip(selected)
-            .zip(expanded)
-        {
-            for mut item in items {
-                item.request.provenance = Provenance::Copy;
-                item.sources
-                    .insert(0, SourceRef::Entry { entry: *reference });
-                archived.push(item);
-            }
-        }
-
-        let mut facts = Vec::new();
-        for reference in &projection.stated_facts {
-            let note = state
-                .notes
-                .get(&reference.note_id)
-                .filter(|_| Some(reference.session_id) == state.session_id)
-                .ok_or_else(|| {
-                    MaterializeError(format!("missing trace note {}", reference.note_id))
-                })?;
-            let object = self
-                .store
-                .get(&Digest::from_bytes(*note.text_ref.digest()))
-                .map_err(|e| MaterializeError(e.to_string()))?;
-            let text = if object.meta.media_type == MediaType::JSON {
-                serde_json::from_slice::<String>(&object.bytes)
-                    .map_err(|e| MaterializeError(format!("trace note {}: {e}", note.id)))?
-            } else {
-                String::from_utf8(object.bytes)
-                    .map_err(|e| MaterializeError(format!("trace note {}: {e}", note.id)))?
-            };
-            let mut sources = vec![
-                SourceRef::Event {
-                    event: note.defined_by,
-                },
-                SourceRef::Object {
-                    object: note.text_ref,
-                },
-            ];
-            sources.extend(note.source_refs.clone());
-            facts.push(MaterializedItem {
-                request: RequestItem::copy(
-                    format!("note/{}", note.id),
-                    Item::text(Role::User, text),
-                ),
-                sources,
-                group: None,
-            });
-        }
+        let archived = self.archived_items(outcome.attempt_id, &projection.selected_entries)?;
+        let facts = self.facts(&projection.stated_facts)?;
         let seam = format!(
             "Trace of scope {}. Elided {} entries and {} failed operations.",
             outcome.attempt_id, projection.elided.entries, projection.elided.failed_operations
@@ -131,7 +72,7 @@ impl StoreMaterializer<'_> {
             })
             .transpose()?;
         let items: Vec<_> = archived.iter().map(|i| &i.request.item).collect();
-        if !trace_rounds_complete(&items) {
+        if !trace_rounds_complete(&items) || (archived.is_empty() && cached.is_some()) {
             let native = cached.ok_or_else(|| {
                 MaterializeError(
                     "selected trace has an incomplete tool round and no cached rendering".into(),
@@ -166,6 +107,78 @@ impl StoreMaterializer<'_> {
         Ok(ResultLowering::Trace { native, cached })
     }
 
+    fn archived_items(
+        self,
+        attempt: AttemptId,
+        entries: &[EntryRef],
+    ) -> Result<Vec<MaterializedItem>, MaterializeError> {
+        let state = self.state()?;
+        let tree = state
+            .context
+            .tree()
+            .ok_or_else(|| MaterializeError("missing archive tree".into()))?;
+        let selected = self.selected(attempt, entries)?;
+        let expanded = sequence::materialize(&selected, tree.epoch_id(), &self)
+            .map_err(|(id, error)| MaterializeError(format!("trace entry {id}: {error}")))?;
+        let mut archived = Vec::new();
+        for (reference, items) in entries.iter().zip(expanded) {
+            for mut item in items {
+                item.request.provenance = Provenance::Copy;
+                item.sources
+                    .insert(0, SourceRef::Entry { entry: *reference });
+                archived.push(item);
+            }
+        }
+
+        Ok(archived)
+    }
+
+    fn facts(
+        self,
+        notes: &[verona_model::refs::NoteRef],
+    ) -> Result<Vec<MaterializedItem>, MaterializeError> {
+        let state = self.state()?;
+        let mut facts = Vec::new();
+        for reference in notes {
+            let note = state
+                .notes
+                .get(&reference.note_id)
+                .filter(|_| Some(reference.session_id) == state.session_id)
+                .ok_or_else(|| {
+                    MaterializeError(format!("missing trace note {}", reference.note_id))
+                })?;
+            let object = self
+                .store
+                .get(&Digest::from_bytes(*note.text_ref.digest()))
+                .map_err(|e| MaterializeError(e.to_string()))?;
+            let text = if object.meta.media_type == MediaType::JSON {
+                serde_json::from_slice::<String>(&object.bytes)
+                    .map_err(|e| MaterializeError(format!("trace note {}: {e}", note.id)))?
+            } else {
+                String::from_utf8(object.bytes)
+                    .map_err(|e| MaterializeError(format!("trace note {}: {e}", note.id)))?
+            };
+            let mut sources = vec![
+                SourceRef::Event {
+                    event: note.defined_by,
+                },
+                SourceRef::Object {
+                    object: note.text_ref,
+                },
+            ];
+            sources.extend(note.source_refs.clone());
+            facts.push(MaterializedItem {
+                request: RequestItem::copy(
+                    format!("note/{}", note.id),
+                    Item::text(Role::User, text),
+                ),
+                sources,
+                group: None,
+            });
+        }
+        Ok(facts)
+    }
+
     /// Obtain the actual ordered region immediately before this attempt's
     /// closure. For a prospective fold the model's fold validator additionally
     /// restricts the selected entries to the candidate's precise covered range.
@@ -198,7 +211,10 @@ impl StoreMaterializer<'_> {
                     })?;
                 previous.head
             } else {
-                state.context.head().and_then(|path| path.head_id())
+                state
+                    .context
+                    .head()
+                    .and_then(verona_model::tree::Path::head_id)
             };
             (attempt.and_then(|a| a.opened_by).map(|r| r.entry_id), head)
         };

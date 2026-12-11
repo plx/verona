@@ -64,7 +64,7 @@ use verona_content::item::Item;
 use verona_context::accounting::ModelLimits;
 use verona_context::cache::{CachePlan, CachePolicy, Placement};
 use verona_model::apply::Payload;
-use verona_model::entry::{CapabilityAction, ContextEntry, EntryBody};
+use verona_model::entry::{CapabilityAction, ContextEntry};
 use verona_model::epoch::Epoch;
 use verona_model::id::{
     AttemptId, EntryId, InvocationId, ObjectRef, OutcomeId, ProjectionId, RevisionId, Seq,
@@ -1124,7 +1124,7 @@ mod tests {
     use serde_json::json;
     use verona_content::block::{ReasoningBlock, ToolCallBlock};
     use verona_content::item::Role;
-    use verona_model::entry::{EntryBase, Retention};
+    use verona_model::entry::{EntryBase, EntryBody, Retention};
     use verona_model::epoch::EpochReason;
     use verona_model::id::{EpochId, EventId, IdGen, SequentialIdGen};
     use verona_model::invocation::{DispatchStatus, InvocationRecord};

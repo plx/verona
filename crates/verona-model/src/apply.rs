@@ -561,17 +561,18 @@ fn apply_payload(
         // Extension points: later issues apply these. They decode here so
         // that a journal holding them is typed.
         Payload::SignalRaised(signal) => crate::unwind::record_signal(state, signal)?,
-        Payload::SignalResolved(resolution) => {
-            crate::unwind::record_resolution(state, resolution)?;
-        }
-        Payload::NoteRecorded(note) => {
-            if state.notes.contains_key(&note.id) {
-                return Err(ApplyError::DuplicateNote(note.id));
-            }
-            state.notes.insert(note.id, note.clone());
-        }
+        Payload::SignalResolved(r) => crate::unwind::record_resolution(state, r)?,
+        Payload::NoteRecorded(note) => record_note(state, note)?,
         Payload::ExportRecorded(_) => {}
     }
+    Ok(())
+}
+
+fn record_note(state: &mut SessionState, note: &Note) -> Result<(), ApplyError> {
+    if state.notes.contains_key(&note.id) {
+        return Err(ApplyError::DuplicateNote(note.id));
+    }
+    state.notes.insert(note.id, note.clone());
     Ok(())
 }
 

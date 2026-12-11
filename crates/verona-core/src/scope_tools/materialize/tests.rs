@@ -626,3 +626,30 @@ fn invalid_sources_are_atomic_and_incomplete_rounds_use_only_the_cached_renderin
     assert!(body.contains("cached account") && body.contains("Elided 1 entries"));
     assert!(!body.contains("tool_use"));
 }
+
+#[test]
+fn an_id_collision_with_retained_history_uses_the_cached_projection() {
+    let mut s = session();
+    let prior = round(&mut s, "same-id");
+    let after = prior[1];
+    let duplicate = round(&mut s, "same-id");
+    let event = s.next_id();
+    let projection = trace(&s, event, &duplicate, 0, true);
+    fold_trace(&mut s, after, event, projection).unwrap();
+    let body = request(&s);
+    let blocks: Vec<_> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|m| m["content"].as_array().unwrap())
+        .collect();
+    assert_eq!(blocks.iter().filter(|b| b["id"] == "same-id").count(), 1);
+    assert_eq!(
+        blocks
+            .iter()
+            .filter(|b| b["tool_use_id"] == "same-id")
+            .count(),
+        1
+    );
+    assert!(body.to_string().contains("cached account"));
+}
