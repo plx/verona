@@ -3,8 +3,6 @@
 mod documents;
 #[path = "run/file_changes.rs"]
 mod file_changes;
-#[path = "run/serve.rs"]
-mod serve;
 
 use serde_json::{Value, json};
 use std::{
@@ -1675,3 +1673,6 @@ async fn image_tools_reach_the_next_responses_request_and_respect_read_denials()
 
 #[path = "run/sessions.rs"]
 mod sessions;
+
+#[path = "run/serve.rs"]
+mod serve;
