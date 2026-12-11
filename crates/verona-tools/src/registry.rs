@@ -31,6 +31,7 @@ use serde_json::Value;
 use crate::context::ToolContext;
 use crate::meta::ToolMeta;
 use crate::result::{ToolError, ToolResult};
+use crate::source::{Mounted, SourceTrust};
 use crate::tool::{Tool, ToolDefinition};
 
 /// The longest qualified name the registry accepts. It is the Anthropic
@@ -100,7 +101,7 @@ impl ToolOrigin {
         format!("{}{name}", self.prefix())
     }
 
-    fn namespace(&self) -> Option<&str> {
+    pub(crate) fn namespace(&self) -> Option<&str> {
         match self {
             Self::Builtin => None,
             Self::Extension { namespace } => Some(namespace),
@@ -147,6 +148,7 @@ pub enum RegistryError {
 #[derive(Clone)]
 pub struct RegisteredTool {
     origin: ToolOrigin,
+    pub(crate) source_trust: Option<SourceTrust>,
     local_name: String,
     definition: ToolDefinition,
     tool: Arc<dyn Tool>,
@@ -169,6 +171,16 @@ impl RegisteredTool {
     #[must_use]
     pub const fn origin(&self) -> &ToolOrigin {
         &self.origin
+    }
+
+    /// Host-assigned trust for an attached source. Individually registered
+    /// implementations are supplied directly by the host.
+    #[must_use]
+    pub const fn trust(&self) -> SourceTrust {
+        match self.source_trust {
+            Some(trust) => trust,
+            None => SourceTrust::Trusted,
+        }
     }
 
     /// The definition snapshot taken at registration, under the qualified
@@ -208,6 +220,7 @@ type SortKey = (ToolOrigin, String);
 /// See the [module documentation](self) for namespacing and order.
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
+    pub(crate) sources: BTreeMap<ToolOrigin, Mounted>,
     tools: BTreeMap<SortKey, RegisteredTool>,
     by_name: HashMap<String, SortKey>,
 }
@@ -233,6 +246,15 @@ impl ToolRegistry {
         &mut self,
         origin: ToolOrigin,
         tool: Arc<dyn Tool>,
+    ) -> Result<String, RegistryError> {
+        self.insert(origin, tool, None)
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        origin: ToolOrigin,
+        tool: Arc<dyn Tool>,
+        source_trust: Option<SourceTrust>,
     ) -> Result<String, RegistryError> {
         let local_name = tool.name().to_owned();
         validate_local_name(&local_name)?;
@@ -262,6 +284,7 @@ impl ToolRegistry {
             key,
             RegisteredTool {
                 origin,
+                source_trust,
                 local_name,
                 definition,
                 tool,
@@ -279,10 +302,43 @@ impl ToolRegistry {
     /// Removes every tool from an origin, such as an MCP server that
     /// disconnected, and returns how many were removed.
     pub fn remove_origin(&mut self, origin: &ToolOrigin) -> usize {
+        self.sources.remove(origin);
         let before = self.tools.len();
         self.tools.retain(|(o, _), _| o != origin);
         self.by_name.retain(|_, (o, _)| o != origin);
         before - self.tools.len()
+    }
+
+    pub(crate) fn clear_source_tools(&mut self, origin: &ToolOrigin) {
+        self.tools.retain(|(o, _), entry| {
+            let remove = o == origin && entry.source_trust.is_some();
+            if remove {
+                self.by_name.remove(entry.name());
+            }
+            !remove
+        });
+    }
+
+    pub(crate) fn install_snapshot(
+        &mut self,
+        origin: &ToolOrigin,
+        mut staged: Self,
+    ) -> Result<(), RegistryError> {
+        for candidate in staged.iter() {
+            if let Some(existing) = self.get(candidate.name())
+                && (existing.origin() != origin || existing.source_trust.is_none())
+            {
+                return Err(RegistryError::Duplicate {
+                    name: candidate.name().to_owned(),
+                    existing: existing.origin().clone(),
+                    new: origin.clone(),
+                });
+            }
+        }
+        self.clear_source_tools(origin);
+        self.tools.append(&mut staged.tools);
+        self.by_name.extend(staged.by_name);
+        Ok(())
     }
 
     /// The tool with this qualified name.
@@ -388,7 +444,7 @@ fn validate_local_name(name: &str) -> Result<(), RegistryError> {
     Ok(())
 }
 
-fn validate_namespace(namespace: &str) -> Result<(), RegistryError> {
+pub(crate) fn validate_namespace(namespace: &str) -> Result<(), RegistryError> {
     if namespace.is_empty() {
         return Err(invalid(namespace, "a namespace cannot be empty"));
     }

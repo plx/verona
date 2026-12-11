@@ -300,3 +300,126 @@ async fn user_interrupt_during_retry_after_leaves_one_observed_send() {
     assert_eq!(h.first.requests().len(), 1);
     assert_eq!(h.next.requests(), []);
 }
+
+#[tokio::test]
+async fn reports_input_error_once_and_uses_previous_overhead_on_resume() {
+    use verona_provider::event::Usage;
+    let mut h = harness(
+        vec![
+            Turn::error(overload(Duration::ZERO)),
+            Turn::new().text("first").usage(Usage {
+                input_tokens: Some(150),
+                cache_read_tokens: Some(40),
+                cache_write_tokens: Some(10),
+                cache_write_default_ttl_tokens: Some(10),
+                ..Usage::default()
+            }),
+            Turn::new().text("second").tokens(260, 5),
+        ],
+        vec![],
+    );
+    let first_id = h.agent.run().await.unwrap().invocations[0];
+    let setup = h.agent.setup.clone();
+    let providers = h.agent.providers.clone();
+    let session = h.agent.into_session();
+    let reopened = Session::open(session.env().clone(), session.id()).unwrap();
+    let first = attempts(&reopened, first_id);
+    assert!(first[0].input_reconciliation.is_none());
+    let sample = first[1].input_reconciliation.as_ref().unwrap();
+    assert_eq!(sample.reported, 200);
+    assert_eq!(sample.margin, 16);
+    assert!(sample.outside_margin);
+    assert_eq!(sample.prediction.baseline, sample.prediction.estimated);
+    let mut agent = AgentLoop::start_with_providers(reopened, setup, None, providers).unwrap();
+    agent.submit(&Item::text(Role::User, "continue")).unwrap();
+    let id = agent.run().await.unwrap().invocations[0];
+    let next = attempts(agent.session(), id)[0]
+        .input_reconciliation
+        .clone()
+        .unwrap();
+    assert_eq!(next.prediction.provider, "one");
+    assert_eq!(next.prediction.model, "alpha");
+    assert_eq!(next.reported, 260);
+    assert_eq!(
+        next.prediction.estimated,
+        next.prediction.baseline + 200 - sample.prediction.baseline
+    );
+}
+
+#[tokio::test]
+async fn returning_to_a_model_uses_its_latest_known_observation() {
+    let mut h = harness(
+        vec![
+            Turn::new().text("a1").tokens(210, 2),
+            Turn::new().text("a2").tokens(310, 2),
+            Turn::new().text("b").tokens(2000, 2),
+            Turn::new().text("a without counters"),
+            Turn::new().text("a again").tokens(410, 2),
+        ],
+        vec![],
+    );
+    h.agent.run().await.unwrap();
+    let mut samples = Vec::new();
+    for change in [
+        None,
+        Some(Control::ModelOverride {
+            role: "main".into(),
+            provider: "one".into(),
+            model: "other".into(),
+            effort: None,
+        }),
+        Some(Control::ClearModelOverride {
+            role: "main".into(),
+        }),
+        None,
+    ] {
+        if let Some(control) = change {
+            h.agent.session_mut().set_control(control).unwrap();
+        }
+        h.agent.submit(&Item::text(Role::User, "continue")).unwrap();
+        let id = h.agent.run().await.unwrap().invocations[0];
+        samples.push(
+            attempts(h.agent.session(), id)[0]
+                .input_reconciliation
+                .clone(),
+        );
+    }
+    let previous = samples[0].as_ref().unwrap();
+    assert_eq!(previous.reported, 310);
+    assert_eq!(samples[1].as_ref().unwrap().prediction.model, "other");
+    assert!(samples[2].is_none());
+    let actual = &samples[3].as_ref().unwrap().prediction;
+    assert_eq!(actual.model, "alpha");
+    assert_eq!(
+        actual.estimated,
+        actual.baseline + previous.reported - previous.prediction.baseline
+    );
+}
+
+#[tokio::test]
+async fn partial_responses_record_known_input_and_preserve_missing_counts() {
+    for input in [None, Some(0), Some(70)] {
+        let turn = Turn::new()
+            .usage(verona_provider::event::Usage {
+                input_tokens: input,
+                output_tokens: Some(8),
+                ..Default::default()
+            })
+            .fail(ProviderError::Network(ErrorDetail::new("closed")));
+        let mut h = harness(vec![turn], vec![]);
+        h.agent.run().await.unwrap_err();
+        let record = h
+            .agent
+            .session()
+            .state()
+            .invocations
+            .records()
+            .next()
+            .unwrap();
+        let history = attempts(h.agent.session(), record.invocation_id());
+        assert_eq!(
+            history[0].input_reconciliation.as_ref().map(|r| r.reported),
+            input
+        );
+    }
+}
