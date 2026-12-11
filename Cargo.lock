@@ -5007,6 +5007,12 @@ version = "0.1.0"
 [[package]]
 name = "verona-script"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "verona-skills"
