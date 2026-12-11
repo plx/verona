@@ -831,6 +831,7 @@ impl Script {
             chunking: Chunking::default(),
             info: AdapterInfo::new(ADAPTER_ID, env!("CARGO_PKG_VERSION")),
             capabilities: Capabilities {
+                media_limits: None,
                 prompt_caching: true,
                 max_cache_breakpoints: None,
                 reasoning: true,

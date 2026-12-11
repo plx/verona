@@ -15,13 +15,13 @@ use verona_catalog::{
 use verona_content::block::{ContentBlock, MediaSource};
 use verona_provider::request::{CanonicalRequest, SourceRef};
 
-pub(super) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
 pub(crate) struct Support {
     pub(crate) images: bool,
     pub(crate) documents: bool,
-    count_limit: usize,
+    pub(crate) count_limit: usize,
 }
 
 pub(crate) fn support(model: &str) -> Support {
