@@ -1,0 +1,370 @@
+//! Account for work done in detached sessions and arbitrate shared provider allowances (#451).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
+
+use verona_catalog::model::Catalog;
+use verona_model::{
+    id::{AttemptId, ScopeId, Seq, SessionId},
+    refs::Timestamp,
+    session::SessionChildOf,
+};
+use verona_store::objects::Digest;
+
+use super::{Limits, Meter, Metric, Quota, Spend};
+use crate::{
+    api::ApiError, controls::SettingsError, r#loop::LoopError, roles::RoleError, session::Session,
+};
+
+/// Quantities for a session or scope. Cost is rounded once, after combining
+/// the charges from each member's own frozen catalog.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Totals {
+    tokens: Option<u64>,
+    usd: Option<f64>,
+    iterations: u64,
+}
+
+impl Default for Totals {
+    fn default() -> Self {
+        Self {
+            tokens: Some(0),
+            usd: Some(0.0),
+            iterations: 0,
+        }
+    }
+}
+
+impl Totals {
+    fn of(s: &Spend) -> Self {
+        Self {
+            tokens: s.value(Metric::Tokens, 0),
+            usd: s.usage.cost_usd,
+            iterations: s.iterations,
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.tokens = self
+            .tokens
+            .zip(other.tokens)
+            .map(|(a, b)| a.saturating_add(b));
+        self.usd = self
+            .usd
+            .zip(other.usd)
+            .map(|(a, b)| a + b)
+            .filter(|v| v.is_finite());
+        self.iterations = self.iterations.saturating_add(other.iterations);
+    }
+
+    pub(super) fn value(self, metric: Metric, age: u64) -> Option<u64> {
+        match metric {
+            Metric::Tokens => self.tokens,
+            Metric::CostMicrousd => self.usd.map(super::microusd),
+            Metric::Iterations => Some(self.iterations),
+            Metric::ElapsedMs => Some(age),
+        }
+    }
+}
+
+pub(super) struct Target {
+    pub owner: Option<SessionId>,
+    pub scope: Option<ScopeId>,
+    pub quota: Quota,
+    pub spend: Totals,
+    pub age: u64,
+}
+
+#[derive(Debug, Clone)]
+struct Node {
+    parent: Option<SessionChildOf>,
+    children: BTreeMap<SessionId, verona_model::refs::EventRef>,
+    attempts: BTreeMap<AttemptId, (ScopeId, Option<AttemptId>)>,
+    limits: Limits,
+    started: BTreeMap<Option<ScopeId>, Timestamp>,
+    totals: BTreeMap<Option<ScopeId>, Totals>,
+    unsettled: BTreeSet<Option<ScopeId>>,
+}
+
+impl Node {
+    fn new(s: &Session, meter: &Meter, limits: Limits) -> Self {
+        Self {
+            parent: s.state().session.parent,
+            children: s
+                .state()
+                .session
+                .children
+                .iter()
+                .map(|(id, (_, at))| (*id, *at))
+                .collect(),
+            attempts: s
+                .state()
+                .attempts
+                .attempts()
+                .map(|a| (a.id, (a.scope_id, a.parent_attempt_id)))
+                .collect(),
+            limits,
+            started: meter.started.clone(),
+            totals: meter
+                .spend
+                .iter()
+                .map(|(sc, sp)| (*sc, Totals::of(sp)))
+                .collect(),
+            unsettled: meter.unsettled.values().flatten().copied().collect(),
+        }
+    }
+
+    fn scopes(&self, mut attempt: Option<AttemptId>) -> Vec<Option<ScopeId>> {
+        let mut scopes = vec![None];
+        let mut visited = BTreeSet::new();
+        while let Some((scope, parent)) = attempt
+            .filter(|a| visited.insert(*a))
+            .and_then(|a| self.attempts.get(&a))
+        {
+            if !scopes.contains(&Some(*scope)) {
+                scopes.push(Some(*scope));
+            }
+            attempt = *parent;
+        }
+        scopes
+    }
+}
+
+#[derive(Debug)]
+struct Peer {
+    head: Seq,
+    meter: Meter,
+    node: Node,
+    catalog: Arc<Catalog>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Family {
+    peers: BTreeMap<SessionId, Peer>,
+    pub(crate) directory: Option<PathBuf>,
+    root: Option<SessionId>,
+    pub(crate) permit: Option<Permit>,
+}
+
+impl Family {
+    pub(super) fn clear_root(&mut self) {
+        self.root = None;
+    }
+    fn peer(
+        &mut self,
+        local: &Session,
+        id: SessionId,
+        fallback: &Arc<Catalog>,
+    ) -> Result<Option<&Node>, LoopError> {
+        let head = local
+            .env()
+            .journal
+            .head(&id.to_string())
+            .map_err(ApiError::from)?;
+        if head == Seq::ZERO {
+            return Ok(None);
+        } // A reservation can precede child creation.
+        if self.peers.get(&id).is_none_or(|p| p.head != head) {
+            let session = Session::open(local.env().clone(), id)?;
+            let settings = session.settings()?;
+            let prior = self.peers.remove(&id);
+            let (mut meter, catalog) = if let Some(peer) = prior {
+                (peer.meter, peer.catalog)
+            } else {
+                let catalog = if let Some(reference) = settings.catalog_ref {
+                    let object = session
+                        .store()
+                        .get(&Digest::from_bytes(*reference.digest()))
+                        .map_err(SettingsError::from)?;
+                    Arc::new(Catalog::thaw(&object.bytes).map_err(RoleError::from)?)
+                } else {
+                    fallback.clone()
+                };
+                (Meter::default(), catalog)
+            };
+            meter.refresh(&session, &catalog)?;
+            let node = Node::new(
+                &session,
+                &meter,
+                Limits::parse(settings.ambient.get("budgets"))?,
+            );
+            self.peers.insert(
+                id,
+                Peer {
+                    head: session.head(),
+                    meter,
+                    node,
+                    catalog,
+                },
+            );
+        }
+        Ok(self.peers.get(&id).map(|p| &p.node))
+    }
+
+    pub(super) fn targets(
+        &mut self,
+        session: &Session,
+        meter: &Meter,
+        catalog: &Arc<Catalog>,
+        active: Option<AttemptId>,
+    ) -> Result<Vec<Target>, LoopError> {
+        self.root = None;
+        let local = session.id();
+        let own = Node::new(session, meter, meter.limits.clone());
+        let mut lineage = vec![(local, active)];
+        let mut seen = BTreeSet::from([local]);
+        let mut ancestor = own.parent;
+        while let Some(link) = ancestor {
+            if !seen.insert(link.parent_session_id) {
+                return Err(LoopError::BudgetFamily("cycle in parent links".into()));
+            }
+            lineage.push((link.parent_session_id, link.parent_attempt_id));
+            let parent = self
+                .peer(session, link.parent_session_id, catalog)?
+                .ok_or_else(|| LoopError::BudgetFamily("missing parent journal".into()))?;
+            ancestor = parent.parent;
+        }
+        let root = lineage
+            .last()
+            .expect("lineage contains the current session")
+            .0;
+        let mut nodes = BTreeMap::from([(local, own)]);
+        // Read the actual parent/child links, including archived children. A
+        // duplicate link must never charge one session in two subtrees.
+        let mut stack = vec![(root, None)];
+        let mut order = Vec::new();
+        let mut added = BTreeSet::new();
+        while let Some((id, cause)) = stack.pop() {
+            if !added.insert(id) {
+                return Err(LoopError::BudgetFamily(
+                    "repeated child in session tree".into(),
+                ));
+            }
+            if id != local {
+                let Some(peer) = self.peer(session, id, catalog)? else {
+                    continue;
+                };
+                nodes.insert(id, peer.clone());
+            }
+            let n = &nodes[&id];
+            if n.parent.map(|p| p.cause) != cause {
+                return Err(LoopError::BudgetFamily(
+                    "child creation cause does not match its parent".into(),
+                ));
+            }
+            stack.extend(n.children.iter().map(|(id, at)| (*id, Some(*at))));
+            order.push(id);
+        }
+        if !added.contains(&local) {
+            return Err(LoopError::BudgetFamily("unlinked child session".into()));
+        }
+        let now = session.env().clock.now().as_millis();
+        let mut targets = vec![];
+        for id in order.into_iter().rev() {
+            let mut n = nodes.remove(&id).expect("node visited once");
+            // With the dispatch lease held, any unresolved dispatch predates
+            // this owner. Until recovery records its outcome, billing is unknown.
+            if self.permit.is_some() {
+                for sc in &n.unsettled {
+                    let t = n.totals.entry(*sc).or_default();
+                    t.usd = None;
+                    t.tokens = None;
+                }
+            }
+            if let Some((_, attempt)) = lineage.iter().find(|(member, _)| *member == id) {
+                for scope in n.scopes(*attempt) {
+                    let quota = n.limits.quota(scope);
+                    if quota.has_provider_limit() {
+                        self.root = Some(root);
+                    }
+                    let start = n.started.get(&scope).map_or(now, |at| at.as_millis());
+                    targets.push(Target {
+                        owner: (id != local).then_some(id),
+                        scope,
+                        quota,
+                        spend: n.totals.get(&scope).copied().unwrap_or_default(),
+                        age: u64::try_from(now.saturating_sub(start)).unwrap_or_default(),
+                    });
+                }
+            }
+            if let Some(p) = n.parent {
+                let total = n.totals.get(&None).copied().unwrap_or_default();
+                let parent = nodes
+                    .get_mut(&p.parent_session_id)
+                    .expect("parent visited after descendants");
+                for scope in parent.scopes(p.parent_attempt_id) {
+                    parent.totals.entry(scope).or_default().add(total);
+                }
+            }
+        }
+        Ok(targets)
+    }
+
+    pub(super) fn lock(&self) -> Option<Gate> {
+        self.root.map(|root| Gate {
+            root,
+            directory: self.directory.clone(),
+        })
+    }
+}
+
+pub(super) struct Gate {
+    root: SessionId,
+    directory: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub(crate) enum Permit {
+    Disk {
+        _file: File,
+    },
+    Memory {
+        _guard: tokio::sync::OwnedMutexGuard<()>,
+    },
+}
+
+impl Gate {
+    pub(super) async fn acquire(self) -> Result<Permit, LoopError> {
+        if let Some(dir) = self.directory {
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(dir.join(format!("{}.budget-lock", self.root)))
+                .map_err(LoopError::BudgetLock)?;
+            loop {
+                match file.try_lock() {
+                    Ok(()) => return Ok(Permit::Disk { _file: file }),
+                    Err(TryLockError::Error(e)) => return Err(LoopError::BudgetLock(e)),
+                    Err(TryLockError::WouldBlock) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await
+                    }
+                }
+            }
+        }
+        // In-memory embeddings share a gate by the globally unique root ID.
+        type Locks = BTreeMap<SessionId, Weak<tokio::sync::Mutex<()>>>;
+        static LOCKS: OnceLock<Mutex<Locks>> = OnceLock::new();
+        let lock = {
+            let mut cache = LOCKS
+                .get_or_init(Mutex::default)
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.retain(|_, v| v.strong_count() > 0);
+            if let Some(lock) = cache.get(&self.root).and_then(Weak::upgrade) {
+                lock
+            } else {
+                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                cache.insert(self.root, Arc::downgrade(&lock));
+                lock
+            }
+        };
+        Ok(Permit::Memory {
+            _guard: lock.lock_owned().await,
+        })
+    }
+}
