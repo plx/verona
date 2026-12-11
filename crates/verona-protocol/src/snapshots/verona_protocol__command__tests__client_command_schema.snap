@@ -139,6 +139,51 @@ expression: command_schema()
           "type": "object"
         },
         {
+          "description": "Run a named local command as a plain expansion or contracted scope.",
+          "properties": {
+            "arguments": {
+              "default": [],
+              "description": "Positional arguments after tokenization.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "grants": {
+              "description": "Requested tool grants the invoking client explicitly authorizes for this attempt.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "input": {
+              "description": "Original argument text when available for whole-input substitutions.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "description": "Exact registered name, optionally prefixed with a slash.",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/SessionId",
+              "description": "The session that will run a registered local command."
+            },
+            "type": {
+              "const": "invoke_command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Stop the current model request and cancel running tool calls. The\nsession stays open and waits for the next message.",
           "properties": {
             "session": {

@@ -72,11 +72,21 @@ For role definitions, model names and provider priority examples, see the [model
 
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
 
+## Workspace trust
+
+A checkout starts untrusted. Its project and checkout-local files can restrict tool calls, while grants, wider default modes, project language servers, and automatic post-edit commands require an explicit trust decision. Host credentials, provider endpoints and spending limits keep their original authority rules. Your user settings and private per-project settings apply across the same worktrees as before.
+
+Run `verona trust -C <checkout>` to review the exact directory and answer the prompt. Use `--status` to inspect the decision, `--yes` to grant it explicitly, and `--revoke` to withdraw it. Interactive text runs prompt the first time a checkout requests executable settings or wider permissions. Piped input and machine-readable runs use the recorded decision without reading an answer from the prompt stream.
+
+Verona stores trust under its host state directory. Each canonical checkout root has its own record, including linked Git worktrees. Reopening a session after a trust change re-evaluates executable settings and the configured permission mode. An active repair scope pauses its checkout-supplied check after revocation unless the host independently configures the same command. Explicit session controls remain recorded.
+
+Embedders can call `Config::execution_settings` for the hook and server configuration authorized by the host. For credential resolution, use `Config::host_settings`.
+
 ## Remembered approvals
 
 An interactive approver can allow one tool call and remember the suggested rule. Session scope keeps the grant in that session's journal, including after reopening it. Project scope writes to your private project configuration shared across linked worktrees. User scope writes to your user configuration. Shared-project scope writes to the current checkout's `.verona/config.toml`. A new session still applies the normal trust policy for project-supplied rules.
 
-New sessions in a running engine can use grants saved in user or personal settings. The engine checks that each new grant still appears in its file. When an active profile defines its own rule array, Verona writes the grant to that array. A profile that inherits the base rules continues to use the base array. Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
+New sessions in a running engine can use grants saved in user or personal settings, and shared-project grants in a trusted checkout. The engine checks that each new grant still appears in its file. When an active profile defines its own rule array, Verona writes the grant to that array. A profile that inherits the base rules continues to use the base array. Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
 
 ## Shell permission rules
 
@@ -105,7 +115,7 @@ args = { command = "git status && pwd" }
 
 ## Claude Code permission strings
 
-Use Claude Code rule strings in the `allow`, `ask` and `deny` arrays of a Verona configuration file. You can combine them with structured `permissions.rules`. All three use the same matcher, where denying a call takes precedence over asking, and asking takes precedence over allowing. Project and checkout-local files can restrict calls. A host-controlled layer must supply an allowance.
+Use Claude Code rule strings in the `allow`, `ask` and `deny` arrays of a Verona configuration file. You can combine them with structured `permissions.rules`. All three use the same matcher, where denying a call takes precedence over asking, and asking takes precedence over allowing. Project and checkout-local files can restrict calls. A host-controlled layer or an explicitly trusted checkout can supply an allowance.
 
 ```toml
 [permissions]
@@ -132,7 +142,7 @@ Embedders can pass a skill’s `allowed-tools` string to `verona_permissions::cl
 
 ## Checks after edits
 
-Set a command in your user configuration, personal project configuration, environment, or CLI overrides to run it once after a batch of successful file edits. The command runs in the workspace under the session's shell permissions. Tracked and checkout-local configuration cannot provide this command.
+Set a command in your user configuration, personal project configuration, environment, or CLI overrides to run it once after a batch of successful file edits. The command runs in the workspace under the session's shell permissions. Trusted checkout settings can also provide it.
 
 ```toml
 [checks]

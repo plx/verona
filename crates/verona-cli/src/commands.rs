@@ -3,10 +3,13 @@
 use crate::{args::ConfigOverride, settings};
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use std::{io::Write, path::PathBuf};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 use verona_commands::{
     claude::Sources,
-    registry::{CommandInfo, Invocation, Source, discover_local},
+    registry::{CommandInfo, Invocation, Registry, Source, discover_local},
 };
 use verona_config::paths::StorageLayout;
 use verona_instructions::layouts::HarnessHomes;
@@ -42,22 +45,12 @@ enum Action {
 
 pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
-    let project = settings::config_root(&cwd);
     let layout = StorageLayout::from_env()?;
     let (config, host) = settings::load(&cwd, &layout, &args.overrides)?;
     let claude = settings::instruction_settings(&config, &host)?
         .sources
         .claude;
-    let homes = HarnessHomes::from_env();
-    let sources = Sources::default();
-    let (registry, diagnostics) = discover_local(
-        &layout,
-        &project,
-        claude.then_some((homes.claude.as_deref(), &sources)),
-    );
-    for diagnostic in diagnostics {
-        eprintln!("verona commands: {diagnostic}");
-    }
+    let registry = registry(&layout, &cwd, claude);
     match &args.action {
         Action::List => write_list(out, registry.list(), args.json)?,
         Action::Invoke { name, arguments } => {
@@ -82,6 +75,20 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn registry(layout: &StorageLayout, cwd: &Path, claude: bool) -> Registry {
+    let homes = HarnessHomes::from_env();
+    let sources = Sources::default();
+    let (registry, diagnostics) = discover_local(
+        layout,
+        &settings::config_root(cwd),
+        claude.then_some((homes.claude.as_deref(), &sources)),
+    );
+    for diagnostic in diagnostics {
+        eprintln!("verona commands: {diagnostic}");
+    }
+    registry
 }
 
 fn write_list<'a>(

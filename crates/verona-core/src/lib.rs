@@ -7,6 +7,7 @@ pub mod api;
 pub mod budgets;
 pub mod capabilities;
 pub mod checks;
+mod commands;
 pub mod controls;
 pub mod decisions;
 pub mod diagnostics;

@@ -72,6 +72,7 @@ impl ScopeCall<'_> {
         &self,
         session: &Session,
         answer: Option<&ApprovalOutcome>,
+        standing: Option<verona_model::id::ObjectRef>,
         refusal: Option<&str>,
         informed_by: Option<InformedBy>,
     ) -> Result<ScopeAction, LoopError> {
@@ -124,7 +125,7 @@ impl ScopeCall<'_> {
             reason_ref: None,
             defined_by: at,
         };
-        let mut refusal = self.review(answer, &mut verdict, refusal);
+        let mut refusal = self.review(answer, standing, &mut verdict, refusal);
         if self.command == Command::Raise && refusal.is_none() {
             match self.raise(session, &author, &verdict.decided_by, top) {
                 Ok(action) => return Ok(action),
@@ -198,6 +199,7 @@ impl ScopeCall<'_> {
     fn review(
         &self,
         answer: Option<&ApprovalOutcome>,
+        standing: Option<verona_model::id::ObjectRef>,
         verdict: &mut Verdict,
         refusal: Option<&str>,
     ) -> Option<String> {
@@ -215,6 +217,11 @@ impl ScopeCall<'_> {
                 Some("This session requires a reviewing model for lifecycle proposals.".into())
             }
             ApprovalMode::Manual => {
+                if let Some(permission) = standing {
+                    verdict.decided_by = ActorRef::User;
+                    verdict.reason_ref = Some(permission);
+                    return None;
+                }
                 let Some(answer) = answer else {
                     return Some("Manual scope approval needs a user decision.".into());
                 };

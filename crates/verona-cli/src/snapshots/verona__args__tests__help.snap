@@ -15,6 +15,7 @@ Commands:
   inspect      Inspect a session's journal, context, and scope tree
   models       List models and show how roles resolve to them
   credentials  Manage credentials in the host credential store
+  trust        Inspect or change trust for a checkout
   config       Inspect and validate layered configuration
   usage        Report recorded token usage and estimated USD cost
   doctor       Check the installation, configuration, and credentials

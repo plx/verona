@@ -24,7 +24,42 @@ use crate::{
 mod profiles;
 mod setup;
 
-pub(crate) fn run(args: &RunArgs, logging: &LoggingArgs) -> Result<Exit> {
+enum RunInput {
+    Message(Vec<InputPart>),
+    Command {
+        name: String,
+        arguments: Vec<String>,
+        grants: Vec<String>,
+    },
+}
+
+impl RunInput {
+    fn into_command(self, session: SessionId) -> Command {
+        match self {
+            Self::Message(content) => Command::SendMessage { session, content },
+            Self::Command {
+                name,
+                arguments,
+                grants,
+            } => Command::InvokeCommand {
+                session,
+                name,
+                arguments,
+                input: None,
+                grants,
+            },
+        }
+    }
+}
+
+fn input(args: &RunArgs) -> Result<RunInput> {
+    if let Some(name) = &args.command {
+        return Ok(RunInput::Command {
+            name: name.clone(),
+            arguments: args.command_arguments.clone(),
+            grants: args.command_grants.clone(),
+        });
+    }
     let prompt = match args.prompt_source() {
         PromptSource::Argument(prompt) => prompt.to_owned(),
         PromptSource::Stdin => {
@@ -38,23 +73,28 @@ pub(crate) fn run(args: &RunArgs, logging: &LoggingArgs) -> Result<Exit> {
     if prompt.trim().is_empty() {
         bail!("expected a prompt on the command line or standard input");
     }
+    let mut content = vec![InputPart::text(prompt)];
+    content.extend(
+        args.attachments
+            .iter()
+            .map(|reference| InputPart::Attachment {
+                reference: reference.clone(),
+            }),
+    );
+    Ok(RunInput::Message(content))
+}
+
+pub(crate) fn run(args: &RunArgs, logging: &LoggingArgs) -> Result<Exit> {
+    let input = input(args)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
         let (engine, controls) = setup::engine(args, logging)?;
-        let mut content = vec![InputPart::text(prompt)];
-        content.extend(
-            args.attachments
-                .iter()
-                .map(|reference| InputPart::Attachment {
-                    reference: reference.clone(),
-                }),
-        );
         drive(
             &engine,
             controls,
-            content,
+            input,
             args.output_format,
             args.output_schema.is_some(),
             &mut std::io::stdout().lock(),
@@ -75,7 +115,7 @@ fn rejection(error: &Rejection) -> anyhow::Error {
 async fn drive(
     engine: &Engine,
     controls: Vec<Control>,
-    content: Vec<InputPart>,
+    input: RunInput,
     format: OutputFormat,
     require_structured: bool,
     out: &mut impl Write,
@@ -88,9 +128,10 @@ async fn drive(
         }))
         .map_err(|e| rejection(&e))?;
     let session = handle.id();
+    let is_command = matches!(&input, RunInput::Command { .. });
     let mut stream = handle.reader().subscribe(Seq::ZERO)?;
     handle
-        .submit(command(Command::SendMessage { session, content }))
+        .submit(command(input.into_command(session)))
         .await
         .map_err(|e| rejection(&e))?;
     let mut final_text = String::new();
@@ -131,11 +172,60 @@ async fn drive(
             return Err(error);
         }
     };
+    let command_result = if is_command {
+        command_result(&handle.reader())?
+    } else {
+        CommandResult::Plain
+    };
     drop(handle);
     while let Some(event) = stream.next().await {
         render_event(&event?, format, out, &mut final_text)?;
     }
-    render_result(session, done, format, require_structured, final_text, out)
+    render_result(
+        session,
+        done,
+        format,
+        require_structured,
+        command_result,
+        final_text,
+        out,
+    )
+}
+
+enum CommandResult {
+    Plain,
+    Incomplete,
+    Valid(serde_json::Value),
+}
+
+fn command_result(reader: &verona_core::api::SessionReader) -> Result<CommandResult> {
+    use verona_model::{outcome::ContractResult, refs::ActorRef};
+    let state = reader.state()?;
+    let Some(scope) = state
+        .scopes
+        .scopes()
+        .find(|s| matches!(s.goal_authority(), ActorRef::Command { .. }))
+    else {
+        return Ok(CommandResult::Plain);
+    };
+    for outcome in state
+        .attempts
+        .attempts()
+        .filter(|a| a.scope_id == scope.id())
+        .filter_map(|a| state.context.closure(a.id)?.outcome_id)
+        .filter_map(|id| state.context.outcome(id))
+    {
+        if outcome.contract_check.as_ref().is_some_and(|check| {
+            check.result == ContractResult::Met
+                && Some(check.contract_ref) == scope.outcome_contract_ref()
+        }) && let Some(reference) = outcome.structured_ref
+        {
+            return Ok(CommandResult::Valid(serde_json::from_slice(
+                &reader.object(reference)?.bytes,
+            )?));
+        }
+    }
+    Ok(CommandResult::Incomplete)
 }
 
 fn render_result(
@@ -143,6 +233,7 @@ fn render_result(
     done: Result<Option<RunOutcome>, ErrorInfo>,
     format: OutputFormat,
     require_structured: bool,
+    command_result: CommandResult,
     mut final_text: String,
     out: &mut impl Write,
 ) -> Result<Exit> {
@@ -151,8 +242,17 @@ fn render_result(
         Ok(Some(outcome)) => match outcome.stop {
             LoopStop::EndTurn
             | LoopStop::Stopped(verona_provider::event::StopReason::StopSequence { .. }) => {
-                structured_output = outcome.structured_output;
-                (Exit::Success, "completed", None)
+                if matches!(command_result, CommandResult::Incomplete) {
+                    final_text.clear();
+                    (
+                        Exit::Failure,
+                        "incomplete",
+                        Some("The command ended without a validated scope result.".to_owned()),
+                    )
+                } else {
+                    structured_output = outcome.structured_output;
+                    (Exit::Success, "completed", None)
+                }
             }
             LoopStop::Interrupted => (Exit::Interrupted, "interrupted", None),
             LoopStop::Stopped(reason) => (
@@ -189,6 +289,9 @@ fn render_result(
                 json!({"session":session,"status":status,"text":final_text,"error":error});
             if let Some(value) = structured_output {
                 result["structured_output"] = value;
+            }
+            if let CommandResult::Valid(value) = command_result {
+                result["command_result"] = value;
             }
             serde_json::to_writer(&mut *out, &result)?;
             writeln!(out)?;
@@ -283,7 +386,7 @@ mod tests {
         let exit = drive(
             &engine,
             vec![],
-            vec![InputPart::text("scripted input")],
+            RunInput::Message(vec![InputPart::text("scripted input")]),
             OutputFormat::StreamJson,
             false,
             &mut bytes,

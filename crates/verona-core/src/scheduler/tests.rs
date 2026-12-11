@@ -329,6 +329,97 @@ impl verona_permissions::approval::Approver for Remember {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn revoking_checkout_trust_reauthorizes_frozen_repair_commands_before_the_next_edit() {
+    use verona_config::{
+        layer::{Layer as ConfigLayer, LayerData},
+        load::Config,
+        schema::Schema,
+    };
+    use verona_tools_fs::{state::FileStateTracker, write::WriteTool};
+
+    let command = "echo checked >> checks-run; false";
+    for (checkout_source, host_approves, expected) in
+        [(true, false, 1), (true, true, 2), (false, false, 2)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let env: Arc<dyn verona_exec::env::Environment> =
+            Arc::new(LocalEnvironment::new(dir.path()).unwrap());
+        let tools: Vec<Arc<dyn Tool>> = vec![
+            Arc::new(WriteTool::new(Arc::new(FileStateTracker::new()))),
+            Arc::new(verona_exec::shell_tool::ShellTool::new()),
+        ];
+        let script = |id: &str| {
+            Script::new()
+                .turn(Turn::new().tool_call(id, "write", json!({"path":id,"content":"updated"})))
+                .turn(Turn::new().text("paused"))
+        };
+        let config = |trusted, host_check| {
+            let section = format!("[checks]\nafter_edit='{command}'\n");
+            let host_check = if host_check { &section } else { "" };
+            let mut result = Config::from_layers(
+                Schema::builtin(),
+                vec![
+                    LayerData::from_toml(
+                        ConfigLayer::User,
+                        "user.toml",
+                        &format!("{host_check}[permissions]\ndefault_mode='bypass'"),
+                    )
+                    .unwrap(),
+                    LayerData::from_toml(
+                        ConfigLayer::Project,
+                        "project.toml",
+                        if checkout_source { &section } else { "" },
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap();
+            result.set_workspace_trusted(trusted);
+            result
+        };
+        let mut first = agent(script("first"), tools, Some(EnvironmentHandle::new(env)));
+        first
+            .session_mut()
+            .apply_config(&config(true, !checkout_source))
+            .unwrap();
+        first.run().await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("checks-run")).unwrap(),
+            "checked\n"
+        );
+        assert!(
+            first
+                .session
+                .state()
+                .context
+                .stack()
+                .unwrap()
+                .top()
+                .is_some()
+        );
+        let mut setup = first.setup.clone();
+        setup.adapter = Arc::new(ScriptedProvider::new(script("second")));
+        let session = Session::open(first.session.env().clone(), first.session.id()).unwrap();
+        let mut resumed =
+            AgentLoop::start_configured(session, setup, Some(&config(false, host_approves)))
+                .unwrap();
+        resumed
+            .submit(&Item::text(Role::User, "Continue the edit."))
+            .unwrap();
+        resumed.run().await.unwrap();
+        assert!(dir.path().join("second").is_file());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("checks-run"))
+                .unwrap()
+                .lines()
+                .count(),
+            expected
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_remembered_approval_authorizes_the_same_call_after_reopen() {
     let trace = Arc::new(Timeline::default());
@@ -364,12 +455,17 @@ async fn a_remembered_approval_authorizes_the_same_call_after_reopen() {
 }
 
 #[tokio::test]
-async fn personal_and_user_approvals_authorize_a_new_independent_session() {
+async fn persistent_grants_authorize_new_sessions_according_to_their_scope_and_checkout_trust() {
     use verona_config::{
         layer::KeyPath, load::Loader, paths::StorageLayout, personal::ProjectIdentity,
     };
     use verona_permissions::approval::RememberScope;
-    for scope in [RememberScope::User, RememberScope::Project] {
+    for (scope, trusted) in [
+        (RememberScope::User, false),
+        (RememberScope::Project, false),
+        (RememberScope::SharedProject, true),
+        (RememberScope::SharedProject, false),
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let home = StorageLayout::under_home(temp.path().join("home"));
         let root = temp.path().join("checkout");
@@ -380,7 +476,7 @@ async fn personal_and_user_approvals_authorize_a_new_independent_session() {
         let mut first = agent(call(), probes(&trace), None);
         first.scheduler.approvals =
             ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(Remember(scope)));
-        let files = ApprovalFiles::new(&home, project.clone());
+        let files = ApprovalFiles::new(&home, project.clone()).with_workspace_trust(trusted);
         first.scheduler.approval_files = Some(files.clone());
         first.run().await.unwrap();
         assert_eq!(first.session.state().grants.active().count(), 1);
@@ -389,11 +485,13 @@ async fn personal_and_user_approvals_authorize_a_new_independent_session() {
         let mut sibling = agent(call(), probes(&trace), None);
         sibling.scheduler.approval_files = Some(files);
         let outcome = sibling.run().await.unwrap();
-        assert!(
-            recorded(&sibling, outcome.operations[0])
-                .get("approval")
-                .is_none()
-        );
+        let result = recorded(&sibling, outcome.operations[0]);
+        if scope == RememberScope::SharedProject && !trusted {
+            assert_eq!(result["is_error"], true);
+            assert_eq!(trace.seen.lock().unwrap().len(), 2);
+            continue;
+        }
+        assert!(result.get("approval").is_none());
         let config = Loader::new()
             .user_file(home.config_dir().join("config.toml"))
             .personal_file(home.personal_file(&project))

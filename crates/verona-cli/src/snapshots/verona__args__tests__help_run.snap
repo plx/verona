@@ -11,6 +11,15 @@ Arguments:
           The prompt. Omit it, or pass `-`, to read the prompt from standard input
 
 Options:
+      --command <NAME>
+          Run a registered Markdown command
+
+      --command-arg <VALUE>
+          Pass one command argument. Repeat to preserve argument boundaries
+
+      --command-grant <TOOL>
+          Approve a tool requested by the command for this scope attempt. Repeatable
+
       --role <ROLE>
           Run as this role instead of the configured default
 

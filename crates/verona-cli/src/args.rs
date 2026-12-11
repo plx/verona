@@ -57,6 +57,8 @@ pub(crate) enum Command {
     Models(crate::models::ModelsArgs),
     /// Manage credentials in the host credential store.
     Credentials(crate::credentials::CredentialArgs),
+    /// Inspect or change trust for a checkout.
+    Trust(crate::trust::TrustArgs),
     /// Inspect and validate layered configuration.
     Config(crate::config::ConfigArgs),
     /// Report recorded token usage and estimated USD cost.
@@ -77,6 +79,7 @@ impl Command {
             Self::Credentials(_) => "credentials",
             Self::Config(_) => "config",
             Self::Usage(_) => "usage",
+            Self::Trust(_) => "trust",
             Self::Doctor(_) => "doctor",
         }
     }
@@ -175,6 +178,23 @@ pub(crate) struct RunArgs {
     /// The prompt. Omit it, or pass `-`, to read the prompt from standard input.
     #[arg(value_name = "PROMPT")]
     pub(crate) prompt: Option<String>,
+
+    /// Run a registered Markdown command.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["prompt", "attachments"])]
+    pub(crate) command: Option<String>,
+
+    /// Pass one command argument. Repeat to preserve argument boundaries.
+    #[arg(
+        long = "command-arg",
+        requires = "command",
+        value_name = "VALUE",
+        allow_hyphen_values = true
+    )]
+    pub(crate) command_arguments: Vec<String>,
+
+    /// Approve a tool requested by the command for this scope attempt. Repeatable.
+    #[arg(long = "command-grant", requires = "command", value_name = "TOOL")]
+    pub(crate) command_grants: Vec<String>,
 
     /// Run as this role instead of the configured default.
     #[arg(long, value_name = "ROLE")]
@@ -622,6 +642,7 @@ mod tests {
             "inspect",
             "models",
             "credentials",
+            "trust",
             "config",
             "usage",
             "doctor",
