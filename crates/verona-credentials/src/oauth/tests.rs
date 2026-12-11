@@ -277,6 +277,53 @@ fn endpoints_reject_plaintext_credentials_in_urls_and_fragments() {
 }
 
 #[tokio::test]
+async fn transient_refresh_errors_preserve_the_grant_for_a_successful_retry() {
+    let server = MockServer::start().await;
+    let attempts = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(move |request: &Request| {
+            assert_eq!(fields(&request.body)["refresh_token"], "original");
+            match attempts.fetch_add(1, Ordering::SeqCst) {
+                0 => ResponseTemplate::new(503).set_body_string("private server details"),
+                1 => ResponseTemplate::new(429),
+                2 => ResponseTemplate::new(400)
+                    .set_body_json(json!({"error": "temporarily_unavailable"})),
+                _ => ResponseTemplate::new(200)
+                    .set_body_json(json!({"access_token": "recovered", "token_type": "bearer"})),
+            }
+        })
+        .expect(4)
+        .mount(&server)
+        .await;
+    let (_home, _, account) = fixture("recoverable");
+    account
+        .save(&Record {
+            client_id: "public".into(),
+            token_url: format!("{}/token", server.uri()),
+            access_token: "previous".into(),
+            refresh_token: Some("original".into()),
+            expires_at: Some(20),
+            refresh_at: Some(18),
+        })
+        .unwrap();
+    tokio::task::spawn_blocking(move || {
+        for _ in 0..3 {
+            assert!(matches!(
+                account.access_at(20),
+                Err(OAuthError::Unavailable)
+            ));
+        }
+        assert_eq!(
+            account.access_at(20).unwrap().unwrap().expose_secret(),
+            "recovered"
+        );
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn rejected_refresh_preserves_grant_and_omits_server_text_from_errors() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

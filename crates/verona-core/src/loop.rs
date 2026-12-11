@@ -319,6 +319,25 @@ pub struct FailureRecord {
     pub partial: Option<DecodedResponse>,
 }
 
+fn oauth_failure(error: &verona_credentials::oauth::OAuthError) -> ProviderError {
+    use verona_credentials::oauth::OAuthError;
+    use verona_provider::error::ErrorDetail;
+    match error {
+        OAuthError::Transport => {
+            ProviderError::Network(ErrorDetail::new("OAuth connection failed"))
+        }
+        OAuthError::Unavailable => {
+            ProviderError::Server(ErrorDetail::new("OAuth issuer temporarily unavailable"))
+        }
+        OAuthError::Expired | OAuthError::Refresh | OAuthError::Denied => ProviderError::Auth(
+            ErrorDetail::new("OAuth authorization expired or was rejected; sign in again"),
+        ),
+        _ => ProviderError::InvalidRequest(ErrorDetail::new(
+            "could not use the configured OAuth account",
+        )),
+    }
+}
+
 const fn provider_failure_kind() -> ErrorKind {
     ErrorKind::Provider
 }
@@ -866,9 +885,12 @@ impl AgentLoop {
             .wait(&mut self.session, Some(invocation), refresh)
             .await
             .ok_or(ProviderError::Cancelled)?
-            .ok()
-            .and_then(Result::ok)
-            .flatten()
+            .map_err(|_| {
+                ProviderError::Server(verona_provider::error::ErrorDetail::new(
+                    "OAuth credential worker stopped",
+                ))
+            })?
+            .map_err(|error| oauth_failure(&error))?
             .ok_or_else(|| {
                 ProviderError::Auth(verona_provider::error::ErrorDetail::new(
                     "OAuth authorization is unavailable; sign in again",
@@ -1731,6 +1753,19 @@ mod tests {
                 operation_id: outcome.operations[1]
             }
         );
+    }
+
+    #[test]
+    fn transient_oauth_refresh_errors_enter_the_transport_retry_policy() {
+        use verona_credentials::oauth::OAuthError;
+        for error in [OAuthError::Transport, OAuthError::Unavailable] {
+            assert!(oauth_failure(&error).is_retryable());
+        }
+        for error in [OAuthError::Denied, OAuthError::Expired, OAuthError::Refresh] {
+            let error = oauth_failure(&error);
+            assert!(matches!(error, ProviderError::Auth(_)));
+            assert!(!error.is_retryable());
+        }
     }
 
     #[tokio::test]

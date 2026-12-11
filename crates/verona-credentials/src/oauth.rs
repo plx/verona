@@ -52,6 +52,9 @@ pub enum OAuthError {
     /// The HTTP request failed or its response exceeded the body limit.
     #[error("the OAuth endpoint could not be reached or returned an oversized response")]
     Transport,
+    /// The issuer asked for a later retry or temporarily failed to serve a request.
+    #[error("the OAuth service is temporarily unavailable")]
+    Unavailable,
     /// The token endpoint rejected the exchange or supplied unusable tokens.
     #[error("the OAuth token exchange failed")]
     Exchange,
@@ -246,7 +249,7 @@ impl OAuthAccount {
                         .base()
                         .exchange_refresh_token(&token)
                         .request(&http::Http::new()?)
-                        .map_err(|_| OAuthError::Refresh)
+                        .map_err(refresh_error)
                 })
                 .join()
                 .map_err(|_| OAuthError::Transport)?
@@ -276,6 +279,28 @@ impl OAuthAccount {
         let value = serde_json::to_string(record).map_err(|_| OAuthError::Record)?;
         self.store.add(&self.name, &ApiKey::new(value))?;
         Ok(())
+    }
+}
+
+fn refresh_error(
+    error: oauth2::RequestTokenError<OAuthError, oauth2::basic::BasicErrorResponse>,
+) -> OAuthError {
+    use oauth2::RequestTokenError;
+    use oauth2::basic::BasicErrorResponseType;
+    match error {
+        RequestTokenError::Request(error) => error,
+        RequestTokenError::ServerResponse(response) => match response.error() {
+            BasicErrorResponseType::Extension(name)
+                if matches!(name.as_str(), "server_error" | "temporarily_unavailable") =>
+            {
+                OAuthError::Unavailable
+            }
+            BasicErrorResponseType::InvalidGrant
+            | BasicErrorResponseType::InvalidClient
+            | BasicErrorResponseType::UnauthorizedClient => OAuthError::Refresh,
+            _ => OAuthError::Exchange,
+        },
+        RequestTokenError::Parse(..) | RequestTokenError::Other(_) => OAuthError::Exchange,
     }
 }
 

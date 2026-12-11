@@ -52,6 +52,15 @@ impl oauth2::SyncHttpClient for Http {
             .body(body)
             .send()
             .map_err(|_| OAuthError::Transport)?;
+        let status = response.status();
+        if status.is_server_error()
+            || matches!(
+                status,
+                reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::REQUEST_TIMEOUT
+            )
+        {
+            return Err(OAuthError::Unavailable);
+        }
         let mut result = oauth2::http::Response::builder().status(response.status());
         *result.headers_mut().ok_or(OAuthError::Transport)? = response.headers().clone();
         let mut bytes = Vec::new();
