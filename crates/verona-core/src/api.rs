@@ -1,1 +1,245 @@
-//! Stub owned by #116: Engine API: commands in, events out, read interfaces.
+//! Session reads and journal-backed client subscriptions (#116, #396).
+//!
+//! A reader can catch up on a closed writer or follow an active session.
+//! Sequence numbers always refer to the journal, including facts that do
+//! not have a client-facing event.
+
+use std::{collections::VecDeque, sync::Arc};
+
+use futures::{StreamExt, stream, stream::BoxStream};
+use tokio::sync::broadcast;
+use verona_model::{
+    apply::ApplyError,
+    event::{DecodeError, RawEvent},
+    id::{ObjectRef, Seq, SessionId},
+    state::SessionState,
+};
+use verona_protocol::event::ClientEvent;
+use verona_store::{
+    journal::{Journal, JournalError},
+    objects::{Digest, Object, ObjectError, ObjectStore},
+};
+
+use crate::session::{Session, SessionEnv};
+
+mod transcript;
+
+/// A durable frontier or a preview belonging to that frontier. Both pass
+/// through the same channel on the writer's thread in commit order.
+#[derive(Debug, Clone)]
+pub(crate) enum Notice {
+    Committed(Seq),
+    Preview { at: Seq, event: Arc<ClientEvent> },
+}
+
+/// Failure reading the session journal or materializing a recorded fact.
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    /// The session does not exist.
+    #[error("session {0} has no events")]
+    Missing(SessionId),
+    /// The journal could not be read.
+    #[error(transparent)]
+    Journal(#[from] JournalError),
+    /// The journal envelope could not be decoded.
+    #[error(transparent)]
+    Decode(#[from] DecodeError),
+    /// A recorded event was refused by the reducer.
+    #[error(transparent)]
+    Apply(#[from] ApplyError),
+    /// An immutable object could not be read.
+    #[error(transparent)]
+    Object(#[from] ObjectError),
+    /// An immutable object did not match its recorded type.
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    /// A text object's bytes were invalid.
+    #[error(transparent)]
+    Text(#[from] std::string::FromUtf8Error),
+    /// A recorded value cannot be represented by this client protocol version.
+    #[error("unsupported {0}")]
+    Unsupported(&'static str),
+}
+
+/// Read handle to a session. Clones can follow the same writer with
+/// independent cursors. Keeping a reader alive does not keep the writer alive.
+#[derive(Clone)]
+pub struct SessionReader {
+    session: SessionId,
+    journal: Arc<dyn Journal>,
+    objects: Arc<dyn ObjectStore>,
+    live: Option<broadcast::WeakSender<Notice>>,
+}
+
+impl std::fmt::Debug for SessionReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionReader")
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// Reads the committed state and follows this writer's future commits
+    /// and provider previews.
+    #[must_use]
+    pub fn reader(&self) -> SessionReader {
+        SessionReader {
+            session: self.id(),
+            journal: self.env().journal.clone(),
+            objects: self.env().store.clone(),
+            live: Some(self.notices.downgrade()),
+        }
+    }
+}
+
+impl SessionReader {
+    /// Opens the durable history without starting a writer.
+    ///
+    /// # Errors
+    ///
+    /// When the session is missing or its journal cannot be read.
+    pub fn open(env: &SessionEnv, session: SessionId) -> Result<Self, ApiError> {
+        let reader = Self {
+            session,
+            journal: env.journal.clone(),
+            objects: env.store.clone(),
+            live: None,
+        };
+        if reader.head()? == Seq::ZERO {
+            return Err(ApiError::Missing(session));
+        }
+        Ok(reader)
+    }
+
+    /// The session this handle reads.
+    #[must_use]
+    pub const fn id(&self) -> SessionId {
+        self.session
+    }
+
+    /// The complete reduced state at a single journal frontier, including
+    /// context paths and revisions, scopes and attempts, and invocation records.
+    ///
+    /// # Errors
+    ///
+    /// When the journal cannot be read or reduced.
+    pub fn state(&self) -> Result<SessionState, ApiError> {
+        let mut state = SessionState::default();
+        for row in self.journal.read_events(&self.session, Seq::ZERO)? {
+            state.apply(&verona_model::apply::AnyEvent::from_raw(row)?)?;
+        }
+        Ok(state)
+    }
+
+    /// Reads an immutable object referenced by the state, including exact
+    /// request bytes, context items, scope goals, or invocation output.
+    ///
+    /// # Errors
+    ///
+    /// When the object is missing or corrupt.
+    pub fn object(&self, reference: ObjectRef) -> Result<Object, ApiError> {
+        Ok(self.objects.get(&Digest::from_bytes(*reference.digest()))?)
+    }
+
+    /// The last committed journal sequence number.
+    ///
+    /// # Errors
+    ///
+    /// When the journal cannot be read.
+    pub fn head(&self) -> Result<Seq, ApiError> {
+        Ok(self.journal.head(&self.session.to_string())?)
+    }
+
+    /// Replays durable client events strictly after `after`, then (on a
+    /// live reader) follows the writer. A slow subscriber recovers from
+    /// the journal. Previews are live only. The stream ends when the writer
+    /// closes and all remaining durable events have been delivered.
+    ///
+    /// # Errors
+    ///
+    /// When the initial frontier or a subsequent journal fact cannot be read.
+    pub fn subscribe(
+        &self,
+        after: Seq,
+    ) -> Result<BoxStream<'static, Result<ClientEvent, ApiError>>, ApiError> {
+        let live = self
+            .live
+            .as_ref()
+            .and_then(broadcast::WeakSender::upgrade)
+            .map(|tx| tx.subscribe());
+        // Install the receiver before taking the snapshot so an append
+        // concurrent with subscription cannot fall between these operations.
+        let target = self.head()?;
+        let cursor = Cursor {
+            reader: self.clone(),
+            live,
+            after,
+            target,
+            state: SessionState::default(),
+            rows: VecDeque::new(),
+        };
+        Ok(stream::try_unfold(cursor, |mut cursor| async move {
+            Ok(cursor.next().await?.map(|event| (event, cursor)))
+        })
+        .boxed())
+    }
+}
+
+struct Cursor {
+    reader: SessionReader,
+    live: Option<broadcast::Receiver<Notice>>,
+    after: Seq,
+    target: Seq,
+    state: SessionState,
+    rows: VecDeque<RawEvent>,
+}
+
+impl Cursor {
+    async fn next(&mut self) -> Result<Option<ClientEvent>, ApiError> {
+        loop {
+            let seq = self.state.applied_through_seq.unwrap_or(Seq::ZERO);
+            if seq < self.target {
+                if self.rows.is_empty() {
+                    self.rows = self
+                        .reader
+                        .journal
+                        .read_events(&self.reader.session, seq)?
+                        .into();
+                }
+                let row = self
+                    .rows
+                    .pop_front()
+                    .ok_or(ApiError::Missing(self.reader.session))?;
+                let visible = row.seq > self.after;
+                if let Some(event) = transcript::project(
+                    self.reader.objects.as_ref(),
+                    &mut self.state,
+                    row,
+                    visible,
+                )? {
+                    return Ok(Some(event));
+                }
+                continue;
+            }
+            let Some(live) = &mut self.live else {
+                return Ok(None);
+            };
+            match live.recv().await {
+                Ok(Notice::Committed(head)) => self.target = self.target.max(head),
+                Ok(Notice::Preview { at, event }) if at >= self.target && at >= self.after => {
+                    return Ok(Some((*event).clone()));
+                }
+                Ok(Notice::Preview { .. }) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    *live = live.resubscribe();
+                    self.target = self.reader.head()?;
+                }
+                Err(broadcast::error::RecvError::Closed) => {
+                    self.live = None;
+                    self.target = self.reader.head()?;
+                }
+            }
+        }
+    }
+}

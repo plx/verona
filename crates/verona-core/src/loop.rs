@@ -636,7 +636,7 @@ impl AgentLoop {
                 ));
             }
             self.events
-                .update(self.session.id(), invocation, &event, accumulator.usage());
+                .update(&self.session, invocation, &event, accumulator.usage());
         }
         let response = accumulator.finish();
         if response.is_complete() {
