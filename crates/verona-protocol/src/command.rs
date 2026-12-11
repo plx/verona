@@ -492,6 +492,14 @@ mod tests {
                     grants: vec!["read".into()],
                 },
             ),
+            ClientCommand::new(
+                "cmd-9",
+                Command::AnswerQuestion {
+                    session,
+                    operation: SequentialIdGen::new().next_id(),
+                    answer: QuestionAnswer::Option { number: 2 },
+                },
+            ),
         ]
     }
 
@@ -517,6 +525,16 @@ mod tests {
                 },
             ),
             ClientCommand::new("cmd-21", Command::Shutdown { session: None }),
+            ClientCommand::new(
+                "cmd-26",
+                Command::AnswerQuestion {
+                    session,
+                    operation: SequentialIdGen::new().next_id(),
+                    answer: QuestionAnswer::Text {
+                        text: "Violet".into(),
+                    },
+                },
+            ),
             answer("cmd-22", ApprovalAnswer::AllowOnce),
             answer(
                 "cmd-25",
