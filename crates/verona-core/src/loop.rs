@@ -193,6 +193,8 @@ pub enum LoopStop {
     /// The iteration guard was reached. The context is still valid: every
     /// tool call made has its result.
     IterationLimit,
+    /// A configured session or scope budget stopped further work.
+    BudgetLimit(crate::budgets::BudgetStop),
 }
 
 /// What one [`AgentLoop::run`] did.
@@ -211,6 +213,15 @@ pub struct RunOutcome {
 /// Why a run stopped with an error. The loop is idle again.
 #[derive(Debug, thiserror::Error)]
 pub enum LoopError {
+    /// The versioned budget notice could not be rendered.
+    #[error(transparent)]
+    BudgetNotice(#[from] verona_prompt::template::TemplateError),
+    /// Usage history or a referenced price/response could not be read.
+    #[error("could not read budget history: {0}")]
+    BudgetHistory(#[from] crate::api::ApiError),
+    /// A cumulative budget stopped further dispatch.
+    #[error("{0}")]
+    BudgetReached(crate::budgets::BudgetStop),
     /// The final output contract was invalid or the correction budget was exhausted.
     #[error(transparent)]
     Output(#[from] OutputError),
@@ -377,6 +388,7 @@ pub struct AgentLoop {
     pub(crate) scheduler: SchedulerConfig,
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
+    pub(crate) budgets: crate::budgets::Meter,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
     cache_plan: Option<(
@@ -498,6 +510,7 @@ impl AgentLoop {
             events: InvocationEvents::new(),
             scheduler: SchedulerConfig::default(),
             steering: RunInput::default(),
+            budgets: crate::budgets::Meter::default(),
         })
     }
 
@@ -560,6 +573,16 @@ impl AgentLoop {
         let stop = self
             .iterate(&mut invocations, &mut operations, &mut structured_output)
             .await;
+        let stop = match (
+            self.steering.budget_stop.take(),
+            self.steering.timer_failure.take(),
+            stop,
+        ) {
+            (_, Some(error), Ok(LoopStop::Interrupted)) => Err(error),
+            (Some(reason), _, Ok(LoopStop::Interrupted))
+            | (_, _, Err(LoopError::BudgetReached(reason))) => Ok(LoopStop::BudgetLimit(reason)),
+            (_, _, result) => result,
+        };
         self.steering = RunInput::default();
         self.enter(LoopState::Idle);
         if let Err(LoopError::Role(error)) = &stop {
@@ -598,8 +621,10 @@ impl AgentLoop {
             let invocation_id = input.invocation_id;
             let response = output.response;
             let accepted = self.accept(&input, &response, output.output_ref, attempt)?;
-
             if !accepted.calls.is_empty() {
+                if let Some(reason) = self.check_budgets()? {
+                    self.steering.stop_for_budget(reason);
+                }
                 self.enter(LoopState::RunningOperations);
                 operations.extend(
                     self.run_operations(
@@ -620,6 +645,9 @@ impl AgentLoop {
                 return Ok(LoopStop::Interrupted);
             }
             let pending = self.session.include_queued_messages()?;
+            if let Some(reason) = self.check_budgets()? {
+                return Ok(LoopStop::BudgetLimit(reason));
+            }
             if matches!(
                 response.stop,
                 Some(StopReason::EndTurn | StopReason::StopSequence { .. })
@@ -1654,6 +1682,169 @@ mod tests {
         h.provider.push(Turn::new().text("Recovered."));
         let outcome = h.agent.run().await.expect("run again");
         assert_eq!(outcome.stop, LoopStop::EndTurn);
+    }
+
+    fn budget(agent: &mut AgentLoop, setting: &str) {
+        let config = verona_config::load::Loader::new()
+            .flag(setting)
+            .load()
+            .unwrap();
+        agent.session_mut().apply_config(&config).unwrap();
+    }
+
+    async fn budget_notices(h: &Harness) -> Vec<String> {
+        use futures::TryStreamExt;
+        let reader = crate::api::SessionReader::open(&h.env, h.agent.session.id()).unwrap();
+        reader
+            .subscribe(Seq::ZERO)
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event {
+                verona_protocol::event::ClientEvent::Durable(e) => match e.event {
+                    verona_protocol::event::Durable::Notice(n) => Some(n.text),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn budget_warns_stops_and_reopens_without_another_charge() {
+        use crate::budgets::{BudgetStop, Metric};
+        use verona_provider::event::Usage;
+        let counts = |input, output, cache| Usage {
+            input_tokens: Some(input),
+            output_tokens: Some(output),
+            cache_read_tokens: Some(cache),
+            ..Default::default()
+        };
+        let turn = Turn::new().usage(counts(3, 2, 3)).text("first");
+        let next = Turn::new()
+            .expect(Matcher::contains_text("8 of 10"))
+            .usage(counts(1, 1, 0))
+            .text("next");
+        let mut h = Harness::new(Script::new().turn(turn).turn(next), 10);
+        budget(&mut h.agent, "budgets.session.tokens=10");
+        assert_eq!(h.agent.run().await.unwrap().stop, LoopStop::EndTurn);
+        assert_eq!(h.provider.canonical_requests().len(), 1);
+        assert_eq!(
+            budget_notices(&h).await,
+            ["Budget session/tokens is at 8 of 10."]
+        );
+        h.agent
+            .submit(&Item::text(Role::User, "another turn"))
+            .unwrap();
+        let stop = LoopStop::BudgetLimit(BudgetStop {
+            scope: None,
+            metric: Metric::Tokens,
+            limit: 10,
+            spent: Some(10),
+        });
+        assert_eq!(h.agent.run().await.unwrap().stop, stop);
+        let notices = budget_notices(&h).await;
+        assert_eq!(notices.len(), 2);
+        assert!(notices[1].contains("reached its limit of 10"));
+        let reopened = Session::open(h.env.clone(), h.agent.session.id()).unwrap();
+        h.agent = AgentLoop::start(reopened, h.agent.setup.clone()).unwrap();
+        let res = h.agent.run().await.unwrap();
+        assert_eq!(res.stop, stop);
+        assert_eq!(res.invocations, []);
+        assert_eq!(h.state().controls.budgets["session/tokens"].spent, 10);
+        assert_eq!(budget_notices(&h).await, notices);
+    }
+
+    #[tokio::test]
+    async fn budget_stops_on_unknown_usage_and_price_without_repeating_the_notice() {
+        for (key, metric) in [
+            ("tokens", crate::budgets::Metric::Tokens),
+            ("cost_microusd", crate::budgets::Metric::CostMicrousd),
+        ] {
+            let mut h = Harness::new(
+                Script::new().turn(Turn::new().model("unpriced").text("done")),
+                10,
+            );
+            budget(&mut h.agent, &format!("budgets.session.{key}=10"));
+            let stop = LoopStop::BudgetLimit(crate::budgets::BudgetStop {
+                scope: None,
+                metric,
+                limit: 10,
+                spent: None,
+            });
+            assert_eq!(h.agent.run().await.unwrap().stop, stop);
+            let reopened = Session::open(h.env.clone(), h.agent.session.id()).unwrap();
+            h.agent = AgentLoop::start(reopened, h.agent.setup.clone()).unwrap();
+            assert_eq!(h.agent.run().await.unwrap().stop, stop);
+            assert_eq!(h.provider.canonical_requests().len(), 1);
+            assert_eq!(budget_notices(&h).await.len(), 1);
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+        #[test]
+        fn budget_replay_preserves_cumulative_tokens_across_any_reopen_sequence(
+            charges in proptest::collection::vec((0u64..50, 0u64..50, proptest::bool::ANY), 1..7)
+        ) {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+            rt.block_on(async {
+                let mut h = Harness::new(Script::new(), 10);
+                budget(&mut h.agent, "budgets.session.tokens=10000");
+                let mut total = 0;
+                for (input, output, reopen) in charges {
+                    if reopen {
+                        let s = Session::open(h.env.clone(), h.agent.session.id()).unwrap();
+                        h.agent = AgentLoop::start(s, h.agent.setup.clone()).unwrap();
+                    }
+                    h.provider.push(Turn::new().usage(verona_provider::event::Usage {
+                        input_tokens: Some(input), output_tokens: Some(output), ..Default::default()
+                    }).text("done"));
+                    h.agent.submit(&Item::text(Role::User, "another run")).unwrap();
+                    assert_eq!(h.agent.run().await.unwrap().stop, LoopStop::EndTurn);
+                    total += input + output;
+                    assert_eq!(h.state().controls.budgets["session/tokens"].spent, total);
+                }
+            });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn budget_wall_timer_warns_and_cancels_a_stalled_response() {
+        let mut h = Harness::new(
+            Script::new().turn(
+                Turn::new()
+                    .delay(std::time::Duration::from_secs(180))
+                    .text("late"),
+            ),
+            10,
+        );
+        budget(&mut h.agent, "budgets.session.elapsed_ms=60000");
+        let outcome = h.agent.run().await.unwrap();
+        assert_eq!(
+            outcome.stop,
+            LoopStop::BudgetLimit(crate::budgets::BudgetStop {
+                scope: None,
+                metric: crate::budgets::Metric::ElapsedMs,
+                spent: Some(60000),
+                limit: 60000
+            })
+        );
+        assert_eq!(outcome.invocations.len(), 1);
+        assert_eq!(
+            h.state()
+                .invocations
+                .get(outcome.invocations[0])
+                .unwrap()
+                .status,
+            DispatchStatus::Failed
+        );
+        let notices = budget_notices(&h).await;
+        assert_eq!(notices.len(), 2);
+        assert!(notices[0].contains("48000 of 60000"));
+        assert!(notices[1].contains("reached its limit of 60000"));
     }
 
     #[tokio::test]

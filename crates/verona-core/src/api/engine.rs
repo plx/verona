@@ -564,8 +564,9 @@ impl SessionHandle {
                 .next_id::<verona_model::id::CommandId>()
                 .to_string(),
         );
-        self.dispatch(&id, &Action::Message(Arc::new(Incoming::notice(notice)?)))
-            .await
+        let input = Incoming::notice(notice)
+            .map_err(|e| ErrorInfo::new(ErrorKind::Internal, e.to_string()))?;
+        self.dispatch(&id, &Action::Message(Arc::new(input))).await
     }
 
     async fn dispatch(&self, command_id: &CommandId, action: &Action) -> CommandResult {

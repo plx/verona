@@ -56,6 +56,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Language server commands and file detection. |
 | `[instructions]` | `verona-instructions` | Instruction file precedence and external imports. |
+| `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions and scopes. |
 
 <!-- END generated configuration sections -->
 

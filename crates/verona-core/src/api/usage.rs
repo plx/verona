@@ -70,22 +70,29 @@ impl SessionReader {
             if !dispatched.contains(&record.invocation_id()) && !record.model_received() {
                 continue;
             }
-            let (frozen, role, provider) = frozen_identity(self.objects.as_ref(), &record.input)?;
-            let response = recorded_response(self.objects.as_ref(), record)?.unwrap_or_default();
             session.invocations.insert(
                 record.invocation_id(),
-                InvocationUsage {
-                    role,
-                    provider,
-                    model: response
-                        .model
-                        .unwrap_or_else(|| frozen.config.model.to_string()),
-                    usage: response.usage,
-                },
+                invocation_usage(self.objects.as_ref(), record)?,
             );
         }
         Ok((session, state))
     }
+}
+
+pub(crate) fn invocation_usage(
+    store: &dyn ObjectStore,
+    record: &InvocationRecord,
+) -> Result<InvocationUsage, ApiError> {
+    let (frozen, role, provider) = frozen_identity(store, &record.input)?;
+    let response = recorded_response(store, record)?.unwrap_or_default();
+    Ok(InvocationUsage {
+        role,
+        provider,
+        model: response
+            .model
+            .unwrap_or_else(|| frozen.config.model.to_string()),
+        usage: response.usage,
+    })
 }
 
 fn recorded_response(

@@ -170,6 +170,65 @@ async fn stdin_tools_instructions_and_all_three_outputs_use_the_real_binary() {
 }
 
 #[tokio::test]
+async fn context_inspection_subtracts_the_claude_frame_before_estimating_the_entry() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let run = fixture
+        .command(&server.uri())
+        .args([
+            "--model",
+            "claude-opus-5-5",
+            "--output-format",
+            "json",
+            "hello, world",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let session: Value = serde_json::from_slice(&run.stdout).unwrap();
+    let inspect = std::process::Command::new(env!("CARGO_BIN_EXE_verona"))
+        .current_dir(&fixture.0)
+        .env("VERONA_HOME", fixture.0.join("home"))
+        .args([
+            "inspect",
+            "context",
+            "--session",
+            session["session"].as_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        inspect.status.success(),
+        "{}",
+        String::from_utf8_lossy(&inspect.stderr)
+    );
+    let context: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(context["estimator"], "ctok-0.1.3-v4.8");
+    let user = context["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["content"]["role"] == "user")
+        .unwrap();
+    assert_eq!(
+        user["estimated_tokens"],
+        4 + verona_tokens::heuristic::MESSAGE_OVERHEAD_TOKENS
+    );
+}
+
+#[tokio::test]
 async fn provider_failure_returns_a_structured_result_and_exit_one() {
     let server = MockServer::start().await;
     Mock::given(method("POST")).respond_with(ResponseTemplate::new(401).set_body_json(json!({"type":"error","error":{"type":"authentication_error","message":"Fixture rejected the key."}}))).mount(&server).await;
@@ -684,6 +743,46 @@ fn responses_reply(body: &Value) -> ResponseTemplate {
         format!("data: {created}\n\ndata: {completed}\n\n"),
         "text/event-stream",
     )
+}
+
+#[tokio::test]
+async fn session_cost_budget_stops_before_a_proposed_write_and_reports_its_reason() {
+    let server = MockServer::start().await;
+    let response = response_with(
+        &json!({"type":"tool_use","id":"write-after-budget","name":"write","input":{}}),
+        &json!({"type":"input_json_delta","partial_json":r#"{"path":"late","content":"late"}"#}),
+        "tool_use",
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let f = Fixture::new();
+    for limit in [0, 2] {
+        let out = f
+            .command(&server.uri())
+            .args([
+                "--permission-mode",
+                "bypass",
+                "-c",
+                &format!("budgets.session.cost_microusd={limit}"),
+                "-o",
+                "json",
+                "write late",
+            ])
+            .output()
+            .await
+            .unwrap();
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{result}");
+        assert_eq!(result["status"], "budget_limit", "{result}");
+        assert!(result["error"].as_str().unwrap().contains(&format!(
+            "budget session/cost_microusd reached its limit of {limit}"
+        )));
+        assert!(!f.0.join("late").exists());
+    }
 }
 
 #[tokio::test]

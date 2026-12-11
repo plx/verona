@@ -159,6 +159,9 @@ fn render_result(
                 "stopped",
                 Some(format!("model stopped: {reason:?}")),
             ),
+            LoopStop::BudgetLimit(reason) => {
+                (Exit::Failure, "budget_limit", Some(reason.to_string()))
+            }
             LoopStop::IterationLimit => (
                 Exit::Failure,
                 "iteration_limit",

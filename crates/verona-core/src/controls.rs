@@ -326,8 +326,8 @@ impl Session {
         Ok(())
     }
 
-    /// Applies an explicit refresh of the session's `roles`, `providers`
-    /// and the `permissions` and `checks` sections from the layered loader.
+    /// Applies an explicit refresh of the session's roles, providers, permissions,
+    /// budget limits and after-edit checks from the layered loader.
     /// Removed keys disappear with the previous snapshot. The source of each
     /// contribution is recorded with the values it supplied.
     ///
@@ -351,15 +351,27 @@ impl Session {
         }
         let layers = config.layers();
         let mut contributions = vec![toml::Table::new(); layers.len()];
-        for (key, provenance) in config.provenance_under(&KeyPath::root()) {
-            if !matches!(
+        // Only the host controls spending limits. A checkout cannot raise a
+        // ceiling chosen by the caller. Keep provenance for the winning leaves.
+        let host = Config::from_layers(
+            config.schema().clone(),
+            layers
+                .iter()
+                .filter(|layer| !matches!(layer.layer(), Layer::Project | Layer::Local))
+                .cloned()
+                .collect(),
+        )?;
+        let budget = KeyPath::new(["budgets"]);
+        crate::budgets::Limits::parse(host.get(&budget))?;
+        let root = KeyPath::root();
+        let effective = config.provenance_under(&root).filter(|(key, _)| {
+            matches!(
                 key.segments().first().map(String::as_str),
                 Some("roles" | "providers" | "permissions")
-            ) {
-                continue;
-            }
-            // Repeated applications can have the same layer and origin.
-            // Only the last contributor owns the winning value.
+            )
+        });
+        for (key, provenance) in effective.chain(host.provenance_under(&budget)) {
+            // Only the latest contributing layer with this source owns it.
             if let Some((index, value)) =
                 layers.iter().enumerate().rev().find_map(|(index, layer)| {
                     let value = key.lookup(layer.values())?;
@@ -516,6 +528,39 @@ mod tests {
             .flag(format!("permissions.default_mode={mode}"))
             .load()
             .expect("config")
+    }
+
+    #[test]
+    fn budgets_preserve_host_ceilings_and_reject_invalid_values_before_commit() {
+        let host = LayerData::from_toml(
+            Layer::User,
+            "user.toml",
+            "[budgets.session]\ncost_microusd=100",
+        )
+        .unwrap();
+        let checkout = LayerData::from_toml(
+            Layer::Project,
+            "project.toml",
+            "[budgets.session]\ncost_microusd=999999\ntokens=10",
+        )
+        .unwrap();
+        let config = Config::from_layers(
+            verona_config::schema::Schema::builtin(),
+            vec![host, checkout],
+        )
+        .unwrap();
+        let mut session = Session::create(env()).unwrap();
+        session.apply_config(&config).unwrap();
+        let settings = session.settings().unwrap();
+        let limits = crate::budgets::Limits::parse(settings.ambient.get("budgets")).unwrap();
+        assert_eq!(limits.session.cost_microusd, Some(100));
+        assert_eq!(limits.session.tokens, None);
+        let head = session.head();
+        for bad in ["budgets.session.tokens=-1", "budgets.scope.unknown=10"] {
+            let config = Loader::new().flag(bad).load().unwrap();
+            assert!(session.apply_config(&config).is_err());
+            assert_eq!(session.head(), head);
+        }
     }
 
     #[test]
