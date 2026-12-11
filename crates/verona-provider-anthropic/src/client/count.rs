@@ -16,6 +16,8 @@ use super::AnthropicClient;
 use crate::error::map_http_error;
 use crate::lower::PROVIDER;
 
+const COUNT_BETA: &str = "token-counting-2024-11-01";
+
 #[derive(Debug)]
 struct AnthropicEstimator<'a> {
     client: &'a AnthropicClient,
@@ -99,7 +101,7 @@ impl TokenEstimator for AnthropicEstimator<'_> {
         url.path_segments_mut()
             .expect("the validated base URL supports paths")
             .push("count_tokens");
-        let request = self
+        let mut request = self
             .client
             .build_post(
                 url,
@@ -109,6 +111,23 @@ impl TokenEstimator for AnthropicEstimator<'_> {
                 self.credentials,
             )
             .map_err(backend_error)?;
+        // Preserve the selected feature betas and add the count compatibility
+        // flag used by Anthropic's beta SDK. Stable counting needs no flag.
+        if request.headers().contains_key("anthropic-beta") {
+            let mut flags: Vec<_> = input
+                .headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("anthropic-beta"))
+                .flat_map(|(_, value)| value.split(','))
+                .map(str::trim)
+                .filter(|flag| !flag.is_empty())
+                .collect();
+            if !flags.contains(&COUNT_BETA) {
+                flags.push(COUNT_BETA);
+            }
+            let header = http::HeaderValue::from_str(&flags.join(",")).map_err(backend_error)?;
+            request.headers_mut().insert("anthropic-beta", header);
+        }
         // Anthropic gives token counting a request limit separate from Messages generation.
         let response = self
             .client

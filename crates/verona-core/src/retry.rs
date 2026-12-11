@@ -255,6 +255,13 @@ impl AgentLoop {
             let result = self.stream(invocation, request.clone(), provider).await;
             let elapsed = started.elapsed();
             self.enter(LoopState::Committing);
+            let attempt = |outcome, input_reconciliation| TransportAttempt {
+                number,
+                max_attempts,
+                elapsed,
+                input_reconciliation,
+                outcome,
+            };
             let error = match result {
                 Ok(response) => {
                     let output_ref = self.session.put_json(&response)?;
@@ -262,13 +269,7 @@ impl AgentLoop {
                     let observed = self.observe(
                         invocation,
                         intent,
-                        &TransportAttempt {
-                            number,
-                            max_attempts,
-                            elapsed,
-                            input_reconciliation: reconcile(estimate, &response),
-                            outcome,
-                        },
+                        &attempt(outcome, reconcile(estimate, &response)),
                     )?;
                     return Ok((
                         observed,
@@ -293,20 +294,8 @@ impl AgentLoop {
                 },
                 Err(reason) => TransportOutcome::GaveUp { error_ref, reason },
             };
-            let observed = self.observe(
-                invocation,
-                intent,
-                &TransportAttempt {
-                    number,
-                    max_attempts,
-                    elapsed,
-                    input_reconciliation: record
-                        .partial
-                        .as_ref()
-                        .and_then(|r| reconcile(estimate, r)),
-                    outcome,
-                },
-            )?;
+            let check = record.partial.as_ref().and_then(|r| reconcile(estimate, r));
+            let observed = self.observe(invocation, intent, &attempt(outcome, check))?;
             let delay = match decision {
                 Ok((delay, _)) => delay,
                 Err(stop) => {
