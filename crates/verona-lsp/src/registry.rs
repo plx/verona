@@ -1,0 +1,210 @@
+//! Host language-server definitions, file detection and executable discovery (#182).
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::Value;
+use thiserror::Error;
+use verona_config::{
+    layer::Layer,
+    load::{Config, ConfigError},
+};
+
+/// A server command and the file extensions handled by each LSP language ID.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    /// Absolute executable path or program name on the host search path.
+    pub command: PathBuf,
+    /// Literal command arguments, with no shell expansion.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Language IDs mapped to extensions without a leading dot.
+    pub languages: BTreeMap<String, Vec<String>>,
+    /// JSON value returned to the server's configuration requests.
+    #[serde(default)]
+    pub settings: Value,
+    /// Optional host installer, as a program followed by literal arguments.
+    #[serde(default)]
+    pub install: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Section {
+    servers: BTreeMap<String, Definition>,
+}
+
+/// Invalid configuration, an unavailable program or a failed installation.
+#[derive(Debug, Error)]
+pub enum RegistryError {
+    /// Loading the host configuration failed.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    /// A definition is empty, ambiguous or invalid.
+    #[error("invalid language server definition: {0}")]
+    Invalid(String),
+    /// Failed to find the configured executable.
+    #[error("language server executable not found: {}", .0.display())]
+    Missing(PathBuf),
+}
+
+/// Validated definitions indexed by file extension.
+#[derive(Debug)]
+pub struct Registry {
+    pub(crate) definitions: BTreeMap<String, Definition>,
+    extensions: BTreeMap<String, (String, String)>,
+}
+
+impl Registry {
+    /// Load built-in Rust and C-family definitions plus host overrides. Project
+    /// and checkout-local layers cannot supply a command or installer.
+    ///
+    /// # Errors
+    /// Reports invalid host configuration or overlapping file extensions.
+    pub fn from_config(config: &Config) -> Result<Self, RegistryError> {
+        let host = Config::from_layers(
+            config.schema().clone(),
+            config
+                .layers()
+                .iter()
+                .filter(|layer| !matches!(layer.layer(), Layer::Project | Layer::Local))
+                .cloned()
+                .collect(),
+        )?;
+        let custom = host.section::<Section>("lsp")?.unwrap_or_default();
+        let mut definitions = BTreeMap::new();
+        for (server, languages) in [
+            ("rust-analyzer", vec![("rust", vec!["rs"])]),
+            (
+                "clangd",
+                vec![
+                    ("c", vec!["c"]),
+                    ("cpp", vec!["cc", "cpp", "cxx", "h", "hh", "hpp", "hxx"]),
+                ],
+            ),
+        ] {
+            definitions.insert(
+                server.to_owned(),
+                Definition {
+                    command: server.into(),
+                    args: Vec::new(),
+                    settings: Value::Null,
+                    install: Vec::new(),
+                    languages: languages
+                        .into_iter()
+                        .map(|(lang, ext)| {
+                            (lang.into(), ext.into_iter().map(str::to_owned).collect())
+                        })
+                        .collect(),
+                },
+            );
+        }
+        definitions.extend(custom.servers);
+        Self::new(definitions)
+    }
+
+    /// Use the supplied definitions as the complete registry.
+    ///
+    /// # Errors
+    /// Returns the invalid definition or conflicting extension.
+    pub fn new(definitions: BTreeMap<String, Definition>) -> Result<Self, RegistryError> {
+        let mut extensions = BTreeMap::new();
+        for (name, def) in &definitions {
+            if name.is_empty()
+                || !program_path(&def.command)
+                || def.languages.is_empty()
+                || def
+                    .install
+                    .first()
+                    .is_some_and(|s| !program_path(Path::new(s)))
+            {
+                return Err(RegistryError::Invalid(name.clone()));
+            }
+            for (language, suffixes) in &def.languages {
+                if language.is_empty() || suffixes.is_empty() {
+                    return Err(RegistryError::Invalid(format!(
+                        "{name}: missing language or extensions"
+                    )));
+                }
+                for ext in suffixes {
+                    if ext.is_empty() || ext.contains(['.', '/', '\\']) {
+                        return Err(RegistryError::Invalid(format!(
+                            "{name}: invalid extension {ext}"
+                        )));
+                    }
+                    if extensions
+                        .insert(ext.to_ascii_lowercase(), (name.clone(), language.clone()))
+                        .is_some()
+                    {
+                        return Err(RegistryError::Invalid(format!(
+                            "{name}: ambiguous extension {ext}"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            definitions,
+            extensions,
+        })
+    }
+
+    /// Detect the server name and LSP language ID for a file.
+    #[must_use]
+    pub fn detect(&self, path: &Path) -> Option<(&str, &str)> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        self.extensions
+            .get(&ext)
+            .map(|(s, l)| (s.as_str(), l.as_str()))
+    }
+}
+
+fn program_path(path: &Path) -> bool {
+    path.is_absolute()
+        || matches!(path.components().next(), Some(Component::Normal(_)))
+            && path.components().count() == 1
+}
+
+/// Resolve a program against absolute host PATH entries. Explicit paths must
+/// also be absolute, keeping the project directory out of binary discovery.
+pub(crate) fn locate(program: &Path, search: &[PathBuf]) -> Option<PathBuf> {
+    let candidates = if program.is_absolute() {
+        vec![program.to_owned()]
+    } else {
+        search
+            .iter()
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join(program))
+            .collect()
+    };
+    candidates.into_iter().find_map(|p| {
+        if executable(&p) {
+            return Some(p);
+        }
+        #[cfg(windows)]
+        if p.extension().is_none() {
+            let exe = p.with_extension("exe");
+            if executable(&exe) {
+                return Some(exe);
+            }
+        }
+        None
+    })
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+#[cfg(not(unix))]
+fn executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+pub(crate) fn search_path() -> Vec<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
+}

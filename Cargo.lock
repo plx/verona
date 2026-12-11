@@ -3355,6 +3355,7 @@ dependencies = [
  "verona-decision",
  "verona-exec",
  "verona-instructions",
+ "verona-lsp",
  "verona-model",
  "verona-permissions",
  "verona-prompt",
@@ -3509,9 +3510,12 @@ dependencies = [
  "async-lsp",
  "lsp-types 0.97.0",
  "proptest",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",
+ "url",
+ "verona-config",
 ]
 
 [[package]]

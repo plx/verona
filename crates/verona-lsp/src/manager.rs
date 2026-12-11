@@ -1,0 +1,305 @@
+//! Lazy per-root language servers and open-buffer recovery after a crash (#182).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use lsp_types::{Uri, WorkspaceFolder};
+use thiserror::Error;
+use tokio::{process::Command, time::timeout};
+use url::Url;
+
+use crate::client::{Client, ClientOptions, Error as ClientError};
+use crate::registry::{Definition, Registry, RegistryError, locate, search_path};
+
+/// Registry, path or server failures during a managed operation.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// No server handles this file under the configured roots.
+    #[error("no managed language server for {}", .0.display())]
+    Unmanaged(PathBuf),
+    /// Failed to resolve a host filesystem path or execute an installer.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// Failed to locate a server executable or installer.
+    #[error(transparent)]
+    Registry(#[from] RegistryError),
+    /// The installer failed or exceeded its deadline.
+    #[error("language server installer failed for {0}")]
+    Install(String),
+    /// The language server rejected or failed an operation.
+    #[error(transparent)]
+    Client(#[from] ClientError),
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    root: PathBuf,
+    server: String,
+}
+#[derive(Debug)]
+struct Document {
+    language: String,
+    text: String,
+}
+#[derive(Debug, Default)]
+struct Instance {
+    client: Option<Client>,
+    documents: BTreeMap<Uri, Document>,
+}
+
+/// A server process is shared by the supported languages within one root.
+/// A disconnect is recovered on the next access. Open buffers are restored
+/// from the last accepted edits, including changes that have never been saved.
+#[derive(Debug)]
+pub struct Manager {
+    registry: Registry,
+    roots: Vec<PathBuf>,
+    instances: BTreeMap<Key, Instance>,
+    search: Vec<PathBuf>,
+    allow_install: bool,
+    timeout: Duration,
+}
+
+enum Edit {
+    Open(String),
+    Replace(String),
+    Close,
+}
+
+impl Manager {
+    /// Register existing workspace directories. Nested roots take precedence.
+    /// No process is started and installation is disabled by default.
+    ///
+    /// # Errors
+    /// Reports missing roots and paths that are not directories.
+    pub fn new(
+        registry: Registry,
+        roots: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<Self, Error> {
+        let mut ordered = Vec::new();
+        for root in roots {
+            let root = root.canonicalize()?;
+            if !root.is_dir() {
+                return Err(Error::Unmanaged(root));
+            }
+            ordered.push(root);
+        }
+        ordered.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+        Ok(Self {
+            registry,
+            roots: ordered,
+            instances: BTreeMap::new(),
+            search: search_path(),
+            allow_install: false,
+            timeout: Duration::from_secs(30),
+        })
+    }
+
+    /// Allow a host-defined installer when a configured binary is missing.
+    #[must_use]
+    pub fn with_installation(mut self, enabled: bool) -> Self {
+        self.allow_install = enabled;
+        self
+    }
+
+    /// Set the initialization, request and installation deadline.
+    #[must_use]
+    pub fn with_timeout(mut self, duration: Duration) -> Self {
+        self.timeout = duration;
+        self
+    }
+
+    /// Obtain the live server for a file; an open document is not required.
+    /// A request that lost its connection is left to the caller to retry.
+    ///
+    /// # Errors
+    /// Reports an unmanaged file, startup failure or failed buffer resync.
+    pub async fn client(&mut self, path: &Path) -> Result<&Client, Error> {
+        let (key, _, _) = self.route(path)?;
+        let instance = self.instance(key).await?;
+        instance
+            .client
+            .as_ref()
+            .ok_or_else(|| ClientError::Closed.into())
+    }
+
+    /// Open a document with its current in-memory text.
+    ///
+    /// # Errors
+    /// Reports unmanaged paths, duplicate opens and server failures.
+    pub async fn open(&mut self, path: &Path, text: String) -> Result<(), Error> {
+        self.edit(path, Edit::Open(text)).await
+    }
+
+    /// Replace the content of an already open buffer.
+    ///
+    /// # Errors
+    /// Reports unopened documents, unsupported sync or server failures.
+    pub async fn replace(&mut self, path: &Path, text: String) -> Result<(), Error> {
+        self.edit(path, Edit::Replace(text)).await
+    }
+
+    /// Close a document and remove it from future crash recovery.
+    ///
+    /// # Errors
+    /// Reports unopened documents and server failures.
+    pub async fn close(&mut self, path: &Path) -> Result<(), Error> {
+        self.edit(path, Edit::Close).await
+    }
+
+    fn route(&self, path: &Path) -> Result<(Key, Uri, String), Error> {
+        // Editors can open files before their first save. Resolve the parent to
+        // keep symlinks and nested roots consistent for these buffers too.
+        if !path.is_absolute() {
+            return Err(Error::Unmanaged(path.to_owned()));
+        }
+        let real = match path.canonicalize() {
+            Ok(real) => real,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let dir = path
+                    .parent()
+                    .ok_or_else(|| Error::Unmanaged(path.to_owned()))?;
+                dir.canonicalize()?.join(
+                    path.file_name()
+                        .ok_or_else(|| Error::Unmanaged(path.to_owned()))?,
+                )
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let root = self
+            .roots
+            .iter()
+            .find(|p| real.starts_with(p))
+            .ok_or_else(|| Error::Unmanaged(real.clone()))?;
+        let (server, language) = self
+            .registry
+            .detect(&real)
+            .ok_or_else(|| Error::Unmanaged(real.clone()))?;
+        Ok((
+            Key {
+                root: root.clone(),
+                server: server.into(),
+            },
+            file_uri(&real)?,
+            language.into(),
+        ))
+    }
+
+    async fn instance(&mut self, key: Key) -> Result<&mut Instance, Error> {
+        let def = &self.registry.definitions[&key.server];
+        let root = key.root.clone();
+        let instance = self.instances.entry(key).or_default();
+        if instance.client.as_ref().is_none_or(Client::disconnected) {
+            // Drop the old process even if spawning or resyncing the replacement fails.
+            instance.client = None;
+            let executable =
+                executable(def, &self.search, self.allow_install, self.timeout).await?;
+            let mut command = Command::new(executable);
+            command.current_dir(&root).args(&def.args);
+            let mut client = Client::spawn(
+                &mut command,
+                ClientOptions {
+                    folders: vec![WorkspaceFolder {
+                        uri: file_uri(&root)?,
+                        name: root
+                            .file_name()
+                            .unwrap_or(root.as_os_str())
+                            .to_string_lossy()
+                            .into_owned(),
+                    }],
+                    settings: def.settings.clone(),
+                    timeout: self.timeout,
+                },
+            )
+            .await?;
+            timeout(self.timeout, async {
+                for (uri, doc) in &instance.documents {
+                    client.reopen(uri, &doc.language, &doc.text).await?;
+                }
+                Ok::<(), ClientError>(())
+            })
+            .await
+            .map_err(|_| ClientError::Timeout("reopening buffers"))??;
+            instance.client = Some(client);
+        }
+        Ok(instance)
+    }
+
+    async fn edit(&mut self, path: &Path, edit: Edit) -> Result<(), Error> {
+        let (key, uri, language) = self.route(path)?;
+        let instance = self.instance(key).await?;
+        let client = instance.client.as_mut().expect("initialized");
+        match edit {
+            Edit::Open(text) => {
+                client.open(uri.clone(), &language, text.clone())?;
+                instance.documents.insert(uri, Document { language, text });
+            }
+            Edit::Replace(text) => {
+                client.replace(&uri, text.clone())?;
+                instance
+                    .documents
+                    .get_mut(&uri)
+                    .expect("open document")
+                    .text = text;
+            }
+            Edit::Close => {
+                client.close(&uri)?;
+                instance.documents.remove(&uri);
+            }
+        }
+        Ok(())
+    }
+
+    /// Shut down every live server, attempting each even if one fails.
+    ///
+    /// # Errors
+    /// Returns the first shutdown error.
+    pub async fn shutdown(self) -> Result<(), Error> {
+        let mut result = Ok(());
+        for instance in self.instances.into_values() {
+            if let Some(client) = instance.client
+                && !client.disconnected()
+            {
+                result = result.and(client.shutdown().await.map_err(Error::from));
+            }
+        }
+        result
+    }
+}
+
+fn file_uri(path: &Path) -> Result<Uri, Error> {
+    Url::from_file_path(path)
+        .ok()
+        .and_then(|url| url.as_str().parse().ok())
+        .ok_or_else(|| Error::Unmanaged(path.to_owned()))
+}
+
+async fn executable(
+    def: &Definition,
+    search: &[PathBuf],
+    allow_install: bool,
+    limit: Duration,
+) -> Result<PathBuf, Error> {
+    if let Some(path) = locate(&def.command, search) {
+        return Ok(path);
+    }
+    if let Some((installer, args)) = def.install.split_first().filter(|_| allow_install) {
+        let program = locate(Path::new(installer), search)
+            .ok_or_else(|| RegistryError::Missing(installer.into()))?;
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let status = timeout(limit, command.status())
+            .await
+            .map_err(|_| Error::Install(installer.clone()))??;
+        if !status.success() {
+            return Err(Error::Install(installer.clone()));
+        }
+    }
+    locate(&def.command, search).ok_or_else(|| RegistryError::Missing(def.command.clone()).into())
+}

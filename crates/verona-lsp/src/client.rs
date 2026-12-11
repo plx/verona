@@ -171,6 +171,12 @@ impl Client {
         Ok(client)
     }
 
+    /// Whether either stdio task has observed a disconnect.
+    #[must_use]
+    pub fn disconnected(&self) -> bool {
+        self.connection.is_closed()
+    }
+
     /// Capabilities returned by the server's initialize response.
     #[must_use]
     pub fn capabilities(&self) -> &ServerCapabilities {
@@ -227,6 +233,22 @@ impl Client {
         self.last_version = version;
         self.documents.insert(uri, text);
         Ok(())
+    }
+
+    // A restarted server may have more buffers to restore than the bounded
+    // writer queue can hold at once. Wait for the writer before retrying.
+    pub(super) async fn reopen(
+        &mut self,
+        uri: &Uri,
+        language: &str,
+        text: &str,
+    ) -> Result<(), Error> {
+        loop {
+            match self.open(uri.clone(), language, text.to_owned()) {
+                Err(Error::Busy) => self.connection.writable().await?,
+                result => return result,
+            }
+        }
     }
 
     /// Replace an open document and advance its version. Incremental servers
