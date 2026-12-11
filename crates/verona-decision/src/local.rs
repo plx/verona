@@ -1,1 +1,394 @@
-//! Stub owned by #163: Decision models: open weights through an OpenAI-compatible server.
+//! Score typed options with one-token log probabilities from a local or private
+//! OpenAI-compatible chat completions server (#163).
+
+use std::{collections::BTreeMap, fmt::Write, time::Instant};
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use minijinja::{Environment, UndefinedBehavior};
+use reqwest::Url;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use thiserror::Error;
+use verona_config::{layer::Layer, load::Config};
+use verona_provider::{
+    adapter::Credentials,
+    http::{HttpClient, HttpConfig, HttpError},
+    ratelimit::TokenBudget,
+};
+
+use crate::{
+    answer::DecisionAnswer,
+    backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
+    question::{DecisionQuestion, DecisionState, QuestionKind},
+};
+
+const MARKERS: &[u8] = b"ABCDEFGHIJKLMNOPQRST";
+const DEFAULT_SYSTEM: &str = "Choose from the listed options using the supplied state. Respond with the single letter assigned to your choice.";
+const DEFAULT_TEMPLATE: &str = "STATE:\n{{ state }}\n\nQUESTION: {{ question }}\nOPTIONS:\n{{ options }}\nReturn one option letter.";
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct DecisionSection {
+    pub(super) rules: Vec<crate::rules::Rule>,
+    local: Option<LocalConfig>,
+}
+
+/// Host settings for one served model or model family.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalConfig {
+    /// Full HTTP(S) chat-completions endpoint, including the API mount path.
+    pub endpoint: String,
+    /// Model ID as advertised by the server.
+    pub model: String,
+    /// Optional system instruction replacing the default single-letter contract.
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    /// Optional `MiniJinja` user prompt using `state`, `question` and `options`.
+    #[serde(default)]
+    pub user_template: Option<String>,
+    /// Temperature used when normalizing label logits, e.g. the model's fitted
+    /// calibration temperature. Defaults to one.
+    #[serde(default = "unit_temperature")]
+    pub calibration_temperature: f64,
+    /// Optional server-specific chat-template settings, such as `enable_thinking`.
+    #[serde(default)]
+    pub chat_template_kwargs: BTreeMap<String, Value>,
+}
+fn unit_temperature() -> f64 {
+    1.0
+}
+
+/// A configuration could not be loaded, validated or compiled.
+#[derive(Debug, Error)]
+pub enum LocalError {
+    /// Layered configuration was malformed.
+    #[error(transparent)]
+    Config(#[from] verona_config::load::ConfigError),
+    /// An invalid endpoint, model, template or temperature.
+    #[error("invalid local decision configuration: {0}")]
+    Invalid(&'static str),
+    /// The HTTP client could not be initialized.
+    #[error(transparent)]
+    Http(#[from] HttpError),
+}
+
+/// Keyless local inference. Each question gets one independent forward pass.
+/// Missing option scores cause escalation rather than an invented probability.
+#[derive(Debug)]
+pub struct LocalBackend {
+    http: HttpClient,
+    endpoint: Url,
+    config: LocalConfig,
+    templates: Environment<'static>,
+    name: String,
+}
+
+impl LocalBackend {
+    /// Build a backend with the host's shared HTTP client.
+    ///
+    /// # Errors
+    /// Rejects invalid configuration and malformed prompt templates.
+    pub fn new(config: LocalConfig, http: HttpClient) -> Result<Self, LocalError> {
+        let endpoint = Url::parse(&config.endpoint).map_err(|_| LocalError::Invalid("endpoint"))?;
+        if !matches!(endpoint.scheme(), "http" | "https")
+            || endpoint.host().is_none()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.query().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err(LocalError::Invalid(
+                "expected an HTTP(S) endpoint without credentials, query or fragment",
+            ));
+        }
+        if config.model.trim().is_empty() {
+            return Err(LocalError::Invalid("empty model ID"));
+        }
+        if !config.calibration_temperature.is_finite() || config.calibration_temperature <= 0.0 {
+            return Err(LocalError::Invalid(
+                "calibration temperature must be finite and positive",
+            ));
+        }
+        let mut templates = Environment::new();
+        templates.set_undefined_behavior(UndefinedBehavior::Strict);
+        templates
+            .add_template_owned(
+                "user",
+                config
+                    .user_template
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_TEMPLATE.into()),
+            )
+            .map_err(|_| LocalError::Invalid("invalid user prompt template"))?;
+        let name = format!("local/{}", config.model);
+        Ok(Self {
+            http,
+            endpoint,
+            config,
+            templates,
+            name,
+        })
+    }
+
+    /// Load the optional host-owned decision.local section. A repository cannot
+    /// choose the endpoint to which the caller sends its decision state.
+    ///
+    /// # Errors
+    /// Reports invalid host settings or an unavailable HTTP transport.
+    pub fn from_config(config: &Config) -> Result<Option<Self>, LocalError> {
+        let host = Config::from_layers(
+            config.schema().clone(),
+            config
+                .layers()
+                .iter()
+                .filter(|l| !matches!(l.layer(), Layer::Project | Layer::Local))
+                .cloned()
+                .collect(),
+        )?;
+        let section = host
+            .section::<DecisionSection>("decision")?
+            .unwrap_or_default();
+        section
+            .local
+            .map(|settings| Self::new(settings, HttpClient::new(HttpConfig::default())?))
+            .transpose()
+    }
+
+    fn body(
+        &self,
+        state: &DecisionState,
+        question: &DecisionQuestion,
+    ) -> Result<Vec<u8>, DecisionError> {
+        let labels = question.labels();
+        if labels.len() > MARKERS.len() {
+            return Err(DecisionError::Unsupported {
+                message: "a chat top-logprob response can score at most 20 offered options".into(),
+            });
+        }
+        let mut options = String::new();
+        for (i, (label, marker)) in labels.iter().zip(MARKERS).enumerate() {
+            if i > 0 {
+                options.push('\n');
+            }
+            let _ = write!(options, "{}. {label}", char::from(*marker));
+            if let QuestionKind::Choice { options: described } = question.kind() {
+                let _ = write!(options, " -- {}", described[i].description);
+            }
+        }
+        let render = || {
+            self.templates.get_template("user")?.render(minijinja::context! {
+            state => state.to_string(), question => question.instructions(), options => options,
+        })
+        };
+        let user = render().map_err(|_| DecisionError::Unsupported {
+            message: "could not render the configured decision prompt".into(),
+        })?;
+        let mut body = json!({"model": self.config.model, "stream":false, "max_tokens":1, "temperature":1,
+        "logprobs":true, "top_logprobs":20, "messages":[
+            {"role":"system","content":self.config.system_prompt.as_deref().unwrap_or(DEFAULT_SYSTEM)},
+            {"role":"user","content":user}
+        ]});
+        if !self.config.chat_template_kwargs.is_empty() {
+            body["chat_template_kwargs"] = json!(&self.config.chat_template_kwargs);
+        }
+        serde_json::to_vec(&body).map_err(|_| invalid("invalid decision request"))
+    }
+
+    async fn score(
+        &self,
+        body: Vec<u8>,
+        question: &DecisionQuestion,
+    ) -> Result<DecisionAnswer, DecisionError> {
+        let bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
+        let budget = TokenBudget {
+            input: bytes.div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
+            output: 1,
+        };
+        let request = self
+            .http
+            .post(self.endpoint.clone())
+            .header("Content-Type", "application/json")
+            .body(body)
+            .build()
+            .map_err(|_| invalid("could not build request"))?;
+        let response = self
+            .http
+            .execute_model(request, "local-decision", Credentials::None, budget)
+            .await
+            .map_err(transport)?;
+        let mut stream = response.into_byte_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(transport)?;
+            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                return Err(invalid("oversized one-token response"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let wire: Completion = serde_json::from_slice(&bytes)
+            .map_err(|_| invalid("expected chat completion with token log probabilities"))?;
+        let [choice] = wire.choices.as_slice() else {
+            return Err(invalid("expected one completion choice"));
+        };
+        let [position] = choice.logprobs.content.as_slice() else {
+            return Err(invalid("expected exactly one scored token position"));
+        };
+        position.answer(question, self.config.calibration_temperature)
+    }
+}
+
+#[async_trait]
+impl DecisionBackend for LocalBackend {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    async fn answer(
+        &self,
+        state: &DecisionState,
+        questions: &[DecisionQuestion],
+    ) -> Result<DecisionResponse, DecisionError> {
+        let start = Instant::now();
+        let mut answers = Vec::with_capacity(questions.len());
+        for question in questions {
+            answers.push(self.score(self.body(state, question)?, question).await?);
+        }
+        Ok(DecisionResponse {
+            answers,
+            usage: DecisionUsage {
+                cost_usd: None,
+                latency: start.elapsed(),
+            },
+        })
+    }
+}
+
+fn invalid(message: &'static str) -> DecisionError {
+    DecisionError::InvalidResponse {
+        message: message.into(),
+    }
+}
+fn transport(error: HttpError) -> DecisionError {
+    match error {
+        HttpError::FirstByteTimeout { after } | HttpError::IdleTimeout { after, .. } => {
+            DecisionError::Timeout { after }
+        }
+        err => DecisionError::Unavailable {
+            message: err.status().map_or_else(
+                || "local inference transport failed".into(),
+                |s| format!("local inference server returned {s}"),
+            ),
+        },
+    }
+}
+
+#[derive(Deserialize)]
+struct Completion {
+    choices: Vec<Choice>,
+}
+#[derive(Deserialize)]
+struct Choice {
+    logprobs: Logprobs,
+}
+#[derive(Deserialize)]
+struct Logprobs {
+    content: Vec<Position>,
+}
+#[derive(Deserialize)]
+struct Position {
+    #[serde(flatten)]
+    sampled: Token,
+    top_logprobs: Vec<Token>,
+}
+#[derive(Deserialize)]
+struct Token {
+    token: String,
+    logprob: f64,
+}
+
+impl Position {
+    fn answer(
+        &self,
+        question: &DecisionQuestion,
+        temperature: f64,
+    ) -> Result<DecisionAnswer, DecisionError> {
+        let count = question.labels().len();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut scored = Vec::new();
+        for token in self
+            .top_logprobs
+            .iter()
+            .chain(std::iter::once(&self.sampled))
+        {
+            // The sampled token is also normally in top_logprobs. Count a
+            // textual token only once, including at the boundary of the top K.
+            if !seen.insert(&token.token) {
+                continue;
+            }
+            if !token.logprob.is_finite() || token.logprob > 0.0 {
+                return Err(invalid("invalid token log probability"));
+            }
+            let [marker] = token.token.trim_ascii().as_bytes() else {
+                continue;
+            };
+            if let Some(i) = MARKERS[..count].iter().position(|m| m == marker) {
+                // OpenAI uses -9999 for a sampled token without a usable score.
+                if token.logprob.to_bits() != (-9999.0_f64).to_bits() {
+                    scored.push((i, token.logprob));
+                }
+            }
+        }
+        if (0..count).any(|i| !scored.iter().any(|(s, _)| *s == i)) {
+            return Err(invalid(
+                "server omitted a log probability for an offered option",
+            ));
+        }
+        let max = scored
+            .iter()
+            .map(|(_, p)| *p)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut weights = vec![0.0; count];
+        for (i, p) in scored {
+            weights[i] += ((p - max) / temperature).exp();
+        }
+        let sum: f64 = weights.iter().sum();
+        DecisionAnswer::for_question(question, weights.into_iter().map(|w| w / sum))
+            .map_err(|_| invalid("could not normalize option scores"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    use super::*;
+    use crate::question::DecisionOption;
+
+    proptest! {
+        #[test]
+        fn normalizing_log_scores_preserves_order_and_is_invariant_under_a_common_shift(
+            scores in prop::collection::vec(-700_i32..=0, 2..=20),
+            shift in 0_i32..700, temperature in 1_u16..200,
+        ) {
+            let question = DecisionQuestion::choice("Select", (0..scores.len())
+                .map(|i| DecisionOption::new(i.to_string(), "fixture"))).unwrap();
+            let score = |offset| {
+                let top = scores.iter().zip(MARKERS).map(|(s,m)| json!({
+                    "token":char::from(*m).to_string(), "logprob":f64::from(*s-offset)/10.0
+                })).collect::<Vec<_>>();
+                let position: Position = serde_json::from_value(json!({"token":"A","logprob":top[0]["logprob"],"top_logprobs":top})).unwrap();
+                position.answer(&question, f64::from(temperature)/10.0).unwrap()
+            };
+            let initial = score(0);
+            let shifted = score(shift);
+            prop_assert_eq!(initial.top(), shifted.top());
+            prop_assert!((initial.probabilities().iter().map(|p| p.probability).sum::<f64>()-1.0).abs() < 1e-12);
+            for (a,b) in initial.probabilities().iter().zip(shifted.probabilities()) {
+                prop_assert!((a.probability-b.probability).abs() < 1e-12);
+            }
+        }
+    }
+}

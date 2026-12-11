@@ -115,3 +115,17 @@ confidence = 0.9
 ```
 
 The configured confidence is between zero and one and is evaluated by the decision point's existing threshold policy. If no rule applies, the consultation escalates. A higher configuration layer can replace the rules array. This backend is available to consumers of the decision API.
+
+## Local decision models
+
+A host can score typed questions with a model served by vLLM or llama.cpp's OpenAI-compatible chat endpoint. Each option is assigned a single letter in the prompt. The backend requests the first position's token log probabilities and normalizes the available scores over the offered options. If any option is missing or the question exceeds the endpoint's 20-alternative limit, the decision escalates. This path uses no provider key or bundled model weights.
+
+```toml
+[decision.local]
+endpoint = "http://127.0.0.1:8000/v1/chat/completions"
+model = "my-local-classifier"
+calibration_temperature = 1.0
+chat_template_kwargs = { enable_thinking = false }
+```
+
+Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)
