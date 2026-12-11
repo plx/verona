@@ -80,10 +80,11 @@ impl Host {
     }
 }
 
-async fn issuer(resource: &str) -> MockServer {
+async fn issuer(resource: &str, grants: u64) -> MockServer {
     let web = MockServer::start().await;
     let name = web.uri();
     let resource = resource.to_owned();
+    let visits = AtomicUsize::new(0);
     Mock::given(method("GET"))
         .and(path("/authorize"))
         .respond_with(move |r: &Request| {
@@ -91,7 +92,12 @@ async fn issuer(resource: &str) -> MockServer {
             assert_eq!(fields["client_id"], CLIENT);
             assert_eq!(fields["resource"], resource);
             assert_eq!(fields["code_challenge_method"], "S256");
-            assert_eq!(fields["scope"], "tools");
+            let expected = if visits.fetch_add(1, Ordering::SeqCst) == 0 {
+                "tools"
+            } else {
+                "tools extra"
+            };
+            assert_eq!(fields["scope"], expected);
             let mut redirect = Url::parse(&fields["redirect_uri"]).expect("loopback redirect");
             redirect
                 .query_pairs_mut()
@@ -100,7 +106,7 @@ async fn issuer(resource: &str) -> MockServer {
                 .append_pair("iss", &name);
             ResponseTemplate::new(302).insert_header("location", redirect.as_str())
         })
-        .expect(2)
+        .expect(grants)
         .mount(&web)
         .await;
     let sequence = AtomicUsize::new(0);
@@ -117,7 +123,7 @@ async fn issuer(resource: &str) -> MockServer {
                 "token_type":"Bearer","expires_in":3600
             }))
         })
-        .expect(2)
+        .expect(grants)
         .mount(&web)
         .await;
     web
@@ -130,8 +136,12 @@ async fn resource(web: &MockServer, revoked: Arc<AtomicBool>, rejected: Arc<Atom
             || authorization == Some("Bearer mock-access-0") && revoked.load(Ordering::SeqCst)
         {
             rejected.fetch_add(1, Ordering::SeqCst);
-            return ResponseTemplate::new(401)
-                .insert_header("WWW-Authenticate", "Bearer error=\"invalid_token\"");
+            let challenge = if authorization.is_some() {
+                "Bearer error=\"invalid_token\", scope=\"tools extra\""
+            } else {
+                "Bearer"
+            };
+            return ResponseTemplate::new(401).insert_header("WWW-Authenticate", challenge);
         }
         assert!(matches!(authorization, Some("Bearer mock-access-0" | "Bearer mock-access-1")));
         let request: Value = r.body_json().expect("JSON-RPC request");
@@ -170,7 +180,7 @@ fn browser(prompts: Arc<AtomicUsize>) -> impl Fn(&Url) -> Result<(), OAuthError>
 #[tokio::test]
 async fn approved_remote_source_signs_in_reuses_the_grant_and_reauthorizes_a_rejected_tool_call() {
     let web = MockServer::start().await;
-    let issuer = issuer(&format!("{}/mcp", web.uri())).await;
+    let issuer = issuer(&format!("{}/mcp", web.uri()), 2).await;
     let host = Host::new(&issuer.uri(), &web.uri());
     let prompts = Arc::new(AtomicUsize::new(0));
     let rejected = Arc::new(AtomicUsize::new(0));
@@ -202,6 +212,11 @@ async fn approved_remote_source_signs_in_reuses_the_grant_and_reauthorizes_a_rej
     assert_eq!(response.joined_text(), "received");
     assert_eq!(prompts.load(Ordering::SeqCst), 2);
     assert_eq!(rejected.load(Ordering::SeqCst), 2);
+    let target = Target::new(&host.server.issuer, host.url.as_str()).unwrap();
+    assert_eq!(
+        host.store.granted_scopes(&target).unwrap(),
+        ["tools", "extra"]
+    );
     second.shutdown().await;
 }
 
@@ -298,4 +313,55 @@ fn audience_comparison_requires_the_approved_origin_path_segment_and_query() {
         );
         assert_eq!(endpoint.is_ok(), expected, "{raw}");
     }
+}
+
+#[tokio::test]
+async fn a_second_unauthorized_response_stops_without_a_second_login_or_replay() {
+    let web = MockServer::start().await;
+    let issuer = issuer(&format!("{}/mcp", web.uri()), 1).await;
+    Mock::given(path("/mcp"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .insert_header("WWW-Authenticate", "Bearer error=\"invalid_token\""),
+        )
+        .expect(2)
+        .mount(&web)
+        .await;
+    let host = Host::new(&issuer.uri(), &web.uri());
+    let prompts = Arc::new(AtomicUsize::new(0));
+    assert!(
+        McpSource::connect(
+            host.endpoint(browser(prompts.clone())),
+            Lifecycle::Discover,
+            LIMIT
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(prompts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn abandoning_a_browser_login_drops_its_callback_without_writing_a_grant() {
+    let host = Host::new("https://identity.example", "https://mcp.example");
+    let target = Target::new(&host.server.issuer, host.url.as_str()).unwrap();
+    let active = AtomicBool::new(true);
+    let result = host.store.sign_in_while(
+        &target,
+        &host.server,
+        &host.client,
+        &[],
+        || active.load(Ordering::SeqCst),
+        |_| {
+            active.store(false, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(verona_credentials::oauth::mcp::McpError::OAuth(
+            OAuthError::Cancelled
+        ))
+    ));
+    assert!(host.store.access_token(&target).unwrap().is_none());
 }

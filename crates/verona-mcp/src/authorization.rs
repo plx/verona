@@ -9,7 +9,7 @@ use rmcp::transport::{
     auth::{AuthorizationManager, AuthorizationMetadataSource, WWWAuthenticateParams},
     streamable_http_client::StreamableHttpError,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 use url::Url;
 use verona_credentials::{
     oauth::{
@@ -75,7 +75,7 @@ struct Settings {
     store: TokenStore,
     scopes: Vec<String>,
     present: Arc<Presentation>,
-    generation: Mutex<u64>,
+    generation: Arc<Mutex<u64>>,
 }
 
 impl fmt::Debug for AuthorizedEndpoint {
@@ -114,7 +114,7 @@ impl AuthorizedEndpoint {
             store,
             scopes,
             present: Arc::new(present),
-            generation: Mutex::new(0),
+            generation: Arc::new(Mutex::new(0)),
         })))
     }
 
@@ -141,7 +141,7 @@ impl AuthorizedEndpoint {
         rejected: Option<&ApiKey>,
         extra_scopes: Vec<String>,
     ) -> Result<ApiKey, Failure> {
-        let mut current = self.0.generation.lock().await;
+        let mut current = self.0.generation.clone().lock_owned().await;
         if let Some(token) = self.stored().await?
             && (*current != generation
                 || Some(token.expose_secret()) != rejected.map(ExposeSecret::expose_secret))
@@ -149,6 +149,7 @@ impl AuthorizedEndpoint {
             return Ok(token);
         }
         let settings = self.0.clone();
+        let (active, lifetime) = oneshot::channel::<()>();
         let token = tokio::task::spawn_blocking(move || {
             let mut scopes = settings.store.granted_scopes(&settings.target)?;
             for scope in settings.scopes.iter().cloned().chain(extra_scopes) {
@@ -156,20 +157,23 @@ impl AuthorizedEndpoint {
                     scopes.push(scope);
                 }
             }
-            settings.store.sign_in(
+            settings.store.sign_in_while(
                 &settings.target,
                 &settings.server,
                 &settings.client,
                 &scopes,
+                || !active.is_closed(),
                 |url| (settings.present)(url),
             )?;
-            settings.store.access_token(&settings.target)
+            let token = settings.store.access_token(&settings.target)?;
+            *current = current.wrapping_add(1);
+            Ok::<_, McpError>(token)
         })
         .await
         .map_err(|_| failure("MCP authorization worker stopped"))?
         .map_err(|_| failure("MCP authorization declined or failed"))?
         .ok_or_else(|| failure("MCP authorization did not provide an access token"))?;
-        *current = current.wrapping_add(1);
+        drop(lifetime);
         Ok(token)
     }
 

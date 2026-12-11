@@ -62,6 +62,9 @@ pub enum OAuthError {
     /// A refresh failed. The existing record is preserved.
     #[error("OAuth token refresh failed; sign in again if authorization has expired")]
     Refresh,
+    /// The calling host abandoned an interactive login.
+    #[error("OAuth sign-in cancelled")]
+    Cancelled,
     /// A stored, expired credential has no refresh token.
     #[error("the OAuth credential expired; sign in again")]
     Expired,
@@ -129,8 +132,21 @@ impl OAuthClient {
         authorization_url: &str,
         present: impl FnOnce(&Url) -> Result<(), OAuthError>,
     ) -> Result<(), OAuthError> {
+        self.sign_in_browser_while(account, authorization_url, || true, present)
+    }
+
+    fn sign_in_browser_while(
+        &self,
+        account: &OAuthAccount,
+        authorization_url: &str,
+        active: impl Fn() -> bool,
+        present: impl FnOnce(&Url) -> Result<(), OAuthError>,
+    ) -> Result<(), OAuthError> {
         crate::keychain::check_name(&account.name)?;
-        let tokens = browser::authorize(self, authorization_url, present)?;
+        let tokens = browser::authorize(self, authorization_url, &active, present)?;
+        if !active() {
+            return Err(OAuthError::Cancelled);
+        }
         account.replace(self, &tokens)
     }
 

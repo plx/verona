@@ -176,6 +176,26 @@ impl TokenStore {
         scopes: &[String],
         present: impl FnOnce(&Url) -> Result<(), OAuthError>,
     ) -> Result<(), McpError> {
+        self.sign_in_while(target, server, metadata, scopes, || true, present)
+    }
+
+    /// Signs in while a host request remains active. Cancelling the request stops the
+    /// loopback listener and prevents a later callback from replacing the stored grant.
+    ///
+    /// # Errors
+    /// Returns a cancellation, authorization or storage error.
+    pub fn sign_in_while(
+        &self,
+        target: &Target,
+        server: &ServerMetadata,
+        metadata: &ClientMetadata,
+        scopes: &[String],
+        active: impl Fn() -> bool,
+        present: impl FnOnce(&Url) -> Result<(), OAuthError>,
+    ) -> Result<(), McpError> {
+        if !active() {
+            return Err(OAuthError::Cancelled.into());
+        }
         if server.issuer != target.issuer {
             return Err(McpError::Issuer);
         }
@@ -189,9 +209,10 @@ impl TokenStore {
             server.authorization_response_iss_parameter_supported,
         ));
         client.scopes = scopes.to_vec();
-        Ok(client.sign_in_browser(
+        Ok(client.sign_in_browser_while(
             &self.account(target),
             &server.authorization_endpoint,
+            active,
             present,
         )?)
     }
