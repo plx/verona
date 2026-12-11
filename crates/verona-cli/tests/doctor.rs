@@ -1,0 +1,229 @@
+//! End-to-end setup diagnostics with isolated keys, config and storage (#293).
+
+use serde_json::Value;
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+use verona_model::id::{IdGen, SessionId, SystemIdGen};
+
+struct Setup(PathBuf);
+
+impl Setup {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "verona-doctor-test-{}",
+            SystemIdGen.next_id::<SessionId>()
+        ));
+        fs::create_dir_all(root.join("project/.verona")).expect("create test project");
+        Self(root)
+    }
+
+    fn doctor(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.0.join("home"))
+            .env("VERONA_HOME", self.0.join("store"))
+            .arg("doctor")
+            .arg("-C")
+            .arg(self.0.join("project"));
+        command
+    }
+
+    fn user_file(&self, text: &str) {
+        fs::create_dir_all(self.0.join("store/config")).expect("create user config directory");
+        fs::write(self.0.join("store/config/config.toml"), text).expect("write user config");
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn report(command: &mut Command, expected: i32) -> Vec<Value> {
+    let output = command.arg("--json").output().expect("run doctor");
+    assert_eq!(output.status.code(), Some(expected), "{output:?}");
+    let value: Value = serde_json::from_slice(&output.stdout).expect("single JSON report");
+    value["checks"].as_array().expect("checks").clone()
+}
+
+fn check<'a>(checks: &'a [Value], name: &str) -> &'a Value {
+    checks
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("missing {name}: {checks:?}"))
+}
+
+#[test]
+fn missing_key_exits_one_and_prints_an_actionable_fix_in_both_formats() {
+    let setup = Setup::new();
+    let output = setup.doctor().output().expect("run text doctor");
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert!(
+        text.contains("[failed] credentials.anthropic") && text.contains("Set ANTHROPIC_API_KEY")
+    );
+    let checks = report(&mut setup.doctor(), 1);
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "failed");
+    assert!(
+        check(&checks, "credentials.anthropic")["fix"]
+            .as_str()
+            .expect("fix")
+            .contains("ANTHROPIC_API_KEY")
+    );
+    assert_eq!(check(&checks, "role.main")["status"], "failed");
+    assert_eq!(check(&checks, "storage.data")["status"], "ok");
+    assert!(
+        !setup.0.join("store").exists(),
+        "diagnosis should leave a fresh installation untouched"
+    );
+}
+
+#[test]
+fn healthy_install_resolves_every_role_offline_and_keeps_secrets_out_of_both_formats() {
+    let setup = Setup::new();
+    setup.user_file("[credentials.anthropic]\nenv = ['FIXTURE_PROVIDER_TOKEN']\n");
+    let mut command = setup.doctor();
+    let secret = "example-secret-used-only-by-the-doctor-fixture";
+    command
+        .env("FIXTURE_PROVIDER_TOKEN", secret)
+        .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1");
+    let checks = report(&mut command, 0);
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "ok");
+    assert_eq!(check(&checks, "credentials.openai")["status"], "warning");
+    assert_eq!(check(&checks, "sandbox")["status"], "warning");
+    for name in verona_roles::defaults::BUILTIN_ROLES {
+        assert_eq!(check(&checks, &format!("role.{name}"))["status"], "ok");
+    }
+    assert!(
+        !serde_json::to_string(&checks)
+            .expect("serialize")
+            .contains(secret)
+    );
+    let Output {
+        stdout,
+        stderr,
+        status,
+    } = setup
+        .doctor()
+        .env("FIXTURE_PROVIDER_TOKEN", secret)
+        .output()
+        .expect("text output");
+    assert!(status.success());
+    for bytes in [stdout, stderr] {
+        assert!(!String::from_utf8_lossy(&bytes).contains(secret));
+    }
+    let checks = report(&mut setup.doctor(), 1);
+    let fix = check(&checks, "credentials.anthropic")["fix"]
+        .as_str()
+        .expect("fix");
+    assert!(fix.contains("FIXTURE_PROVIDER_TOKEN") && !fix.contains("ANTHROPIC_API_KEY"));
+}
+
+#[test]
+fn config_errors_report_location_and_independent_storage_failures_with_json_exit_one() {
+    let setup = Setup::new();
+    setup.user_file("[roles.bad\npassword = 'secret-settings-value'\n");
+    fs::write(setup.0.join("store/data"), "obstructed").expect("block data root");
+    let checks = report(&mut setup.doctor(), 1);
+    let config = check(&checks, "config");
+    assert_eq!(config["status"], "failed");
+    assert!(
+        config["message"]
+            .as_str()
+            .expect("message")
+            .contains("config.toml:")
+    );
+    assert!(
+        !serde_json::to_string(&checks)
+            .expect("serialize")
+            .contains("secret-settings-value")
+    );
+    assert_eq!(check(&checks, "storage.data")["status"], "failed");
+    assert_eq!(check(&checks, "storage.state")["status"], "ok");
+}
+
+#[test]
+fn flags_can_make_roles_unavailable_and_invalid_permissions_fail_independently() {
+    let setup = Setup::new();
+    let checks = report(
+        setup.doctor().env("ANTHROPIC_API_KEY", "fixture").args([
+            "-c",
+            "providers.priority.global=['openai']",
+            "-c",
+            "permissions.default_mode=invalid",
+        ]),
+        1,
+    );
+    assert_eq!(check(&checks, "role.main")["status"], "failed");
+    assert_eq!(check(&checks, "permissions")["status"], "failed");
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "ok");
+}
+
+#[test]
+fn project_helpers_and_servers_are_diagnosed_without_execution() {
+    let setup = Setup::new();
+    let marker = setup.0.join("did-run");
+    let marker = marker.to_str().expect("path");
+    fs::write(setup.0.join("project/.verona/config.toml"),format!(
+        "[credentials.anthropic]\nhelper = ['touch', '{marker}']\n[mcp.servers.beta]\nenabled = false\n"
+    )).expect("project config");
+    fs::write(
+        setup.0.join("project/.mcp.json"),
+        serde_json::json!({"mcpServers":{"alpha":{"command":"touch","args":[marker]}}}).to_string(),
+    )
+    .expect("project MCP manifest");
+    let checks = report(&mut setup.doctor(), 1);
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "failed");
+    assert_eq!(check(&checks, "server.beta")["status"], "ok");
+    assert_eq!(check(&checks, "server.alpha")["status"], "failed");
+    assert!(!setup.0.join("did-run").exists());
+    fs::write(setup.0.join("project/.mcp.json"), "bad JSON").expect("invalid MCP manifest");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    assert_eq!(check(&checks, "servers.project")["status"], "failed");
+}
+
+#[test]
+fn broken_session_directories_and_catalog_are_reported_even_if_their_parent_is_writable() {
+    let setup = Setup::new();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let project = PathBuf::from(
+        check(&checks, "storage.project")["message"]
+            .as_str()
+            .expect("project data path"),
+    );
+    fs::create_dir_all(project.join("catalog.db")).expect("obstruct catalog");
+    fs::write(project.join("sessions"), "obstruction").expect("obstruct sessions");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    assert_eq!(check(&checks, "storage.project")["status"], "ok");
+    assert_eq!(check(&checks, "storage.sessions")["status"], "failed");
+    assert_eq!(check(&checks, "storage.catalog")["status"], "failed");
+    assert_eq!(check(&checks, "storage.objects")["status"], "ok");
+}
+
+#[test]
+fn an_obstruction_under_the_object_store_fails_the_setup_check() {
+    let setup = Setup::new();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let staging = PathBuf::from(
+        check(&checks, "storage.objects.tmp")["message"]
+            .as_str()
+            .expect("staging path"),
+    );
+    assert!(!staging.exists());
+    fs::create_dir_all(staging.parent().expect("objects directory"))
+        .expect("create objects directory");
+    fs::write(&staging, "blocking file").expect("obstruct object staging");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    assert_eq!(check(&checks, "storage.objects.tmp")["status"], "failed");
+    assert_eq!(check(&checks, "storage.objects")["status"], "ok");
+    fs::remove_file(&staging).expect("remove obstruction");
+    fs::create_dir(&staging).expect("create real staging directory");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    assert_eq!(check(&checks, "storage.objects.tmp")["status"], "ok");
+}

@@ -19,8 +19,10 @@
 //! [`EXIT_CODES_HELP`]. Keep the two in step with [`Exit`].
 
 mod args;
+mod doctor;
 mod inspect;
 mod run;
+mod settings;
 
 use std::process::ExitCode;
 
@@ -111,6 +113,15 @@ where
             }
         };
     }
+    if let args::Command::Doctor(args) = &cli.command {
+        return match doctor::run(args, &mut std::io::stdout().lock()) {
+            Ok(exit) => exit,
+            Err(error) => {
+                eprintln!("verona doctor: {error}");
+                Exit::Failure
+            }
+        };
+    }
     let name = cli.command.name();
     eprintln!("verona {name}: not implemented yet");
     Exit::NotImplemented
@@ -146,7 +157,7 @@ mod tests {
 
     #[test]
     fn stub_commands_exit_not_implemented() {
-        for name in ["sessions", "models", "doctor"] {
+        for name in ["sessions", "models"] {
             assert_eq!(dispatch(["verona", name]), Exit::NotImplemented, "{name}");
         }
     }

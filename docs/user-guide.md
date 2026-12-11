@@ -7,6 +7,19 @@ cargo build --locked -p verona-cli
 ./target/debug/verona --help
 ```
 
+## Diagnose a setup
+
+Run `verona doctor` before the first model call or when a run fails during setup. To check a particular project's configuration and storage, pass its working directory. Use the same `-c KEY=VALUE` overrides you would pass to `run`.
+
+```sh
+verona doctor
+verona doctor -C ./example --json
+```
+
+Each check names the setting or component it examined. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the bundled model catalog and the transports present in this build. It makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent.
+
+The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider and unavailable OS sandbox enforcement are reported as warnings. The command checks server declarations under `mcp.servers` and in a project-root `.mcp.json` file. An enabled server fails its check while the MCP client is unavailable. The diagnostic does not start servers.
+
 ## Run a prompt
 
 Set `ANTHROPIC_API_KEY` in the environment or configure an Anthropic credential source in your user settings. Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers tools for the filesystem, shell, and nested task scopes. Its headless approver denies calls that require a person's approval.
