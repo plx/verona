@@ -58,6 +58,27 @@ A completed turn exits with code 0. A setup error, model failure or iteration li
 
 Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
 
+## Set spending and time limits
+
+Set limits in your user or personal configuration, a named host profile, or with a flag such as `-c budgets.session.cost_microusd=500000` (50 US cents). Omitted limits have no ceiling. A zero limit stops before the first dispatch.
+
+```toml
+[budgets.session]
+cost_microusd = 1000000
+tokens = 50000
+elapsed_ms = 900000
+iterations = 40
+
+[budgets.scope]
+iterations = 10
+```
+
+Use a `[budgets.scopes."<scope ID>"]` table to change individual limits for one logical scope. Its spending includes nested scope work and every retry of the same goal. Context rewinds and session restarts retain spending. A checkout cannot raise the host's limits. A client may apply a new host configuration with `Session::apply_config`.
+
+Tokens include input, output and cache usage. Cost uses the session's frozen catalog prices and is measured in whole millionths of a US dollar. Each dispatched model invocation counts once, including a fallback that uses a different model. Elapsed time begins when the session is created or a scope is defined and includes idle time.
+
+The engine records a warning at 80% of each limit, rounded down. Time warnings arrive during a running request or tool. Token and cost checks use the provider's reported usage, so a single response can cross the limit in one step. If a required price or token count is unknown, the engine stops before spending more. A budget stop cancels pending tool calls, records the reason in the session transcript, and returns `budget_limit` in headless JSON with exit code 1.
+
 ## Work inside a scope
 
 Engine clients can call `LoopSetup::with_scope_tools` before creating a session to advertise scope operations to the model. Pass a setup with the same tools when reopening the session. Tool permission rules and the session's lifecycle approval mode both apply. Under manual approval the client must answer the lifecycle request.

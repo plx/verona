@@ -125,6 +125,9 @@ pub(crate) struct RunInput {
     handle: Steering,
     commands: mpsc::Receiver<Command>,
     interrupted: bool,
+    pub(crate) budget_timers: crate::budgets::timer::Timers,
+    pub(crate) timer_failure: Option<crate::r#loop::LoopError>,
+    pub(crate) budget_stop: Option<crate::budgets::BudgetStop>,
 }
 
 impl Default for RunInput {
@@ -134,6 +137,9 @@ impl Default for RunInput {
             handle: Steering(sender),
             commands,
             interrupted: false,
+            budget_timers: crate::budgets::timer::Timers::default(),
+            timer_failure: None,
+            budget_stop: None,
         }
     }
 }
@@ -147,11 +153,31 @@ impl AgentLoop {
 }
 
 impl RunInput {
+    pub(crate) fn stop_for_budget(&mut self, reason: crate::budgets::BudgetStop) {
+        self.interrupted = true;
+        self.budget_stop = Some(reason);
+    }
+
     pub(crate) fn interrupted(&self) -> bool {
         self.interrupted
     }
 
+    fn tick_budget(&mut self, session: &mut Session) {
+        if self.interrupted {
+            return;
+        }
+        match self.budget_timers.tick(session) {
+            Ok(Some(reason)) => self.stop_for_budget(reason),
+            Ok(None) => {}
+            Err(error) => {
+                self.interrupted = true;
+                self.timer_failure = Some(error);
+            }
+        }
+    }
+
     pub(crate) fn drain(&mut self, session: &mut Session, invocation: Option<InvocationId>) {
+        self.tick_budget(session);
         // Bound one drain so producers cannot starve the work they steer.
         for _ in 0..self.commands.max_capacity() {
             let Ok(command) = self.commands.try_recv() else {
@@ -168,12 +194,14 @@ impl RunInput {
         invocation: Option<InvocationId>,
         future: impl Future<Output = T>,
     ) -> Option<T> {
-        if self.interrupted {
-            return None;
-        }
         tokio::pin!(future);
         loop {
+            self.tick_budget(session);
+            if self.interrupted {
+                return None;
+            }
             tokio::select! {
+                () = self.budget_timers.wait() => {},
                 Some(command) = self.commands.recv() => {
                     self.apply(session, invocation, command);
                     if self.interrupted { return None; }
