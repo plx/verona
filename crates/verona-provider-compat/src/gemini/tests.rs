@@ -142,6 +142,91 @@ async fn parallel_calls_keep_the_first_signature_and_omit_generated_pairing_ids_
         ])
     );
     assert!(!body.to_string().contains(GENERATED_ID));
+    let mut changed = request.clone();
+    if let ContentBlock::ToolCall(call) = &mut changed.items[1].item.content[0] {
+        call.arguments["path"] = "another file".into();
+    }
+    assert!(adapter.lower(&changed).is_err());
     request.items[1].item.content.swap(1, 2);
     assert!(adapter.lower(&request).is_err());
+}
+
+#[tokio::test]
+async fn signed_text_keeps_its_own_part_and_counters_can_arrive_across_frames() {
+    let signed = json!({"text":"second","thoughtSignature":"c2ln"});
+    let head = json!({"candidates":[{"content":{"parts":[{"text":"first"}]}}],
+        "usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":2}});
+    let end = json!({"candidates":[{"content":{"parts":[signed]},"finishReason":"STOP"}],
+        "usageMetadata":{"cachedContentTokenCount":12,"candidatesTokenCount":7,"thoughtsTokenCount":3}});
+    let reply = decode(vec![
+        format!("data: {head}\n\ndata: {end}\n\n").into_bytes(),
+    ])
+    .await
+    .unwrap();
+    assert_eq!(reply.usage.input_tokens, Some(88));
+    assert_eq!(reply.usage.total_input_tokens(), 100);
+    assert_eq!(reply.usage.output_tokens, Some(10));
+    let mut request = CanonicalRequest::new("gemini-4-carbon");
+    request.items.push(RequestItem::new(
+        "start",
+        Item::text(Role::User, "List two."),
+    ));
+    request
+        .items
+        .push(RequestItem::new("reply", Item::assistant(reply.blocks)));
+    request.items.push(RequestItem::new(
+        "continue",
+        Item::text(Role::User, "Continue."),
+    ));
+    let adapter = GeminiClient::new().unwrap();
+    let body: Value = serde_json::from_slice(&adapter.lower(&request).unwrap().body).unwrap();
+    assert_eq!(
+        body["contents"][1]["parts"],
+        json!([{"text":"first"},signed])
+    );
+    request.items[1].item.content[1] = ContentBlock::text("modified");
+    assert!(adapter.lower(&request).is_err());
+}
+
+#[tokio::test]
+async fn unknown_data_alongside_a_tool_and_hidden_only_answers_fail_closed() {
+    for part in [
+        json!({"inlineData":{},"functionCall":{"name":"read","args":{}}}),
+        json!({"text":"thinking","thought":true}),
+        json!({"text":"","thoughtSignature":"c2ln"}),
+    ] {
+        assert!(
+            one_frame(json!({"candidates":[{"content":{"parts":[part]},"finishReason":"STOP"}]}))
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn google_rpc_errors_classify_keys_context_and_retry_without_echoing_untrusted_details() {
+    let classify = |body| error::response(&body, None, Some("request".into()), None);
+    let invalid_key = classify(
+        json!({"code":400,"status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}],"message":"test-private-value"}),
+    );
+    assert!(matches!(invalid_key, ProviderError::Auth(_)));
+    assert!(!format!("{invalid_key:?}").contains("test-private-value"));
+    assert!(matches!(
+        classify(
+            json!({"code":400,"message":"The input token count exceeds the maximum number of tokens allowed."})
+        ),
+        ProviderError::ContextTooLong(_)
+    ));
+    assert!(matches!(
+        classify(json!({"code":400,"status":"INVALID_ARGUMENT"})),
+        ProviderError::InvalidRequest(_)
+    ));
+    assert!(matches!(
+        classify(json!({"code":500})),
+        ProviderError::Server(_)
+    ));
+    assert!(matches!(
+        classify(json!({"status":"DEADLINE_EXCEEDED"})),
+        ProviderError::Network(_)
+    ));
 }

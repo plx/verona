@@ -80,3 +80,41 @@ async fn google_role_returns_the_file_and_original_signature_to_gemini() {
             .contains("a local greeting")
     );
 }
+
+#[tokio::test]
+async fn google_role_inspection_stays_offline_and_rejects_invalid_roots() {
+    let server = MockServer::start().await;
+    let project = Fixture::new();
+    for (base, code) in [
+        (server.uri(), 0),
+        ("https://bad-root.test/v1beta?key=bogus".into(), 1),
+    ] {
+        let result = project
+            .subcommand(&server.uri(), "models")
+            .env("GEMINI_API_KEY", "local-gemini-only")
+            .env("GEMINI_BASE_URL", base)
+            .args([
+                "resolve",
+                "main",
+                "--explain",
+                "--json",
+                "-c",
+                "providers.priority.global=['google']",
+            ])
+            .output()
+            .await
+            .unwrap();
+        let out = String::from_utf8_lossy(&result.stdout);
+        assert_eq!(result.status.code(), Some(code), "{out}");
+        assert!(!out.contains("local-gemini-only") && !out.contains("bogus"));
+        let body: Value = serde_json::from_slice(&result.stdout).unwrap();
+        if code == 0 {
+            assert_eq!(body["provider"], "google");
+            assert_eq!(body["model"], "gemini-4-carbon");
+        } else {
+            assert!(body["error"].is_string());
+            assert!(out.contains("invalid google transport settings"));
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

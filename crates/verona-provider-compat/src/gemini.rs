@@ -17,6 +17,8 @@ use futures::{
 };
 use reqwest::{Url, header::HeaderValue};
 use serde::Deserialize;
+use serde_json::{Value, json};
+use verona_content::block::ToolCallBlock;
 use verona_provider::{
     adapter::{
         AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
@@ -35,6 +37,21 @@ pub const PROVIDER: &str = "google";
 // Earlier models may omit a call ID. Keep the deterministic pairing key
 // local to Verona and omit it on both sides of the replayed exchange.
 const GENERATED_ID: &str = "verona-gemini:";
+
+fn function_call(call: &ToolCallBlock) -> Value {
+    let mut value = json!({"name":call.name,"args":call.arguments});
+    if !call.id.starts_with(GENERATED_ID) {
+        value["id"] = json!(call.id);
+    }
+    json!({"functionCall":value})
+}
+
+// A signature is inseparable from the native part it signed. Check the
+// entire part, including arguments, without duplicating private content.
+fn signed_part(part: &Value) -> Value {
+    let digest = blake3::hash(part.to_string().as_bytes());
+    json!({"kind":"signed","digest":digest.to_string()})
+}
 
 /// API root including the native service version.
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";

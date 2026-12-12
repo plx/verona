@@ -32,7 +32,9 @@ The command exits with code 1 if a check fails and 0 when every check passes or 
 
 ## Run a prompt
 
-Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, or configure a host credential source for the provider. With only an OpenAI key available, the built-in main role uses Responses. With both available, select OpenAI first with `-c "providers.priority.global=['openai','anthropic']"`. For an OpenAI-compatible Responses gateway, set `OPENAI_BASE_URL` to its versioned API root, such as `https://gateway.example/v1`. Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers tools for the filesystem, shell, and nested task scopes. Its headless approver denies calls that require a person's approval.
+Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or configure a host credential source for your provider. The default order is Anthropic Messages, OpenAI Responses, then Google Gemini. Select a provider explicitly with an override such as `-c "providers.priority.global=['google']"`. For an OpenAI-compatible Responses gateway, set `OPENAI_BASE_URL` to its versioned API root, such as `https://gateway.example/v1`.
+
+Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers tools for the filesystem, shell, and nested task scopes. Its headless approver denies calls that require a person's approval.
 
 ```sh
 verona run "Summarize the test suite."
@@ -40,9 +42,13 @@ printf '%s\n' 'Explain how this workspace is organized.' | verona run - --output
 verona run -C ./example --permission-mode plan --output-format stream-json "Review the last change."
 ```
 
+For Google, inspect the selection offline with `verona models resolve main --explain -c "providers.priority.global=['google']"`. Verona reads `GEMINI_API_KEY` by default. You can name another environment variable in `[credentials.google]` in your host configuration. A custom `GEMINI_BASE_URL` must include the API version, such as `https://gateway.example/v1beta`. Use a trusted HTTPS host or a loopback address for local HTTP testing. The configured host receives the key and prompt.
+
+Verona uses Google's native [streaming GenerateContent API](https://ai.google.dev/api/generate-content). Each request carries the selected history, including function calls and their paired results. The native format lets Verona preserve [thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures?generate-content=true) on the exact parts that Google signed. Copies and changes of model omit the bound data. Keep session files private. They contain the conversation and signatures.
+
 Pass `--attach` for each file, directory, line selection, or HTTP(S) URL to include. For example, `verona run --attach 'src/main.rs#L1-L30' --attach tests/cases "Review the implementation against the test cases."` submits the prompt followed by both attachments in that order. Verona records the selected content and its source when accepting the message. Later invocations reuse those bytes even if the source changes. Images and PDFs retain their native form for compatible adapters. The source label identifies a truncated preview.
 
-Anthropic Messages and OpenAI Responses accept native image and PDF attachments. For example, run `verona run --attach diagram.png --attach design.pdf "Compare the diagram with the design."` with a model that accepts both inputs. Anthropic accepts JPEG, PNG, GIF and WebP images. Inline PDFs must be readable and unencrypted. Uploaded Anthropic file IDs and HTTP(S) media sources are also available to engine clients.
+Anthropic Messages, OpenAI Responses and Google Gemini accept inline image and PDF attachments. For example, run `verona run --attach diagram.png --attach design.pdf "Compare the diagram with the design."` with a model that accepts both inputs. Anthropic accepts JPEG, PNG, GIF and WebP images. Inline PDFs must be readable and unencrypted. Uploaded Anthropic file IDs and HTTP(S) media sources are also available to engine clients.
 
 For Anthropic, a 200k-context model accepts up to 100 images and 100 PDF pages across a request. The 1M-context models accept up to 600 of each. Earlier messages and tool results count toward those limits. The adapter checks a 10 MiB base64 limit per inline image, an 8,000-pixel maximum side (3,000 pixels when the request contains more than 20 images), and a 128 MiB limit on the encoded request. The CLI attachment resolver reads up to 5 MiB per source and records when it omits an oversized media body. Linked or uploaded media is checked by the provider when it resolves the reference. [Anthropic vision](https://platform.claude.com/docs/en/build-with-claude/vision) · [Anthropic PDF support](https://platform.claude.com/docs/en/build-with-claude/pdf-support)
 

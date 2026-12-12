@@ -43,17 +43,19 @@ struct Content {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Part {
     text: Option<String>,
     #[serde(default)]
     thought: bool,
     thought_signature: Option<String>,
     function_call: Option<Call>,
+    #[serde(rename = "partMetadata")]
+    metadata: Option<Value>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Call {
     id: Option<String>,
     name: String,
@@ -68,8 +70,7 @@ fn empty_args() -> Value {
     json!({})
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Deserialize)]
 struct Tokens {
     #[serde(rename = "promptTokenCount")]
     prompt: Option<u64>,
@@ -81,20 +82,24 @@ struct Tokens {
     thoughts: Option<u64>,
 }
 
-impl From<Tokens> for Usage {
-    fn from(t: Tokens) -> Self {
-        let cached = t.cached;
-        let reasoning = t.thoughts;
-        Self {
-            input_tokens: t
+impl Tokens {
+    // Counts are cumulative. Some frames include only updated counters,
+    // so combine the raw values before deriving Verona's disjoint totals.
+    fn update(&mut self, newer: &Self) -> Usage {
+        self.cached = newer.cached.or(self.cached);
+        self.prompt = newer.prompt.or(self.prompt);
+        self.thoughts = newer.thoughts.or(self.thoughts);
+        self.candidates = newer.candidates.or(self.candidates);
+        Usage {
+            input_tokens: self
                 .prompt
-                .map(|n| n.saturating_sub(cached.unwrap_or_default())),
-            cache_read_tokens: cached,
-            output_tokens: t
+                .map(|n| n.saturating_sub(self.cached.unwrap_or_default())),
+            cache_read_tokens: self.cached,
+            output_tokens: self
                 .candidates
-                .map(|n| n.saturating_add(reasoning.unwrap_or_default())),
-            reasoning_tokens: reasoning,
-            ..Self::default()
+                .map(|n| n.saturating_add(self.thoughts.unwrap_or_default())),
+            reasoning_tokens: self.thoughts,
+            ..Usage::default()
         }
     }
 }
@@ -104,8 +109,10 @@ pub(super) struct Decoder {
     model: String,
     request_hash: blake3::Hash,
     calls: BTreeSet<String>,
+    tokens: Tokens,
     next: usize,
     text: Option<usize>,
+    visible: bool,
     started: bool,
     done: bool,
 }
@@ -117,8 +124,10 @@ impl Decoder {
             model: request.model.as_str().to_owned(),
             request_hash: blake3::hash(&request.body),
             calls: BTreeSet::new(),
+            tokens: Tokens::default(),
             next: 0,
             text: None,
+            visible: false,
             started: false,
             done: false,
         }
@@ -183,22 +192,32 @@ impl Decoder {
             return Err(self.broken("invalid or incomplete Gemini function call"));
         }
         self.close_text(events);
-        let metadata = json!({"kind":"functionCall","id":call.id});
         let id = call
             .id
             .unwrap_or_else(|| format!("{GENERATED_ID}{}:{}", self.request_hash, self.next));
         if !self.calls.insert(id.clone()) {
             return Err(self.broken("duplicate Gemini function call ID"));
         }
-        let index = self.start(ToolCallBlock::new(id, call.name, call.args).into(), events);
+        let call = ToolCallBlock::new(id, call.name, call.args);
+        let metadata = signature
+            .as_ref()
+            .map(|_| super::signed_part(&super::function_call(&call)));
+        let index = self.start(call.into(), events);
         events.push(ProviderEvent::BlockStop { index });
-        if signature.is_some() {
+        if let Some(metadata) = metadata {
             self.thought(String::new(), signature, metadata, events);
         }
         Ok(())
     }
 
     fn part(&mut self, part: Part, events: &mut Vec<ProviderEvent>) -> Result<(), ProviderError> {
+        if let Some(data) = part.metadata {
+            events.push(ProviderEvent::Passthrough(RawEvent {
+                provider: PROVIDER.into(),
+                event_type: Some("partMetadata".into()),
+                data,
+            }));
+        }
         let signature = part.thought_signature;
         if signature.as_ref().is_some_and(String::is_empty) {
             return Err(self.broken("empty Gemini thought signature"));
@@ -217,7 +236,15 @@ impl Decoder {
                     self.close_text(events);
                 }
                 let empty = text.is_empty();
+                let metadata = signature.as_ref().map(|_| {
+                    if empty {
+                        json!({"kind":"empty"})
+                    } else {
+                        super::signed_part(&json!({"text":text}))
+                    }
+                });
                 if !empty {
+                    self.visible = true;
                     let index = self
                         .text
                         .unwrap_or_else(|| self.start(ContentBlock::text(""), events));
@@ -227,10 +254,9 @@ impl Decoder {
                         delta: Delta::Text { text },
                     });
                 }
-                if signature.is_some() {
+                if let Some(metadata) = metadata {
                     self.close_text(events);
-                    let kind = if empty { "empty" } else { "text" };
-                    self.thought(String::new(), signature, json!({"kind":kind}), events);
+                    self.thought(String::new(), signature, metadata, events);
                 }
                 Ok(())
             }
@@ -242,7 +268,7 @@ impl Decoder {
         self.close_text(events);
         let reason = match reason {
             "STOP" if !self.calls.is_empty() => StopReason::ToolUse,
-            "STOP" if self.next > 0 => StopReason::EndTurn,
+            "STOP" if self.visible => StopReason::EndTurn,
             "STOP" => return Err(self.broken("empty Gemini candidate")),
             _ if !self.calls.is_empty() => return Err(self.broken("incomplete Gemini tool round")),
             "MAX_TOKENS" => StopReason::MaxOutputTokens,
@@ -309,7 +335,7 @@ impl SseDecoder for Decoder {
             }));
         }
         if let Some(usage) = chunk.usage_metadata {
-            events.push(ProviderEvent::Usage(usage.into()));
+            events.push(ProviderEvent::Usage(self.tokens.update(&usage)));
         }
         if let Some(reason) = finish {
             self.stop(&reason, &mut events)?;

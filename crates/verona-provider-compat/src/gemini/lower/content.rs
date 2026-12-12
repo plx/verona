@@ -93,11 +93,7 @@ impl History {
                     return Err(unsupported("invalid Gemini function call"));
                 }
                 self.pending.push_back((call.id.clone(), call.name.clone()));
-                let mut value = json!({"name":call.name,"args":call.arguments});
-                if !call.id.starts_with(GENERATED_ID) {
-                    value["id"] = json!(call.id);
-                }
-                Ok(json!({"functionCall":value}))
+                Ok(crate::gemini::function_call(call))
             }
             ContentBlock::ToolResult(result) => {
                 let Some((_, name)) = self.pending.pop_front_if(|(id, _)| *id == result.call_id)
@@ -170,14 +166,9 @@ impl History {
         let Some(part) = self.rows.last_mut().and_then(|row| row.parts.last_mut()) else {
             return Err(unsupported("missing signed Gemini part"));
         };
-        let valid = match kind {
-            "text" => part["text"].is_string(),
-            "functionCall" => {
-                part["functionCall"].is_object() && native.value["id"] == part["functionCall"]["id"]
-            }
-            _ => false,
-        };
-        if !valid || part.get("thoughtSignature").is_some() {
+        if native.value != crate::gemini::signed_part(part)
+            || part.get("thoughtSignature").is_some()
+        {
             return Err(unsupported("mismatched Gemini signature"));
         }
         part["thoughtSignature"] = signature.into();
