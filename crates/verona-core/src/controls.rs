@@ -198,7 +198,7 @@ impl SessionSettings {
     // Writers and historical readers must fold exactly the same recorded
     // inputs, including a child task only once it exists in this state (#673).
     pub(crate) fn recorded(
-        state: &verona_model::state::SessionState,
+        state: &SessionState,
         store: &dyn ObjectStore,
     ) -> Result<Self, SettingsError> {
         let mut settings = Self::default();
