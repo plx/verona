@@ -22,13 +22,13 @@ use verona_store::{
 };
 
 const QUESTION: &str = "Which day is the event?";
-const ANSWER: &str = "It takes place on Tuesday.";
+pub(super) const ANSWER: &str = "It takes place on Tuesday.";
 
-fn stream(body: String) -> ResponseTemplate {
+pub(super) fn stream(body: String) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
 }
 
-fn summary() -> ResponseTemplate {
+pub(super) fn summary() -> ResponseTemplate {
     stream(
         response()
             .replace("Hello.", ANSWER)
@@ -36,7 +36,7 @@ fn summary() -> ResponseTemplate {
     )
 }
 
-async fn servers(auxiliary: ResponseTemplate) -> (MockServer, MockServer) {
+pub(super) async fn servers(auxiliary: ResponseTemplate) -> (MockServer, MockServer) {
     let page = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/schedule"))
@@ -69,7 +69,7 @@ async fn servers(auxiliary: ResponseTemplate) -> (MockServer, MockServer) {
     (provider, page)
 }
 
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let f = Fixture::new();
     let dir = f.0.join("home/config");
     std::fs::create_dir_all(&dir).expect("private settings");
@@ -157,6 +157,13 @@ fn history(f: &Fixture, roles: &[&str], last: &str, operation: &str) {
         })
         .expect("settled summarizer");
     assert!(finish.seq < settlement.seq);
+    for row in events.iter().filter(|e| {
+        e.kind.as_str().starts_with("invocation.")
+            && e.data["invocation_id"] == json!(auxiliary.invocation_id)
+    }) {
+        let owner = row.attribution.as_ref().and_then(|a| a.operation_id);
+        assert_eq!(json!(owner), settlement.data["operation_id"]);
+    }
     assert_eq!(
         events
             .iter()

@@ -58,7 +58,7 @@ When `web_fetch` includes a nonblank `prompt` of up to 2,048 characters, Verona 
 
 The request contains a fixed instruction, the question and the bounded page text. It has no tools or conversation history. The answer is limited to 1,024 output tokens or a smaller configured or model limit. A provider error, incomplete answer or tool proposal fails the operation without automatically fetching the page again.
 
-The session records the request, role resolution and outcome, including a link to the fetch. The extra invocation counts against the same session budgets and iteration guard as a main turn. A fetch without a prompt uses no additional model invocation.
+The session records the request, role resolution and outcome, including a link to the fetch. Live and replayed client events show the invocation's token usage. Only the tool result can display its validated answer. The extra invocation counts against the same session budgets and iteration guard as a main turn. A fetch without a prompt uses no additional model invocation.
 
 ## How a role resolves
 

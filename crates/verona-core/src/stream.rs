@@ -6,7 +6,7 @@
 use tokio::sync::broadcast;
 use verona_content::block::ContentBlock;
 use verona_model::event::RawEvent;
-use verona_model::id::{AttemptId, InvocationId};
+use verona_model::id::{AttemptId, InvocationId, OperationId};
 use verona_protocol::command::Effort;
 use verona_protocol::event::{
     ClientEvent, Durable, DurableEvent, Ephemeral, EphemeralEvent, ErrorInfo, ErrorKind,
@@ -170,6 +170,7 @@ pub(crate) fn started(
 
 pub(crate) fn finished(
     invocation: InvocationId,
+    operation: Option<OperationId>,
     outcome: InvocationOutcome,
     response: Option<&DecodedResponse>,
 ) -> Durable {
@@ -177,6 +178,8 @@ pub(crate) fn finished(
         invocation,
         outcome,
         output: response
+            // Both live and replay show tool-owned text only in its validated tool result.
+            .filter(|_| operation.is_none())
             .map(|r| r.blocks.iter().map(output_part).collect())
             .unwrap_or_default(),
         usage: response.map(|r| usage(&r.usage)).unwrap_or_default(),

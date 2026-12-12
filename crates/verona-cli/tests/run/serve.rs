@@ -3,6 +3,8 @@
 mod elicitation;
 #[path = "mcp_provenance.rs"]
 mod mcp_provenance;
+#[path = "web_summary_events.rs"]
+mod web_summary_events;
 
 use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response};
 use serde_json::{Value, json};
