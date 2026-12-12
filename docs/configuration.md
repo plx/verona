@@ -109,6 +109,12 @@ enabled = false
 
 An omitted allowlist includes every local tool, an empty allowlist includes none, and the denylist takes precedence. In this example the model sees `mcp__notes__search`. The registry applies conservative permission hints to every configured server.
 
+When a server advertises MCP resources, the same filters govern two additional local tool names, `verona_list_resources` and `verona_read_resource`. Add both to `enabled_tools` to include them alongside an explicit selection of server tools. To block reads, disable `verona_read_resource` even if listing is disabled. A caller can supply a known URI directly.
+
+For example, `mcp__notes__verona_list_resources` takes `{}` for the first page. If the result has a `nextCursor`, pass its exact value as `cursor` for the next page. Call `mcp__notes__verona_read_resource` with `{"uri":"notes://project/today"}` to return the server’s ordered text and base64 blob parts. Verona sends the URI to that server and never opens it locally. Each page or complete read is limited to 256 KiB of compact JSON. An oversized response fails without returning partial data. Verona reserves these two names in every MCP namespace and rejects a server tool that uses either one.
+
+On connections that advertise resources or prompts, Verona disables the SDK’s response cache to avoid retaining oversized replies. This also means a tool catalogue refresh on those connections contacts the server.
+
 With the Claude source enabled, Verona also reads `mcpServers` from the host's Claude state file, its entry for this canonical project, and the checkout-root `.mcp.json`, in that order. Verona's native declarations take precedence. A native entry with only filters and enablement can configure an imported server of the same name. Disable a native server with `enabled = false` or a JSON declaration with `"disabled": true`.
 
 Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root. The tool catalogue is captured when the engine starts.

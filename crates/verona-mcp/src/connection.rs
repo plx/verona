@@ -92,6 +92,7 @@ impl Connection {
         }
         .map_err(failed)?;
         let peer = service.peer().clone();
+        crate::resources::configure_cache(&peer).await;
         let listen = peer.peer_info().is_some_and(|info| {
             info.protocol_version == ProtocolVersion::V_2026_07_28
                 && info

@@ -263,7 +263,17 @@ A Zed custom agent entry for one checkout can look like this. Replace both examp
 
 The adapter accepts ACP v1 text, images and resource links. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes and context revision IDs appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
 
-Verona uses its configured workspace, system instructions and provider credentials. Supply an empty `mcpServers` array when opening sessions with this adapter. Client-provided MCP servers are tracked in [#296](https://github.com/plx/verona/issues/296).
+Verona uses its configured workspace, system instructions and provider credentials. An editor can add stdio MCP servers to a session with `mcpServers` on `session/new` and `session/load`. Leave the array empty to use just the configured tools. Each client server runs a program in the project directory, so review the editor's server settings and approve that checkout with `verona trust -C /path/to/project --yes` first.
+
+For example, an editor can send this `mcpServers` value to make a notes server's `search` tool available as `mcp__notes__search`.
+
+```json
+[{"name":"notes","command":"/path/to/notes-server","args":["--stdio"],"env":[]}]
+```
+
+Use an absolute executable path, separate arguments and an array of environment entries with `name` and `value` fields. Verona strips host provider credential variables, including configured aliases. Server names must be unique and must not conflict with configured servers. The normal tool permission rules apply. HTTP and SSE transports are unavailable over ACP.
+
+The server runs only for the session that requested it. Verona saves the tool definitions in the session's fixed preamble and keeps launch arguments and environment values out of the journal. On a fresh connection, supply the servers again with the same tool definitions to resume the session. Start a new session to change the tool set.
 
 ### Manage and transfer sessions from Rust
 

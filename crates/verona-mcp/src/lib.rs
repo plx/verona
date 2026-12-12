@@ -4,6 +4,9 @@
 //! [`verona_tools::registry::ToolRegistry::attach_source`] with an MCP origin.
 //! The host chooses the namespace and trust. A later request can reconnect a
 //! lost server. A tool call already sent to that server is never replayed here.
+//! Resource-capable servers also expose `verona_list_resources` and
+//! `verona_read_resource` in their own tool namespace. User-selected prompts
+//! are available separately through [`McpSource::list_prompts`].
 //!
 //! ```no_run
 //! use std::{sync::Arc, time::Duration};
@@ -25,6 +28,7 @@ pub mod authorization;
 pub mod config;
 mod connection;
 pub mod legacy;
+mod resources;
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
 use std::{ffi::OsString, path::PathBuf, time::Duration};
@@ -133,7 +137,8 @@ impl fmt::Debug for McpSource {
 }
 
 impl McpSource {
-    /// Start an approved server. The timeout covers handshake and subscriptions.
+    /// Start an approved server. The timeout bounds startup, each resource
+    /// request, a complete prompt listing and each prompt invocation.
     ///
     /// # Errors
     /// Returns a transport, negotiation or timeout error if startup fails.
@@ -145,7 +150,13 @@ impl McpSource {
         Self::with_environment(endpoint, mode, timeout, BTreeMap::new()).await
     }
 
-    async fn with_environment(
+    /// Start an approved server with explicit child environment variables.
+    /// Stdio servers receive the overrides on every launch, before the host
+    /// scrubs its reserved credential names. Remote endpoints ignore them.
+    ///
+    /// # Errors
+    /// Returns a transport, negotiation or timeout error if startup fails.
+    pub async fn with_environment(
         endpoint: Endpoint,
         mode: Lifecycle,
         timeout: Duration,
@@ -287,8 +298,24 @@ fn failed(error: impl std::fmt::Display) -> ToolError {
 #[async_trait]
 impl ToolSource for McpSource {
     async fn list(&self) -> Result<Vec<ToolDefinition>, ToolError> {
-        let tools = self.peer().await?.list_all_tools().await.map_err(failed)?;
-        Ok(tools
+        let peer = self.peer().await?;
+        let info = peer
+            .peer_info()
+            .ok_or_else(|| failed("missing server capabilities"))?;
+        let tools = if info.capabilities.tools.is_some() {
+            peer.list_all_tools().await.map_err(failed)?
+        } else {
+            Vec::new()
+        };
+        // Keep dispatch unambiguous across reconnects, even if a replacement
+        // server no longer advertises resources.
+        if let Some(tool) = tools.iter().find(|tool| resources::reserved(&tool.name)) {
+            return Err(failed(format!(
+                "reserved resource tool name: {}",
+                tool.name
+            )));
+        }
+        let mut definitions: Vec<_> = tools
             .into_iter()
             .map(|tool| {
                 let mut definition = ToolDefinition::new(
@@ -312,7 +339,11 @@ impl ToolSource for McpSource {
                 }
                 definition
             })
-            .collect())
+            .collect();
+        if info.capabilities.resources.is_some() {
+            definitions.extend(resources::definitions());
+        }
+        Ok(definitions)
     }
 
     async fn call(
@@ -327,9 +358,14 @@ impl ToolSource for McpSource {
                 "MCP tool arguments must be a JSON object",
             ));
         };
-        let request = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
         let run = async {
             let peer = self.peer().await?;
+            if resources::reserved(name) {
+                return tokio::time::timeout(self.timeout, resources::call(&peer, name, args))
+                    .await
+                    .map_err(|_| ToolError::timeout(self.timeout))?;
+            }
+            let request = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
             let _active = self.legacy.begin_call(name).await;
             let response = peer.call_tool_once(request).await.map_err(failed)?;
             let CallToolResponse::Complete(result) = response else {
@@ -337,7 +373,7 @@ impl ToolSource for McpSource {
             };
             tool_result(result)
         };
-        // rmcp cancels call_tool_once on drop, including the remote request.
+        // rmcp cancels outstanding tool and resource requests on drop.
         tokio::select! {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
