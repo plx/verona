@@ -4,5 +4,6 @@
 //! root for the dependency-direction rule this crate follows.
 
 mod handler;
+pub mod http;
 
-pub use handler::{Event, Handler, Outcome, Point, Registry, Request, Stop};
+pub use handler::{Event, FailurePolicy, Handler, Outcome, Point, Registry, Request, Stop};

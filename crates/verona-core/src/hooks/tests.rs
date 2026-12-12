@@ -1,5 +1,7 @@
 //! Real agent-loop hook behavior and cold replay (#261).
 
+mod http;
+
 use super::*;
 use crate::{
     controls::read_object,
@@ -122,16 +124,17 @@ fn setup(trace: &Arc<Trace>, script: Script) -> LoopSetup {
 }
 
 async fn agent(trace: &Arc<Trace>, script: Script, bindings: &[(Point, &str)]) -> AgentLoop {
+    agent_with_hooks(trace, script, trace.hooks(bindings)).await
+}
+
+async fn agent_with_hooks(trace: &Arc<Trace>, script: Script, hooks: Registry) -> AgentLoop {
     let env = SessionEnv::new(
         Arc::new(SqliteJournal::open_in_memory().expect("journal")),
         Arc::new(MemoryObjectStore::new()),
     );
     let mut agent = AgentLoop::start(Session::create(env).expect("session"), setup(trace, script))
         .expect("start");
-    agent
-        .install_hooks(trace.hooks(bindings))
-        .await
-        .expect("install");
+    agent.install_hooks(hooks).await.expect("install");
     agent
         .submit(&Item::text(Role::User, "Check the fixture."))
         .expect("submit");

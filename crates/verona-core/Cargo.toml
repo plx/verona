@@ -56,6 +56,7 @@ tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
 serde_json = { workspace = true }
 verona-testkit = { workspace = true }
+wiremock = { workspace = true }
 
 [lints]
 workspace = true
