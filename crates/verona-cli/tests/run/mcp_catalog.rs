@@ -110,6 +110,43 @@ fn snapshots(store: &ProjectStore, id: SessionId) -> Vec<SnapshotRecorded> {
         .collect()
 }
 
+async fn inspect_load(fixture: &Fixture, url: &str, id: &str, name: &str) {
+    for json_output in [false, true] {
+        let mut command = fixture.subcommand(url, "inspect");
+        command
+            .env_remove("ANTHROPIC_API_KEY")
+            .args(["context", "--session", id]);
+        if json_output {
+            command.arg("--json");
+        }
+        let output = command.output().await.expect("inspect recorded context");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).expect("inspector UTF-8");
+        let rendered = if json_output {
+            let report: Value = serde_json::from_str(&text).expect("inspection report");
+            let row = report["entries"]
+                .as_array()
+                .expect("context entries")
+                .iter()
+                .find(|row| row["entry"]["kind"] == "capability")
+                .expect("tool load");
+            assert!(row["estimated_tokens"].as_u64().expect("estimate") > 0);
+            row["content"]["content"][0]["text"]
+                .as_str()
+                .expect("tool manual")
+                .to_owned()
+        } else {
+            text
+        };
+        assert!(rendered.contains("Loaded tool.") && rendered.contains(name));
+        assert!(rendered.contains("visible first") && rendered.contains("input_schema"));
+    }
+}
+
 #[tokio::test]
 async fn tool_search_loads_a_real_deferred_tool_and_rechecks_it_after_restart() {
     let model = MockServer::start().await;
@@ -159,6 +196,7 @@ async fn tool_search_loads_a_real_deferred_tool_and_rechecks_it_after_restart() 
     );
     let result: Value = serde_json::from_slice(&initial.stdout).unwrap();
     let id = result["session"].as_str().unwrap();
+    inspect_load(&f, &model.uri(), id, name).await;
     // The first resume replaces the loaded definition via a list-change
     // notification. Recheck it both then and on a fresh connection.
     for _ in 0..2 {

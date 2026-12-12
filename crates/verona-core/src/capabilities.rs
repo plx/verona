@@ -205,10 +205,22 @@ pub(crate) fn materialize(
     let object = store
         .get(&Digest::from_bytes(*reference.digest()))
         .map_err(|e| MaterializeError(e.to_string()))?;
+    decode_document(&object.bytes, entry, action)
+}
+
+/// Render a recorded manual or tool definition for preparation and inspection.
+/// The returned item includes the portable text even for a native tool load.
+///
+/// # Errors
+///
+/// Reports an invalid capability document or manual.
+pub fn decode_document(
+    bytes: &[u8],
+    entry: EntryId,
+    action: CapabilityAction,
+) -> Result<RequestItem, MaterializeError> {
     let source = crate::prepare::entry_source(entry);
-    match serde_json::from_slice::<Document>(&object.bytes)
-        .map_err(|e| MaterializeError(e.to_string()))?
-    {
+    match serde_json::from_slice::<Document>(bytes).map_err(|e| MaterializeError(e.to_string()))? {
         Document::Manual(manual) => {
             manual
                 .validate()
@@ -230,7 +242,7 @@ pub(crate) fn materialize(
     }
 }
 
-/// Canonical content for a manual addition or removal, shared by request preparation and inspection.
+/// Canonical content for a manual addition or removal.
 #[must_use]
 pub fn manual_item(manual: &Manual, action: CapabilityAction) -> Item {
     let text = match action {
