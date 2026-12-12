@@ -1,4 +1,7 @@
 //! Real process pipes, shutdown, read-only replay and Unix clients (#295).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "sandbox/network.rs"]
+mod egress_sandbox;
 #[path = "mcp_elicitation.rs"]
 mod elicitation;
 #[path = "mcp_provenance.rs"]
