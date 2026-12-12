@@ -37,6 +37,7 @@ unused_workspace_dependencies = "allow"
 [workspace.dependencies]
 rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 # Parsing and grammar bindings.
+ast-grep-core = "=0.51.3"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 tree-sitter-python = "0.25.0"
