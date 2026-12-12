@@ -186,7 +186,7 @@ impl Tool for WebFetch {
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
-        if !args.as_object().is_some_and(|args| args.len() == 1) {
+        if args.as_object().is_none_or(|args| args.len() != 1) {
             return Err(ToolError::invalid_arguments(
                 "Expected only the url argument.",
             ));

@@ -170,14 +170,6 @@ impl PathBases {
 /// Why a [`RuleSet`] could not be compiled.
 #[derive(Debug, thiserror::Error)]
 pub enum MatcherError {
-    /// A web fetch domain is neither a hostname nor a subdomain pattern.
-    #[error("rule {index} of the {layer} rules has an invalid web fetch domain")]
-    InvalidDomain {
-        /// The rule's layer.
-        layer: Layer,
-        /// The rule's index within its layer.
-        index: usize,
-    },
     /// A tool-name or path glob does not parse.
     #[error("rule {index} of the {layer} rules has an invalid glob `{glob}`: {source}")]
     InvalidGlob {
@@ -190,6 +182,14 @@ pub enum MatcherError {
         /// The parse error.
         #[source]
         source: globset::Error,
+    },
+    /// A web fetch domain is neither a hostname nor a subdomain pattern.
+    #[error("rule {index} of the {layer} rules has an invalid web fetch domain")]
+    InvalidDomain {
+        /// The rule's layer.
+        layer: Layer,
+        /// The rule's index within its layer.
+        index: usize,
     },
     /// A path pattern is anchored at a directory the bases do not set.
     #[error("rule {index} of the {layer} rules needs a {anchor} directory, and none is set")]
