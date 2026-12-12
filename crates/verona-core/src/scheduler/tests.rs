@@ -2,6 +2,7 @@
 
 mod handoff;
 mod search;
+mod shadow_capture;
 
 use std::sync::Mutex;
 

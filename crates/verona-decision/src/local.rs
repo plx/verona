@@ -34,6 +34,9 @@ pub(super) struct DecisionSection<L, S = serde::de::IgnoredAny, J = serde::de::I
     // The engine resolves the registry independently of provider construction.
     #[serde(rename = "points")]
     _points: Option<serde::de::IgnoredAny>,
+    // #269 is resolved by the host at the scheduler boundary.
+    #[serde(rename = "shadow")]
+    _shadow: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     pub(super) rules: Vec<crate::rules::Rule>,
     local: Option<L>,
