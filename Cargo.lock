@@ -6295,6 +6295,7 @@ dependencies = [
  "async-trait",
  "futures",
  "http",
+ "jsonschema",
  "proptest",
  "reqwest",
  "rmcp",
@@ -6309,6 +6310,7 @@ dependencies = [
  "verona-credentials",
  "verona-roles",
  "verona-tools",
+ "verona-tools-session",
  "wiremock",
 ]
 
