@@ -118,7 +118,7 @@ async fn validate_rejects_ambiguous_or_unsupported_host_approvals() {
         ),
         ("manifest='SKILL.md'\nallow='Read'", false),
         ("manifest='/x/../SKILL.md'\nallow='Read'", false),
-        ("manifest='/x/SKILL.md'\nallow='Unknown(*)'", false),
+        ("manifest='/x/SKILL.md'\nallow='Read Unknown(*)'", false),
         (
             "manifest='/x/SKILL.md'\nallow='Read'\n[[permissions.skill_grants]]\nmanifest='/x/SKILL.md'\nallow='Write'",
             false,
@@ -136,7 +136,10 @@ async fn validate_rejects_ambiguous_or_unsupported_host_approvals() {
         assert_eq!(body["valid"], valid);
         if !valid {
             assert!(
-                body["error"].as_str().unwrap().contains("skill_grants"),
+                body["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("permissions.skill_grants"),
                 "{body}"
             );
         }
