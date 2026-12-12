@@ -73,6 +73,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[roles]` | `verona-roles` | Role definitions and per-role preferences. |
 | `[providers]` | `verona-roles` | Provider settings, per-provider role preferences and provider priority. |
 | `[permissions]` | `verona-permissions` | Permission rules, modes and approvals. |
+| `[login_environment]` | `verona-exec` | Host-approved login shell and toolchain paths for trusted Unix sessions. |
 | `[ask_user]` | `verona-tools-session` | Default numbered answer and interactive question timeout. |
 | `[checks]` | `verona-core` | Check commands to run after file edits. |
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
@@ -246,6 +247,26 @@ command_arg = "command"
 args = { command = "git status && pwd" }
 ```
 
+## Web fetch domains
+
+`web_fetch` sends one HTTP or HTTPS GET request. In default mode, a request needs approval or an allow rule. In a headless session with no approver, an unmatched request is denied. The permission check runs before the request. A deny rule takes precedence even in bypass mode. Plan mode disables outbound fetches.
+
+```toml
+[[permissions.rules]]
+effect = "allow"
+tool = { name = "web_fetch" }
+args = [{ domain = "docs.example.org" }]
+
+[[permissions.rules]]
+effect = "deny"
+tool = { name = "web_fetch" }
+args = [{ domain = "*.private.example.org" }]
+```
+
+A domain is an exact hostname, an IP address, or a wildcard beginning with `*.`. The wildcard requires at least one subdomain label. It excludes the parent itself. Matching uses the parsed URL host, with case and internationalized names normalized. Domain rules cover all ports and paths on that host and both HTTP and HTTPS. A remembered approval suggests just that host. Domain rules do not restrict which IP addresses DNS can return.
+
+Verona refuses URLs with embedded credentials. Keep sensitive data out of URLs, which appear in the tool call. Redirects require a separate request and permission check. The tool accepts UTF-8 HTML, Markdown or plain text, and requests uncompressed content. The operation times out after 15 seconds. Downloads over 1 MiB are rejected. The first 64 KiB of converted text is returned at a character boundary with a truncation notice if needed.
+
 ## Claude Code permission strings
 
 Use Claude Code rule strings in the `allow`, `ask` and `deny` arrays of a Verona configuration file. You can combine them with structured `permissions.rules`. All three use the same matcher, where denying a call takes precedence over asking, and asking takes precedence over allowing. Project and checkout-local files can restrict calls. A host-controlled layer or an explicitly trusted checkout can supply an allowance.
@@ -283,6 +304,24 @@ after_edit = "cargo test --quiet"
 ```
 
 A nonzero exit opens a repair scope with the check output. Later edits rerun the same command. An exit code of zero closes the repair scope and leaves a one-line result in the conversation. Inspect the scope outcome to see the recorded command and result. The command setting supplies standing approval for its repair scope in manual mode. In auto lifecycle mode, the engine records a request for reviewer intervention. With no command configured, edits proceed normally.
+
+## Login shell and toolchains
+
+If a local shell command cannot find a tool from your terminal, you can enable login capture in your user or private project configuration on macOS and Linux. Approve the checkout with `verona trust` first. A repository setting cannot enable this feature, even in a trusted checkout.
+
+```toml
+[login_environment]
+enabled = true
+timeout_ms = 3000
+mise = true
+direnv = false
+```
+
+All three switches default to off. Enabling login capture runs your selected POSIX shell with `-lc` in the working directory at the first turn. Startup files can execute commands. Enable each manager only if it is installed and you trust its project configuration. With both enabled, Verona runs [mise exec](https://mise.jdx.dev/cli/exec.html) followed by [direnv exec](https://direnv.net/man/direnv.1.html) in the same probe. It requests offline execution with automatic mise installation disabled. It never grants manager trust. The timeout covers the whole probe and accepts 1 to 65,535 milliseconds.
+
+Local commands inherit the captured `PATH` and toolchain paths for Rust, Go, Java, Python, Node, Ruby, SDKMAN and mise. Other exports from startup files stay out of the capture. Known provider credential variables are excluded. A command that clears its environment skips the capture, and explicit command overrides take precedence.
+
+The session records the probe status and, on success, the variable names and a digest. The values stay in owner-only files under the project's private `login/` data directory, outside session exports. Commands can still print their own environment. If the probe fails, times out or produces more than 128 KiB of standard output, commands keep their original environment. Reopening a session reuses verified paths without running startup files again. Revoking trust or disabling capture, changing checkout, or moving a session without its private data prevents reuse. Start a new session to pick up a changed profile.
 
 ## Environment and storage
 

@@ -118,8 +118,14 @@ async fn builder(
         preamble.editing = Some(config.section("editing")?.unwrap_or_default());
         preamble
     };
-    let environment: Arc<dyn Environment> =
-        Arc::new(LocalEnvironment::new(&cwd)?.with_secret_environment(providers.secret_env));
+    let environment = LocalEnvironment::new(&cwd)?.with_secret_environment(providers.secret_env);
+    #[cfg(unix)]
+    let environment = environment.with_login_environment(
+        host.section("login_environment")?.unwrap_or_default(),
+        config.workspace_trusted(),
+        paths.dir(),
+    );
+    let environment: Arc<dyn Environment> = Arc::new(environment);
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
     let setup = LoopSetup {
@@ -387,6 +393,7 @@ fn tools(
         Arc::new(ListTool::new()),
         Arc::new(GrepTool::new()),
         Arc::new(ShellTool::new()),
+        Arc::new(verona_tools_web::fetch::WebFetch::new()?),
         Arc::new(verona_tools_session::plan::PlanTool),
         Arc::new(verona_tools_session::ask_user::AskUserTool),
     ];

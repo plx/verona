@@ -11,6 +11,9 @@ mod edit_tools;
 mod file_changes;
 #[path = "run/git.rs"]
 mod git;
+#[cfg(unix)]
+#[path = "run/login_environment.rs"]
+mod login_environment;
 #[path = "run/mcp.rs"]
 mod mcp;
 #[path = "run/plan.rs"]
@@ -19,6 +22,8 @@ mod plan;
 mod prompt_regressions;
 #[path = "run/secret_output.rs"]
 mod secret_output;
+#[path = "run/web_fetch.rs"]
+mod web_fetch;
 
 use serde_json::{Value, json};
 use std::{

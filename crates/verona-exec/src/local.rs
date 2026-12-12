@@ -44,6 +44,8 @@ pub struct LocalEnvironment {
     secret_env: verona_credentials::environment::SecretEnvironment,
     /// The shell that runs command lines.
     shell: Shell,
+    #[cfg(unix)]
+    pub(crate) login: crate::login::Login,
 }
 
 impl LocalEnvironment {
@@ -64,6 +66,8 @@ impl LocalEnvironment {
             roots: Roots::new(&canonical)?,
             aliases: Vec::new(),
             shell: user_shell(),
+            #[cfg(unix)]
+            login: crate::login::Login::default(),
             secret_env: verona_credentials::environment::SecretEnvironment::default(),
         };
         env.add_alias(given, canonical);
@@ -445,6 +449,22 @@ impl Environment for LocalEnvironment {
         self.shell.clone()
     }
 
+    #[cfg(unix)]
+    fn probes_login(&self) -> bool {
+        self.login.enabled()
+    }
+
+    #[cfg(unix)]
+    async fn session_login(
+        &self,
+        session: &str,
+        previous: Option<crate::login::LoginSnapshot>,
+    ) -> Option<crate::login::LoginBinding> {
+        self.login
+            .bind(self, &self.secret_env, session, previous)
+            .await
+    }
+
     async fn run(
         &self,
         mut spec: CommandSpec,
@@ -459,6 +479,8 @@ impl Environment for LocalEnvironment {
             return Err(EnvError::NotADirectory { path: resolved });
         }
         spec.cwd = Some(real);
+        #[cfg(unix)]
+        self.login.apply(&mut spec);
         for name in self.secret_env.names() {
             spec = spec.env_remove(name);
         }

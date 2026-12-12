@@ -515,6 +515,25 @@ pub trait Environment: Send + Sync + fmt::Debug {
         Shell::system()
     }
 
+    /// Whether a new session must journal the start of a login probe before
+    /// any profile can run. Other backends require no startup action.
+    #[cfg(unix)]
+    fn probes_login(&self) -> bool {
+        false
+    }
+
+    /// Resolve a host-enabled login environment for this session. Backends
+    /// without a login shell and already-bound environments return `None`.
+    /// Apply the returned environment only after committing its snapshot.
+    #[cfg(unix)]
+    async fn session_login(
+        &self,
+        _session: &str,
+        _previous: Option<crate::login::LoginSnapshot>,
+    ) -> Option<crate::login::LoginBinding> {
+        None
+    }
+
     /// Runs a command to completion and returns its captured output.
     ///
     /// The working directory in `spec` resolves against the roots, and `None`
