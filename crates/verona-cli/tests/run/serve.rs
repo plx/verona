@@ -8,6 +8,8 @@ mod plan_handoff;
 #[cfg(unix)]
 #[path = "tool_progress.rs"]
 mod tool_progress;
+#[path = "web_summary_events.rs"]
+mod web_summary_events;
 
 use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response};
 use serde_json::{Value, json};

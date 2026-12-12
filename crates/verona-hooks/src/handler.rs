@@ -155,6 +155,13 @@ pub enum Outcome {
         /// Complete replacement arguments.
         input: Map<String, Value>,
     },
+    /// Replace proposed arguments and supply context in the same decision.
+    ModifyInputAndAddContext {
+        /// Complete replacement arguments, still subject to authorization.
+        input: Map<String, Value>,
+        /// Nonempty text from the external handler.
+        text: String,
+    },
     /// Queue a message from this external source at the next input boundary.
     AddContext {
         /// Nonempty text to add to the session.
@@ -171,10 +178,18 @@ impl Outcome {
     pub fn validate(&self, point: Point) -> Result<(), &'static str> {
         match self {
             Self::Block { reason } if reason.trim().is_empty() => Err("empty hook block reason"),
-            Self::Block { .. } | Self::ModifyInput { .. } if point != Point::BeforeTool => {
+            Self::Block { .. }
+            | Self::ModifyInput { .. }
+            | Self::ModifyInputAndAddContext { .. }
+                if point != Point::BeforeTool =>
+            {
                 Err("only a proposed tool can be blocked or edited")
             }
-            Self::AddContext { text } if text.trim().is_empty() => Err("empty hook context"),
+            Self::AddContext { text } | Self::ModifyInputAndAddContext { text, .. }
+                if text.trim().is_empty() =>
+            {
+                Err("empty hook context")
+            }
             Self::AddContext { .. } if point == Point::SessionEnd => {
                 Err("cannot add context while ending a session")
             }

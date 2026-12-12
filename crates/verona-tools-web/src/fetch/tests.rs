@@ -72,6 +72,35 @@ fn single_article_role_main_and_plain_documents_have_useful_fallbacks() {
 }
 
 #[tokio::test]
+async fn prompted_fetch_requires_a_fresh_host_handoff_and_withholds_the_page() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("The document", "text/plain"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let tool = web(TIMEOUT);
+    let ctx = ToolContext::new("prompted");
+    let args = json!({"url":server.uri(),"prompt":"What is it?"});
+    assert!(tool.call(&ctx, args.clone()).await.is_err());
+    let ctx = ctx.with_environment(verona_tools::context::EnvironmentHandle::new(
+        SummaryInput::default(),
+    ));
+    for invalid in [json!(false), json!(" "), json!("x".repeat(MAX_PROMPT + 1))] {
+        assert!(
+            tool.call(&ctx, json!({"url":server.uri(),"prompt":invalid}))
+                .await
+                .is_err()
+        );
+    }
+    let result = tool.call(&ctx, args).await.expect("capture page");
+    assert!(!result.joined_text().contains("The document"));
+    let (prompt, page) = ctx.environment_as::<SummaryInput>().unwrap().get().unwrap();
+    assert_eq!(prompt, "What is it?");
+    assert!(page.contains("Untrusted web content") && page.ends_with("The document"));
+}
+
+#[tokio::test]
 async fn rejects_unapproved_redirects_credentials_and_unsupported_inputs() {
     let origin = MockServer::start().await;
     let target = MockServer::start().await;
