@@ -1,0 +1,95 @@
+---
+source: crates/verona-cli/src/args.rs
+expression: "long_help(&[name])"
+---
+Freeze, run or replay a hypothetical decision evaluation
+
+Usage: verona decision-eval [OPTIONS] --corpus <CORPUS> --plan <PLAN> <MODE>
+
+Arguments:
+  <MODE>
+          Evaluation mode. Only live can contact a provider
+
+          Possible values:
+          - freeze:   Print the plan digest and job count without reading a key or making calls
+          - scripted: Use a local scripted backend. No key or network
+          - live:     Send the selected pre-action packets to Snap under explicit limits
+          - replay:   Read saved responses and regenerate reports without provider access
+
+Options:
+      --corpus <CORPUS>
+          Versioned corpus JSON including the split manifest
+
+      --plan <PLAN>
+          Plan JSON with model, split, policies and optional case selections
+
+      --log <LOG>
+          Private append-only JSONL file. Required except for freeze
+
+      --confirm <CONFIRM>
+          Digest printed by freeze. Required for live runs and held-out scoring
+
+      --max-requests <MAX_REQUESTS>
+          Total attempts across the log including retries
+
+      --max-tokens <MAX_TOKENS>
+          Total token budget, reserving a full Snap window per attempt
+
+      --stop-unix <STOP_UNIX>
+          UTC Unix seconds. Live execution stops at this time
+
+      --concurrency <CONCURRENCY>
+          Maximum simultaneous requests, from one to sixteen
+
+          [default: 1]
+
+      --attempts <ATTEMPTS>
+          Attempts reserved per live request, including the first
+
+          [default: 1]
+
+      --timeout-ms <TIMEOUT_MS>
+          Deadline per live batch including backoff
+
+          [default: 15000]
+
+      --min-probability <MIN_PROBABILITY>
+          Offline development or calibration sweep, together with --min-confidence
+
+      --min-confidence <MIN_CONFIDENCE>
+          Offline confidence cutoff, together with --min-probability
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Logging:
+  -v, --verbose...
+          Log more. Repeat for more detail: -v info, -vv debug, -vvv trace
+
+  -q, --quiet
+          Log errors only
+
+      --log-level <LEVEL>
+          Set the log level, overriding -v and -q
+
+          Possible values:
+          - error: Errors only
+          - warn:  Errors and warnings
+          - info:  Progress messages
+          - debug: Detail for debugging Verona
+          - trace: Everything, including per-event detail
+
+      --log-format <FORMAT>
+          Log line format
+
+          Possible values:
+          - text: Human-readable lines
+          - json: One JSON object per line
+
+          [default: text]
+
+      --log-file <PATH>
+          Write logs to this file instead of standard error

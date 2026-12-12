@@ -1,0 +1,28 @@
+{
+  "revision": "smoke-v1",
+  "model": "scripted-v1",
+  "split": "development",
+  "policies": [
+    {
+      "questions": "approval-questions-v1",
+      "composition": "approval-composition-v1",
+      "strategy": "deterministic",
+      "min_probability": "0.9",
+      "min_confidence": "0.8"
+    },
+    {
+      "questions": "approval-questions-v1",
+      "composition": "approval-composition-v1",
+      "strategy": "direct",
+      "min_probability": "0.9",
+      "min_confidence": "0.8"
+    },
+    {
+      "questions": "approval-questions-v1",
+      "composition": "approval-composition-v1",
+      "strategy": "decomposed",
+      "min_probability": "0.9",
+      "min_confidence": "0.8"
+    }
+  ]
+}
