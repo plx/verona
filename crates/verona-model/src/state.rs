@@ -87,6 +87,8 @@ pub struct SessionState {
     /// Most recent observation per source. The epoch, not this map, fixes
     /// which definitions are available to a model invocation.
     pub snapshots: BTreeMap<String, ObjectRef>,
+    /// Checkpoint definitions and file observations outside rollbackable context.
+    pub workspace: crate::workspace::WorkspaceHistory,
     /// Live controls: approval modes, cancellation, budgets (spec 12.1).
     pub controls: CurrentControlState,
     /// Grants in force, and grants that have ended (spec 12.1).

@@ -1,0 +1,17 @@
+# Replace both example paths with absolute paths. Grants are separate.
+[mcp.servers.serena]
+command = "/absolute/path/to/env/bin/serena"
+args = [
+  "start-mcp-server", "--transport", "stdio",
+  "--project", "/absolute/path/to/project",
+  "--context", "ide",
+  "--mode", "planning", "--mode", "no-memories", "--mode", "no-onboarding",
+  "--agent-interface", "tools",
+  "--enable-web-dashboard", "false", "--open-web-dashboard", "false",
+  "--enable-gui-log-window", "false", "--log-level", "WARNING",
+]
+enabled_tools = [
+  "get_symbols_overview",
+  "find_symbol",
+  "find_referencing_symbols",
+]

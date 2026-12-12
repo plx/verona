@@ -85,6 +85,7 @@ use crate::session::{
 };
 use crate::state::{HandledMessage, ProjectAssignment, SealedSession, SessionState, SessionStatus};
 use crate::transition::{ContextTransition, TransitionError, apply_transition, start_epoch};
+use crate::workspace::WorkspaceRefRecorded;
 
 /// The original journal schema version. New writers use
 /// [`Payload::current_schema_version`] to select the version of their kind.
@@ -214,6 +215,8 @@ payloads! {
     EpochStarted(Epoch) = EpochStarted,
     /// `snapshot.recorded`: an observed inventory and its predecessor (spec 3.5).
     SnapshotRecorded(SnapshotRecorded) = SnapshotRecorded,
+    /// `workspace.ref_recorded`: a checkpoint or file observation (spec 8.7).
+    WorkspaceRefRecorded(WorkspaceRefRecorded) = WorkspaceRefRecorded,
     /// `invocation.prepared`: a model input was frozen (spec 13.1).
     InvocationPrepared(InvocationInput) = InvocationPrepared,
     /// `invocation.dispatched`: dispatch progress (spec 13).
@@ -318,6 +321,9 @@ pub enum ApplyError {
     /// A snapshot failed to name the preceding observation for its source.
     #[error("snapshot for {0} does not follow its recorded predecessor")]
     SnapshotMismatch(String),
+    /// A checkpoint or observation disagrees with the journal.
+    #[error("invalid workspace reference: {0}")]
+    InvalidWorkspace(&'static str),
     /// A message with this id was already sent.
     #[error("message {0} was already sent")]
     DuplicateSentMessage(MessageId),
@@ -578,6 +584,11 @@ fn apply_payload(
         }
         Payload::EpochStarted(epoch) => start_epoch(state, epoch)?,
         Payload::SnapshotRecorded(snapshot) => record_snapshot(state, snapshot)?,
+        Payload::WorkspaceRefRecorded(record) => {
+            state
+                .workspace
+                .record(record, at, state.epoch_id, state.context.head())?;
+        }
         Payload::PressureMeasured(measured) => state.record_pressure(*measured, at),
         Payload::InvocationPrepared(input) => prepare_invocation(state, input)?,
         Payload::InvocationDispatched(progressed)
@@ -589,12 +600,7 @@ fn apply_payload(
                 .ok_or(ApplyError::UnknownInvocation(progressed.invocation_id))?
                 .record(&progressed.progress);
         }
-        Payload::OperationRequested(record) => {
-            if state.operations.contains(record.id) {
-                return Err(ApplyError::DuplicateOperation(record.id));
-            }
-            state.operations.insert(record.clone());
-        }
+        Payload::OperationRequested(record) => request_operation(state, record)?,
         Payload::OperationStarted(started) => start_operation(state, started)?,
         Payload::OperationCompleted(settled) => {
             settle_operation(state, settled, OperationState::Completed)?;
@@ -816,6 +822,14 @@ fn adopt_operation(
     local.anchor = adoption.anchor;
     state.operations.adoptions.insert(transfer.transferred_by);
     state.operations.insert(local);
+    Ok(())
+}
+
+fn request_operation(state: &mut SessionState, record: &OperationRecord) -> Result<(), ApplyError> {
+    if state.operations.contains(record.id) {
+        return Err(ApplyError::DuplicateOperation(record.id));
+    }
+    state.operations.insert(record.clone());
     Ok(())
 }
 

@@ -1217,8 +1217,7 @@ impl<'a> Lowering<'a> {
                     let answered: HashSet<&str> = drafts
                         .get(index + 1)
                         .filter(|next| next.role == Role::User)
-                        .map(|next| tool_result_ids(next).collect())
-                        .unwrap_or_default();
+                        .map_or_default(|next| tool_result_ids(next).collect());
                     for (call_id, origin) in tool_uses(draft) {
                         if !answered.contains(call_id) {
                             self.protocol.push(ProtocolError::ToolCallWithoutResult {
@@ -1233,8 +1232,7 @@ impl<'a> Lowering<'a> {
                         .checked_sub(1)
                         .map(|previous| &drafts[previous])
                         .filter(|previous| previous.role == Role::Assistant)
-                        .map(|previous| tool_uses(previous).map(|(id, _)| id).collect())
-                        .unwrap_or_default();
+                        .map_or_default(|previous| tool_uses(previous).map(|(id, _)| id).collect());
                     let mut after_other_content = false;
                     for (block, origin) in draft.content.iter().zip(&draft.origins) {
                         let ContentBlockParam::ToolResult(result) = block else {
