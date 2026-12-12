@@ -10,6 +10,7 @@
 | [Serena over MCP](testing/serena.md) | Try symbol navigation on a small C++ project and compare it with built-in tools | [Language servers](https://github.com/plx/verona/issues/250) |
 | [Tool sources](../crates/verona-tools/README.md) | Tool registration, namespaces, trust and catalogue changes | [Tool framework](https://github.com/plx/verona/issues/21) |
 | [Local Agent Skills](../crates/verona-skills/README.md) | Skill discovery roots, manifest fields and validation | [Skills](https://github.com/plx/verona/issues/28) |
+| [Script runtime](../crates/verona-script/README.md) | Monty worker setup, concurrent host calls and suspension snapshots | [Script runtime](https://github.com/plx/verona/issues/31) |
 | [Source outlines](../crates/verona-syntax/README.md) | Rust and Python symbols, byte ranges, grammar selection and linked size | [Syntax layer](https://github.com/plx/verona/issues/33) |
 | [File checkpoints](../crates/verona-checkpoint/README.md) | Snapshot, compare and explicitly restore selected files | [Checkpoints and Git](https://github.com/plx/verona/issues/37) |
 | [Platforms](platforms.md) | Supported hosts, CI coverage and native Windows gaps | [Workspace foundation](https://github.com/plx/verona/issues/4) |

@@ -72,10 +72,7 @@ impl Envelopes<'_> {
     }
 
     fn object(&self, schema: &Value) -> String {
-        let required = schema["required"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+        let required = schema["required"].as_array().map_or_default(Vec::as_slice);
         let mut fields = Vec::new();
         for (name, field) in schema["properties"]
             .as_object()

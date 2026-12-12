@@ -88,8 +88,7 @@ impl HarnessHomes {
     pub fn from_env() -> Self {
         let mut homes = env::home_dir()
             .filter(|p| p.is_absolute())
-            .map(Self::under)
-            .unwrap_or_default();
+            .map_or_default(Self::under);
         if let Some(path) = env::var_os("CLAUDE_CONFIG_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
