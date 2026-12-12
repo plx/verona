@@ -61,6 +61,13 @@ pub(super) fn assert_client_tools(request: &wiremock::Request, expected: bool) {
         .collect::<Vec<_>>();
     if expected {
         assert_eq!(
+            sent["system"]
+                .to_string()
+                .matches("Optional tools may be available")
+                .count(),
+            1
+        );
+        assert_eq!(
             names,
             [
                 "mcp__editor__change",
@@ -201,6 +208,73 @@ async fn new_load_and_call_bind_the_editor_server_only_to_its_session() {
         &cwd.join("home/data"),
         b"editor-only-value",
     );
+}
+
+#[tokio::test]
+async fn a_changed_deferred_tool_also_requires_a_new_editor_session() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let fixture = Fixture::new();
+    trust(&fixture, "--yes").await;
+    let cwd = fixture.0.canonicalize().unwrap();
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/catalog.py");
+    let servers = json!([{
+        "name":"editor","command":"/usr/bin/env",
+        "args":["python3",script,"large"],"env":[]
+    }]);
+    let mut editor = Editor::start(&fixture, &provider.uri());
+    editor.init().await;
+    let open = json!({"cwd":cwd,"mcpServers":servers});
+    let session = editor.request(2, "session/new", open).await["sessionId"].clone();
+    editor
+        .request(
+            3,
+            "session/prompt",
+            json!({
+                "sessionId":session,"prompt":[{"type":"text","text":"List tools"}]
+            }),
+        )
+        .await;
+    editor.close().await;
+    let requests = provider.received_requests().await.unwrap();
+    let sent: Value = requests[0].body_json().unwrap();
+    let names: Vec<_> = sent["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .filter(|name| name.starts_with("mcp__editor__"))
+        .collect();
+    assert_eq!(names.len(), 64);
+    assert_eq!(
+        sent["system"]
+            .to_string()
+            .matches("Optional tools may be available")
+            .count(),
+        1
+    );
+    assert_eq!(names[0], "mcp__editor__change");
+    assert_eq!(names[63], "mcp__editor__extra_62");
+    let load = json!({"cwd":cwd, "sessionId":session, "mcpServers":servers});
+    let mut restored = Editor::start(&fixture, &provider.uri());
+    restored.init().await;
+    restored.request(4, "session/load", load.clone()).await;
+    restored.close().await;
+    std::fs::write(cwd.join("catalog-more"), "").unwrap();
+    let mut changed = Editor::start(&fixture, &provider.uri());
+    changed.init().await;
+    assert!(
+        changed
+            .rejected(5, "session/load", load)
+            .await
+            .contains("saved session")
+    );
+    changed.close().await;
 }
 
 #[tokio::test]

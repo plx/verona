@@ -20,6 +20,10 @@ use crate::{
     tool::{Tool, ToolDefinition, ToolVariant},
 };
 
+/// Default number of tools to declare inline for each configured or editor
+/// MCP server. Hosts can select a different policy when assembling an epoch.
+pub const MCP_INLINE_LIMIT: usize = 64;
+
 /// Whether the host accepts a source's behavioral hints for scheduling and permissions.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SourceTrust {
@@ -30,6 +34,17 @@ pub enum SourceTrust {
     Trusted,
 }
 
+/// A single catalogue read and its optional record for the session journal (#232).
+/// A source that filters tools before registration can retain what was offered
+/// in the record. Neither credentials nor transport state belong in that record.
+#[derive(Debug)]
+pub struct SourceListing {
+    /// Definitions approved by the host's source filters, under local names.
+    pub tools: Vec<ToolDefinition>,
+    /// Source-specific catalogue facts from the same read, before registration.
+    pub snapshot: Option<Value>,
+}
+
 /// A built-in, MCP, extension, or client tool provider.
 #[async_trait]
 pub trait ToolSource: Send + Sync {
@@ -38,6 +53,17 @@ pub trait ToolSource: Send + Sync {
     /// # Errors
     /// Returns the source's listing or transport error.
     async fn list(&self) -> Result<Vec<ToolDefinition>, ToolError>;
+
+    /// Obtain definitions and an optional journal snapshot atomically.
+    ///
+    /// # Errors
+    /// Returns the source's listing or transport error.
+    async fn list_with_snapshot(&self) -> Result<SourceListing, ToolError> {
+        Ok(SourceListing {
+            tools: self.list().await?,
+            snapshot: None,
+        })
+    }
 
     /// Call a listed local name, preserving the operation's context and cancellation.
     ///
@@ -114,6 +140,7 @@ pub(crate) struct Mounted {
     trust: SourceTrust,
     changes: Option<watch::Receiver<()>>,
     dirty: bool,
+    snapshot: Option<Arc<Value>>,
 }
 
 impl Mounted {
@@ -123,9 +150,13 @@ impl Mounted {
             .is_some_and(|rx| rx.has_changed().is_err())
     }
 
-    async fn snapshot(&self, origin: &ToolOrigin) -> Result<ToolRegistry, SourceError> {
+    async fn snapshot(
+        &self,
+        origin: &ToolOrigin,
+    ) -> Result<(ToolRegistry, Option<Arc<Value>>), SourceError> {
         let mut staged = ToolRegistry::new();
-        for mut definition in self.source.list().await? {
+        let listing = self.source.list_with_snapshot().await?;
+        for mut definition in listing.tools {
             if self.trust == SourceTrust::Untrusted {
                 definition.meta = ToolMeta::conservative();
             }
@@ -135,7 +166,7 @@ impl Mounted {
             };
             staged.insert(origin.clone(), Arc::new(tool), Some(self.trust))?;
         }
-        Ok(staged)
+        Ok((staged, listing.snapshot.map(Arc::new)))
     }
 }
 
@@ -158,17 +189,19 @@ impl ToolRegistry {
         } else if trust == SourceTrust::Untrusted {
             return Err(SourceError::NamespaceRequired);
         }
-        let mounted = Mounted {
+        let mut mounted = Mounted {
             changes: source.subscribe(),
             source,
             trust,
             dirty: false,
+            snapshot: None,
         };
-        let staged = mounted.snapshot(&origin).await?;
+        let (staged, snapshot) = mounted.snapshot(&origin).await?;
         if mounted.disconnected() {
             return Err(SourceError::Disconnected);
         }
         self.install_snapshot(&origin, staged)?;
+        mounted.snapshot = snapshot;
         self.sources.insert(origin, mounted);
         Ok(())
     }
@@ -176,6 +209,26 @@ impl ToolRegistry {
     /// The attached origins, including sources with empty catalogues.
     pub fn source_origins(&self) -> impl Iterator<Item = &ToolOrigin> {
         self.sources.keys()
+    }
+
+    /// Catalogue facts for the last successfully registered listing, if supplied.
+    #[must_use]
+    pub fn source_snapshot(&self, origin: &ToolOrigin) -> Option<&Value> {
+        self.sources.get(origin)?.snapshot.as_deref()
+    }
+
+    /// Snapshot-bearing sources with pending notifications or failed refreshes.
+    /// Each registry clone tracks the notifications it has consumed independently.
+    pub fn pending_snapshots(&self) -> impl Iterator<Item = &ToolOrigin> {
+        self.sources.iter().filter_map(|(origin, mounted)| {
+            (mounted.snapshot.is_some()
+                && (mounted.dirty
+                    || mounted
+                        .changes
+                        .as_ref()
+                        .is_some_and(|changes| changes.has_changed().unwrap_or(true))))
+            .then_some(origin)
+        })
     }
 
     /// Process any pending change for one source. Changes may coalesce. Listing
@@ -209,11 +262,14 @@ impl ToolRegistry {
             self.detach_source(origin);
             return Ok(SourceUpdate::Disconnected);
         }
-        self.install_snapshot(origin, staged?)?;
-        self.sources
+        let (staged, snapshot) = staged?;
+        self.install_snapshot(origin, staged)?;
+        let mounted = self
+            .sources
             .get_mut(origin)
-            .ok_or_else(|| SourceError::Absent(origin.clone()))?
-            .dirty = false;
+            .ok_or_else(|| SourceError::Absent(origin.clone()))?;
+        mounted.snapshot = snapshot;
+        mounted.dirty = false;
         Ok(SourceUpdate::Refreshed)
     }
 

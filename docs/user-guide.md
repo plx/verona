@@ -150,6 +150,8 @@ With deferral enabled, one fixed index line covers the group. Adding a deferred 
 
 For a recorded invocation, `verona_context::tool_catalog::ToolReceipt::read(store, record)` lists the available names, epoch declarations, and definitions mapped to the prepared request. The sent list stays unknown until the provider acknowledges or answers the request. A missing source map also leaves it unknown. [Invocation inputs and delivery evidence](spec/data-model.md#131-working-context-is-not-a-complete-api-request)
 
+For MCP, follow the `snapshot.recorded` events for `mcp:<server>` to inspect changes independently of the frozen request. Read each `snapshot_ref` as a `verona_mcp::catalog::Snapshot` to see the definitions offered before filters, Verona’s resource adapters, the enabled local names and cache hints. Use `ToolOrigin::mcp(server).qualify(name)` to compare a local name with the invocation receipt. Session exports retain these snapshots for offline inspection.
+
 ### Load capability manuals in an embedding
 
 At startup, headless runs discover local Agent Skills in the active project and user layouts. The closest project directory wins a name collision, and a native `.verona/skills` package takes precedence within its directory. `instructions.sources.agents`, `.claude` and `.codex` control their respective compatibility layouts. The model receives skill names and one-line descriptions in a listing capped at 8,192 UTF-8 bytes. The journal's epoch preamble identifies a snapshot of all valid manifests, including the sources omitted by the cap or shadowed by another package. The frozen invocation request shows which text reached that provider. [Skill discovery and snapshots](../crates/verona-skills/README.md)
