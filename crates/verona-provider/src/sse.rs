@@ -49,11 +49,11 @@ use std::time::Duration;
 use crate::{
     adapter::{CancelToken, ProviderStream},
     error::{EventSequenceError, ProviderError},
-    event::{ProviderEvent, ResponseAccumulator},
+    event::{DecodedResponse, ProviderEvent, ResponseAccumulator},
 };
 use futures::{
     future::{self, Either},
-    stream::{FusedStream, Stream, StreamExt},
+    stream::{BoxStream, FusedStream, Stream, StreamExt},
 };
 
 /// The UTF-8 byte order mark, dropped once at the start of a stream.
@@ -404,6 +404,33 @@ where
     S: Stream<Item = Result<SseEvent, ProviderError>> + Send + Unpin + 'static,
     D: SseDecoder + Send + 'static,
 {
+    decode_with_completion(decoder, events, cancel, |_, _| {})
+}
+
+// A reusable socket must move back to its owner only after the decoder
+// accepted the terminal frame and the caller consumed the entire turn (#586).
+pub(super) trait EventSource {
+    fn next_event(
+        &mut self,
+    ) -> impl Future<Output = Option<Result<SseEvent, ProviderError>>> + Send;
+}
+
+impl<S: Stream<Item = Result<SseEvent, ProviderError>> + Unpin + Send> EventSource for S {
+    async fn next_event(&mut self) -> Option<Result<SseEvent, ProviderError>> {
+        self.next().await
+    }
+}
+
+pub(super) fn decode_with_completion<'a, S, D>(
+    decoder: D,
+    events: S,
+    cancel: CancelToken,
+    complete: impl FnOnce(S, DecodedResponse) + Send + 'a,
+) -> BoxStream<'a, Result<ProviderEvent, ProviderError>>
+where
+    S: EventSource + Send + 'a,
+    D: SseDecoder + Send + 'a,
+{
     let reader = Reader {
         events,
         decoder,
@@ -413,10 +440,24 @@ where
         done: false,
         cancel,
     };
-    futures::stream::unfold(reader, |mut reader| async move {
-        let item = reader.next().await?;
-        Some((item, reader))
-    })
+    futures::stream::unfold(
+        (reader, Some(complete)),
+        |(mut reader, complete)| async move {
+            if let Some(item) = reader.next().await {
+                let complete = if item.is_ok() { complete } else { None };
+                return Some((item, (reader, complete)));
+            }
+            if let Some(complete) = complete
+                && !reader.cancel.is_cancelled()
+            {
+                let response = reader.accumulator.finish();
+                if response.is_complete() {
+                    complete(reader.events, response);
+                }
+            }
+            None
+        },
+    )
     .boxed()
 }
 
@@ -435,10 +476,7 @@ struct Reader<S, D> {
     cancel: CancelToken,
 }
 
-impl<S, D: SseDecoder> Reader<S, D>
-where
-    S: Stream<Item = Result<SseEvent, ProviderError>> + Unpin,
-{
+impl<S: EventSource, D: SseDecoder> Reader<S, D> {
     async fn next(&mut self) -> Option<Result<ProviderEvent, ProviderError>> {
         loop {
             if let Some(event) = self.ready.pop_front() {
@@ -464,7 +502,8 @@ where
                 None
             } else {
                 let cancelled = pin!(self.cancel.cancelled());
-                match future::select(self.events.next(), cancelled).await {
+                let next_event = pin!(self.events.next_event());
+                match future::select(next_event, cancelled).await {
                     Either::Left((next, _)) => Some(next),
                     Either::Right(((), _)) => None,
                 }

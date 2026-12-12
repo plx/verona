@@ -31,6 +31,8 @@ use verona_tools::{
     tool::Tool,
 };
 
+mod http;
+
 #[derive(Default)]
 struct Trace {
     seen: Mutex<Vec<Request>>,

@@ -1,0 +1,67 @@
+name: Claude token drift
+
+on:
+  schedule:
+    - cron: '17 7 * * 2'
+
+permissions: {}
+
+concurrency:
+  group: claude-token-drift
+
+jobs:
+  measure:
+    if: vars.VERONA_TOKEN_DRIFT_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      drift: ${{ steps.count.outputs.drift }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Compile the drift test before providing credentials
+        id: build
+        run: |
+          set -euo pipefail
+          binary="$(cargo test --locked -p verona-tokens --test token_drift --no-run --message-format=json |
+            jq -er 'select(.reason == "compiler-artifact" and .target.name == "token_drift" and .profile.test) | .executable | strings')"
+          test -x "$binary"
+          echo "binary=$binary" >> "$GITHUB_OUTPUT"
+      - name: Compare the bundled Claude models with the count endpoint
+        id: count
+        env:
+          DRIFT_TEST: ${{ steps.build.outputs.binary }}
+          VERONA_TOKEN_DRIFT_LIVE: '1'
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          "$DRIFT_TEST" --ignored --exact scheduled_token_drift --nocapture
+      - name: Require an explicit passing result
+        if: steps.count.outputs.drift != 'false'
+        run: exit 1
+
+  report:
+    needs: measure
+    if: ${{ !cancelled() && needs.measure.outputs.drift == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open one issue for unresolved token drift
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          title="Claude token count drift"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search '"Claude token count drift" in:title' --limit 100 --json title \
+            --jq 'map(select(.title == "Claude token count drift")) | length')" || exit 1
+          if [[ "$existing" == 0 ]]; then
+            report="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "A scheduled comparison exceeded the per-message tolerance. Check the [per-model report]($report), verify the tokenizer family and catalog, and reproduce with the fixed corpus before changing any counts."
+          fi

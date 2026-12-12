@@ -6,7 +6,7 @@
 | [Configuration](configuration.md) | Layer precedence, storage overrides and built-in sections | [Layered configuration](https://github.com/plx/verona/issues/38) |
 | [Protocol](protocol.md) | Command envelopes, event delivery and replay cursors | [Engine API and wire protocol](https://github.com/plx/verona/issues/39) |
 | [Model roles](roles.md) | Model selection, provider priority and fallback | [Roles and resolution](https://github.com/plx/verona/issues/14) |
-| [Open Responses](testing/open-responses.md) | Stateless library client, endpoint capabilities and acceptance tests | [Compatibility adapters](https://github.com/plx/verona/issues/11) |
+| [Open Responses](testing/open-responses.md) | HTTP streaming, optional WebSocket turns and compaction, endpoint capabilities and acceptance tests | [Compatibility adapters](https://github.com/plx/verona/issues/11) |
 | [Claude on Bedrock](testing/bedrock.md) | Opt-in AWS transport, inference profiles and local replay | [Cloud transports](https://github.com/plx/verona/issues/12) |
 | [Language-server client](../crates/verona-lsp/README.md) | Headless stdio sessions, document synchronization and diagnostics | [Language servers](https://github.com/plx/verona/issues/32) |
 | [Serena over MCP](testing/serena.md) | Try symbol navigation on a small C++ project and compare it with built-in tools | [Language servers](https://github.com/plx/verona/issues/250) |
@@ -17,6 +17,7 @@
 | [Source outlines](../crates/verona-syntax/README.md) | Rust and Python symbols, byte ranges, grammar selection and linked size | [Syntax layer](https://github.com/plx/verona/issues/33) |
 | [File checkpoints](../crates/verona-checkpoint/README.md) | Snapshot, compare and explicitly restore selected files | [Checkpoints and Git](https://github.com/plx/verona/issues/37) |
 | [Platforms](platforms.md) | Supported hosts, CI coverage and native Windows gaps | [Workspace foundation](https://github.com/plx/verona/issues/4) |
+| [Claude token drift](testing/token-drift.md) | Compare offline estimates with reference counts and interpret scheduled reports | [Token estimation](https://github.com/plx/verona/issues/17) |
 | [Binary packages](releases.md) | Download, install, verify and stage a release | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Dependency audit](dependency-audit.md) | License allowlist, RustSec advisories, and checks for release dependencies | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Decision evaluation](testing/decision-evaluation.md) | Approval rubric, frozen evidence and grouped evaluation cases | [Decision evaluation](https://github.com/plx/verona/issues/546) |
