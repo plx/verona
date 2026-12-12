@@ -52,7 +52,10 @@ impl AgentLoop {
             };
             match self.run_hook(&request, handler.as_ref()).await? {
                 Some(Outcome::Block { reason }) => return Ok(Some(reason)),
-                Some(Outcome::ModifyInput { input }) => {
+                Some(
+                    Outcome::ModifyInput { input }
+                    | Outcome::ModifyInputAndAddContext { input, .. },
+                ) => {
                     if let Event::BeforeTool { call, .. } = event {
                         call.arguments = Value::Object(input);
                     }
@@ -121,7 +124,9 @@ impl AgentLoop {
             EventDraft::new(self.session.next_id(), actor.clone(), payload).caused_by(start);
         let cause = self.session.event_ref(settled.id);
         let mut drafts = vec![settled];
-        if let Ok(Outcome::AddContext { text }) = &result {
+        if let Ok(Outcome::AddContext { text } | Outcome::ModifyInputAndAddContext { text, .. }) =
+            &result
+        {
             let mut input = Incoming::plain(Item::text(
                 Role::User,
                 format!("[External hook context]\n{text}"),
@@ -161,7 +166,10 @@ impl AgentLoop {
             .map_err(|_| "handler timed out")?
             .map_err(|_| "handler panicked")??;
         outcome.validate(request.event.point())?;
-        if let Outcome::Block { reason: text } | Outcome::AddContext { text } = &mut outcome {
+        if let Outcome::Block { reason: text }
+        | Outcome::AddContext { text }
+        | Outcome::ModifyInputAndAddContext { text, .. } = &mut outcome
+        {
             *text = self.scheduler.secrets.redact(text).into_owned();
         }
         Ok(outcome)
