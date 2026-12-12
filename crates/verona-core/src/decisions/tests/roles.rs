@@ -1,0 +1,404 @@
+//! Resolve ordinary and observational roles through the production registry (#268).
+
+use super::*;
+use verona_catalog::model::Catalog;
+use verona_config::{
+    layer::{Layer, LayerData},
+    load::Config,
+    schema::Schema,
+};
+use verona_decision::subq::SubqConfig;
+use verona_provider::{
+    adapter::{Credentials, Secret},
+    event::Usage,
+    request::ToolChoice,
+};
+use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
+
+const SETTINGS: &str = r#"
+[decision.points.route]
+policy_id = "pol_route.suggest@2"
+policy = {mode="cascade",threshold=0.8}
+role = "judge"
+prompt_version = "compare-v1"
+timeout_ms = 4000
+
+[roles.judge]
+kind = "decision"
+fallback = "reader"
+
+[roles.reader]
+kind = "llm"
+
+[providers.priority]
+global = ["language","local","subq"]
+roles = {judge = ["subq","local"]}
+
+[providers.subq.roles.judge]
+model = "subq-snap-1.3"
+
+[providers.local.roles.judge]
+model = "narrow"
+
+[providers.language.roles.reader]
+model = "reader-v1"
+params = { max_output_tokens = 64 }
+"#;
+
+fn host(text: &str) -> Config {
+    // A project must not be able to redirect the role, model or fallback.
+    let project = r#"
+[decision.points.route]
+role = "reader"
+[providers.language.roles.reader]
+model = "other"
+[providers.priority.roles]
+judge = ["local"]
+"#;
+    Config::from_layers(
+        Schema::builtin(),
+        vec![
+            LayerData::from_toml(Layer::User, "user.toml", text).unwrap(),
+            LayerData::from_toml(Layer::Project, "project.toml", project).unwrap(),
+        ],
+    )
+    .unwrap()
+}
+
+fn language(turn: Turn) -> (RoleProviders, Arc<ScriptedProvider>) {
+    let model = Arc::new(ScriptedProvider::new(Script::new().turn(turn)));
+    let mut providers = RoleProviders::new(Catalog::default());
+    providers.register(
+        "language",
+        model.clone(),
+        Credentials::ApiKey(Secret::new("fixture-credential")),
+    );
+    (providers, model)
+}
+
+fn first_request(session: &Session) -> Request {
+    let Record::Prepared { request } = records(session).unwrap().remove(0).1 else {
+        panic!("expected a preparation")
+    };
+    *request
+}
+
+#[tokio::test]
+async fn missing_decision_providers_use_the_configured_language_role_and_freeze_it() {
+    let (providers, model) = language(
+        Turn::new()
+            .reasoning("private reasoning [0,1]")
+            .text("[0.85,0.15]")
+            .usage(Usage {
+                input_tokens: Some(51),
+                output_tokens: Some(6),
+                ..Usage::default()
+            }),
+    );
+    let registry = Registry::from_config_with_roles(&host(SETTINGS), [], providers).unwrap();
+    let mut session = fixture();
+    let work = registry
+        .prepare(&mut session, "route", &Subject::Session, question())
+        .unwrap();
+    let request = first_request(&session);
+    assert_eq!(model.requests().len(), 0);
+    assert_eq!(request.config.role.as_ref().unwrap().as_str(), "judge");
+    assert_eq!(request.model, "reader-v1");
+    let Some(RoleResolution::Selected {
+        served_by,
+        provider,
+        trace,
+        language: Some(frozen),
+        ..
+    }) = request.resolution
+    else {
+        panic!("expected a language fallback")
+    };
+    assert_eq!(served_by.as_str(), "reader");
+    assert_eq!(provider.as_str(), "language");
+    assert_eq!(
+        trace
+            .skipped()
+            .map(|(_, p, _)| p.as_str())
+            .collect::<Vec<_>>(),
+        ["subq", "local"]
+    );
+    assert!(frozen.registration.is_some());
+    let result = work
+        .run(&CancelToken::new())
+        .await
+        .unwrap()
+        .commit(&mut session, &Subject::Session)
+        .unwrap();
+    assert_eq!(result.answer().unwrap().top(), "yes");
+    assert_eq!(
+        result.observation.returned_model.as_deref(),
+        Some("reader-v1")
+    );
+    assert_eq!(result.observation.tokens, Some((51, 6)));
+    assert_eq!(model.requests()[0].body.as_ref(), frozen.body);
+    let sent = &model.canonical_requests()[0];
+    assert_eq!(sent.preamble.tools.len(), 0);
+    assert_eq!(sent.tool_choice, ToolChoice::None);
+    assert_eq!(sent.output.max_output_tokens, Some(64));
+    let body = String::from_utf8(frozen.body).unwrap();
+    assert!(body.contains("Compare the two drawings"));
+    assert!(body.contains("first drawing complete"));
+    assert!(!body.contains("fixture-credential"));
+    let reopened = Session::open(session.env().clone(), session.id()).unwrap();
+    let all = records(&reopened).unwrap();
+    assert_eq!(all, records(&session).unwrap());
+    let recorded = serde_json::to_string(&all).unwrap();
+    assert!(!recorded.contains("fixture-credential"));
+    assert!(!recorded.contains("private reasoning"));
+    assert_eq!(model.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn priority_and_exact_model_availability_choose_the_registered_backend() {
+    for (order, winner) in [
+        (r#"["subq","local"]"#, "subq"),
+        (r#"["local","subq"]"#, "local"),
+    ] {
+        let settings = SETTINGS.replace(r#"["subq","local"]"#, order);
+        let subq =
+            Arc::new(ScriptedBackend::new("subq/subq-snap-1.3").then_answer(vec![yes(0.79)]));
+        let local = Arc::new(ScriptedBackend::new("local/narrow").then_answer(vec![yes(0.79)]));
+        let (providers, model) = language(Turn::new().text("[0.99,0.01]"));
+        let registry = Registry::from_config_with_roles(
+            &host(&settings),
+            [
+                Backend::Portable(local.clone()),
+                Backend::Portable(subq.clone()),
+            ],
+            providers,
+        )
+        .unwrap();
+        let mut session = fixture();
+        let result = consult(&mut session, &registry, question()).await;
+        assert_eq!(result.disposition, Disposition::BelowThreshold);
+        assert!(result.answer().is_none());
+        assert_eq!(model.requests().len(), 0);
+        assert_eq!(subq.calls().len(), usize::from(winner == "subq"));
+        assert_eq!(local.calls().len(), usize::from(winner == "local"));
+        let Some(RoleResolution::Selected {
+            served_by,
+            provider,
+            language,
+            ..
+        }) = first_request(&session).resolution
+        else {
+            panic!("expected a decision choice")
+        };
+        assert_eq!(served_by.as_str(), "judge");
+        assert_eq!(provider.as_str(), winner);
+        assert!(language.is_none());
+    }
+    // The registered model is the wrong revision. A different registration on
+    // the same provider must never answer under the requested model's identity.
+    let wrong = Arc::new(ScriptedBackend::new("subq/other"));
+    let registry =
+        Registry::from_config(&host(SETTINGS), [Backend::Portable(wrong.clone())]).unwrap();
+    let mut session = fixture();
+    let result = consult(&mut session, &registry, question()).await;
+    assert_eq!(result.disposition, Disposition::Unavailable);
+    assert_eq!(wrong.calls().len(), 0);
+    let Some(RoleResolution::Unavailable { trace }) = first_request(&session).resolution else {
+        panic!("expected unavailable decision");
+    };
+    assert!(
+        trace
+            .to_string()
+            .contains("no decision backend registered for subq/subq-snap-1.3")
+    );
+}
+
+#[test]
+fn ordinary_provider_defaults_cannot_masquerade_as_decision_models() {
+    // A language transport can serve the fallback through its default preference.
+    // Its unknown model cannot serve the initial, unconstrained decision role.
+    let config = SETTINGS
+        .replace(r#"["subq","local"]"#, r#"["language"]"#)
+        .replace(
+            "[providers.language.roles.reader]",
+            "[providers.language.default]",
+        )
+        .replace("reader-v1", "claude-haiku-4-5");
+    let mut providers = RoleProviders::new(Catalog::default());
+    providers.register(
+        "language",
+        Arc::new(verona_provider_anthropic::client::AnthropicClient::new().unwrap()),
+        Credentials::None,
+    );
+    let registry = Registry::from_config_with_roles(&host(&config), [], providers).unwrap();
+    let mut session = fixture();
+    // Only lower the ordinary request, never dispatch it.
+    let _prepared = registry
+        .prepare(&mut session, "route", &Subject::Session, question())
+        .unwrap();
+    let Some(RoleResolution::Selected {
+        served_by,
+        trace,
+        language: Some(frozen),
+        ..
+    }) = first_request(&session).resolution
+    else {
+        panic!("expected prepared language request")
+    };
+    assert_eq!(served_by.as_str(), "reader");
+    assert!(
+        trace
+            .to_string()
+            .contains("no decision backend registered for language/claude-haiku-4-5")
+    );
+    let body: serde_json::Value = serde_json::from_slice(&frozen.body).unwrap();
+    assert_eq!(body["model"], "claude-haiku-4-5");
+    assert_eq!(body["max_tokens"], 64);
+    assert!(body.get("tools").is_none());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+    #[test]
+    fn approval_fallback_must_stay_within_the_decision_roles(depth in 1_usize..24) {
+        use std::fmt::Write as _;
+        let mut text = SETTINGS.replace("points.route","points.approval_assessment")
+            .replace("cascade","assist")
+            .replace("timeout_ms = 4000","timeout_ms = 4000\nshadow = true")
+            .replace("fallback = \"reader\"", "fallback = \"next0\"");
+        for i in 0..depth {
+            writeln!(text, "\n[roles.next{i}]\nkind=\"decision\"\nfallback=\"next{}\"",i+1).unwrap();
+        }
+        writeln!(text, "[roles.next{depth}]\nkind=\"decision\"").unwrap();
+        prop_assert!(validate_config(&host(&text)).is_ok());
+        text.push_str("fallback=\"reader\"\n");
+        prop_assert!(validate_config(&host(&text)).is_err());
+    }
+}
+
+#[test]
+fn native_snap_registration_resolves_without_sending_a_request() {
+    let backend = SubqBackend::new(
+        SubqConfig::default(),
+        verona_credentials::secret::ApiKey::new("unused-fixture"),
+    )
+    .unwrap();
+    let registry =
+        Registry::from_config(&host(SETTINGS), [Backend::Snap(Arc::new(backend))]).unwrap();
+    let mut session = fixture();
+    let work = registry
+        .prepare(&mut session, "route", &Subject::Session, question())
+        .unwrap();
+    assert!(matches!(work.call, Call::Decision(Backend::Snap(_))));
+    let request = first_request(&session);
+    assert_eq!(request.model, MODEL);
+    assert!(
+        matches!(request.resolution,Some(RoleResolution::Selected{backend,..}) if backend == format!("subq/{MODEL}"))
+    );
+    assert_eq!(records(&session).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn malformed_language_answers_and_tool_proposals_remain_inert() {
+    for turn in [
+        Turn::new().text("[0.8,0.8]"),
+        Turn::new().text("[1.0]"),
+        Turn::new().text("yes"),
+        Turn::new().reasoning("[1,0]"),
+        Turn::new().text("[1,0]").text("[0,1]"),
+        Turn::new().text("[1,0]").model("other"),
+        Turn::new()
+            .text("[1,0]")
+            .tool_call("call", "write", json!({"path":"report"})),
+        Turn::new().tool_call("call", "write", json!({"path":"report"})),
+    ] {
+        let (providers, model) = language(turn);
+        let registry = Registry::from_config_with_roles(&host(SETTINGS), [], providers).unwrap();
+        let mut session = fixture();
+        let before = session.state().clone();
+        let result = consult(&mut session, &registry, question()).await;
+        assert_eq!(result.observation.status, Status::Invalid);
+        assert!(result.answer().is_none());
+        let subject = Subject::Tool {
+            invocation_id: None,
+            operation_id: session.next_id(),
+            cwd: "/project".into(),
+            call: ToolCallBlock::new("call", "read", json!({"path":"notes"})),
+        };
+        let result = registry
+            .consult(
+                &mut session,
+                "route",
+                &subject,
+                question(),
+                &CancelToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.observation.status, Status::Skipped);
+        assert!(result.answer().is_none());
+        assert_eq!(model.requests().len(), 1);
+        assert_eq!(session.state().operations, before.operations);
+        assert_eq!(session.state().grants, before.grants);
+        assert_eq!(session.state().controls, before.controls);
+    }
+}
+
+#[tokio::test]
+async fn assessment_has_no_language_fallback_or_authority() {
+    let unsafe_chain = SETTINGS
+        .replace("points.route", "points.approval_assessment")
+        .replace("cascade", "assist")
+        .replace("timeout_ms = 4000", "timeout_ms = 4000\nshadow = true");
+    let indirect = unsafe_chain.replace(
+        "fallback = \"reader\"",
+        "fallback = \"backup\"\n[roles.backup]\nkind = \"decision\"\nfallback = \"reader\"",
+    );
+    for invalid in [
+        unsafe_chain.clone(),
+        indirect,
+        SETTINGS.replace("role = \"judge\"", "role = \"reader\""),
+        SETTINGS.replace("role = \"judge\"", "role = \"missing\""),
+        SETTINGS.replace("role = \"judge\"", "role = \"judge\"\nbackend = \"rules\""),
+    ] {
+        let config = host(&invalid);
+        assert!(validate_config(&config).is_err());
+        assert!(Registry::from_config(&config, []).is_err());
+    }
+    let safe = unsafe_chain.replace("fallback = \"reader\"", "");
+    assert!(validate_config(&host(&safe)).is_ok());
+    for confidence in [None, Some(0.1), Some(0.99)] {
+        let backends = confidence.map(|v| {
+            Backend::Portable(Arc::new(
+                ScriptedBackend::new("local/narrow").then_answer(vec![yes(v)]),
+            ))
+        });
+        let (providers, model) = language(Turn::new().text("[1,0]"));
+        let registry = Registry::from_config_with_roles(&host(&safe), backends, providers).unwrap();
+        let mut session = fixture();
+        let before = session.state().clone();
+        let result = registry
+            .consult(
+                &mut session,
+                APPROVAL_ASSESSMENT,
+                &Subject::Session,
+                question(),
+                &CancelToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.disposition,
+            if confidence.is_some() {
+                Disposition::Shadow
+            } else {
+                Disposition::Unavailable
+            }
+        );
+        assert!(result.answer().is_none());
+        assert_eq!(model.requests().len(), 0);
+        assert_eq!(session.state().grants, before.grants);
+        assert_eq!(session.state().operations, before.operations);
+        assert_eq!(session.state().controls, before.controls);
+    }
+}

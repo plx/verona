@@ -117,7 +117,7 @@ pub struct RoleProvider {
 }
 
 impl RoleProvider {
-    fn fingerprint(&self, session: verona_model::id::SessionId) -> Option<String> {
+    pub(crate) fn fingerprint(&self, session: verona_model::id::SessionId) -> Option<String> {
         verona_provider::adapter::registration_fingerprint(
             session.as_uuid().as_bytes(),
             self.adapter.as_ref(),
@@ -334,19 +334,7 @@ impl RoleProviders {
         now: Timestamp,
     ) -> Result<RoleCandidates, RoleError> {
         let input = resolver_input(settings)?;
-        let unhealthy = self
-            .providers
-            .iter()
-            .filter_map(|(id, (_, health))| {
-                let outage = health.last_outage()?;
-                (now < outage.retry_at).then(|| (id.clone(), outage.reason()))
-            })
-            .collect();
-        let mut available = RemainingProviders {
-            registry: self,
-            selected: BTreeSet::new(),
-            unhealthy,
-        };
+        let mut available = self.remaining_at(now);
         let primary = Resolver::new(&input, &available, self).resolve(role)?;
         available.selected.insert(primary.provider.clone());
         let mut fallbacks = Vec::new();
@@ -359,9 +347,25 @@ impl RoleProviders {
         }
         Ok(RoleCandidates { primary, fallbacks })
     }
+
+    pub(crate) fn remaining_at(&self, now: Timestamp) -> RemainingProviders<'_> {
+        let unhealthy = self
+            .providers
+            .iter()
+            .filter_map(|(id, (_, health))| {
+                let outage = health.last_outage()?;
+                (now < outage.retry_at).then(|| (id.clone(), outage.reason()))
+            })
+            .collect();
+        RemainingProviders {
+            registry: self,
+            selected: BTreeSet::new(),
+            unhealthy,
+        }
+    }
 }
 
-struct RemainingProviders<'a> {
+pub(crate) struct RemainingProviders<'a> {
     registry: &'a RoleProviders,
     selected: BTreeSet<ProviderId>,
     unhealthy: BTreeMap<ProviderId, String>,
