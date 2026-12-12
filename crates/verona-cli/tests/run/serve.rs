@@ -1,6 +1,8 @@
 //! Real process pipes, shutdown, read-only replay and Unix clients (#295).
 #[path = "mcp_elicitation.rs"]
 mod elicitation;
+#[path = "mcp_provenance.rs"]
+mod mcp_provenance;
 
 use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response};
 use serde_json::{Value, json};

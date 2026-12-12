@@ -55,7 +55,7 @@ fallback = "utility"
 # Providers are tried in this order, and the first one with working
 # credentials and a suitable model serves the role.
 [providers.priority]
-global = ["anthropic", "openai"]
+global = ["anthropic", "openai", "google"]
 
 # ---------------------------------------------------------------------------
 # Anthropic
@@ -119,4 +119,36 @@ effort = "low"
 
 [providers.openai.roles.classifier]
 model = "gpt-6-luna"
+effort = "low"
+
+# ---------------------------------------------------------------------------
+# Google
+# ---------------------------------------------------------------------------
+
+[providers.google.roles.main]
+model = "gemini-4-carbon"
+effort = "high"
+
+[providers.google.roles.child]
+model = "gemini-4-neon"
+effort = "medium"
+
+[providers.google.roles.compaction]
+model = "gemini-4-neon"
+effort = "medium"
+
+[providers.google.roles.utility]
+model = "gemini-3.5-flash-lite"
+effort = "low"
+
+[providers.google.roles.summarizer]
+model = "gemini-3.5-flash-lite"
+effort = "low"
+
+[providers.google.roles.title]
+model = "gemini-3.5-flash-lite"
+effort = "low"
+
+[providers.google.roles.classifier]
+model = "gemini-3.5-flash-lite"
 effort = "low"
