@@ -10,6 +10,7 @@
 | [OpenAI on Azure](testing/azure.md) | Deployment names, Entra ID, resource keys and offline replay | [Cloud transports](https://github.com/plx/verona/issues/12) |
 | [Claude on Bedrock](testing/bedrock.md) | Opt-in AWS transport, inference profiles and local replay | [Cloud transports](https://github.com/plx/verona/issues/12) |
 | [Language-server client](../crates/verona-lsp/README.md) | Headless stdio sessions, document synchronization and diagnostics | [Language servers](https://github.com/plx/verona/issues/32) |
+| [Vertex AI](testing/vertex.md) | Configure Google credentials and replay Claude and Gemini exchanges offline | [Cloud transports](https://github.com/plx/verona/issues/12) |
 | [Serena over MCP](testing/serena.md) | Try symbol navigation on a small C++ project and compare it with built-in tools | [Language servers](https://github.com/plx/verona/issues/250) |
 | [Tool sources](../crates/verona-tools/README.md) | Tool registration, namespaces, trust and catalogue changes | [Tool framework](https://github.com/plx/verona/issues/21) |
 | [Local Agent Skills](../crates/verona-skills/README.md) | Skill discovery roots, manifest fields and validation | [Skills](https://github.com/plx/verona/issues/28) |
@@ -18,10 +19,12 @@
 | [Source outlines](../crates/verona-syntax/README.md) | Rust and Python symbols, byte ranges, grammar selection and linked size | [Syntax layer](https://github.com/plx/verona/issues/33) |
 | [File checkpoints](../crates/verona-checkpoint/README.md) | Snapshot, compare and explicitly restore selected files | [Checkpoints and Git](https://github.com/plx/verona/issues/37) |
 | [Platforms](platforms.md) | Supported hosts, CI coverage and native Windows gaps | [Workspace foundation](https://github.com/plx/verona/issues/4) |
+| [Claude token drift](testing/token-drift.md) | Compare offline estimates with reference counts and interpret scheduled reports | [Token estimation](https://github.com/plx/verona/issues/17) |
 | [Binary packages](releases.md) | Download, install, verify and stage a release | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Dependency audit](dependency-audit.md) | License allowlist, RustSec advisories, and checks for release dependencies | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Decision evaluation](testing/decision-evaluation.md) | Approval rubric, frozen evidence and grouped evaluation cases | [Decision evaluation](https://github.com/plx/verona/issues/546) |
 | [Prompt regressions](testing/prompt-regressions.md) | Score headless tasks and compare decision contexts offline | [Test kit](https://github.com/plx/verona/issues/44) |
+| [Provider smoke tests](testing/provider-smoke.md) | Approve a limited live check and review offline replay candidates | [Test kit](https://github.com/plx/verona/issues/44) |
 | [Harbor adapter](../bench/harbor/README.md) | Run Verona in Linux tasks and collect each trial's journal | [Benchmark adapter](https://github.com/plx/verona/issues/45) |
 | [Data model specification](spec/data-model.md) | Journal facts, context, scopes, invocations and immutable objects | [Session data model](https://github.com/plx/verona/issues/5) |
 | [Workspace references](workspace-references.md) | Attach file evidence to a checkpoint and report drift during rewind | [Session data model](https://github.com/plx/verona/issues/5) |

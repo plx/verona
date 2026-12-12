@@ -209,6 +209,19 @@ impl SubqBackend {
         })
     }
 
+    /// Replay against a local cassette on the IPv4 loopback interface (#298).
+    /// Always uses a dummy credential and bypasses environment proxies.
+    ///
+    /// # Errors
+    /// Returns an error if the replay transport cannot be constructed.
+    #[cfg(feature = "replay")]
+    pub fn for_replay(port: u16) -> Result<Self, SubqError> {
+        let mut client = Self::new(SubqConfig::default(), ApiKey::new("replay-only"))?;
+        (client.http, client.endpoint) =
+            crate::system_one::replay(ENDPOINT, port).map_err(|_| SubqError::Http)?;
+        Ok(client)
+    }
+
     /// Resolve `subq` only when a host layer supplies `[decision.subq]`.
     /// The resolver can run helpers, so construct the backend outside async work.
     ///

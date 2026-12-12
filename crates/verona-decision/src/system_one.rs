@@ -12,6 +12,23 @@ use crate::{
     question::{DecisionOption, DecisionQuestion, DecisionState, QuestionKind},
 };
 
+// Keep the production path while binding replay to a local server (#298).
+#[cfg(feature = "replay")]
+pub(super) fn replay(
+    endpoint: &str,
+    port: u16,
+) -> Result<(verona_provider::http::HttpClient, String), verona_provider::http::HttpError> {
+    use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
+
+    let http = HttpClient::single_request(HttpConfig {
+        proxy: ProxyConfig::Disabled,
+        max_error_body_bytes: 0,
+        ..HttpConfig::default()
+    })?;
+    let path = endpoint.splitn(4, '/').nth(3).unwrap_or_default();
+    Ok((http, format!("http://127.0.0.1:{port}/{path}")))
+}
+
 #[derive(Serialize)]
 struct Request<'a> {
     model: &'a str,

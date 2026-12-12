@@ -36,6 +36,51 @@ async fn install(agent: &mut AgentLoop) -> Result<(), Box<dyn std::error::Error>
 }
 ```
 
+## HTTP handlers
+
+Register a trusted endpoint explicitly. It receives the full event,
+which can include user text, tool arguments and tool output.
+
+```rust
+use std::{sync::Arc, time::Duration};
+use verona_hooks::{FailurePolicy, Point, Registry, http::HttpHook};
+
+fn register(hooks: &mut Registry) -> Result<(), &'static str> {
+    let hook = HttpHook::new(
+        "https://hooks.example.org/check",
+        Duration::from_secs(3),
+        FailurePolicy::Block,
+    )?;
+    hooks.register(Point::BeforeTool, "review", Arc::new(hook))
+}
+```
+
+The endpoint receives one JSON POST containing the native `Request`
+saved for the hook operation. The request includes `handler`,
+`session_id`, an optional journal `source` and `event`. For example,
+a handler can inspect `event.point == "before_tool"`, `event.call.name`
+and `event.call.arguments`, then reply with a successful HTTP status
+and one JSON `Outcome`.
+
+```json
+{"outcome":"block","reason":"Please check the report first."}
+```
+
+To proceed, return `{"outcome":"continue"}`. A pre-tool handler can
+replace the argument object with `{"outcome":"modify_input","input":{}}`.
+Use `{"outcome":"add_context","text":"Report is ready."}` to send
+context. The normal applicability rules below still apply.
+
+Choose an HTTP or HTTPS URL with no embedded credentials or fragment.
+The client connects directly, skips redirects and sends no retries.
+One timeout covers the request and response, subject to the scheduler's
+own time limit. A timed-out server may already have seen the request.
+Non-success statuses, invalid decisions, replies over 64 KiB and timeouts
+all fail the operation. Under `FailurePolicy::Block`, a failed pre-tool
+hook stops dispatch. Under `FailurePolicy::Continue`, later handlers and
+the usual permission checks still run. Both policies preserve explicit
+refusals and interruptions. Replay never resends a request.
+
 ## Delivery
 
 | Point | Delivery |
@@ -83,7 +128,7 @@ Each handler gets a separate operation with its own immutable request and
 outcome. The engine records the request and start before polling the
 handler. The scheduler timeout bounds each asynchronous handler, which
 must release its work when cancelled. An invalid response, error, panic
-or timeout records a failed operation. A pre-tool failure prevents
+or timeout records a failed operation. By default a pre-tool failure prevents
 dispatch. Failures at observational points do not undo an event or veto
 termination. Journal errors propagate to the caller.
 

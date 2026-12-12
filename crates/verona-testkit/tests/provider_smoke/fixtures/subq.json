@@ -1,0 +1,71 @@
+{
+  "contract": "verona.provider-smoke.v1",
+  "provider": "subq",
+  "requested_model": "subq-snap-1.3",
+  "source": {
+    "kind": "synthetic"
+  },
+  "cassette": {
+    "version": 1,
+    "interactions": [
+      {
+        "request": {
+          "method": "POST",
+          "path": "/v1/systemone",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "accept",
+              "*/*"
+            ]
+          ],
+          "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Card\\nA red circle.\",\"questions\":{\"q0\":{\"type\":\"noul\",\"instructions\":\"Is the card red?\"},\"q1\":{\"type\":\"choice\",\"instructions\":\"Which shape is shown?\",\"criteria\":{\"circle\":\"A circle\",\"square\":\"A square\"}}}}"
+        },
+        "response": {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "chunks": [
+            "{\"answers\":{\"q0\":{\"noul\":0.45,\"type\":\"noul\"},\"q1\":{\"choice\":\"circle\",\"confidence\":0.7,\"probabilities\":{\"circle\":0.7,\"square\":0.3},\"type\":\"choice\"}},\"model\":\"subq-snap-1.3\",\"usage\":{\"input_tokens\":115,\"output_tokens\":0}}"
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "POST",
+          "path": "/v1/systemone",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "accept",
+              "*/*"
+            ]
+          ],
+          "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Card\\nA blue square.\",\"questions\":{\"q0\":{\"type\":\"choice\",\"instructions\":\"Which shape is shown?\",\"criteria\":{\"circle\":\"A circle\",\"square\":\"A square\"}},\"q1\":{\"type\":\"noul\",\"instructions\":\"Is the card red?\"}}}"
+        },
+        "response": {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "chunks": [
+            "{\"answers\":{\"q0\":{\"choice\":\"circle\",\"confidence\":0.7,\"probabilities\":{\"circle\":0.7,\"square\":0.3},\"type\":\"choice\"},\"q1\":{\"noul\":0.45,\"type\":\"noul\"}},\"model\":\"subq-snap-1.3\",\"usage\":{\"input_tokens\":115,\"output_tokens\":0}}"
+          ]
+        }
+      }
+    ]
+  }
+}

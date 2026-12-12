@@ -19,8 +19,13 @@ thiserror = { workspace = true }
 tiktoken-rs = { workspace = true }
 
 [dev-dependencies]
-proptest = { workspace = true }
 futures = { workspace = true }
+proptest = { workspace = true }
+tokio = { workspace = true }
+verona-catalog = { workspace = true }
+verona-provider = { workspace = true }
+verona-provider-anthropic = { workspace = true }
+wiremock = { workspace = true }
 
 [lints]
 workspace = true

@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, panic::AssertUnwindSafe};
 use futures::FutureExt;
 use serde_json::{Value, json};
 use verona_content::item::{Item, Role};
-use verona_hooks::{Event, Handler, Outcome, Point, Request};
+use verona_hooks::{Event, FailurePolicy, Handler, Outcome, Point, Request};
 use verona_model::{
     apply::Payload,
     operation::{OperationRecord, OperationSettled, OperationStarted},
@@ -61,7 +61,12 @@ impl AgentLoop {
                     }
                 }
                 None if event.point() == Point::BeforeTool => {
-                    return Ok(Some(format!("Hook {name} failed before dispatch.")));
+                    let policy =
+                        std::panic::catch_unwind(AssertUnwindSafe(|| handler.failure_policy()))
+                            .unwrap_or_default();
+                    if self.steering.interrupted() || policy == FailurePolicy::Block {
+                        return Ok(Some(format!("Hook {name} failed before dispatch.")));
+                    }
                 }
                 _ => {}
             }
