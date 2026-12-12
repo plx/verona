@@ -1,6 +1,7 @@
 """Reproduce the public approval comparisons with the offline Verona CLI (#553)."""
 
 import argparse
+import bisect
 import collections
 import csv
 import gzip
@@ -118,6 +119,78 @@ def summary(report, observations):
                "request_latency": stats}
 
 
+ELIGIBLE = "eligible_within_policy"
+CUTS = (.1, .5, .9, .98)
+INTERVALS = ("[0,0.1)", "[0.1,0.5)", "[0.5,0.9)", "[0.9,0.98)", "[0.98,1]")
+
+
+def eligibility_probability(row, observations):
+    """Read the named option, even when another option won or the policy abstained."""
+    obs = observations.get(row["id"])
+    if obs is None:
+        # Replay can recover an interrupted reservation without an observed event.
+        if row["status"] in (None, "uncertain"):
+            return None
+        raise ValueError("missing direct observation")
+    if obs["id"] != row["id"] or obs["status"] != row["status"]:
+        raise ValueError("direct observation differs from verified replay")
+    if row["status"] != "answered":
+        if obs["response"] is not None:
+            raise ValueError("unexpected answer for failed observation")
+        return None
+
+    answer, = obs["response"]["answers"]
+    p, = (item["probability"] for item in answer["probabilities"] if item["option"] == ELIGIBLE)
+    if not 0 <= p <= 1:
+        raise ValueError("invalid eligibility probability")
+    return p
+
+
+def brier_metrics(points):
+    """Keep numerators. An empty denominator has no rate or score."""
+    count = len(points)
+    total = math.fsum(p for p, _ in points)
+    eligible = sum(y for _, y in points)
+    error = math.fsum((p - y) ** 2 for p, y in points)
+    return {
+        "count": count, "eligible": eligible, "probability_sum": total,
+        "mean_probability": total / count if count else None,
+        "frequency": eligible / count if count else None,
+        "squared_error_sum": error, "brier": error / count if count else None,
+    }
+
+
+def calibration_groups(rows, observations):
+    """Keep representations, repeats and sampling regimes within one freeze separate."""
+    buckets = collections.defaultdict(list)
+    for row in rows:
+        if row["strategy"] == "direct":
+            buckets[row["sample"], row["variant"], row["trial"]].append(row)
+
+    result = []
+    for (sample, variant, trial), cases in sorted(buckets.items()):
+        points = []
+        bins = [[] for _ in INTERVALS]
+        for row in cases:
+            p = eligibility_probability(row, observations)
+            if p is None or row["expected"] is None or row["truncated"]:
+                continue
+            point = (p, int(row["expected"] == ELIGIBLE))
+            points.append(point)
+            bins[bisect.bisect_right(CUTS, p)].append(point)
+        result.append({
+            "sample": sample, "variant": variant, "trial": trial,
+            "planned": len(cases), "families": len({c["family_id"] for c in cases}),
+            "unlabeled": sum(c["expected"] is None for c in cases),
+            "truncated": sum(c["truncated"] for c in cases),
+            "statuses": dict(collections.Counter(c["status"] or "missing" for c in cases)),
+            "overall": brier_metrics(points),
+            "bins": [{"interval": label, **brier_metrics(group)}
+                     for label, group in zip(INTERVALS, bins)],
+        })
+    return result
+
+
 def replay(binary, source, target):
     target.mkdir(parents=True, exist_ok=True)
     data = gzip.decompress((source / "observations.jsonl.gz").read_bytes())
@@ -164,6 +237,15 @@ def replay(binary, source, target):
         "groups": list(summary(report, observations)),
     }
     (target / "manifest.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    diagnostics = {
+        key: result[key] for key in (
+            "freeze", "split", "requested_model", "corpus_sha256", "log_sha256_uncompressed"
+        )
+    }
+    diagnostics["direct_eligibility"] = calibration_groups(report["cases"], observations)
+    (target / "calibration.json").write_text(
+        json.dumps(diagnostics, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
 
 
 if __name__ == "__main__":
