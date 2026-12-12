@@ -456,6 +456,8 @@ event_vocabulary! {
         ArtifactRecorded = "artifact.recorded",
         /// A learned-rule candidate was recorded (spec 11.3).
         RuleCandidateRecorded = "rule.candidate_recorded",
+        /// A candidate was confirmed in the session that learned it (spec 11.3).
+        RulePromoted = "rule.promoted",
         /// A relationship between records was recorded (spec 9.5).
         RelationshipRecorded = "relationship.recorded",
         /// A workspace or runtime state reference was recorded (spec 8.7).

@@ -42,7 +42,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use verona_tools::context::ToolContext;
+use verona_tools::context::{Progress, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
@@ -348,10 +348,20 @@ impl Tool for ShellTool {
             ?timeout,
             "running a shell command"
         );
+        ctx.report_progress(
+            Progress::new(0.0)
+                .with_total(1.0)
+                .with_message("Starting command"),
+        );
         let output = env
             .run(spec, Box::pin(ctx.cancellation().cancelled()))
             .await
             .map_err(|error| lower_env_error(error, env.roots()))?;
+        ctx.report_progress(
+            Progress::new(1.0)
+                .with_total(1.0)
+                .with_message("Command finished"),
+        );
         Ok(render(&output, timeout))
     }
 }
