@@ -1,6 +1,7 @@
 //! Normal engine-entry scenarios for the scope tools (#113).
 mod costs;
 mod pressure;
+mod request_cut;
 mod succeed;
 
 use super::*;
@@ -1246,3 +1247,5 @@ fn confirm_and_load(
     ])
     .unwrap();
 }
+
+mod headlines;

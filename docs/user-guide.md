@@ -272,6 +272,13 @@ for the current region, use `load_skill` as usual.
 
 Call `scope_enter` with a goal that includes its success criteria. An optional brief appears with the short attempt handle, and an optional JSON Schema specifies the structured outcome. Ordinary work then accumulates under that attempt. Call `scope_finish` with the narrative or structured result the parent needs. If the result fails the contract, the tool explains the mismatch and the attempt stays open. On success, the selected result replaces the attempt's region in subsequent model requests. Earlier requests and the full attempt remain available in the inspector.
 
+An optional `headline` on `scope_finish` or on a `scope_fold` with a cut
+saves one nonblank line alongside the result. For example, use
+`"headline": "Fixed the parser's handling of empty files"`. Verona keeps
+the exact line in the outcome. A single-attempt closure shows it to clients
+in `ScopeClosed.headline`. The parent still gets the result or the trace
+selected for a fold. Any structured outcome contract still applies.
+
 Inside an open scope, Verona shows the model which operations are still
 outstanding and how close the next request is to the selected model's input
 budget. The status reads `fits` below 80% and `soft` from that threshold
@@ -302,6 +309,8 @@ repair checks keep their own completion criteria. Older sessions retain
 the tool list they started with.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
+
+The user-request position keeps the latest user message on the selected path. A later harness notice or message from another session leaves that position unchanged. If the path contains no user request, neither tool offers a cut by that name.
 
 When a scope tool cuts the live context, the journal records an estimate in
 `context.transition_committed`. The `cost.tokens_billed_again` field counts

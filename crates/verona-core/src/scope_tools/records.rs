@@ -1,4 +1,4 @@
-//! Immutable notes, exports and selected result projections (#113).
+//! Immutable notes, exports and first-hand outcome projections (#113, #664).
 
 use super::{
     Command,
@@ -88,20 +88,26 @@ impl ScopeCall<'_> {
         narrative: Option<&str>,
         structured: Option<&Value>,
     ) -> Result<(Outcome, ProjectionId), DraftError> {
+        let headline = self.call.arguments.get("headline").and_then(Value::as_str);
+        if let Some(text) = headline
+            && (text.trim().is_empty()
+                || text.contains([
+                    '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+                ]))
+        {
+            return Err(DraftError::Refuse(
+                "The headline must be one nonblank line.".into(),
+            ));
+        }
         let rendered = narrative
             .map(ToOwned::to_owned)
             .into_iter()
             .chain(structured.map(Value::to_string))
             .collect::<Vec<_>>();
-        let id = s.next_id();
-        let projection = Projection {
-            id,
-            rung: Rung::RESULT,
-            content_ref: if rendered.is_empty() {
-                None
-            } else {
-                Some(s.put_json(&Item::text(Role::User, rendered.join("\n")))?)
-            },
+        let projection = |rung, content_ref| Projection {
+            id: s.next_id(),
+            rung,
+            content_ref,
             selected_entries: vec![],
             stated_facts: vec![],
             elided: Elided::default(),
@@ -111,13 +117,25 @@ impl ScopeCall<'_> {
             first_hand: true,
             defined_by: at,
         };
+        let result = if rendered.is_empty() {
+            None
+        } else {
+            Some(s.put_json(&Item::text(Role::User, rendered.join("\n")))?)
+        };
+        let selected = projection(Rung::RESULT, result);
+        let id = selected.id;
+        let mut projections = vec![selected];
+        if let Some(text) = headline {
+            let content = s.put_json(&Item::text(Role::User, text))?;
+            projections.push(projection(Rung::HEADLINE, Some(content)));
+        }
         let (notes, exports) = artifacts(s, attempt_id)?;
         let outcome = Outcome {
             id: s.next_id(),
             attempt_id,
             narrative_ref: narrative.map(|text| s.put_json(&text)).transpose()?,
             structured_ref: structured.map(|v| s.put_json(v)).transpose()?,
-            projections: vec![projection],
+            projections,
             notes,
             exports,
             source_refs: vec![SourceRef::Invocation {
