@@ -91,14 +91,16 @@ task is allowed to run arbitrary commands. The smoke test uses
 `accept-edits`.
 
 Each run receives a fresh `VERONA_HOME`. Its Harbor agent metadata records
-the binary version, session ID and archive name. A private
+the binary version and, when available, the session ID and archive name. A private
 `agent/journal-*.tar` holds `data/projects`, including session databases,
 objects and the catalog. Collection is attempted on failure and timeout
 while the environment remains available. Treat these archives as sensitive
 task data, keep them local and inspect untrusted archives in isolation.
 
 The adapter reads `verona usage --all --json` from that home so child
-sessions count too. Input includes uncached tokens, cache reads and cache
+sessions count too. If a trial times out or returns no session ID, the adapter
+still attempts to read completed usage before collecting the journal.
+Input includes uncached tokens, cache reads and cache
 writes. Harbor's cache counter reports reads. Cost is Verona's catalog
 estimate when available, including on scripted runs. It does not establish
 that a provider billed the request.

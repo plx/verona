@@ -96,9 +96,7 @@ class Verona(BaseInstalledAgent):
         environment: BaseEnvironment,
         home: str,
         context: AgentContext,
-        output: str,
     ) -> None:
-        context.metadata["session"] = json.loads(output)["session"]
         # The home is unique to this trial. Include any detached children.
         usage = await environment.exec(
             command=f"{self.executable} usage --all --json",
@@ -155,22 +153,32 @@ class Verona(BaseInstalledAgent):
                 command=f"{shlex.join(args)} < {prompt}",
                 env={**self.provider_env, "VERONA_HOME": home},
             )
-            # Even a failed session can have completed billable requests.
             try:
-                await self._report(environment, home, context, result.stdout or "")
-            except Exception:
+                context.metadata["session"] = json.loads(result.stdout or "")["session"]
+            except (TypeError, KeyError, ValueError):
                 if not result.return_code:
-                    raise
-                self.logger.warning("No Verona usage report for the failed run")
+                    raise RuntimeError("Missing Verona session ID") from None
             if result.return_code:
                 raise RuntimeError(f"Verona exited with code {result.return_code}")
             completed = True
         finally:
+            # A timeout or missing session JSON can follow billable requests.
+            # Read the trial's usage even when the CLI never returned stdout.
+            reported = False
             try:
-                await self._collect(environment, home, archive)
-                context.metadata["journal"] = archive
+                await self._report(environment, home, context)
+                reported = True
             except Exception:
                 if completed:
                     raise
-                # Preserve the original failure, including an orchestrator timeout.
-                self.logger.warning("Verona trial stopped before journal collection")
+                self.logger.warning("No Verona usage report for the failed run")
+            finally:
+                try:
+                    await self._collect(environment, home, archive)
+                    context.metadata["journal"] = archive
+                except Exception:
+                    if completed and reported:
+                        raise
+                    self.logger.warning(
+                        "Verona trial stopped before journal collection"
+                    )

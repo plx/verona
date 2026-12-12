@@ -22,6 +22,10 @@ class Trial:
         self.exit_code = 0
         self.archive_status = 0
         self.cancel = False
+        self.usage_status = 0
+        self.cost_usd = None
+        self.session_json = '{"session": "example"}'
+        self.usage_env = []
 
     async def upload_file(self, source_path, target_path):
         if "/prompt-" in target_path:
@@ -41,18 +45,21 @@ class Trial:
                 raise asyncio.CancelledError
             return ExecResult(
                 return_code=self.exit_code,
-                stdout='{"session": "example"}',
+                stdout=self.session_json,
                 stderr="private-error",
             )
         if " usage " in command:
+            self.usage_env.append(env)
             data = {
                 "input_tokens": 11,
                 "cache_read_tokens": 3,
                 "cache_write_tokens": 7,
                 "output_tokens": 5,
-                "cost_usd": None,
+                "cost_usd": self.cost_usd,
             }
-            return ExecResult(return_code=0, stdout=json.dumps({"total": data}))
+            return ExecResult(
+                return_code=self.usage_status, stdout=json.dumps({"total": data})
+            )
         return ExecResult(return_code=0)
 
 
@@ -115,10 +122,45 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failure.metadata["session"], "example")
         self.assertEqual(failure.n_input_tokens, 21)
         self.environment.cancel = True
+        self.environment.cost_usd = 0.125
         cancelled = AgentContext()
         with self.assertRaises(asyncio.CancelledError):
             await self.agent.run("cancel", self.environment, cancelled)
         self.assertIn("journal", cancelled.metadata)
+        self.assertNotIn("session", cancelled.metadata)
+        self.assertEqual(cancelled.n_input_tokens, 21)
+        self.assertEqual(cancelled.n_cache_tokens, 3)
+        self.assertEqual(cancelled.n_output_tokens, 5)
+        self.assertEqual(cancelled.cost_usd, 0.125)
+        self.assertEqual(
+            self.environment.usage_env,
+            [{"VERONA_HOME": env["VERONA_HOME"]} for _, env in self.environment.runs],
+        )
+
+    async def test_missing_output_still_accounts_for_usage(self):
+        self.environment.session_json = ""
+        context = AgentContext()
+        with self.assertRaisesRegex(RuntimeError, "Missing Verona session ID"):
+            await self.agent.run("no output", self.environment, context)
+        self.assertEqual(context.n_input_tokens, 21)
+        self.assertIn("journal", context.metadata)
+        self.assertNotIn("session", context.metadata)
+
+    async def test_usage_failure_preserves_the_journal_and_original_cancellation(self):
+        self.environment.usage_status = 1
+        failed = AgentContext()
+        with self.assertRaisesRegex(RuntimeError, "Could not report Verona usage"):
+            await self.agent.run("missing usage", self.environment, failed)
+        self.assertIn("journal", failed.metadata)
+        self.environment.cancel = True
+        cancelled = AgentContext()
+        with (
+            self.assertLogs(self.agent.logger, level="WARNING"),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await self.agent.run("cancel", self.environment, cancelled)
+        self.assertIn("journal", cancelled.metadata)
+        self.assertIsNone(cancelled.n_input_tokens)
 
     async def test_missing_journal_fails_success_but_preserves_existing_failure(self):
         self.environment.archive_status = 1
