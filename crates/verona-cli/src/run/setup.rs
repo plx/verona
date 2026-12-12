@@ -383,6 +383,7 @@ fn tools(
         Arc::new(ListTool::new()),
         Arc::new(GrepTool::new()),
         Arc::new(ShellTool::new()),
+        Arc::new(verona_tools_web::fetch::WebFetch::new()?),
         Arc::new(verona_tools_session::plan::PlanTool),
         Arc::new(verona_tools_session::ask_user::AskUserTool),
     ];

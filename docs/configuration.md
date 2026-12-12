@@ -244,6 +244,26 @@ command_arg = "command"
 args = { command = "git status && pwd" }
 ```
 
+## Web fetch domains
+
+`web_fetch` sends one HTTP or HTTPS GET request. In default mode, a request needs approval or an allow rule. In a headless session with no approver, an unmatched request is denied. The permission check runs before the request. A deny rule takes precedence even in bypass mode. Plan mode disables outbound fetches.
+
+```toml
+[[permissions.rules]]
+effect = "allow"
+tool = { name = "web_fetch" }
+args = [{ domain = "docs.example.org" }]
+
+[[permissions.rules]]
+effect = "deny"
+tool = { name = "web_fetch" }
+args = [{ domain = "*.private.example.org" }]
+```
+
+A domain is an exact hostname, an IP address, or a wildcard beginning with `*.`. The wildcard requires at least one subdomain label. It excludes the parent itself. Matching uses the parsed URL host, with case and internationalized names normalized. Domain rules cover all ports and paths on that host and both HTTP and HTTPS. A remembered approval suggests just that host. Domain rules do not restrict which IP addresses DNS can return.
+
+Verona refuses URLs with embedded credentials. Keep sensitive data out of URLs, which appear in the tool call. Redirects require a separate request and permission check. The tool accepts UTF-8 HTML, Markdown or plain text, and requests uncompressed content. The operation times out after 15 seconds. Downloads over 1 MiB are rejected. The first 64 KiB of converted text is returned at a character boundary with a truncation notice if needed.
+
 ## Claude Code permission strings
 
 Use Claude Code rule strings in the `allow`, `ask` and `deny` arrays of a Verona configuration file. You can combine them with structured `permissions.rules`. All three use the same matcher, where denying a call takes precedence over asking, and asking takes precedence over allowing. Project and checkout-local files can restrict calls. A host-controlled layer or an explicitly trusted checkout can supply an allowance.
