@@ -26,6 +26,12 @@ def main():
             env={**os.environ, "VERONA_TEST_MONTY": str(binary / "monty")},
             check=True,
         )
+        subprocess.run(
+            ["cargo", "test", "--locked", "-p", "verona-core", "--lib",
+             "scheduler::tests::scripts::", "--", "--ignored"],
+            env={**os.environ, "VERONA_TEST_MONTY": str(binary / "monty")},
+            check=True,
+        )
 
 
 if __name__ == "__main__":

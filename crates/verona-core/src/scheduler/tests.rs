@@ -3,6 +3,7 @@
 mod assessments;
 mod handoff;
 mod progress;
+mod scripts;
 mod search;
 mod shadow_capture;
 mod web_deadline;
