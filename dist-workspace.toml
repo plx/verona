@@ -1,0 +1,28 @@
+# Binary packages and standalone installers (#300).
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+precise-builds = true
+installers = ["shell", "homebrew"]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+]
+hosting = ["github"]
+checksum = "sha256"
+unix-archive = ".tar.xz"
+source-tarball = false
+auto-includes = false
+include = [
+    "README.md",
+    "LICENSE",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "crates/verona-tools-patch/LICENSE-CODEX",
+    "crates/verona-tools-patch/NOTICE-CODEX",
+    "target/release-notices/THIRD-PARTY-NOTICES.txt",
+]
