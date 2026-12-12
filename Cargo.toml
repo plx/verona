@@ -10,6 +10,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/plx/verona"
 publish = false
 
+# cargo-dist builds only the CLI package (#300).
+[profile.dist]
+inherits = "release"
+strip = "symbols"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
