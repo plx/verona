@@ -345,7 +345,10 @@ fn check_resolution(
 }
 
 /// The raiser's position on the stack.
-fn raiser_position(stack: &AttemptStack, raiser: AttemptId) -> Result<usize, UnwindError> {
+pub(super) fn raiser_position(
+    stack: &AttemptStack,
+    raiser: AttemptId,
+) -> Result<usize, UnwindError> {
     stack
         .frames()
         .iter()
@@ -368,7 +371,7 @@ fn ancestor_position(
 }
 
 /// Whether the scope of `attempt` hints at the signal's kind.
-fn hints_at(state: &SessionState, attempt: AttemptId, signal: &Signal) -> bool {
+pub(super) fn hints_at(state: &SessionState, attempt: AttemptId, signal: &Signal) -> bool {
     state
         .attempts
         .get(attempt)
