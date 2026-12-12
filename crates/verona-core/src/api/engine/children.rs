@@ -682,6 +682,17 @@ impl ChildSession {
     ///
     /// When the outcome cannot be read or its message cannot be committed.
     pub async fn join(&self) -> Result<ChildResult, ErrorInfo> {
+        self.join_until(std::future::pending())
+            .await?
+            .ok_or_else(|| invalid("child wait was cancelled"))
+    }
+
+    // A cancelled child_wait (#226) releases the parent without stopping
+    // a detached child. Once reply delivery starts it must run to completion.
+    pub(super) async fn join_until(
+        &self,
+        cancelled: impl Future<Output = ()> + Send,
+    ) -> Result<Option<ChildResult>, ErrorInfo> {
         let task = self.task;
         let saved = self
             .child
@@ -690,13 +701,17 @@ impl ChildSession {
         let (reply, result) = if let Some(saved) = saved {
             saved
         } else {
-            let run = self.child.wait_idle().await;
+            let run = tokio::select! {
+                biased;
+                () = cancelled => return Ok(None),
+                run = self.child.wait_idle() => run,
+            };
             let target = self.parent.id();
             self.child
                 .with_writer(move |s| outcome::reply(s, target, task, &run))
                 .await?
         };
         self.parent.with_writer(move |s| receive(s, &reply)).await?;
-        Ok(result)
+        Ok(Some(result))
     }
 }

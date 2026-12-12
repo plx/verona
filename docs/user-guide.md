@@ -68,7 +68,9 @@ The command exits with code 1 if a check fails and 0 when every check passes or 
 
 ## Run a prompt
 
-Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, or configure a host credential source for the provider. With only an OpenAI key available, the built-in main role uses Responses. With both available, select OpenAI first with `-c "providers.priority.global=['openai','anthropic']"`. For an OpenAI-compatible Responses gateway, set `OPENAI_BASE_URL` to its versioned API root, such as `https://gateway.example/v1`. Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers tools for the filesystem, shell, and nested task scopes. Its headless approver denies calls that require a person's approval.
+Set `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or configure a host credential source for your provider. The default order is Anthropic Messages, OpenAI Responses, then Google Gemini. Select a provider explicitly with an override such as `-c "providers.priority.global=['google']"`. For an OpenAI-compatible Responses gateway, set `OPENAI_BASE_URL` to its versioned API root, such as `https://gateway.example/v1`.
+
+Run Verona inside the project, or select its working directory with `-C`. The command loads the applicable `AGENTS.md` and `CLAUDE.md` files and registers tools for the filesystem, shell, and nested task scopes. Its headless approver denies calls that require a person's approval.
 
 ```sh
 verona run "Summarize the test suite."
@@ -76,9 +78,15 @@ printf '%s\n' 'Explain how this workspace is organized.' | verona run - --output
 verona run -C ./example --permission-mode plan --output-format stream-json "Review the last change."
 ```
 
+For Google, inspect the selection offline with `verona models resolve main --explain -c "providers.priority.global=['google']"`. Verona reads `GEMINI_API_KEY` by default. You can name another environment variable in `[credentials.google]` in your host configuration. A custom `GEMINI_BASE_URL` must include the API version, such as `https://gateway.example/v1beta`. Use a trusted HTTPS host or a loopback address for local HTTP testing. The configured host receives the key and prompt.
+
+Verona uses Google's native [streaming GenerateContent API](https://ai.google.dev/api/generate-content). Each request carries the selected history, including function calls and their paired results. The native format lets Verona preserve [thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures?generate-content=true) on the exact parts that Google signed. Copies and changes of model omit the bound data, so finish an active tool round before switching models. Keep session files private. They contain the conversation and signatures.
+
+The Gemini adapter accepts Verona function tools and inline media. For [parallel function calls](https://ai.google.dev/gemini-api/docs/function-calling?generate-content=true#parallel_function_calling), Verona matches results by call ID and sends them in the model's original order, even when the scheduler finishes them in a different order. It rejects linked media, Google-hosted tools, provider-specific extra fields and requests to force single-call turns during request preparation.
+
 Pass `--attach` for each file, directory, line selection, or HTTP(S) URL to include. For example, `verona run --attach 'src/main.rs#L1-L30' --attach tests/cases "Review the implementation against the test cases."` submits the prompt followed by both attachments in that order. Verona records the selected content and its source when accepting the message. Later invocations reuse those bytes even if the source changes. Images and PDFs retain their native form for compatible adapters. The source label identifies a truncated preview.
 
-Anthropic Messages and OpenAI Responses accept native image and PDF attachments. For example, run `verona run --attach diagram.png --attach design.pdf "Compare the diagram with the design."` with a model that accepts both inputs. Anthropic accepts JPEG, PNG, GIF and WebP images. Inline PDFs must be readable and unencrypted. Uploaded Anthropic file IDs and HTTP(S) media sources are also available to engine clients.
+Anthropic Messages, OpenAI Responses and Google Gemini accept inline image and PDF attachments. For example, run `verona run --attach diagram.png --attach design.pdf "Compare the diagram with the design."` with a model that accepts both inputs. Anthropic accepts JPEG, PNG, GIF and WebP images. Inline PDFs must be readable and unencrypted. Uploaded Anthropic file IDs and HTTP(S) media sources are also available to engine clients.
 
 For Anthropic, a 200k-context model accepts up to 100 images and 100 PDF pages across a request. The 1M-context models accept up to 600 of each. Earlier messages and tool results count toward those limits. The adapter checks a 10 MiB base64 limit per inline image, an 8,000-pixel maximum side (3,000 pixels when the request contains more than 20 images), and a 128 MiB limit on the encoded request. The CLI attachment resolver reads up to 5 MiB per source and records when it omits an oversized media body. Linked or uploaded media is checked by the provider when it resolves the reference. [Anthropic vision](https://platform.claude.com/docs/en/build-with-claude/vision) · [Anthropic PDF support](https://platform.claude.com/docs/en/build-with-claude/pdf-support)
 
@@ -164,7 +172,7 @@ The engine records a warning at 80% of each limit, rounded down. Time warnings a
 
 The model can call `load_skill` with a skill's exact name. Verona appends its frozen manual once to the current region and reports the package directory. A repeated activation in the same live context reuses the manual. Closing the region removes its loads. When several skills are requested in one response, the engine settles their native tool results before presenting their manuals.
 
-Use the ordinary `read` tool with a path such as `skill://guide/references/checklist.md` to read a file relative to an active package. Verona resolves the physical file within the frozen package and applies the environment's normal read permissions. Run a bundled script using its recorded package directory and the usual `shell` tool. Skill metadata and activation confer no file or shell permission. [Installed skill activation](../crates/verona-skills/README.md#activation-and-bundled-files)
+Use the ordinary `read` tool with a path such as `skill://guide/references/checklist.md` to read a file relative to an active package. Verona resolves the physical file within the frozen package and applies the environment's normal read permissions. Run a bundled script using its recorded package directory and the usual `shell` tool. By default activation grants no file or shell permissions. A host can [preapprove specific skill allowances](configuration.md#skill-allowances) for the lifetime of the activation. [Installed skill activation](../crates/verona-skills/README.md#activation-and-bundled-files)
 
 ## Work inside a scope
 
@@ -218,6 +226,30 @@ At startup, headless runs discover local Agent Skills in the active project and 
 Use `RequestPreamble::index_manuals` with the session's object store before the epoch starts. Each manual has a name, a one-line description and a full body. Startup requests show the names and descriptions. Look up a name with `RequestPreamble::capability_index` and pass its reference to `Session::change_capability` to add or remove the manual at the current context position. A host can also store a newly created manual during the session and load its immutable reference. [Capability indexes and loads](spec/data-model.md#111-an-index-in-the-preamble-loads-in-the-sequence)
 
 Choose region retention for guidance used in one attempt. After that attempt folds, the next request contains its result and the manual's body leaves the path. Use session anchoring for standing guidance and rederivable retention for trigger-driven rules. During rebuild planning, `plan_hoist` can place repeated loads from sibling attempts in their nearest shared region. The replacement names its sources and keeps the trigger. [Lifetimes and hoisting](spec/data-model.md#112-lifetimes-and-hoisting)
+
+### Recall learned rules from Rust
+
+A host can record a [learned rule](spec/data-model.md#113-learned-rules-and-learned-tools)
+with `Payload::RuleCandidateRecorded`. Supply a note containing the stated
+fact, its producing attempt, the supporting entries and a reference to a
+stored trigger. Cite an entry from the note or link them through the same
+invocation or operation. Keep the resulting event reference. It identifies
+this candidate in `SessionState::learned`.
+
+Recording a candidate leaves the prompt unchanged. A separate
+`Payload::RulePromoted` event must record the user's confirmation or a
+harness decision backed by a review note or repeated uses. A review note
+cites the candidate event. Repeated uses cite it in original content entries
+from at least two different transitions. The host must assess that evidence
+before recording a decision. The reducer verifies the links and attribution.
+
+When the trigger fires, pass its reference and the note's decoded JSON string
+to `verona_model::learned::load`. If it returns a manual and a transition,
+store the manual with `verona_core::capabilities::store_manual` and commit
+the transition with the event ID supplied to the load. An active rule needs
+no second load. A later cut may remove it, allowing it to load again.
+Promotion applies only within the original session. No rule is installed
+in another session or added automatically by the CLI.
 
 ## Delegate to a child session
 

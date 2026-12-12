@@ -17,6 +17,7 @@ thiserror = { workspace = true }
 unicode-normalization = { workspace = true }
 verona-config = { workspace = true }
 verona-model = { workspace = true }
+verona-permissions = { workspace = true }
 verona-tools = { workspace = true }
 
 [dev-dependencies]

@@ -1,0 +1,1 @@
+data: {"modelVersion":"gemini-4-carbon","responseId":"parallel","candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"load_skill","args":{"name":"guide"}},"thoughtSignature":"c2lnbmF0dXJlLTE="},{"functionCall":{"id":"read-01","name":"read","args":{"path":"greeting.txt"}}}]},"finishReason":"STOP"}]}
