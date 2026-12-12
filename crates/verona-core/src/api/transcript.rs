@@ -4,7 +4,7 @@
 use serde::de::DeserializeOwned;
 use verona_content::{
     block::{ContentBlock, MediaSource, ToolCallBlock},
-    item::Item,
+    item::{Item, Role},
 };
 use verona_model::{
     apply::{AnyEvent, Payload},
@@ -24,7 +24,7 @@ use verona_protocol::{
     },
 };
 use verona_provider::event::DecodedResponse;
-use verona_store::objects::{Digest, ObjectStore};
+use verona_store::objects::{Digest, MediaType, Object, ObjectStore};
 use verona_tools::result::{ToolContent as ResultContent, ToolResult};
 
 use super::ApiError;
@@ -319,7 +319,7 @@ fn unknown_tool(
         let object = store.get(&Digest::from_bytes(*reference.digest()))?;
         if let Ok(result) = serde_json::from_slice::<ToolResult>(&object.bytes) {
             output(result)?
-        } else if object.meta.media_type == verona_store::objects::MediaType::TEXT_UTF8 {
+        } else if object.meta.media_type == MediaType::TEXT_UTF8 {
             ToolOutput::text(String::from_utf8(object.bytes)?)
         } else {
             ToolOutput::text(format!(
@@ -336,6 +336,21 @@ fn unknown_tool(
     }))
 }
 
+// Model and repair-check headlines are stored as one canonical text item
+// (#664). Unwrap only that shape, once. Older plain text and richer records
+// (including extra fields) must not lose information.
+fn headline_text(object: Object) -> Result<String, ApiError> {
+    let raw = String::from_utf8(object.bytes)?;
+    if object.meta.media_type == MediaType::JSON
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(text) = value["content"][0]["text"].as_str()
+        && value == serde_json::to_value(Item::text(Role::User, text))?
+    {
+        return Ok(text.to_owned());
+    }
+    Ok(raw)
+}
+
 fn scope_change(
     store: &dyn ObjectStore,
     state: &SessionState,
@@ -346,7 +361,7 @@ fn scope_change(
             return Ok(None);
         };
         let object = store.get(&Digest::from_bytes(*scope.shown_goal_ref().digest()))?;
-        let goal = if object.meta.media_type == verona_store::objects::MediaType::JSON {
+        let goal = if object.meta.media_type == MediaType::JSON {
             serde_json::from_slice(&object.bytes)?
         } else {
             String::from_utf8(object.bytes)?
@@ -370,11 +385,7 @@ fn scope_change(
             .and_then(|o| o.projection(&verona_model::outcome::Rung::HEADLINE))
             .and_then(|p| p.content_ref);
         let headline = headline_ref
-            .map(|r| -> Result<_, ApiError> {
-                Ok(String::from_utf8(
-                    store.get(&Digest::from_bytes(*r.digest()))?.bytes,
-                )?)
-            })
+            .map(|r| headline_text(store.get(&Digest::from_bytes(*r.digest()))?))
             .transpose()?;
         Ok(Some(Durable::ScopeClosed {
             scope: attempt.scope_id,
@@ -422,4 +433,38 @@ fn invocation_started(
         model: frozen.config.model.to_string(),
         effort,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use verona_store::objects::MemoryObjectStore;
+
+    fn read(kind: &MediaType, bytes: &[u8]) -> String {
+        let store = MemoryObjectStore::new();
+        let digest = store.put(kind, bytes).unwrap().meta.digest;
+        headline_text(store.get(&digest).unwrap()).unwrap()
+    }
+
+    proptest! {
+        #[test]
+        fn canonical_headlines_unwrap_once_and_legacy_text_remains_literal(text: String) {
+            let bytes = serde_json::to_vec(&Item::text(Role::User, &text)).unwrap();
+            prop_assert_eq!(read(&MediaType::JSON, &bytes), text);
+            prop_assert_eq!(read(&MediaType::TEXT_UTF8, &bytes), String::from_utf8(bytes).unwrap());
+        }
+    }
+
+    #[test]
+    fn headline_reading_leaves_other_records_intact() {
+        for original in [
+            r#"{"role":"user","content":[{"type":"text","text":"x","unknown":1}]}"#,
+            r#"{"role":"assistant","content":[{"type":"text","text":"x"}]}"#,
+            r#"{"role":"user","content":[{"type":"text","text":"x"},{"type":"text","text":"y"}]}"#,
+            "Already plain",
+        ] {
+            assert_eq!(read(&MediaType::JSON, original.as_bytes()), original);
+        }
+    }
 }
