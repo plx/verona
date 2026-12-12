@@ -153,7 +153,14 @@ impl Prepared {
             return result;
         }
         result.returned_model = response.model;
-        let [ContentBlock::Text(text)] = response.blocks.as_slice() else {
+        // A reasoning-enabled provider can emit private blocks alongside
+        // the answer. Never parse or record those as advice. Any other
+        // non-text block or a second visible answer invalidates the turn.
+        let mut visible = response
+            .blocks
+            .iter()
+            .filter(|block| !matches!(block, ContentBlock::Reasoning(_)));
+        let (Some(ContentBlock::Text(text)), None) = (visible.next(), visible.next()) else {
             return result;
         };
         let Ok(probabilities) = serde_json::from_str::<Vec<f64>>(&text.text) else {

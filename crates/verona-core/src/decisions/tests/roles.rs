@@ -85,11 +85,16 @@ fn first_request(session: &Session) -> Request {
 
 #[tokio::test]
 async fn missing_decision_providers_use_the_configured_language_role_and_freeze_it() {
-    let (providers, model) = language(Turn::new().text("[0.85,0.15]").usage(Usage {
-        input_tokens: Some(51),
-        output_tokens: Some(6),
-        ..Usage::default()
-    }));
+    let (providers, model) = language(
+        Turn::new()
+            .reasoning("private reasoning [0,1]")
+            .text("[0.85,0.15]")
+            .usage(Usage {
+                input_tokens: Some(51),
+                output_tokens: Some(6),
+                ..Usage::default()
+            }),
+    );
     let registry = Registry::from_config_with_roles(&host(SETTINGS), [], providers).unwrap();
     let mut session = fixture();
     let work = registry
@@ -143,11 +148,9 @@ async fn missing_decision_providers_use_the_configured_language_role_and_freeze_
     let reopened = Session::open(session.env().clone(), session.id()).unwrap();
     let all = records(&reopened).unwrap();
     assert_eq!(all, records(&session).unwrap());
-    assert!(
-        !serde_json::to_string(&all)
-            .unwrap()
-            .contains("fixture-credential")
-    );
+    let recorded = serde_json::to_string(&all).unwrap();
+    assert!(!recorded.contains("fixture-credential"));
+    assert!(!recorded.contains("private reasoning"));
     assert_eq!(model.requests().len(), 1);
 }
 
@@ -301,7 +304,12 @@ async fn malformed_language_answers_and_tool_proposals_remain_inert() {
         Turn::new().text("[0.8,0.8]"),
         Turn::new().text("[1.0]"),
         Turn::new().text("yes"),
+        Turn::new().reasoning("[1,0]"),
+        Turn::new().text("[1,0]").text("[0,1]"),
         Turn::new().text("[1,0]").model("other"),
+        Turn::new()
+            .text("[1,0]")
+            .tool_call("call", "write", json!({"path":"report"})),
         Turn::new().tool_call("call", "write", json!({"path":"report"})),
     ] {
         let (providers, model) = language(turn);
