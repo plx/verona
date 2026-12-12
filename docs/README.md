@@ -6,6 +6,7 @@
 | [Configuration](configuration.md) | Layer precedence, storage overrides and built-in sections | [Layered configuration](https://github.com/plx/verona/issues/38) |
 | [Protocol](protocol.md) | Command envelopes, event delivery and replay cursors | [Engine API and wire protocol](https://github.com/plx/verona/issues/39) |
 | [Model roles](roles.md) | Model selection, provider priority and fallback | [Roles and resolution](https://github.com/plx/verona/issues/14) |
+| [Open Responses](testing/open-responses.md) | Stateless library client, endpoint capabilities and acceptance tests | [Compatibility adapters](https://github.com/plx/verona/issues/11) |
 | [Language-server client](../crates/verona-lsp/README.md) | Headless stdio sessions, document synchronization and diagnostics | [Language servers](https://github.com/plx/verona/issues/32) |
 | [Tool sources](../crates/verona-tools/README.md) | Tool registration, namespaces, trust and catalogue changes | [Tool framework](https://github.com/plx/verona/issues/21) |
 | [Local Agent Skills](../crates/verona-skills/README.md) | Skill discovery roots, manifest fields and validation | [Skills](https://github.com/plx/verona/issues/28) |
