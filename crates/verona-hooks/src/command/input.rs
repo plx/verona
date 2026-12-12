@@ -112,7 +112,7 @@ pub(super) fn encode(
                 }
             }
         }
-        Event::Stop { .. } => input["stop_hook_active"] = json!(false),
+        Event::Stop { continuations, .. } => input["stop_hook_active"] = json!(*continuations > 0),
         Event::ScopeEnter { .. } | Event::ScopeClose { .. } => {
             return Err("no command event for this scope");
         }

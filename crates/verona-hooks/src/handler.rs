@@ -91,6 +91,13 @@ pub enum Event {
     Stop {
         /// The engine's stop reason.
         reason: Stop,
+        /// Extra turns already required by stop hooks during this run.
+        #[serde(default)]
+        continuations: u32,
+        /// Additional turns available to stop hooks at this boundary.
+        /// Zero for hard stops and when a guard is exhausted.
+        #[serde(default)]
+        remaining: u32,
     },
     /// A context transition opened an attempt.
     ScopeEnter {
@@ -109,6 +116,20 @@ pub enum Event {
 }
 
 impl Event {
+    /// Only an ordinary turn ending with room for another invocation
+    /// can accept a stop hook's request.
+    #[must_use]
+    pub const fn can_continue(&self) -> bool {
+        matches!(
+            self,
+            Self::Stop {
+                reason: Stop::EndTurn,
+                remaining: 1..,
+                ..
+            }
+        )
+    }
+
     /// The subscription point for this event.
     #[must_use]
     pub const fn point(&self) -> Point {
@@ -144,6 +165,12 @@ pub struct Request {
 pub enum Outcome {
     /// Continue to the next handler.
     Continue {},
+    /// Ask for another model turn at a natural stop. The engine records
+    /// the request even if the run has no continuation allowance left.
+    RequireContinuation {
+        /// Nonempty external feedback for the next invocation.
+        reason: String,
+    },
     /// End the pre-tool chain with a failed tool result.
     Block {
         /// Nonempty explanation for the model.
@@ -177,6 +204,12 @@ impl Outcome {
     /// and context additions to a session being sealed.
     pub fn validate(&self, point: Point) -> Result<(), &'static str> {
         match self {
+            Self::RequireContinuation { .. } if point != Point::Stop => {
+                Err("continuation requires a stop event")
+            }
+            Self::RequireContinuation { reason } if reason.trim().is_empty() => {
+                Err("empty continuation reason")
+            }
             Self::Block { reason } if reason.trim().is_empty() => Err("empty hook block reason"),
             Self::Block { .. }
             | Self::ModifyInput { .. }
@@ -230,18 +263,47 @@ pub trait Handler: Send + Sync {
 }
 
 /// Ordered host registrations. No hooks are discovered or installed implicitly.
-#[derive(Clone, Default)]
-pub struct Registry(Vec<(Point, String, Arc<dyn Handler>)>);
+#[derive(Clone)]
+pub struct Registry {
+    handlers: Vec<(Point, String, Arc<dyn Handler>)>,
+    max_continuations: u32,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            handlers: Vec::new(),
+            max_continuations: 1,
+        }
+    }
+}
 
 impl std::fmt::Debug for Registry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
-            .entries(self.0.iter().map(|(point, name, _)| (point, name)))
+            .entries(self.handlers.iter().map(|(point, name, _)| (point, name)))
             .finish()
     }
 }
 
 impl Registry {
+    /// Set the maximum number of extra turns per run, shared by every
+    /// stop handler. The default is one. Zero allows observation only.
+    #[must_use]
+    pub fn with_max_continuations(mut self, maximum: u32) -> Self {
+        self.max_continuations = maximum;
+        self
+    }
+
+    /// How many extra turns both this registry and the remaining model
+    /// invocation budget permit, including the proposed continuation.
+    #[must_use]
+    pub fn remaining_continuations(&self, used: u32, invocations_left: usize) -> u32 {
+        self.max_continuations
+            .saturating_sub(used)
+            .min(u32::try_from(invocations_left).unwrap_or(u32::MAX))
+    }
+
     /// Subscribe a handler to a point in registration order.
     ///
     /// # Errors
@@ -256,13 +318,13 @@ impl Registry {
         if name.trim().is_empty() || self.matching(point).any(|(n, _)| n == name) {
             return Err("expected a unique nonempty handler name at this hook point");
         }
-        self.0.push((point, name, handler));
+        self.handlers.push((point, name, handler));
         Ok(())
     }
 
     /// Handlers at this point in registration order.
     pub fn matching(&self, point: Point) -> impl Iterator<Item = (&str, &Arc<dyn Handler>)> {
-        self.0
+        self.handlers
             .iter()
             .filter_map(move |(p, name, handler)| (*p == point).then_some((name.as_str(), handler)))
     }

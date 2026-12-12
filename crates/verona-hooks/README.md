@@ -90,7 +90,7 @@ refusals and interruptions. Replay never resends a request.
 | `BeforeTool` | Each model proposal, in model order, after deferred dispatch resolution and before authorization |
 | `AfterTool` | A recorded tool outcome, including a refusal or failure, before the next preparation or stop |
 | `ScopeEnter` and `ScopeClose` | Each attempt opened or closed in a committed transition |
-| `Stop` | The end of a turn, including an interruption or iteration limit |
+| `Stop` | Each candidate turn ending or a terminal interruption, budget, iteration or provider stop |
 | `SessionEnd` | An explicit `agent.end_session().await?` before the journal is sealed |
 
 A turn can stop and another can begin in the same session. A host that
@@ -107,6 +107,52 @@ restart. Verify the external outcome, then call
 `OperationState::Completed`, `Failed` or `Cancelled`. Retry `end_session`
 to run remaining handlers and seal. Reinstall the same named registrations
 if reopening. Verona never repeats a settled cleanup.
+
+## Stop checks and bounded continuation
+
+At a natural end of turn a stop handler can return
+`Outcome::RequireContinuation { reason }`. The first effective request
+ends that handler chain and supplies the reason to the next model call as
+external context. An ordinary `Continue` advances to the next handler.
+An `AddContext` alone waits for a future run.
+
+To check work until a local command succeeds, install a trusted verifier
+before the first input. For example, this host permits at most two extra
+turns during a run.
+
+```rust
+use std::{sync::Arc, time::Duration};
+use verona_exec::process::CommandSpec;
+use verona_hooks::{Point, Registry, VerifyUntilGreen};
+
+fn checks() -> Result<Registry, &'static str> {
+    let command = CommandSpec::program("/opt/project/check", ["--quick"])
+        .cwd("/work/project")
+        .timeout(Duration::from_secs(10));
+    let mut hooks = Registry::default().with_max_continuations(2);
+    hooks.register(Point::Stop, "check", Arc::new(VerifyUntilGreen::new(command)?))?;
+    Ok(hooks)
+}
+```
+
+The command gets empty stdin and only explicitly configured environment
+entries. Exit 0 accepts the candidate. A nonzero exit requests another
+turn with the status and up to 4 KiB of combined diagnostics. Launch
+errors, signals and timeouts fail the operation without forcing a turn.
+Verification skips other stop reasons.
+
+The default allowance is one extra turn per run, shared by all stop
+handlers. Zero allows observations only. The model invocation guard and
+ordinary budgets still apply. Interruptions and terminal provider stops
+cannot be overridden. A new user message received during a check remains
+ordinary input.
+
+Each stop request records `continuations` used and `remaining` allowance.
+An effective continuation commits the handler outcome and message together.
+The next frozen invocation cites the hook operation. A check can still
+report failure on the last candidate, but no extra input is queued when
+the allowance is exhausted. The model's turn then ends normally. Inspect
+the recorded result before treating the check as successful.
 
 ## Handler decisions
 
@@ -171,7 +217,7 @@ the scheduler timeout to leave time for process cleanup.
 | `PreToolUse` | `BeforeTool` | `tool_use_id`, `tool_name`, `tool_input` |
 | `PostToolUse` | `AfterTool` on success | Same tool fields plus `tool_response` as structured output or text |
 | `PostToolUseFailure` | `AfterTool` otherwise | Same tool fields plus `error` and `is_interrupt` |
-| `Stop` | `Stop` | `stop_hook_active` is `false` |
+| `Stop` | `Stop` | `stop_hook_active` is true after a forced continuation in this run |
 
 The two post-tool events share a registration. Check the event name in
 the script. Tool names and arguments use Verona's schemas. Scripts that
@@ -190,8 +236,11 @@ An `allow` decision continues normal permission checks. Verona has no
 command-driven approval dialog or deferred tool resumption, so `ask`
 and `defer` withhold the call. A top-level `continue: false` or legacy
 `decision: "block"` also refuses a proposal. Committed events cannot be
-undone. A refusal after a tool contributes feedback, while refusals at
-other observational points record a failed hook.
+undone. A refusal after a tool contributes feedback. For `Stop`, a
+`decision: "block"` with a reason, exit 2 with stderr, or
+`hookSpecificOutput.additionalContext` requests bounded continuation.
+An explicit `continue: false` ends this check without requesting a turn.
+Refusals at other observational points record a failed hook.
 
 Exit 2 always refuses a proposed tool, even with an `allow` reply.
 The model sees the JSON refusal reason when present, otherwise stderr

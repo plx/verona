@@ -5,6 +5,7 @@ mod runner;
 
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
+use runner::Directive;
 use verona_content::block::ToolCallBlock;
 use verona_hooks::{Event, Point, Registry, Stop};
 use verona_model::{
@@ -25,6 +26,14 @@ pub(crate) struct Hooks {
     fresh: bool,
     registry: Option<Arc<Registry>>,
     cursor: Seq,
+}
+
+/// Only tentative turn endings can resume. Keep the allowance within
+/// one run, including any tool calls and output repairs it performs.
+#[derive(Default)]
+pub(crate) struct Stops {
+    forced: u32,
+    delivered: bool,
 }
 
 impl Hooks {
@@ -171,7 +180,16 @@ impl AgentLoop {
         Ok(())
     }
 
-    pub(crate) async fn observe_stop(&mut self, stop: &LoopStop) -> Result<(), LoopError> {
+    pub(crate) async fn observe_stop(
+        &mut self,
+        stops: &mut Stops,
+        stop: &LoopStop,
+        source: Option<EventRef>,
+        invocations_left: usize,
+    ) -> Result<bool, LoopError> {
+        if stops.delivered || !self.hooks.observes(Point::Stop) {
+            return Ok(false);
+        }
         let reason = match stop {
             LoopStop::EndTurn => Stop::EndTurn,
             LoopStop::Stopped(_) => Stop::Provider,
@@ -179,8 +197,34 @@ impl AgentLoop {
             LoopStop::IterationLimit => Stop::IterationLimit,
             LoopStop::BudgetLimit(_) => Stop::BudgetLimit,
         };
-        self.notify(None, &mut Event::Stop { reason }).await?;
-        Ok(())
+        let remaining = self.hooks.registry.as_ref().map_or(0, |registry| {
+            registry.remaining_continuations(stops.forced, invocations_left)
+        });
+        let mut event = Event::Stop {
+            reason,
+            continuations: stops.forced,
+            remaining,
+        };
+        let before = self.session.head();
+        // A cancelled stop check must not run again after steering retires.
+        stops.delivered = true;
+        let directive = self.notify(source, &mut event).await?;
+        if self.steering.interrupted() {
+            return Ok(false);
+        }
+        if matches!(directive, Directive::ContinueTurn) {
+            stops.forced += 1;
+        } else if invocations_left == 0
+            || !self.session.state().inbox.pending().any(|message| {
+                message.received_seq > before && message.received.from == ActorRef::User
+            })
+        {
+            return Ok(false);
+        }
+        // A user message received during the check can also restart the
+        // loop. Ordinary AddContext replies alone still wait for a new run.
+        stops.delivered = false;
+        Ok(true)
     }
 
     pub(crate) async fn before_tool_hooks(
@@ -201,7 +245,7 @@ impl AgentLoop {
                 invocation_id,
                 call: calls[i].clone(),
             };
-            if let Some(reason) = self.notify(Some(cause), &mut event).await? {
+            if let Directive::Refuse(reason) = self.notify(Some(cause), &mut event).await? {
                 refusals.entry(i).or_insert(reason);
             }
             if let Event::BeforeTool { call, .. } = event

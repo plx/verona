@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, panic::AssertUnwindSafe};
 use futures::FutureExt;
 use serde_json::{Value, json};
 use verona_content::item::{Item, Role};
-use verona_hooks::{Event, FailurePolicy, Handler, Outcome, Point, Request};
+use verona_hooks::{Event, FailurePolicy, Handler, Outcome, Point, Request, Stop};
 use verona_model::{
     apply::Payload,
     operation::{OperationRecord, OperationSettled, OperationStarted},
@@ -19,15 +19,21 @@ use crate::{
     session::EventDraft,
 };
 
+pub(super) enum Directive {
+    Proceed,
+    Refuse(String),
+    ContinueTurn,
+}
+
 impl AgentLoop {
-    /// Returns a refusal only at the pre-tool point.
+    /// An effective refusal or continuation ends this chain.
     pub(super) async fn notify(
         &mut self,
         source: Option<EventRef>,
         event: &mut Event,
-    ) -> Result<Option<String>, LoopError> {
+    ) -> Result<Directive, LoopError> {
         let Some(registry) = self.hooks.registry.clone() else {
-            return Ok(None);
+            return Ok(Directive::Proceed);
         };
         // The end_session readiness check has verified that every previous
         // end request is settled. Reconnection must never re-execute it.
@@ -51,7 +57,10 @@ impl AgentLoop {
                 event: event.clone(),
             };
             match self.run_hook(&request, handler.as_ref()).await? {
-                Some(Outcome::Block { reason }) => return Ok(Some(reason)),
+                Some(Outcome::Block { reason }) => return Ok(Directive::Refuse(reason)),
+                Some(Outcome::RequireContinuation { .. }) if event.can_continue() => {
+                    return Ok(Directive::ContinueTurn);
+                }
                 Some(
                     Outcome::ModifyInput { input }
                     | Outcome::ModifyInputAndAddContext { input, .. },
@@ -65,13 +74,15 @@ impl AgentLoop {
                         std::panic::catch_unwind(AssertUnwindSafe(|| handler.failure_policy()))
                             .unwrap_or_default();
                     if self.steering.interrupted() || policy == FailurePolicy::Block {
-                        return Ok(Some(format!("Hook {name} failed before dispatch.")));
+                        return Ok(Directive::Refuse(format!(
+                            "Hook {name} failed before dispatch."
+                        )));
                     }
                 }
                 _ => {}
             }
         }
-        Ok(None)
+        Ok(Directive::Proceed)
     }
 
     async fn run_hook(
@@ -129,9 +140,16 @@ impl AgentLoop {
             EventDraft::new(self.session.next_id(), actor.clone(), payload).caused_by(start);
         let cause = self.session.event_ref(settled.id);
         let mut drafts = vec![settled];
-        if let Ok(Outcome::AddContext { text } | Outcome::ModifyInputAndAddContext { text, .. }) =
-            &result
-        {
+        let context = match &result {
+            Ok(Outcome::AddContext { text } | Outcome::ModifyInputAndAddContext { text, .. }) => {
+                Some(text)
+            }
+            Ok(Outcome::RequireContinuation { reason }) if request.event.can_continue() => {
+                Some(reason)
+            }
+            _ => None,
+        };
+        if let Some(text) = context {
             let mut input = Incoming::plain(Item::text(
                 Role::User,
                 format!("[External hook context]\n{text}"),
@@ -155,7 +173,8 @@ impl AgentLoop {
         let future = AssertUnwindSafe(async { handler.run(request).await }).catch_unwind();
         let bounded = tokio::time::timeout(self.scheduler.timeout, future);
         let result = match request.event {
-            Event::SessionStart | Event::SessionEnd | Event::Stop { .. } => bounded.await,
+            Event::SessionStart | Event::SessionEnd => bounded.await,
+            Event::Stop { reason, .. } if reason != Stop::EndTurn => bounded.await,
             _ => {
                 let invocation = match request.event {
                     Event::BeforeTool { invocation_id, .. } => Some(invocation_id),
@@ -172,6 +191,7 @@ impl AgentLoop {
             .map_err(|_| "handler panicked")??;
         outcome.validate(request.event.point())?;
         if let Outcome::Block { reason: text }
+        | Outcome::RequireContinuation { reason: text }
         | Outcome::AddContext { text }
         | Outcome::ModifyInputAndAddContext { text, .. } = &mut outcome
         {
