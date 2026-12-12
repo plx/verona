@@ -1,9 +1,10 @@
 //! The execution environment trait (#64).
 //!
 //! Tools act on an [`Environment`], not on the host directly. The local
-//! machine is the first backend ([`LocalEnvironment`](crate::local::LocalEnvironment));
-//! container and remote backends can be added later without touching the
-//! tools. [`Environment::run`] runs commands there, through the process
+//! machine uses [`LocalEnvironment`](crate::local::LocalEnvironment).
+//! On Unix, `mounted::MountedEnvironment` runs commands in containers or
+//! micro-VMs with the same workspace file operations.
+//! [`Environment::run`] runs commands there, through the process
 //! manager (#65) on the local machine; it joined the trait with the shell
 //! tool (#84).
 //!
@@ -145,12 +146,18 @@ impl fmt::Display for EnvironmentId {
 pub enum EnvironmentKind {
     /// The machine the harness runs on.
     Local,
+    /// A fresh container per command, with a shared workspace (#189).
+    Container,
+    /// A fresh micro-VM per command, with a shared workspace (#189).
+    MicroVm,
 }
 
 impl fmt::Display for EnvironmentKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Local => f.write_str("local"),
+            Self::Container => f.write_str("container"),
+            Self::MicroVm => f.write_str("micro-vm"),
         }
     }
 }
@@ -446,6 +453,12 @@ pub trait Environment: Send + Sync + fmt::Debug {
 
     /// The directories file operations are confined to.
     fn roots(&self) -> &Roots;
+
+    /// Whether the resolved workspace paths can be walked on this host.
+    /// A mounted workspace shares files even when commands run elsewhere.
+    fn has_host_files(&self) -> bool {
+        self.kind() == EnvironmentKind::Local
+    }
 
     /// Resolves a path against the roots without touching any file system.
     ///

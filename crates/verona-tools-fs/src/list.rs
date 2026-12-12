@@ -70,8 +70,8 @@ impl Default for ListConfig {
 
 /// Lists a directory's entries to a capped depth.
 ///
-/// The call context must carry an `Arc<dyn Environment>` for a local
-/// environment, because the walk reads the local file system directly to
+/// The call context must carry an `Arc<dyn Environment>` with host files
+/// because the walk reads the local file system directly to
 /// apply ignore rules as it goes.
 #[derive(Clone, Debug, Default)]
 pub struct ListTool {
