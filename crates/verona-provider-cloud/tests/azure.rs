@@ -292,16 +292,27 @@ async fn token_failure_and_cancellation_never_contact_the_deployment() {
 
 #[tokio::test]
 async fn map_azure_response_headers_and_do_not_retry_or_hide_partial_output() {
-    for status in [401, 429, 200] {
+    for (status, code) in [
+        (400, "context_length_exceeded"),
+        (400, "invalid_request_error"),
+        (401, "invalid_api_key"),
+        (429, "rate_limit_exceeded"),
+        (200, ""),
+    ] {
         let server = MockServer::start().await;
         let client = local(&server, DEPLOYMENT);
         let response = if status == 200 {
             sse(&[exchange()["events"][0].clone()])
         } else {
+            let message = if status == 401 {
+                KEY
+            } else {
+                "request rejected"
+            };
             ResponseTemplate::new(status)
                 .insert_header("apim-request-id", "req-azure")
                 .insert_header("retry-after-ms", "250")
-                .set_body_json(json!({"error":{"message":if status==401 {KEY} else {"slow down"}}}))
+                .set_body_json(json!({"error":{"code":code,"message":message}}))
         };
         Mock::given(method("POST"))
             .respond_with(response)
@@ -321,6 +332,10 @@ async fn map_azure_response_headers_and_do_not_retry_or_hide_partial_output() {
             Some("req-azure")
         );
         match status {
+            400 if code == "context_length_exceeded" => {
+                assert!(matches!(error, ProviderError::ContextTooLong(_)));
+            }
+            400 => assert!(matches!(error, ProviderError::InvalidRequest(_))),
             401 => assert!(matches!(error, ProviderError::Auth(_))),
             429 => {
                 assert!(matches!(error, ProviderError::RateLimited { .. }));
