@@ -6206,6 +6206,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gix",
+ "ignore",
  "proptest",
  "serde",
  "tempfile",
