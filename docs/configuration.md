@@ -73,6 +73,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[roles]` | `verona-roles` | Role definitions and per-role preferences. |
 | `[providers]` | `verona-roles` | Provider settings, per-provider role preferences and provider priority. |
 | `[permissions]` | `verona-permissions` | Permission rules, modes and approvals. |
+| `[login_environment]` | `verona-exec` | Host-approved login shell and toolchain paths for trusted Unix sessions. |
 | `[ask_user]` | `verona-tools-session` | Default numbered answer and interactive question timeout. |
 | `[checks]` | `verona-core` | Check commands to run after file edits. |
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
@@ -301,6 +302,24 @@ after_edit = "cargo test --quiet"
 ```
 
 A nonzero exit opens a repair scope with the check output. Later edits rerun the same command. An exit code of zero closes the repair scope and leaves a one-line result in the conversation. Inspect the scope outcome to see the recorded command and result. The command setting supplies standing approval for its repair scope in manual mode. In auto lifecycle mode, the engine records a request for reviewer intervention. With no command configured, edits proceed normally.
+
+## Login shell and toolchains
+
+If a local shell command cannot find a tool from your terminal, you can enable login capture in your user or private project configuration on macOS and Linux. Approve the checkout with `verona trust` first. A repository setting cannot enable this feature, even in a trusted checkout.
+
+```toml
+[login_environment]
+enabled = true
+timeout_ms = 3000
+mise = true
+direnv = false
+```
+
+All three switches default to off. Enabling login capture runs your selected POSIX shell with `-lc` in the working directory at the first turn. Startup files can execute commands. Enable each manager only if it is installed and you trust its project configuration. With both enabled, Verona runs [mise exec](https://mise.jdx.dev/cli/exec.html) followed by [direnv exec](https://direnv.net/man/direnv.1.html) in the same probe. It requests offline execution with automatic mise installation disabled. It never grants manager trust. The timeout covers the whole probe and accepts 1 to 65,535 milliseconds.
+
+Local commands inherit the captured `PATH` and toolchain paths for Rust, Go, Java, Python, Node, Ruby, SDKMAN and mise. Other exports from startup files stay out of the capture. Known provider credential variables are excluded. A command that clears its environment skips the capture, and explicit command overrides take precedence.
+
+The session records the probe status and, on success, the variable names and a digest. The values stay in owner-only files under the project's private `login/` data directory, outside session exports. Commands can still print their own environment. If the probe fails, times out or produces more than 128 KiB of standard output, commands keep their original environment. Reopening a session reuses verified paths without running startup files again. Revoking trust or disabling capture, changing checkout, or moving a session without its private data prevents reuse. Start a new session to pick up a changed profile.
 
 ## Environment and storage
 

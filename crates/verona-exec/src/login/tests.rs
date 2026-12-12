@@ -1,0 +1,108 @@
+//! Login capture framing and private snapshot storage (#176).
+
+use super::*;
+use proptest::prelude::*;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+
+fn frame(path: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for &name in PATHS {
+        bytes.extend(name.as_bytes());
+        if name == "PATH" {
+            bytes.extend(b"\0x\0");
+            bytes.extend(path);
+            bytes.push(0);
+        } else {
+            bytes.extend(b"\0\0\0");
+        }
+    }
+    bytes.extend(b"end\0");
+    bytes
+}
+
+proptest! {
+    #[test]
+    fn framed_path_is_byte_exact_and_rejects_a_missing_tail(
+        path in prop::collection::vec(1u8..=255, 1..1024),
+        cut in any::<usize>(),
+    ) {
+        let bytes = frame(&path);
+        let secrets = SecretEnvironment::default();
+        let variables = decode(&bytes, &secrets).expect("valid capture");
+        prop_assert_eq!(variables[0].1.as_ref().expect("path").as_encoded_bytes(), path);
+        prop_assert!(decode(&bytes[..cut % bytes.len()], &secrets).is_none());
+    }
+}
+
+#[test]
+fn login_overlays_come_before_explicit_overrides_and_never_escape_debug() {
+    let login = Login::Bound(vec![("PATH".into(), Some("private-path".into()))]);
+    let mut spec = CommandSpec::shell("true")
+        .env("PATH", "override")
+        .env_remove("PATH");
+    login.apply(&mut spec);
+    assert_eq!(spec.env.len(), 3);
+    assert_eq!(spec.env[1].1, Some("override".into()));
+    assert!(spec.env[2].1.is_none());
+    let mut cleared = CommandSpec::shell("true").env_clear();
+    login.apply(&mut cleared);
+    assert_eq!(cleared.env, Variables::new());
+    assert!(!format!("{login:?}").contains("private-path"));
+}
+
+#[tokio::test]
+async fn private_path_is_bound_to_the_session_checkout_and_digest() {
+    let temp = tempfile::tempdir().expect("private temporary directory");
+    let path = temp.path().join("login");
+    let store = || private::Store::new(&path, "one", Path::new("/project"));
+    let (digest, bytes) = store().write(frame(b"versions")).await.expect("persist");
+    assert_eq!(store().read(digest.clone()).await.expect("read").1, bytes);
+    for other in [
+        private::Store::new(&path, "two", Path::new("/project")),
+        private::Store::new(&path, "one", Path::new("/other")),
+    ] {
+        assert!(other.read(digest.clone()).await.is_none());
+    }
+    assert!(store().read("../elsewhere".into()).await.is_none());
+    let file = path.join(&digest);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("widen");
+    assert!(store().read(digest.clone()).await.is_none());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("restrict");
+    fs::write(&file, frame(b"changed")).expect("corrupt");
+    assert!(store().read(digest.clone()).await.is_none());
+    let other = path.join("other");
+    fs::rename(&file, &other).expect("move");
+    fs::write(&other, bytes).expect("original bytes");
+    symlink(&other, &file).expect("link");
+    assert!(store().read(digest).await.is_none());
+}
+
+#[tokio::test]
+async fn incomplete_probe_is_never_launched_again() {
+    let temp = tempfile::tempdir().expect("private temporary directory");
+    let local = LocalEnvironment::new(temp.path())
+        .expect("local")
+        .with_shell(crate::process::Shell::new("/does-not-exist", ["-c"]))
+        .with_login_environment(
+            LoginSettings {
+                enabled: true,
+                ..LoginSettings::default()
+            },
+            true,
+            temp.path(),
+        );
+    let binding = local
+        .session_login("one", Some(LoginSnapshot::Started))
+        .await
+        .expect("bound");
+    assert_eq!(binding.snapshot, LoginSnapshot::Failed);
+    assert!(!binding.environment.probes_login());
+    assert!(
+        binding
+            .environment
+            .session_login("one", None)
+            .await
+            .is_none()
+    );
+}
