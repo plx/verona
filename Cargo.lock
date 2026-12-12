@@ -5374,6 +5374,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
 
 [[package]]
+name = "tear-host"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0261c0888f33ab2eee27bf56910f56ae65d57de7#0261c0888f33ab2eee27bf56910f56ae65d57de7"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tear-protocol",
+]
+
+[[package]]
+name = "tear-protocol"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=0261c0888f33ab2eee27bf56910f56ae65d57de7#0261c0888f33ab2eee27bf56910f56ae65d57de7"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6149,6 +6169,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tear-host",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

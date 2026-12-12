@@ -187,4 +187,5 @@ bolero = "0.12"
 tempfile = "3.27.0"
 insta = { version = "1.49.0", features = ["json", "redactions"] }
 turmoil = "0.7.2"
+tear-host = { version = "0.1.0", git = "https://github.com/anomalyco/tear", rev = "0261c0888f33ab2eee27bf56910f56ae65d57de7" }
 wiremock = "0.6.5"

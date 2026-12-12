@@ -1,5 +1,7 @@
 //! Seeded races among actual engine messages, cancellation and late tools (#289).
 
+mod comparison;
+
 use super::*;
 use async_trait::async_trait;
 use proptest::prelude::*;
