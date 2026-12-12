@@ -21,7 +21,7 @@ def main():
             check=True,
         )
         subprocess.run(
-            ["cargo", "test", "--locked", "-p", "verona-script", "--test", "monty",
+            ["cargo", "test", "--locked", "-p", "verona-script", "--tests",
              "--", "--ignored"],
             env={**os.environ, "VERONA_TEST_MONTY": str(binary / "monty")},
             check=True,

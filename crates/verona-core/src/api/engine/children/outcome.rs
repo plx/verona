@@ -7,7 +7,7 @@ use super::{
 use crate::r#loop::{LoopStop, RunOutcome};
 use serde::{Deserialize, Serialize};
 use verona_content::block::ContentBlock;
-use verona_model::{event::EventKind, id::Seq};
+use verona_model::event::EventKind;
 use verona_provider::event::{DecodedResponse, StopReason};
 
 /// How a child task ended.
@@ -124,9 +124,25 @@ pub(super) fn reply(
     let id = run
         .and_then(|r| r.invocations.last())
         .or_else(|| initial.presented_in.last());
+    // Tool-owned invocations count toward the child's budget. If one was
+    // last when the child stopped, there is no assistant reply to forward.
     if let Some(record) = id.and_then(|id| s.state().invocations.get(*id))
         && let Some(reference) = record.output_ref
+        && let Some(at) =
+            s.env()
+                .journal
+                .read_events(&s.id(), record.input.observed_through_seq)
+                .map_err(storage)?
+                .into_iter()
+                .rev()
+                .find(|row| {
+                    row.kind == EventKind::InvocationCompleted
+                        && row.attribution.as_ref().is_some_and(|a| {
+                            a.invocation_id == id.copied() && a.operation_id.is_none()
+                        })
+                })
     {
+        cause = at.event_ref();
         let output: DecodedResponse = read_object(s.store(), reference).map_err(storage)?;
         if matches!(
             output.stop,
@@ -137,20 +153,6 @@ pub(super) fn reply(
                     result.text.push_str(&block.text);
                 }
             }
-        }
-        if let Some(at) = s
-            .env()
-            .journal
-            .read_events(&s.id(), Seq::ZERO)
-            .map_err(storage)?
-            .into_iter()
-            .rev()
-            .find(|row| {
-                row.kind == EventKind::InvocationCompleted
-                    && row.attribution.as_ref().and_then(|a| a.invocation_id) == id.copied()
-            })
-        {
-            cause = at.event_ref();
         }
     }
     let label = match status {

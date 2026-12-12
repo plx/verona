@@ -52,6 +52,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --all-targets --locked
       - run: cargo test --workspace --locked
+      - name: Exercise Docker file and shell tools as a non-root caller
+        if: runner.os == 'Linux'
+        env:
+          VERONA_TEST_DOCKER_IMAGE: alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+          VERONA_TEST_DOCKER_SOCKET: /var/run/docker.sock
+        run: |
+          test "$(id -u)" -ne 0
+          VERONA_TEST_DOCKER="$(command -v docker)"
+          export VERONA_TEST_DOCKER
+          docker pull "$VERONA_TEST_DOCKER_IMAGE"
+          cargo test --locked -p verona-tools-fs --test mounted -- --ignored --exact docker
       - name: Exercise the ACP launcher with the official SDK client
         run: python3 crates/verona-acp/tests/sdk-client/check.py
       - name: Exercise script suspension with the pinned Monty worker

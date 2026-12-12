@@ -32,6 +32,66 @@ Write each request as an awaited function call with keyword arguments or a singl
 
 The host sets memory, execution time, recursion and cumulative host-call limits. Time waiting for the host is excluded. Each advance starts an isolated worker. The worker enforces interpreter limits and shuts down at the next suspension, completion or failure. The Rust interface blocks during that work, so call it from a blocking worker in an asynchronous application.
 
+## Browse typed tools
+
+Use `verona_script::stubs::ToolStubs::from_registry(&registry)` with the
+host-selected registry. Each tool keeps its actual registry origin and
+qualified name. Offer the model just the next requested level.
+
+1. `stubs.origins()` lists built-in tools and the available extension and
+   MCP groups.
+2. `stubs.names(&origin)` lists local names within one group.
+3. `stubs.get(&origin, "read")` returns a single tool's Python function,
+   type declaration, qualified name and separate untrusted description.
+
+For a JSON conversation, `stubs.browse(&query)` returns one page. Begin
+with `{"kind":"origins"}`. To inspect a built-in, request
+`{"kind":"names","origin":{"kind":"builtin"}}` and then
+`{"kind":"tool","origin":{"kind":"builtin"},"name":"read"}`.
+Unknown paths return `None`.
+
+For example, an object schema with a required string `path`, optional
+integer `count`, and no other properties might produce this declaration.
+
+```python
+async def tool_read(*, count: int = ..., path: str) -> str: ...
+```
+
+Use the listed function name and calling convention. A name containing a
+hyphen needs an escaped identifier. Typed functions take keyword arguments
+unless the declaration shows a positional dictionary. The dictionary form
+preserves JSON keys such as `from` or `file-name` and handles alternatives
+with different fields. The checker sees all declarations. The script sees
+no generated Python implementation and runs no schema descriptions.
+
+For nested and positional dictionaries, the generated declarations use
+the [TypedDict backport](https://typing-extensions.readthedocs.io/en/latest/#typing_extensions.TypedDict).
+Extra keys are allowed by default. An `additionalProperties` schema types
+their values, while `false` closes the dictionary. Pattern keys are checked
+by the original JSON Schema validator. These declarations run only in the
+worker's type checker and require no Python packages on the host.
+
+A nested schema with `properties` or `required` can accept a number,
+boolean, array or null unless it also requires an object. The checker
+keeps these values open. It leaves per-position constraints for arrays
+with `prefixItems` to the original validator as well.
+
+Array arguments accept Python lists and tuples, including nested mixtures.
+Each tool that accepts arrays has one private type alias for these inputs.
+Array results always arrive as mutable Python lists.
+
+Install the snapshot with `runtime.with_stubs(stubs)`. Monty checks the
+entire script before the first operation, so a bad argument in a later
+line can prevent an earlier call. The adapter maps checked calls back to
+qualified names and validates arguments against the original JSON Schema
+without coercion. Constraints such as lengths and patterns, recursive
+types and dynamically produced values can require that runtime check.
+Every call still needs the host's ordinary permission and dispatch path.
+
+A typed snapshot requires the same tool bindings and schema revision on
+restore. Plain scripts keep their existing behavior when the host omits
+`with_stubs`.
+
 ## Save a suspension
 
 `Suspension::snapshot()` saves the Monty dump, remaining calls and any replies already supplied. Protect these bytes like private session data. The keyed authentication tag detects changes but leaves the contents readable. `Runtime::restore` verifies the tag and runtime version and enforces the tighter of saved limits and current ceilings. A stricter time ceiling starts an isolated worker to read Monty’s [saved execution clock](https://docs.rs/monty-proto/1.7.0/monty_proto/pb/struct.WorkerEvent.html#structfield.feed_execution_micros). An exhausted execution fails before any pending call is exposed. Reopening a saved call does not tell the host whether another process already dispatched it. Verify the operation's recorded status before issuing any side effect.

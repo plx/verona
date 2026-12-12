@@ -7594,6 +7594,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
  "verona-credentials",
  "verona-tools",
 ]
@@ -7884,6 +7885,7 @@ version = "0.1.0"
 name = "verona-script"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "blake3",
  "monty-pool",
  "monty-proto",
@@ -7893,6 +7895,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "verona-tools",
 ]
 
 [[package]]
@@ -8045,6 +8048,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar 3.2.1",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "verona-content",

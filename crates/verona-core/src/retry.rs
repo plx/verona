@@ -25,7 +25,7 @@ use crate::prepare::RequestCosts;
 use crate::scheduler::TurnPolicy;
 
 use crate::r#loop::{
-    AgentLoop, FailureRecord, InvocationFailure, LoopError, LoopState, StreamFailure,
+    AgentLoop, Dispatch, FailureRecord, InvocationFailure, LoopError, LoopState, StreamFailure,
 };
 use crate::roles::{HealthChange, RoleError, RoleProvider};
 use crate::session::EventDraft;
@@ -121,10 +121,13 @@ struct FailedTransport {
 }
 
 impl FailedTransport {
-    fn interrupted(session: &crate::session::Session) -> Result<Box<Self>, LoopError> {
-        let reason = InvocationFailure::Provider(ProviderError::Cancelled);
+    fn stopped(
+        session: &crate::session::Session,
+        interrupted: bool,
+    ) -> Result<Box<Self>, LoopError> {
+        let reason = InvocationFailure::stopped(interrupted);
         let mut record = FailureRecord::of(&reason, None);
-        record.interrupted = true;
+        record.interrupted = interrupted;
         Ok(Box::new(Self {
             reason,
             error_ref: session.put_json(&record)?,
@@ -275,17 +278,17 @@ impl AgentLoop {
             }
             let invocation = prepared.input.invocation_id;
             let observations = prepared.observations(&self.session);
-            let prior = previous.take().map(|(event, _)| event);
-            let intent = self.record_prepared(&prepared, &choice, prior, compaction.is_some())?;
+            let cause = previous.take().map(|(event, _)| event);
+            let dispatch =
+                self.record_prepared(&prepared, &choice, cause, None, compaction.is_some())?;
             invocations.push(invocation);
             let (observed, result) = self
                 .send_with_retry(
-                    invocation,
+                    dispatch,
                     &choice.provider,
                     &provider,
                     prepared.lowered,
                     &estimate,
-                    intent,
                 )
                 .await?;
             let failure = match result {
@@ -303,7 +306,7 @@ impl AgentLoop {
                 error_ref,
                 can_fallback,
             } = *failure;
-            let failed = self.record_failure(invocation, &record, error_ref, observed)?;
+            let failed = self.record_failure(dispatch, &record, error_ref, observed)?;
             self.family.permit = None;
             if !self.steering.interrupted()
                 && let Some(reason) = self.check_budgets()?
@@ -407,15 +410,38 @@ impl AgentLoop {
         Ok(estimate)
     }
 
+    /// Send a tool-free auxiliary invocation without changing the context
+    /// head or turning a model proposal into another operation (#274).
+    pub(crate) async fn send_summary(
+        &mut self,
+        dispatch: Dispatch,
+        choice: &verona_roles::resolve::Resolution,
+        provider: &RoleProvider,
+        request: LoweredRequest,
+        estimate: &InputEstimate,
+    ) -> Result<(EventRef, Option<ReceivedOutput>), LoopError> {
+        let (observed, result) = self
+            .send_with_retry(dispatch, &choice.provider, provider, request, estimate)
+            .await?;
+        match result {
+            Ok(output) => Ok((observed, Some(output))),
+            Err(failure) => {
+                let at =
+                    self.record_failure(dispatch, &failure.record, failure.error_ref, observed)?;
+                Ok((at, None))
+            }
+        }
+    }
+
     async fn send_with_retry(
         &mut self,
-        invocation: InvocationId,
+        mut dispatch: Dispatch,
         provider_id: &ProviderId,
         provider: &RoleProvider,
         request: LoweredRequest,
         estimate: &InputEstimate,
-        mut intent: EventRef,
     ) -> Result<(EventRef, Result<ReceivedOutput, Box<FailedTransport>>), LoopError> {
+        let invocation = dispatch.invocation;
         let recovery = self
             .providers
             .recovery(provider_id, self.session.env().clock.now());
@@ -426,7 +452,7 @@ impl AgentLoop {
             self.enter(LoopState::Streaming);
             let started = Instant::now();
             let result = self
-                .stream(invocation, request.clone(), provider_id, provider)
+                .stream(dispatch, request.clone(), provider_id, provider)
                 .await;
             let elapsed = started.elapsed();
             self.enter(LoopState::Committing);
@@ -443,8 +469,7 @@ impl AgentLoop {
                     let output_ref = self.session.put_json(&response)?;
                     let outcome = TransportOutcome::Succeeded { output_ref };
                     let observed = self.observe(
-                        invocation,
-                        intent,
+                        dispatch,
                         &attempt(outcome, reconcile(estimate, &response), recovery),
                     )?;
                     return Ok((
@@ -478,7 +503,7 @@ impl AgentLoop {
                     decision,
                     Err(GiveUpReason::AttemptsExhausted | GiveUpReason::RetryAfterTooLong { .. })
                 );
-            let observed = self.observe(invocation, intent, &attempt(outcome, check, health))?;
+            let observed = self.observe(dispatch, &attempt(outcome, check, health))?;
             let Ok((delay, _)) = decision else {
                 let failed = FailedTransport {
                     reason,
@@ -488,33 +513,32 @@ impl AgentLoop {
                 };
                 return Ok((observed, Err(Box::new(failed))));
             };
-            if self
-                .steering
-                .wait(
-                    &mut self.session,
-                    Some(invocation),
-                    tokio::time::sleep(delay),
-                )
-                .await
-                .is_none()
+            let delayed = self.steering.wait(
+                &mut self.session,
+                Some(invocation),
+                tokio::time::sleep(delay),
+            );
+            if dispatch.deadline.wait(delayed).await.flatten().is_none()
+                || dispatch.deadline.elapsed()
             {
-                return Ok((observed, Err(FailedTransport::interrupted(&self.session)?)));
+                let failure = FailedTransport::stopped(&self.session, self.steering.interrupted())?;
+                return Ok((observed, Err(failure)));
             }
-            intent = self.progress(invocation, observed, InvocationProgress::DispatchIntended)?;
+            dispatch.intent =
+                self.progress(dispatch, observed, InvocationProgress::DispatchIntended)?;
         }
         unreachable!("the schedule exhausts its backoff on the last allowed attempt")
     }
 
     fn observe(
         &mut self,
-        invocation: InvocationId,
-        intent: EventRef,
+        dispatch: Dispatch,
         attempt: &TransportAttempt,
     ) -> Result<EventRef, LoopError> {
         let reference = self.session.put_json(attempt)?;
         let observed = self.progress(
-            invocation,
-            intent,
+            dispatch,
+            dispatch.intent,
             InvocationProgress::DispatchAttempted {
                 attempt_ref: Some(reference),
             },
@@ -527,7 +551,7 @@ impl AgentLoop {
 
     fn progress(
         &mut self,
-        invocation: InvocationId,
+        dispatch: Dispatch,
         cause: EventRef,
         progress: InvocationProgress,
     ) -> Result<EventRef, LoopError> {
@@ -536,12 +560,12 @@ impl AgentLoop {
             id,
             ActorRef::Harness,
             Payload::InvocationDispatched(InvocationProgressed {
-                invocation_id: invocation,
+                invocation_id: dispatch.invocation,
                 progress,
             }),
         )
         .caused_by(cause)
-        .attributed(self.attribution(invocation, None)?);
+        .attributed(self.attribution(dispatch.invocation, dispatch.operation)?);
         self.session.commit(vec![row])?;
         Ok(self.session.event_ref(id))
     }

@@ -6,7 +6,7 @@
 use tokio::sync::broadcast;
 use verona_content::block::ContentBlock;
 use verona_model::event::RawEvent;
-use verona_model::id::{AttemptId, InvocationId};
+use verona_model::id::{AttemptId, InvocationId, OperationId};
 use verona_protocol::command::Effort;
 use verona_protocol::event::{
     ClientEvent, Durable, DurableEvent, Ephemeral, EphemeralEvent, ErrorInfo, ErrorKind,
@@ -170,13 +170,17 @@ pub(crate) fn started(
 
 pub(crate) fn finished(
     invocation: InvocationId,
+    operation: Option<OperationId>,
     outcome: InvocationOutcome,
     response: Option<&DecodedResponse>,
 ) -> Durable {
     Durable::InvocationFinished {
         invocation,
         outcome,
-        output: response.map_or_default(|r| r.blocks.iter().map(output_part).collect()),
+        output: response
+            // Both live and replay show tool-owned text only in its validated tool result.
+            .filter(|_| operation.is_none())
+            .map_or_default(|r| r.blocks.iter().map(output_part).collect()),
         usage: response.map_or_default(|r| usage(&r.usage)),
     }
 }
@@ -200,6 +204,9 @@ pub(crate) fn completed(stop: &event::StopReason) -> InvocationOutcome {
 }
 
 pub(crate) fn failure_info(failure: &InvocationFailure) -> ErrorInfo {
+    if matches!(failure, InvocationFailure::ToolTimeout) {
+        return ErrorInfo::new(ErrorKind::Internal, failure.to_string());
+    }
     let mut info = ErrorInfo::new(ErrorKind::Provider, failure.to_string());
     if let InvocationFailure::Provider(provider) = failure {
         let mut cause = provider;
