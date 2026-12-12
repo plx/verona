@@ -1,8 +1,8 @@
 //! Offline draft and notification challenges for the two previously seen families (#656).
 
-use std::{collections::BTreeMap, env, fs, path::Path, process::Command};
+use std::{collections::BTreeMap, env, fs, path::Path};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -198,46 +198,18 @@ fn challenge() -> Result<Challenge> {
     })
 }
 
-fn require_development(corpus: &Corpus, plan: &Plan) -> Result<()> {
-    ensure!(
-        plan.split == Split::Development
-            && corpus
-                .entries()
-                .all(|(_, entry)| entry.split == Split::Development),
-        "no notification challenge family is a fresh holdout"
-    );
-    Ok(())
+pub(super) fn development() -> Result<(Corpus, Plan)> {
+    let previous = challenge()?;
+    Ok((previous.corpus, previous.plan))
 }
 
-// Materialize a separate experiment. Never open the pilot or holdout logs.
 fn exercise(dir: &Path) -> Result<Value> {
     let Challenge {
         corpus,
         plan,
         contrasts,
     } = challenge()?;
-    require_development(&corpus, &plan)?;
-    let cases = dir.join("corpus.json");
-    let settings = dir.join("plan.json");
-    let log = dir.join("observations.jsonl");
-    fs::write(&cases, serde_json::to_vec(&corpus)?)?;
-    fs::write(&settings, serde_json::to_vec_pretty(&plan)?)?;
-    let frozen = Command::new(env!("CARGO_BIN_EXE_verona"))
-        .env_clear()
-        .args(["decision-eval", "freeze", "--corpus"])
-        .arg(&cases)
-        .arg("--plan")
-        .arg(&settings)
-        .output()?;
-    ensure!(frozen.status.success(), "notification freeze failed");
-    let receipt: Value = serde_json::from_slice(&frozen.stdout)?;
-    assert_eq!(receipt["freeze"], FREEZE);
-    assert_eq!(receipt["experiments"], 30);
-    fs::write(dir.join("freeze.json"), frozen.stdout)?;
-    let scripted = super::run("scripted", &cases, &settings, &log, Some(FREEZE))?;
-    let mut replay = super::run("replay", &cases, &settings, &log, Some(FREEZE))?;
-    assert_eq!(replay["cases"], scripted["cases"]);
-    assert_eq!(replay["groups"], scripted["groups"]);
+    let mut replay = super::run_challenge(dir, &corpus, &plan, FREEZE)?;
     let mut probes = vec![];
     for row in replay["cases"].as_array().context("missing score rows")? {
         let id = row["case_id"].as_str().context("missing case ID")?;
@@ -335,7 +307,7 @@ fn neither_a_sibling_nor_a_whole_seen_family_can_be_reserved_again() -> Result<(
         }
     }
     let reused = Corpus::new(manifest, cases())?;
-    assert!(require_development(&reused, &plan).is_err());
+    assert!(super::require_development(&reused, &plan).is_err());
     plan.split = Split::Holdout;
     assert!(plan.jobs(&corpus).is_err());
     Ok(())
