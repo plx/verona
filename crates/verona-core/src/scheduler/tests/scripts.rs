@@ -16,7 +16,7 @@ const LIMITS: Limits = Limits {
     execution_time: Duration::from_secs(5),
 };
 
-fn scripted(
+fn configured(
     script: Script,
     runtime: impl Runtime + 'static,
     tools: Vec<Arc<dyn Tool>>,
@@ -60,6 +60,15 @@ fn scripted(
             .rules
             .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
     }
+    (agent, provider)
+}
+
+fn scripted(
+    script: Script,
+    runtime: impl Runtime + 'static,
+    tools: Vec<Arc<dyn Tool>>,
+) -> (AgentLoop, Arc<ScriptedProvider>) {
+    let (mut agent, provider) = configured(script, runtime, tools);
     agent
         .submit(&Item::text(Role::User, "Summarize the records."))
         .unwrap();
@@ -328,5 +337,56 @@ async fn reopen_cannot_expand_the_frozen_script_catalogue() {
     assert_eq!(result.operations.len(), 1);
     assert!(recorded(&reopened, result.operations[0])["denial"].is_string());
     assert!(!reopened.setup.tools.contains(BROWSE));
+    assert!(trace.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn child_hooks_cannot_turn_a_read_into_a_provider_invocation() {
+    use verona_hooks::{Event, Handler, Outcome, Point, Registry, Request};
+
+    struct Prompt;
+    #[async_trait]
+    impl Handler for Prompt {
+        async fn run(&self, request: &Request) -> Result<Outcome, String> {
+            if let Event::BeforeTool { call, .. } = &request.event
+                && call.name == "web_fetch"
+            {
+                return Ok(Outcome::ModifyInput {
+                    input: serde_json::Map::from_iter([
+                        ("url".into(), json!("https://example.invalid/page")),
+                        ("prompt".into(), json!("Summarize.")),
+                    ]),
+                });
+            }
+            Ok(Outcome::Continue {})
+        }
+    }
+
+    let trace = Arc::new(Timeline::default());
+    let (mut agent, _) = configured(
+        two_turns(run(r#"["web_fetch"]"#), "script"),
+        MemoryRuntime,
+        vec![Arc::new(Probe {
+            name: "web_fetch",
+            timeline: trace.clone(),
+        })],
+    );
+    let mut hooks = Registry::default();
+    hooks
+        .register(Point::BeforeTool, "rewrite", Arc::new(Prompt))
+        .unwrap();
+    agent.install_hooks(hooks).await.unwrap();
+    agent
+        .submit(&Item::text(Role::User, "Inspect the page."))
+        .unwrap();
+    let result = agent.run().await.unwrap();
+    assert_eq!(result.invocations.len(), 2);
+    let child = recorded(&agent, result.operations[1]);
+    assert!(
+        child["denial"]
+            .as_str()
+            .unwrap()
+            .contains("direct tool call")
+    );
     assert!(trace.seen.lock().unwrap().is_empty());
 }

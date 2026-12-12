@@ -498,6 +498,18 @@ impl AgentLoop {
             let interrupted = self.check_before_dispatch(&mut pending, invocation)?;
             if !interrupted {
                 self.start_operations(&mut pending)?;
+                if let [op] = pending.as_mut_slice()
+                    && self.is_script(op)
+                {
+                    let (result, effects) =
+                        self.run_script(op, invocation, &policy, &spiller).await?;
+                    operations[batch[0].0].extend(effects.operations);
+                    edited |= effects.edited;
+                    (cause, _) = self.settle_dispatched(op, result, group, &spiller)?;
+                    // A script's approvals can establish new session grants.
+                    auth = Authorizer::new(self, policy.observations)?;
+                    continue;
+                }
                 if let [(index, call)] = batch
                     && let Some(command) = scope_tools::command(&self.setup, &call.name)
                 {
@@ -510,20 +522,9 @@ impl AgentLoop {
                     continue;
                 }
             }
-            let results = if !interrupted
-                && let [op] = pending.as_mut_slice()
-                && self.is_script(op)
-            {
-                let (result, effects) = self.run_script(op, invocation, &policy, &spiller).await?;
-                operations[batch[0].0].extend(effects.operations);
-                edited |= effects.edited;
-                // A script's own approvals may have created new session grants.
-                auth = Authorizer::new(self, policy.observations)?;
-                vec![result]
-            } else {
-                self.execute_batch(&mut pending, invocation, interrupted)
-                    .await?
-            };
+            let results = self
+                .execute_batch(&mut pending, invocation, interrupted)
+                .await?;
             if self.activation(batch[0].1) {
                 cause = self.settle_capabilities(&pending, results, group, &spiller)?;
                 continue;

@@ -61,7 +61,11 @@ and linked to the script. The next model request receives the final value
 as JSON or the script failure. Intermediate records remain available to
 transcript readers. Scripts can use ordinary advertised functions. They
 cannot call another script, change scopes, activate tools or skills,
-manage the plan or ask the user a question directly.
+manage the plan or ask the user a question directly. Fetch pages without
+a prompt. A prompted fetch starts a separate model invocation, so the
+script scheduler refuses it even if a hook supplied the prompt. When a
+summarizer is available, call `web_fetch` directly with an input such as
+`{"url":"https://example.org/news","prompt":"List the dates."}`.
 
 The script's execution clock pauses during host calls. Each child has
 the usual tool timeout, and session and scope wall clocks keep running

@@ -206,6 +206,10 @@ impl AgentLoop {
             let reason = if calls[index].name != call.name || !self.setup.script_target(&call.name)
             {
                 Some("this tool is unavailable inside a script".to_owned())
+            } else if call.name == verona_permissions::domain::WEB_FETCH
+                && call.arguments.get("prompt").is_some()
+            {
+                Some("Use a direct tool call to ask the summarizer about a web page.".to_owned())
             } else {
                 batch
                     .stubs
