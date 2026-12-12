@@ -386,6 +386,7 @@ Library hosts can load `verona_core::decisions::Registry::from_config`
 with an explicit list of constructed backends. No point is active by
 default. The registry reads host settings and excludes project and checkout
 files. A model name in configuration never constructs a network client.
+Choose either a direct `backend` or a [decision role](roles.md#decision-roles).
 
 ```toml
 [decision.points.route]
