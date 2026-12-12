@@ -1,0 +1,178 @@
+//! Capture a selected path and check its still-live decision boundary (#255).
+
+use serde::{Deserialize, Serialize};
+use verona_content::block::{ContentBlock, ToolCallBlock};
+use verona_decision::question::{DecisionState, Keep};
+use verona_model::{
+    id::{AttemptId, EpochId, InvocationId, OperationId, RevisionId, SessionId},
+    refs::EventRef,
+};
+use verona_store::objects::Digest;
+
+use super::{Error, Session, hash};
+use crate::{prepare::sequence, scope_tools::materialize::StoreMaterializer};
+
+/// The thing being considered. Tool proposals are always observational. Their
+/// operation identity is allocated before the scheduler asks for approval.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Subject {
+    /// A session-level question, for example which role to suggest next.
+    Session,
+    /// The output of a particular invocation.
+    Invocation {
+        /// The invocation that produced the output.
+        invocation_id: InvocationId,
+    },
+    /// A prepared tool call before any approval or execution outcome exists.
+    Tool {
+        /// The invocation that proposed the action, if model-originated.
+        invocation_id: Option<InvocationId>,
+        /// The operation the scheduler intends to request.
+        operation_id: OperationId,
+        /// Includes the exact call ID, name, arguments, toolset and caller.
+        call: ToolCallBlock,
+        /// Effective working directory at preparation.
+        cwd: String,
+    },
+}
+
+impl Subject {
+    pub(super) fn invocation(&self) -> Option<InvocationId> {
+        match self {
+            Self::Session => None,
+            Self::Invocation { invocation_id } => Some(*invocation_id),
+            Self::Tool { invocation_id, .. } => *invocation_id,
+        }
+    }
+
+    pub(super) fn operation(&self) -> Option<OperationId> {
+        match self {
+            Self::Tool { operation_id, .. } => Some(*operation_id),
+            _ => None,
+        }
+    }
+}
+
+/// State whose change invalidates a pending consultation. The event sequence
+/// is recorded separately. Unrelated journal traffic does not invalidate it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Boundary {
+    /// Owning session.
+    pub session_id: SessionId,
+    /// Current context epoch.
+    pub epoch_id: EpochId,
+    /// Live path at freeze.
+    pub revision: RevisionId,
+    /// Top attempt at freeze, if any.
+    pub attempt_id: Option<AttemptId>,
+    /// Most recent control change, or the session creation event.
+    pub control_revision: EventRef,
+    /// Active grants, applied configuration, policies, received messages and
+    /// their dispositions, and the originating invocation's dispatch status.
+    pub evidence_hash: Digest,
+}
+
+impl Boundary {
+    pub(super) fn capture(s: &Session, subject: &Subject) -> Result<Self, Error> {
+        let state = s.state();
+        let invocation = subject
+            .invocation()
+            .map(|id| state.invocations.get(id).ok_or(Error::UnknownInvocation))
+            .transpose()?;
+        let grants: Vec<_> = state.grants.active().collect();
+        let inbox: Vec<_> = state
+            .inbox
+            .messages()
+            .map(|m| (m.received_by, m.handled.as_ref().map(|h| h.handled_by)))
+            .collect();
+        let configuration: Vec<_> = state
+            .config
+            .applied()
+            .map(|layer| layer.applied_by)
+            .collect();
+        Ok(Self {
+            session_id: s.id(),
+            epoch_id: state.epoch_id.ok_or(Error::NoContext)?,
+            revision: state.head_revision_id.ok_or(Error::NoContext)?,
+            attempt_id: state
+                .context
+                .stack()
+                .map_err(|_| Error::NoContext)?
+                .top()
+                .map(|a| a.attempt_id),
+            control_revision: state
+                .controls
+                .revision
+                .or(state.session.created_by)
+                .ok_or(Error::NoContext)?,
+            evidence_hash: hash(&(grants, configuration, &state.policies, inbox, invocation))?,
+        })
+    }
+}
+
+/// Exact material sent to the backend. A missing segment is explicit, and
+/// provider-bound reasoning and binary content never cross this boundary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Context {
+    /// Capped, ordered sections with character omissions recorded per section.
+    pub state: DecisionState,
+    /// Number of deliberately omitted non-text or opaque blocks.
+    pub omitted_blocks: usize,
+    /// A referenced object or scope projection could not be materialized.
+    pub unavailable: bool,
+}
+
+impl Context {
+    pub(super) fn capture(s: &Session, subject: &Subject, cap: usize) -> Result<Self, Error> {
+        let path = s.state().context.head().ok_or(Error::NoContext)?;
+        let materializer =
+            StoreMaterializer::for_invocation(s.store(), s.state(), subject.invocation());
+        let mut builder = DecisionState::builder().max_chars(cap);
+        if subject.operation().is_some() {
+            builder = builder.section("Prepared action", serde_json::to_string(subject)?);
+        }
+        let mut transcript = String::new();
+        let mut omitted = 0;
+        let segments = sequence::materialize(&path.entries(), path.epoch_id(), &materializer);
+        let unavailable = segments.is_err();
+        for item in segments.into_iter().flatten().flatten() {
+            let request = item.request;
+            let mut blocks = Vec::new();
+            for block in &request.item.content {
+                blocks.push(visible(block, &mut omitted));
+            }
+            let row = (request.source.as_str(), request.item.role, blocks);
+            transcript.push_str(&serde_json::to_string(&row)?);
+            transcript.push('\n');
+        }
+        let state = builder
+            .capped_section("Recent context", transcript, cap, Keep::Tail)
+            .build();
+        Ok(Self {
+            state,
+            omitted_blocks: omitted,
+            unavailable,
+        })
+    }
+}
+
+fn visible(block: &ContentBlock, omitted: &mut usize) -> serde_json::Value {
+    use serde_json::json;
+    match block {
+        ContentBlock::Text(text) => json!({"text":text.text}),
+        ContentBlock::ToolCall(call) => json!({"tool_call":call}),
+        ContentBlock::ToolResult(result) => {
+            let content: Vec<_> = result
+                .content
+                .iter()
+                .map(|part| visible(part, omitted))
+                .collect();
+            json!({"tool_result":result.call_id,"error":result.is_error,"content":content})
+        }
+        other => {
+            *omitted += 1;
+            json!({"omitted": other.kind()})
+        }
+    }
+}

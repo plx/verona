@@ -256,6 +256,55 @@ A role’s `effort` setting is checked against the selected Messages model befor
 
 Manual budgets start at 1,024 tokens and normally must leave room within `max_tokens`. With tools and the interleaved-thinking beta, a supported manual model such as Sonnet 4.6 can use a larger budget across tool calls. Opus 4.6 only interleaves in adaptive mode. The same checks apply to provider-specific extras. [Thinking configurations](https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting) · [Manual budget rules](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) · [Effort levels](https://platform.claude.com/docs/en/build-with-claude/effort)
 
+## Engine decision points
+
+Library hosts can load `verona_core::decisions::Registry::from_config`
+with an explicit list of constructed backends. No point is active by
+default. The registry reads host settings and excludes project and checkout
+files. A model name in configuration never constructs a network client.
+
+```toml
+[decision.points.route]
+policy_id = "pol_route.suggest@2"
+policy = { mode = "cascade", threshold = 0.8 }
+backend = "rules"
+prompt_version = "compare-v1"
+max_chars = 12000
+timeout_ms = 4000
+shadow = true
+```
+
+Use the exact backend name, a versioned policy ID and a version for the
+question text and answer options. For local rules, build `RulesBackend`
+from the same host settings. Wrap it in `Backend::Portable`. For pinned
+Snap use `Backend::Snap` to keep sanitized wire evidence in addition to
+the normalized answers. A remote backend receives the retained state and
+question, so only enable one for data the provider may process.
+
+Call `Registry::consult` with a session, point name, subject, typed question
+and cancellation token. The engine snapshots the proposed action, selected
+context, policy and control identities before querying. The cap counts
+section body characters. The default is 12,000. The deadline covers queue
+and service time. For background work, prepare with the session writer,
+run the returned work independently, then commit against the current
+subject. A changed action, control, grant, message or selected revision
+invalidates pending advice. An unrelated journal entry does not.
+
+Only `ResultRecord::answer()` returns admitted advice. The example keeps
+answers observational. Tool proposals always remain observational, even if
+the point omits `shadow`. Ordinary points apply their configured mode to a
+complete, on-time answer. All modes except `replace` require confidence at
+or above the threshold. Truncation, unavailable evidence, failure or
+cancellation leaves the caller with no answer. This interface never grants
+permission, chooses an approver or executes a proposal.
+
+Inspect `verona_core::decisions::records` for preparations and their linked
+completions. A preparation without a completion remains incomplete on
+restart. Replay makes no provider calls. The session stores these private
+datasets as harness-authored `verona.decision.v1` exports. They stay outside
+attempt outcomes and archive search, but full session bundles contain
+their input and output. Keep those bundles private.
+
 ## Offline decision rules
 
 The `verona-decision` rules backend answers typed questions from the retained state of a decision point. Configure the rules in priority order. The first rule whose regular expressions match the question instructions and a state section, and whose option is among the question's labels, selects that option. An optional `section` restricts the state match to an exact section title. Matches stay within one section. Regular expressions search for substrings by default. Use `^` and `$` to match the entire input.
