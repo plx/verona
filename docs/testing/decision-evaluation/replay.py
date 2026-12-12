@@ -9,10 +9,12 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import statistics
 import subprocess
 import tempfile
+from pathlib import Path
+
+from questions import question_report
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE.parents[2] / "crates/verona-testkit/tests/decision-evaluation"
@@ -242,6 +244,10 @@ def replay(binary, source, target):
             "freeze", "split", "requested_model", "corpus_sha256", "log_sha256_uncompressed"
         )
     }
+    (target / "questions.json").write_text(
+        json.dumps({**diagnostics, **question_report(report)}, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
     diagnostics["direct_eligibility"] = calibration_groups(report["cases"], observations)
     (target / "calibration.json").write_text(
         json.dumps(diagnostics, indent=2, allow_nan=False) + "\n", encoding="utf-8"
