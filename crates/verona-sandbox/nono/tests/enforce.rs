@@ -53,16 +53,39 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
 
     for (mode, id) in [
         ("--unknown", inode),
-        ("--verona-nono-v1-write", inode.wrapping_add(1)),
+        ("--verona-nono-v1-write", inode),
+        ("--verona-nono-v2-write", inode.wrapping_add(1)),
     ] {
         let result = invoke(&root, mode, id, "printf ran > unexpected");
         assert_eq!(result.status.code(), Some(125), "{result:?}");
         assert!(!root.join("unexpected").exists());
     }
 
+    let extra = f.0.join("output");
+    fs::create_dir(&extra).unwrap();
+    let meta = fs::metadata(&extra).unwrap();
+    let both = Command::new(env!("CARGO_BIN_EXE_verona-nono"))
+        .current_dir(&root)
+        .env_clear()
+        .arg("--verona-nono-v2-write")
+        .arg(&root)
+        .arg(fs::metadata(&root).unwrap().dev().to_string())
+        .arg(inode.to_string())
+        .arg("--retry-write")
+        .arg(&extra)
+        .arg(meta.dev().to_string())
+        .arg(meta.ino().to_string())
+        .arg("--proxy")
+        .arg(f.0.join("socket"))
+        .arg("touch unexpected")
+        .output()
+        .unwrap();
+    assert_eq!(both.status.code(), Some(125), "{both:?}");
+    assert!(!root.join("unexpected").exists());
+
     let write = invoke(
         &root,
-        "--verona-nono-v1-write",
+        "--verona-nono-v2-write",
         inode,
         "printf ok > inside && /bin/sh -c 'printf changed > alias'",
     );
@@ -76,7 +99,7 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
 
     let read = invoke(
         &root,
-        "--verona-nono-v1-read",
+        "--verona-nono-v2-read",
         inode,
         "/bin/cat inside && printf changed > inside",
     );

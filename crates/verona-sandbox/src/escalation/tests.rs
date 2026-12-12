@@ -11,6 +11,7 @@ fn settings(root: PathBuf) -> Settings {
         enabled: true,
         worker: Some("/bin/sh".into()),
         retry_write_root: Some(root),
+        ..Settings::default()
     }
 }
 

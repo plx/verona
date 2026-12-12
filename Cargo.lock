@@ -8006,11 +8006,19 @@ dependencies = [
 name = "verona-sandbox"
 version = "0.1.0"
 dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "proptest",
+ "reqwest",
  "serde",
+ "serde_json",
  "tempfile",
+ "tokio",
  "verona-exec",
  "verona-permissions",
+ "verona-tools",
+ "wiremock",
 ]
 
 [[package]]

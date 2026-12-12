@@ -96,6 +96,7 @@ impl Sandbox {
         let grant = self.retry.as_ref()?;
         (mode != Mode::Plan
             && original.root == self.root
+            && original.egress.is_none()
             && original.shell.args.len() == 4
             && original.shell == self.bind(original.environment.clone(), mode).shell
             && grant.current())
