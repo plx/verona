@@ -6,6 +6,7 @@
 
 mod file_changes;
 mod handoff;
+mod progress;
 mod redact;
 mod skills;
 mod spill_reader;
@@ -87,8 +88,11 @@ pub struct SchedulerConfig {
     pub paths: Option<Arc<PathPolicy>>,
     /// The home directory for home-relative permission rules.
     pub home: Option<PathBuf>,
-    /// The time each tool may execute, excluding approval.
+    /// Global execution limit for each tool, excluding approval and cleanup.
     pub timeout: Duration,
+    /// Optional shorter default and maximum times, keyed by qualified tool name.
+    /// Only tools declaring `timeout_ms` can request more than their default.
+    pub tool_timeouts: std::collections::BTreeMap<String, verona_tools::context::ToolTimeouts>,
     /// Output limits, including per-tool overrides.
     pub spill: SpillPolicy,
     /// Named checkpoints the scope cut policy may offer when they belong to the live epoch.
@@ -108,6 +112,7 @@ impl Default for SchedulerConfig {
             paths: None,
             home: None,
             timeout: verona_exec::shell_tool::DEFAULT_MAX_TIMEOUT,
+            tool_timeouts: std::collections::BTreeMap::new(),
             spill: SpillPolicy::default(),
             scope_checkpoints: Vec::new(),
         }
@@ -458,7 +463,7 @@ impl AgentLoop {
                 }
             }
             let results = self
-                .execute_batch(&pending, invocation, interrupted)
+                .execute_batch(&mut pending, invocation, interrupted)
                 .await?;
             if self.activation(batch[0].1) {
                 cause = self.settle_capabilities(&pending, results, group, &spiller)?;
@@ -760,7 +765,7 @@ impl AgentLoop {
 
     async fn execute_batch(
         &mut self,
-        pending: &[Pending<'_>],
+        pending: &mut [Pending<'_>],
         invocation: InvocationId,
         interrupted: bool,
     ) -> Result<Vec<ExecutionResult>, LoopError> {
@@ -778,22 +783,33 @@ impl AgentLoop {
         }
         let tools = self.setup.tools.clone();
         let session = self.session.id();
+        let mut updates = progress::listen(pending, &self.scheduler.secrets);
         let running = join_all(pending.iter().map(|op| {
             observed_execute(
                 &tools,
                 op,
-                self.scheduler.timeout,
+                self.scheduler.execution_timeout(&tools, op),
                 self.scheduler.diagnostics.as_ref(),
                 session,
             )
         }));
         tokio::pin!(running);
-        if let Some(results) = self
-            .steering
-            .wait(&mut self.session, Some(invocation), &mut running)
-            .await
-        {
-            return Ok(results);
+        // Only the writer knows the current journal frontier. Publish here
+        // so concurrent controls never make a tool's preview appear stale.
+        loop {
+            tokio::select! {
+                result = self.steering.wait(&mut self.session, Some(invocation), &mut running) => {
+                    updates.close();
+                    while let Ok(update) = updates.try_recv() {
+                        self.events.preview(&self.session, update);
+                    }
+                    if let Some(results) = result {
+                        return Ok(results);
+                    }
+                    break;
+                }
+                Some(update) = updates.recv() => self.events.preview(&self.session, update),
+            }
         }
         let requests = pending
             .iter()
@@ -811,7 +827,7 @@ impl AgentLoop {
             })
             .collect();
         // Signal cleanup even if appending the per-operation requests fails.
-        for op in pending {
+        for op in pending.iter() {
             op.context.cancellation().cancel();
         }
         self.session.commit(requests)?;
@@ -1621,6 +1637,9 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
         );
     }
     let token = op.context.cancellation();
+    if timeout.is_zero() {
+        return (ToolError::timeout(timeout).into_result(), End::Known);
+    }
     let running = tools.try_call(&op.call.name, &op.context, op.call.arguments.clone());
     tokio::pin!(running);
     let interrupted = tokio::select! {
@@ -1648,6 +1667,15 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
                 )
             },
             |result| tool_outcome(op, result),
+        );
+    }
+    if cleanup.is_err() {
+        return (
+            ToolResult::error(format!(
+                "{} timed out after {timeout:?}. Its external outcome is unknown.",
+                op.call.name
+            )),
+            End::Unknown,
         );
     }
     (
