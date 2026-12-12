@@ -504,7 +504,9 @@ impl AgentLoop {
 
 fn summary_item(session: &Session, input: &InvocationInput, summary: &str) -> Item {
     let mut text = String::from("Conversation handoff:\n");
-    if crate::prepare::includes_tool_evidence(session.state(), &input.included_source_refs) {
+    if crate::prepare::selected_observations(session, &input.included_source_refs, None)
+        == verona_permissions::provenance::Observations::Present
+    {
         text.push_str(verona_permissions::provenance::HANDOFF_NOTICE);
         text.push('\n');
     }

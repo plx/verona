@@ -78,6 +78,7 @@ use verona_model::pressure::{
 };
 use verona_model::refs::{EntryRef, EventRef, SourceRef};
 use verona_model::tree::{Path, StackError};
+use verona_permissions::provenance::Observations;
 use verona_prompt::system::SystemPrompt;
 use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAdapter};
 use verona_provider::error::LowerError;
@@ -1181,26 +1182,40 @@ pub struct PreparedInvocation {
     pub lowered: LoweredRequest,
 }
 
-/// Text-only traces and pressure handoffs can lose the original result
-/// block. Follow only the selected entries and their declared derivations.
-/// Never scan an omitted branch or infer provenance from rendered strings.
-pub(crate) fn includes_tool_evidence(
-    state: &verona_model::state::SessionState,
+/// Follow only the selection's declared sources. For a canonical request the
+/// caller has already classified the visible blocks. Excerpts pass `None`:
+/// inspect the original objects for them and for summary ancestors, where
+/// provider-run tool results share an invocation reference with plain text.
+pub(crate) fn selected_observations(
+    session: &crate::session::Session,
     sources: &[SourceRef],
-) -> bool {
+    materialized: Option<Observations>,
+) -> Observations {
     use verona_model::entry::EntryBody;
 
+    if materialized == Some(Observations::Present) {
+        return Observations::Present;
+    }
+    let state = session.state();
+    let observed_content = |reference: &ObjectRef| {
+        // Missing historical evidence cannot relax a restriction.
+        !load_item(session.store(), reference)
+            .is_ok_and(|item| Observations::in_items([&item]) == Observations::Absent)
+    };
     let mut pending = Vec::new();
     for source in sources {
         match source {
-            SourceRef::Operation { .. } => return true,
-            SourceRef::Entry { entry } => pending.push(*entry),
+            SourceRef::Operation { .. } => return Observations::Present,
+            SourceRef::Entry { entry } => pending.push((*entry, materialized.is_none())),
             _ => {}
         }
     }
     let mut seen = BTreeSet::new();
-    while let Some(source) = pending.pop() {
-        if Some(source.session_id) != state.session_id || !seen.insert(source.entry_id) {
+    while let Some((source, inspect)) = pending.pop() {
+        if source.session_id != session.id() {
+            return Observations::Present;
+        }
+        if !seen.insert((source.entry_id, inspect)) {
             continue;
         }
         let Some(entry) = state
@@ -1208,48 +1223,46 @@ pub(crate) fn includes_tool_evidence(
             .tree_containing(source.entry_id)
             .and_then(|tree| tree.get(source.entry_id))
         else {
-            continue;
+            return Observations::Present;
         };
         let observed = match &entry.body {
-            EntryBody::Content { source_refs, .. } => source_refs
-                .iter()
-                .any(|r| matches!(r, SourceRef::Operation { .. })),
+            EntryBody::Content {
+                source_refs,
+                content_ref,
+                ..
+            } => {
+                source_refs
+                    .iter()
+                    .any(|r| matches!(r, SourceRef::Operation { .. }))
+                    || (inspect && observed_content(content_ref))
+            }
             EntryBody::ScopeResult {
                 outcome_id,
                 projection_id,
                 ..
-            } => state.context.outcome(*outcome_id).is_some_and(|outcome| {
-                outcome
-                    .projections
-                    .iter()
-                    .any(|p| p.id == *projection_id && !p.selected_entries.is_empty())
-            }),
+            } => state
+                .context
+                .outcome(*outcome_id)
+                .and_then(|o| o.projections.iter().find(|p| p.id == *projection_id))
+                .is_none_or(|p| {
+                    !p.selected_entries.is_empty()
+                        || (inspect && p.content_ref.as_ref().is_some_and(observed_content))
+                }),
             _ => false,
         };
         if observed {
-            return true;
+            return Observations::Present;
         }
-        pending.extend_from_slice(&entry.base.derived_from);
+        pending.extend(entry.base.derived_from.iter().map(|r| (*r, true)));
     }
-    false
+    Observations::Absent
 }
 
 impl PreparedInvocation {
     /// Consult the frozen request and its journal sources before dispatch.
-    pub(crate) fn observations(
-        &self,
-        state: &verona_model::state::SessionState,
-    ) -> verona_permissions::provenance::Observations {
-        use verona_permissions::provenance::Observations;
-
+    pub(crate) fn observations(&self, session: &crate::session::Session) -> Observations {
         let direct = Observations::in_items(self.request.items.iter().map(|item| &item.item));
-        if direct == Observations::Present
-            || includes_tool_evidence(state, &self.input.included_source_refs)
-        {
-            Observations::Present
-        } else {
-            Observations::Absent
-        }
+        selected_observations(session, &self.input.included_source_refs, Some(direct))
     }
 
     /// The journal payload that records the preparation. Recording it says

@@ -114,6 +114,50 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
 
 #[tokio::test]
 async fn a_handoff_carries_the_authority_of_the_tool_evidence_it_uses() {
+    check_handoff(false).await;
+}
+
+#[tokio::test]
+async fn a_handoff_retains_native_provider_evidence_without_a_harness_operation() {
+    check_handoff(true).await;
+}
+
+fn provider_history() -> String {
+    use std::fmt::Write;
+
+    let mut blocks = String::new();
+    for event in [
+        json!({"type":"content_block_start","index":0,"content_block":{
+            "type":"server_tool_use","name":"web_search","id":"srvtoolu_sample","input":{}
+        }}),
+        json!({"type":"content_block_delta","index":0,"delta":{
+            "type":"input_json_delta","partial_json":json!({"query":"sample"}).to_string()
+        }}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"content_block_start","index":1,"content_block":{
+            "type":"web_search_tool_result","tool_use_id":"srvtoolu_sample",
+            "content":[{"type":"web_search_result","title":"synthetic measurement","url":"https://example.org/"}]
+        }}),
+        json!({"type":"content_block_stop","index":1}),
+    ] {
+        writeln!(
+            blocks,
+            "event: {}\ndata: {event}\n",
+            event["type"].as_str().expect("event type")
+        )
+        .expect("write fixture stream");
+    }
+    // Keep the search in the fitted prefix of the long historical answer.
+    historical_response(4_000)
+        .replace(r#""index":0"#, r#""index":2"#)
+        .replacen(
+            "event: content_block_start",
+            &format!("{blocks}event: content_block_start"),
+            1,
+        )
+}
+
+async fn check_handoff(provider_result: bool) {
     use verona_permissions::provenance::{HANDOFF_NOTICE, TOOL_NOTICE};
 
     let f = fixture(200_000);
@@ -129,13 +173,16 @@ async fn a_handoff_carries_the_authority_of_the_tool_evidence_it_uses() {
     let turn = AtomicUsize::new(0);
     Mock::given(method("POST"))
         .respond_with(move |_: &wiremock::Request| {
-            let n = turn.fetch_add(1, Ordering::SeqCst);
+            // A native result shares the historical answer, without a
+            // separate harness call or operation receipt.
+            let n = turn.fetch_add(1, Ordering::SeqCst) + usize::from(provider_result);
             let output = match n {
                 0 | 3 => response_with(
                     &json!({"type":"tool_use","id":format!("read-{n}"),"name":"read","input":{}}),
                     &json!({"type":"input_json_delta","partial_json":json!({"path":"sample.txt"}).to_string()}),
                     "tool_use",
                 ),
+                1 if provider_result => provider_history(),
                 1 | 2 => scripted_turn(n - 1),
                 _ => response(),
             };
@@ -151,15 +198,20 @@ async fn a_handoff_carries_the_authority_of_the_tool_evidence_it_uses() {
         .iter()
         .map(|r| r.body_json().expect("Messages"))
         .collect();
-    assert_eq!(bodies.len(), 5);
-    let excerpts = bodies[2]["messages"].to_string();
-    assert!(excerpts.contains("synthetic measurement"));
-    assert!(excerpts.contains(TOOL_NOTICE));
-    let continued = bodies[3]["messages"].to_string();
+    assert_eq!(bodies.len(), 5 - usize::from(provider_result));
+    let excerpts = bodies[bodies.len() - 3]["messages"].to_string();
+    if provider_result {
+        assert!(excerpts.contains("server_tool_result"));
+        assert!(!excerpts.contains("synthetic measurement"));
+    } else {
+        assert!(excerpts.contains("synthetic measurement"));
+        assert!(excerpts.contains(TOOL_NOTICE));
+    }
+    let continued = bodies[bodies.len() - 2]["messages"].to_string();
     assert!(continued.contains("The historical checks passed"));
     assert!(continued.contains(HANDOFF_NOTICE));
     assert!(!continued.contains("synthetic measurement"));
-    let last = bodies[4]["messages"]
+    let last = bodies[bodies.len() - 1]["messages"]
         .as_array()
         .expect("messages")
         .last()

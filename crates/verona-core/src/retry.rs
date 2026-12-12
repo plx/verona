@@ -274,7 +274,7 @@ impl AgentLoop {
                 return Ok(AttemptResult::Pressure(Box::new(plan)));
             }
             let invocation = prepared.input.invocation_id;
-            let observations = prepared.observations(self.session.state());
+            let observations = prepared.observations(&self.session);
             let intent =
                 self.record_prepared(&prepared, &choice, previous.take().map(|(event, _)| event))?;
             invocations.push(invocation);

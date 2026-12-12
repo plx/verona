@@ -272,6 +272,39 @@ fn answer(id: &str, text: &str) -> Item {
 }
 
 #[test]
+fn archived_excerpts_classify_the_selected_blocks_or_keep_the_restriction() {
+    use verona_content::block::{DocumentBlock, MediaSource};
+    use verona_model::refs::EntryRef;
+    use verona_permissions::provenance::Observations;
+
+    let mut s = session();
+    let text = content(&s, &Item::text(Role::User, "sample"), None);
+    let doc = Item::user(vec![ContentBlock::Document(DocumentBlock {
+        source: MediaSource::Text {
+            media_type: "text/plain".into(),
+            text: "sample".into(),
+        },
+        title: None,
+        context: None,
+        enable_citations: false,
+    })]);
+    let document = content(&s, &doc, None);
+    let (plain, evidence) = (text.id, document.id);
+    append_items(&mut s, vec![text, document]);
+    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    let excerpt = |entry_id| {
+        let entry = EntryRef {
+            session_id: reopened.id(),
+            entry_id,
+        };
+        crate::prepare::selected_observations(&reopened, &[SourceRef::Entry { entry }], None)
+    };
+    assert_eq!(excerpt(plain), Observations::Absent);
+    assert_eq!(excerpt(evidence), Observations::Present);
+    assert_eq!(excerpt(s.next_id()), Observations::Present);
+}
+
+#[test]
 fn entering_call_keeps_its_answer_through_closure_and_reopen() {
     let mut s = session();
     let group = s.next_id();
@@ -665,7 +698,7 @@ fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
         1
     );
     assert_eq!(
-        call.observations(reopened.state()),
+        call.observations(&reopened),
         verona_permissions::provenance::Observations::Present
     );
     assert!(text.contains("Use the staging host.") && text.contains("Elided 1 entries"));
@@ -780,7 +813,7 @@ fn invalid_sources_are_atomic_and_incomplete_rounds_use_only_the_cached_renderin
     assert!(body.contains("cached account") && body.contains("Elided 1 entries"));
     assert!(!body.contains("tool_use"));
     assert_eq!(
-        frozen(&s).observations(s.state()),
+        frozen(&s).observations(&s),
         verona_permissions::provenance::Observations::Present
     );
 }
