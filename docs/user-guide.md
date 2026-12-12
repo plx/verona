@@ -7,6 +7,79 @@ cargo build --locked -p verona-cli
 ./target/debug/verona --help
 ```
 
+## Try a session without a provider key
+
+Run this example from the repository root on macOS or Linux. A local
+fixture plays the model. The real `verona run` reads and edits a meeting
+note, finishes a scope and saves the session. The example creates a
+private temporary project and a separate Verona home. It runs `git init`
+inside the new project so command and instruction discovery stop there,
+even if your temporary directory is in another checkout. It gives the child
+process a clean environment and a placeholder key for the loopback server.
+Building the binary and tests may download dependencies.
+
+```sh
+VERONA_KEEP_EXAMPLE=1 cargo test --locked -p verona-cli --test run \
+  commands::first_session::inspect_a_finished_command -- --exact --no-capture
+```
+
+Look for the printed **Example directory**. Only `VERONA_KEEP_EXAMPLE=1`
+keeps it after the test. The example's `update` command asks for two grants,
+`edit` and `scope_finish`. They expire when the attempt ends. Its result is
+`true` when the edit succeeds. The companion test
+`commands::first_session::no_edit_without_the_command_grant` withholds
+`edit` and verifies that the file stays unchanged.
+
+### Compare the request with the finished scope
+
+The server has stopped. Stay in the same shell at the repository root and
+set `example` below to the printed directory. These commands use
+[jq](https://jqlang.org/) and run the reader against the example alone.
+
+```sh
+example='/replace/with/the/printed/directory'
+bin="${CARGO_TARGET_DIR:-target}/debug/verona"
+session=$(jq -er .session "$example/ids.json")
+invocation=$(jq -er .invocation "$example/ids.json")
+revision=$(jq -er .revision "$example/ids.json")
+verona_example_read() {
+  env -i PATH=/usr/bin:/bin HOME="$example/home" VERONA_HOME="$example/verona" \
+    "$bin" "$@" -C "$example/project"
+}
+cat "$example/project/meeting.txt"
+verona_example_read sessions show "$session"
+verona_example_read inspect scopes --session "$session"
+verona_example_read inspect context --session "$session"
+verona_example_read inspect context --session "$session" --revision "$revision"
+verona_example_read inspect invocation "$invocation" --session "$session" --json | \
+  jq '.request.body | fromjson | .messages[-1]'
+```
+
+The file now names the west gate. The earlier context revision and the
+archived request still show the north gate. The current context contains
+a scope result in place of the intermediate work. `ids.json` identifies
+the invocation that saw the original note and proposed the edit.
+
+### Inspect the local approval observations
+
+```sh
+verona_example_read inspect approval-shadow --session "$session" --json | \
+  jq '.[0].evaluation | {
+    outcomes: [.corpus.cases[] | [.input.action.tool, .outcome, .label.kind]],
+    routes: [.report.cases[].assessment.route]
+  }'
+```
+
+The example's local shadow rule recommends `ask_human` for every
+proposal. The command grants and ordinary tool permissions still decide
+what runs. No person labeled these cases, so the labels remain
+`unadjudicated`. See [decision evaluation](testing/decision-evaluation.md#observe-a-session)
+for offline replay. The example measures neither model quality nor cost.
+
+The operating system may eventually clear the temporary files. When done,
+delete only the generated `verona-example-…` directory. A live run or
+resume uses your configured provider and can incur charges.
+
 ## List and invoke slash commands
 
 Run `verona commands list` to see available slash commands with their names, argument hints and sources. Add `--json` to inspect the path and origin for each active definition and any definitions it shadows. The built-in `/help` command lists the same registry. Project files take precedence over personal files, and native Verona definitions take precedence over Claude definitions in the same scope.
@@ -213,11 +286,20 @@ Use the other scope tools when the next step changes the direction of the work.
 | Tool | When to call it |
 | --- | --- |
 | `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. A signal from the root attempt goes to the user. |
+| `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. |
 | `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. |
 | `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
 | `scope_fold` | Request the offered positions, then give a cut, the retroactive goal and an optional outcome. To show a trace, select tool call IDs from the covered work and note IDs for stated facts. |
 | `scope_note` | Save a finding with optional metadata. Its ID remains available after a fold or unwind. |
 | `scope_export` | Register an artifact by kind and describe its contents, dependencies, and lifetime. The closing outcome links the attempt's own exports. |
+
+For example, an investigation might narrow from finding a failing test to
+reproducing a specific race. An approved `scope_succeed` supersedes the
+top attempt and returns a new handle. Its predecessor's grants expire.
+The new goal keeps the same parent and working history. A later finish
+answers the original `scope_enter` call. Command templates and automated
+repair checks keep their own completion criteria. Older sessions retain
+the tool list they started with.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
@@ -537,6 +619,27 @@ budget, send a request or store a new invocation.
 Treat the body and its source map as private session data. For a past
 invocation, use `verona inspect invocation` to read the frozen bytes and
 dispatch status.
+
+### Inspect history from Rust
+
+Save the preview's journal position to see which scopes, controls and
+invocations were in effect at that point. With the same `SessionReader`,
+you can later compare that state with a newer one.
+
+```rust
+let then = reader.state_at(view.as_of_seq)?;
+let end = reader.head()?;
+let changes = reader.events(view.as_of_seq, end)?;
+let now = reader.state_at(end)?;
+```
+
+The event list starts just after the preview and includes the event at
+`end`. It contains the recorded envelopes, including internal facts and
+unrecognized versions. Treat them as private session data. Use
+`verona_model::id::Seq::ZERO` as the lower bound to start at the first
+event. Equal bounds return an empty list. A state needs a committed
+position starting at 1. Reversed ranges and positions beyond the current
+head return errors. These reads do not restart work or change the session.
 
 ### Retrieve archived work in a session
 
