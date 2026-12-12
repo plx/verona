@@ -18,8 +18,11 @@ pub(super) fn declaration(function: &str, tool: &ToolDefinition) -> Result<Strin
         function,
         next: 0,
         text: String::new(),
+        input: true,
+        array_defined: false,
     };
     let parameters = writer.parameters(&input);
+    writer.input = false;
     let output = match &tool.output_schema {
         Some(schema) => writer.annotation(&subset.apply(schema)?.schema),
         None => "Any".into(),
@@ -36,6 +39,8 @@ struct Writer<'a> {
     function: &'a str,
     next: usize,
     text: String,
+    input: bool,
+    array_defined: bool,
 }
 
 // Project allOf object fields together. Intersections and all non-type
@@ -166,10 +171,7 @@ impl Writer<'_> {
             "boolean" => "bool".into(),
             "string" => "str".into(),
             "null" => "None".into(),
-            // With a tuple prefix, items only applies to the remaining
-            // positions. The original validator checks each index.
-            "array" if !array(schema, "prefixItems").is_empty() => "list[Any]".into(),
-            "array" => format!("list[{}]", self.annotation(&schema["items"])),
+            "array" => self.array(schema),
             "object" => {
                 let mut object = Object::default();
                 object.collect(schema);
@@ -177,6 +179,28 @@ impl Writer<'_> {
             }
             _ => "Any".into(),
         }
+    }
+
+    fn array(&mut self, schema: &Value) -> String {
+        let item = if array(schema, "prefixItems").is_empty() {
+            self.annotation(&schema["items"])
+        } else {
+            // With a tuple prefix, items only constrains the suffix.
+            // The original validator checks each index.
+            "Any".to_owned()
+        };
+        if !self.input {
+            // Host replies always decode into Python lists.
+            return format!("list[{item}]");
+        }
+        // A single generic alias keeps nested arrays linear in schema depth.
+        let name = format!("_array_{}", self.function);
+        if !self.array_defined {
+            writeln!(self.text, "type {name}[T] = list[T] | tuple[T, ...]")
+                .expect("writing to a String cannot fail");
+            self.array_defined = true;
+        }
+        format!("{name}[{item}]")
     }
 
     fn dictionary(&mut self, object: &Object<'_>) -> String {

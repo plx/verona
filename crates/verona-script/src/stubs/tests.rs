@@ -132,7 +132,10 @@ fn schemas_supply_keyword_signatures_and_exact_validation_without_repair() {
     let stub = tree.get(&ToolOrigin::Builtin, "read").unwrap();
     assert_eq!(
         stub.declaration,
-        "async def tool_read(*, limit: None | int = ..., mode: Literal[\"full\", \"summary\"], path: str, samples: list[float] = ...) -> bool: ...\n"
+        concat!(
+            "type _array_tool_read[T] = list[T] | tuple[T, ...]\n",
+            "async def tool_read(*, limit: None | int = ..., mode: Literal[\"full\", \"summary\"], path: str, samples: _array_tool_read[float] = ...) -> bool: ...\n"
+        )
     );
     assert_eq!(
         tree.checked_name("tool_read", &json!({"path":"x","mode":"full"}))
@@ -236,6 +239,19 @@ proptest! {
         prop_assert!(id.starts_with("tool"));
         prop_assert!(id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'));
         prop_assert_eq!(id == identifier(&b), a == b);
+    }
+
+    #[test]
+    fn nested_arrays_use_one_alias_with_linear_growth(depth in 1_usize..13) {
+        let mut item = json!({"type":"string"});
+        for _ in 0..depth {
+            item = json!({"type":"array","items":item});
+        }
+        let tree = build(json!({"properties":{"left":item,"right":item}}));
+        let source = tree.declarations();
+        prop_assert_eq!(source.matches("type _array_tool_read").count(), 1);
+        prop_assert_eq!(source.matches("_array_tool_read[").count(), 1 + 2*depth);
+        prop_assert!(source.len() < 256 + 40*depth);
     }
 }
 
@@ -537,6 +553,7 @@ mod worker {
             ("item=None", json!({"item":null})),
             ("item={'name':'a'}", json!({"item":{"name":"a"}})),
             ("row=['a', 1]", json!({"row":["a",1]})),
+            ("row=('a', 1)", json!({"row":["a",1]})),
         ] {
             let Step::Suspended(call) = typed
                 .start(&format!("await tool_read({source})"), LIMITS)
@@ -546,13 +563,71 @@ mod worker {
             };
             assert_eq!(call.call().arguments, &expected);
         }
-        for bad in ["item={}", "item={'name':42}", "row=[1]", "row=['a','b']"] {
+        for bad in [
+            "item={}",
+            "item={'name':42}",
+            "row=[1]",
+            "row=['a','b']",
+            "row=('a','b')",
+        ] {
             let result = typed.start(&format!("await tool_read({bad})"), LIMITS);
             assert!(
                 matches!(result, Err(RuntimeError::Script(_))),
                 "{bad}: {result:?}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Monty worker"]
+    fn typed_array_arguments_accept_tuples_and_lists_at_each_depth() {
+        let typed = runtime().with_stubs(build(json!({
+            "type":"object",
+            "properties":{"matrix":{"type":"array","items":{"type":"array","items":{"type":"number"}}}},
+            "required":["matrix"]
+        })));
+        for source in ["[(1, 2.5), ()]", "((1, 2.5), [])", "[[1, 2.5], []]"] {
+            let Step::Suspended(call) = typed
+                .start(&format!("await tool_read(matrix={source})"), LIMITS)
+                .unwrap()
+            else {
+                panic!("expected one array call");
+            };
+            assert_eq!(call.call().arguments, &json!({"matrix":[[1,2.5],[]]}));
+        }
+        for bad in ["[(1, 'oops')]", "((1, 2.5), 3)", "'not an array'"] {
+            let source = format!("await tool_read(matrix=[])\nawait tool_read(matrix={bad})");
+            let result = typed.start(&source, LIMITS);
+            assert!(
+                matches!(result, Err(RuntimeError::Script(_))),
+                "{bad}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Monty worker"]
+    fn array_results_remain_mutable_lists_even_for_tuple_inputs() {
+        let numbers = json!({"type":"array","items":{"type":"integer"}});
+        let tool = Example {
+            name: "read",
+            input: json!({"properties":{"values": numbers},"required":["values"]}),
+            output: Some(numbers),
+        };
+        let mut registry = ToolRegistry::new();
+        registry
+            .register(ToolOrigin::Builtin, Arc::new(tool))
+            .unwrap();
+        let typed = runtime().with_stubs(ToolStubs::from_registry(&registry).unwrap());
+        let source = "values = await tool_read(values=(1, 2))\nvalues.append(3)\nvalues";
+        let Step::Suspended(call) = typed.start(source, LIMITS).unwrap() else {
+            panic!("expected an array call");
+        };
+        assert_eq!(call.call().arguments, &json!({"values":[1,2]}));
+        assert!(matches!(
+            call.resume(HostReply::Value(json!([1,2]))).unwrap(),
+            Step::Complete(result) if result == json!([1,2,3])
+        ));
     }
 
     #[test]

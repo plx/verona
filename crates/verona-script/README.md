@@ -57,11 +57,12 @@ integer `count`, and no other properties might produce this declaration.
 async def tool_read(*, count: int = ..., path: str) -> str: ...
 ```
 
-Use the listed function name. A name containing a hyphen needs an escaped
-identifier. An object with non-keyword fields such as `from` or
-`file-name` instead takes one positional dictionary with the original
-JSON keys. The checker sees all declarations. The script sees no generated
-Python implementation and runs no schema descriptions.
+Use the listed function name and calling convention. A name containing a
+hyphen needs an escaped identifier. Typed functions take keyword arguments
+unless the declaration shows a positional dictionary. The dictionary form
+preserves JSON keys such as `from` or `file-name` and handles alternatives
+with different fields. The checker sees all declarations. The script sees
+no generated Python implementation and runs no schema descriptions.
 
 For nested and positional dictionaries, the generated declarations use
 the [TypedDict backport](https://typing-extensions.readthedocs.io/en/latest/#typing_extensions.TypedDict).
@@ -74,6 +75,10 @@ A nested schema with `properties` or `required` can accept a number,
 boolean, array or null unless it also requires an object. The checker
 keeps these values open. It leaves per-position constraints for arrays
 with `prefixItems` to the original validator as well.
+
+Array arguments accept Python lists and tuples, including nested mixtures.
+Each tool that accepts arrays has one private type alias for these inputs.
+Array results always arrive as mutable Python lists.
 
 Install the snapshot with `runtime.with_stubs(stubs)`. Monty checks the
 entire script before the first operation, so a bad argument in a later
