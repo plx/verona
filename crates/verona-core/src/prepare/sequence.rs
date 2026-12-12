@@ -132,17 +132,17 @@ fn segment(
             action,
             capability_ref,
         } => materializer
-            .capability(entry, *action, capability_ref)?
+            .capability_item(entry, *action, capability_ref)?
             .map_or_else(
                 || Segment::placed(Vec::new()),
-                |item| {
-                    Segment::placed(vec![MaterializedItem::entry(
-                        entry,
-                        item,
-                        vec![SourceRef::Object {
+                |request| {
+                    Segment::placed(vec![MaterializedItem {
+                        request,
+                        sources: vec![SourceRef::Object {
                             object: *capability_ref,
                         }],
-                    )])
+                        group: protocol_group(entry),
+                    }])
                 },
             ),
         EntryBody::ScopeResult {

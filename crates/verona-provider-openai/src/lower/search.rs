@@ -1,0 +1,107 @@
+//! Client-executed Responses tool search over the host's frozen inventory (#256).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{
+    CanonicalRequest, ContentBlock, RequestItem, SourceRef, Sources, ToolChoice, Value, json,
+};
+use verona_provider::request::ToolLoad;
+
+/// Earlier models, private aliases and non-Responses providers use the
+/// accompanying manual. GPT-5.4 introduced client tool search on Responses.
+fn supported(model: &str) -> bool {
+    let Some(version) = model
+        .strip_prefix("gpt-")
+        .and_then(|id| id.split('-').next())
+    else {
+        return false;
+    };
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    matches!((major.parse::<u16>(), minor.parse::<u16>()), (Ok(a), Ok(b)) if (a,b) >= (5,4))
+}
+
+#[derive(Default)]
+pub(super) struct ClientSearch<'a> {
+    pub(super) enabled: bool,
+    outputs: BTreeMap<&'a str, Vec<(&'a SourceRef, &'a ToolLoad)>>,
+    inline: BTreeSet<&'a SourceRef>,
+}
+
+impl<'a> ClientSearch<'a> {
+    pub(super) fn plan(request: &'a CanonicalRequest) -> Self {
+        let mut plan = Self::default();
+        if !supported(request.model.as_str())
+            || matches!(&request.tool_choice, ToolChoice::Tool{name} if name == ToolLoad::SEARCH)
+            || !request.preamble.tools.iter().any(|t| {
+                t.source.as_str() == ToolLoad::SEARCH_SOURCE && t.spec.name() == ToolLoad::SEARCH
+            })
+        {
+            return plan;
+        }
+        plan.enabled = true;
+        let mut successful = BTreeSet::new();
+        for item in &request.items {
+            for block in &item.item.content {
+                match block {
+                    ContentBlock::ToolCall(call)
+                        if call.name == ToolLoad::SEARCH
+                            && call.arguments.is_object()
+                            && call.caller.is_none()
+                            && call.toolset.is_none() =>
+                    {
+                        plan.outputs.insert(&call.id, Vec::new());
+                    }
+                    ContentBlock::ToolResult(result)
+                        if !result.is_error
+                            && plan.outputs.contains_key(result.call_id.as_str()) =>
+                    {
+                        successful.insert(result.call_id.as_str());
+                    }
+                    _ => {}
+                }
+            }
+
+            // A retained load whose originating call has left the sequence
+            // must keep its manual. Never synthesize a dangling search result.
+            if let Some(load) = &item.tool_load
+                && successful.contains(load.call_id.as_str())
+                && !load.name.is_empty()
+                && load.name.len() <= 64
+                && load
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                && let Some(output) = plan.outputs.get_mut(load.call_id.as_str())
+            {
+                output.push((&item.source, load));
+                plan.inline.insert(&item.source);
+            }
+        }
+        plan
+    }
+
+    pub(super) fn includes(&self, item: &RequestItem) -> bool {
+        self.inline.contains(&item.source)
+    }
+
+    pub(super) fn searched(&self, call_id: &str) -> bool {
+        self.outputs.contains_key(call_id)
+    }
+
+    pub(super) fn output(&self, call_id: &str, index: usize, sources: &mut Sources) -> Value {
+        let tools: Vec<_> = self.outputs[call_id]
+            .iter()
+            .enumerate()
+            .map(|(position, (source, load))| {
+                sources.map.push(
+                    format!("/input/{index}/tools/{position}"),
+                    (*source).clone(),
+                    None,
+                );
+                json!({"type":"function","name":load.name, "description":load.description,
+                "parameters":load.input_schema, "strict":false, "defer_loading":true})
+            })
+            .collect();
+        json!({"type":"tool_search_output","execution":"client","call_id":call_id,"status":"completed","tools":tools})
+    }
+}

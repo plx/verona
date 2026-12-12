@@ -1,5 +1,7 @@
 //! Scripted scheduling scenarios for #111.
 
+mod search;
+
 use std::sync::Mutex;
 
 use async_trait::async_trait;

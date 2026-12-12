@@ -277,11 +277,22 @@ impl<'a> StoreMaterializer<'a> {
 impl Materialize for StoreMaterializer<'_> {
     fn capability(
         &self,
-        _entry: &ContextEntry,
+        entry: &ContextEntry,
         action: CapabilityAction,
         reference: &ObjectRef,
     ) -> Result<Option<Item>, MaterializeError> {
-        crate::capabilities::materialize(self.store, action, *reference).map(Some)
+        Ok(self
+            .capability_item(entry, action, reference)?
+            .map(|request| request.item))
+    }
+
+    fn capability_item(
+        &self,
+        entry: &ContextEntry,
+        action: CapabilityAction,
+        reference: &ObjectRef,
+    ) -> Result<Option<verona_provider::request::RequestItem>, MaterializeError> {
+        crate::capabilities::materialize(self.store, entry.id(), action, *reference).map(Some)
     }
 
     fn content(
@@ -341,6 +352,15 @@ impl<'a> ScopeCutRules<'a> {
 }
 
 impl Materialize for ScopeCutRules<'_> {
+    fn capability_item(
+        &self,
+        entry: &ContextEntry,
+        action: CapabilityAction,
+        reference: &ObjectRef,
+    ) -> Result<Option<verona_provider::request::RequestItem>, MaterializeError> {
+        self.materializer.capability_item(entry, action, reference)
+    }
+
     fn capability(
         &self,
         entry: &ContextEntry,

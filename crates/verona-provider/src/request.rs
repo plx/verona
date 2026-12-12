@@ -432,6 +432,43 @@ impl ToolSpec {
     }
 }
 
+/// One function loaded by a host search in the sequence (spec 11.1, #256).
+/// An adapter may substitute its native representation for the item's manual.
+/// Ordinary text and tool outputs never carry this authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolLoad {
+    /// The client search that selected this definition.
+    pub call_id: String,
+    /// Qualified registry name.
+    pub name: String,
+    /// Model-facing description.
+    pub description: String,
+    /// Schema for the inner arguments to the loaded tool.
+    pub input_schema: Value,
+}
+
+impl ToolLoad {
+    /// Stable source for the host's search declaration. Private tools with the
+    /// same name keep their ordinary function semantics.
+    pub const SEARCH_SOURCE: &str = "preamble:verona:tool_search";
+    /// Model-facing name of the built-in search function.
+    pub const SEARCH: &str = "tool_search";
+
+    /// Render the same definition as a manual for adapters without native loads.
+    #[must_use]
+    pub fn manual(&self) -> Item {
+        let definition = serde_json::json!({
+            "name": self.name, "description": self.description, "input_schema": self.input_schema
+        });
+        Item::text(
+            verona_content::item::Role::User,
+            format!(
+                "Loaded tool. Use call_tool with this name and an arguments object matching input_schema.\n{definition}"
+            ),
+        )
+    }
+}
+
 /// One item of the sequence, with what the adapter needs to know about it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestItem {
@@ -441,6 +478,10 @@ pub struct RequestItem {
     pub provenance: Provenance,
     /// The role and blocks.
     pub item: Item,
+    /// Present only for host-created tool capability loads. The ordinary item
+    /// remains the fallback for unsupported providers and models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_load: Option<ToolLoad>,
     /// A cache breakpoint after this item, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_breakpoint: Option<CacheBreakpoint>,
@@ -454,6 +495,7 @@ impl RequestItem {
             source: source.into(),
             provenance: Provenance::Original,
             item,
+            tool_load: None,
             cache_breakpoint: None,
         }
     }

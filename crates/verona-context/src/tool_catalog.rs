@@ -45,7 +45,7 @@ impl DeferredTools {
     /// A single index line for hosts offering an on-demand catalog. The
     /// wording is independent of the inventory, even when currently empty.
     pub const INDEX: &str =
-        "Optional tools may be available on request. Only call tools that have been declared.";
+        "Optional tools may be available via tool_search. Search before calling a deferred tool.";
 
     /// Whether the epoch has no deferred tools.
     #[must_use]
