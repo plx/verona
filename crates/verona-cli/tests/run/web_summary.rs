@@ -22,6 +22,8 @@ use verona_store::{
 };
 
 const QUESTION: &str = "Which day is the event?";
+#[path = "web_summary_child.rs"]
+mod child;
 pub(super) const ANSWER: &str = "It takes place on Tuesday.";
 
 pub(super) fn stream(body: String) -> ResponseTemplate {
