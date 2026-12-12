@@ -13,6 +13,8 @@ mod git;
 mod mcp;
 #[path = "run/plan.rs"]
 mod plan;
+#[path = "../../verona-testkit/tests/prompt-regressions/mod.rs"]
+mod prompt_regressions;
 #[path = "run/secret_output.rs"]
 mod secret_output;
 
