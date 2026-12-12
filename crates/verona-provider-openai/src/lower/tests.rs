@@ -70,6 +70,67 @@ fn client_tool_search_links_the_load_to_its_exact_result_and_keeps_the_prefix() 
     assert!(retained["input"].to_string().contains("call_tool"));
 }
 
+#[test]
+fn client_search_preserves_failed_call_details_beside_an_empty_success() {
+    use verona_provider::request::ToolLoad;
+    let mut request = CanonicalRequest::new("gpt-5.4");
+    request.preamble.tools.push(ToolDefinition::function(
+        ToolLoad::SEARCH_SOURCE,
+        ToolLoad::SEARCH,
+        "Find",
+        json!({"type":"object"}),
+    ));
+    let tools = checked(&request).1["tools"].clone();
+    let search =
+        |id: &str| ToolCallBlock::new(id, ToolLoad::SEARCH, json!({"query":"weather"})).into();
+    let denied = ToolResultBlock::error(
+        "denied",
+        vec![ContentBlock::text("Search denied by policy.")],
+    );
+    request.items = vec![
+        RequestItem::new(
+            "calls",
+            Item::assistant(vec![search("denied"), search("empty")]),
+        ),
+        RequestItem::new(
+            "answers",
+            Item::user(vec![
+                result("empty", "No matches"),
+                ContentBlock::ToolResult(denied),
+            ]),
+        ),
+    ];
+    let (frozen, wire) = checked(&request);
+    let _: sdk::CreateResponse = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(wire["tools"], tools);
+    let input = &wire["input"];
+    assert_eq!(input[0]["type"], "function_call");
+    assert_eq!(input[0]["name"], ToolLoad::SEARCH);
+    assert_eq!(input[0]["call_id"], "denied");
+    assert_eq!(input[1]["type"], "tool_search_call");
+    assert_eq!(
+        input[2],
+        json!({"type":"tool_search_output","call_id":"empty",
+        "execution":"client","status":"completed","tools":[]})
+    );
+    assert_eq!(
+        input[3],
+        json!({"type":"function_call_output","call_id":"denied","output":[
+            {"type":"input_text","text":"Tool execution failed."},
+            {"type":"input_text","text":"Search denied by policy."}
+        ]})
+    );
+    assert_eq!(
+        frozen
+            .source_map
+            .resolve("/input/3")
+            .unwrap()
+            .source
+            .as_str(),
+        "answers"
+    );
+}
+
 fn plain() -> CanonicalRequest {
     let mut r = base();
     r.preamble

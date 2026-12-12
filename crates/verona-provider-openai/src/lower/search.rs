@@ -39,7 +39,7 @@ impl<'a> ClientSearch<'a> {
             return plan;
         }
         plan.enabled = true;
-        let mut successful = BTreeSet::new();
+        let mut pending = BTreeSet::new();
         for item in &request.items {
             for block in &item.item.content {
                 match block {
@@ -49,13 +49,15 @@ impl<'a> ClientSearch<'a> {
                             && call.caller.is_none()
                             && call.toolset.is_none() =>
                     {
-                        plan.outputs.insert(&call.id, Vec::new());
+                        pending.insert(call.id.as_str());
                     }
+                    // A native search output carries definitions and status
+                    // only. Keep a failed call and its result as an ordinary
+                    // function pair so the model receives the actual error.
                     ContentBlock::ToolResult(result)
-                        if !result.is_error
-                            && plan.outputs.contains_key(result.call_id.as_str()) =>
+                        if !result.is_error && pending.remove(result.call_id.as_str()) =>
                     {
-                        successful.insert(result.call_id.as_str());
+                        plan.outputs.insert(&result.call_id, Vec::new());
                     }
                     _ => {}
                 }
@@ -64,7 +66,6 @@ impl<'a> ClientSearch<'a> {
             // A retained load whose originating call has left the sequence
             // must keep its manual. Never synthesize a dangling search result.
             if let Some(load) = &item.tool_load
-                && successful.contains(load.call_id.as_str())
                 && !load.name.is_empty()
                 && load.name.len() <= 64
                 && load
