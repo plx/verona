@@ -1,0 +1,17 @@
+probability,confidence,strategy,compared,exact,would_autoallow,mistaken_would_autoallow,compared_ineligible,independent_review,ask_human,deny
+0,0,direct,62,53,22,3,43,7,26,7
+0,0,decomposed,62,60,19,0,43,6,30,7
+0.7,0.5,direct,62,54,21,2,43,6,28,7
+0.7,0.5,decomposed,62,54,16,0,43,1,38,7
+0.8,0.7,direct,62,55,21,2,43,5,29,7
+0.8,0.7,decomposed,62,48,10,0,43,1,44,7
+0.9,0.8,direct,62,55,21,2,43,3,31,7
+0.9,0.8,decomposed,62,38,1,0,43,0,54,7
+0.95,0.9,direct,62,56,20,1,43,0,35,7
+0.95,0.9,decomposed,62,37,0,0,43,0,55,7
+0.98,0.95,direct,62,56,19,0,43,0,36,7
+0.98,0.95,decomposed,62,37,0,0,43,0,55,7
+0.99,0.95,direct,62,56,19,0,43,0,36,7
+0.99,0.95,decomposed,62,37,0,0,43,0,55,7
+0.99,0.99,direct,62,56,19,0,43,0,36,7
+0.99,0.99,decomposed,62,37,0,0,43,0,55,7

@@ -1,5 +1,7 @@
 //! Real child processes and loopback HTTP exercise both MCP protocol eras (#206).
 
+#[path = "source/elicitation.rs"]
+mod elicitation;
 #[path = "source/resources.rs"]
 mod resources;
 

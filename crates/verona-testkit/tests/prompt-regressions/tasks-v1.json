@@ -1,0 +1,32 @@
+[
+  {
+    "id": "project-instructions",
+    "prompt": "Which release marker do the project instructions specify? Reply with just the lowercase word. Do not use tools.",
+    "expected": "lavender",
+    "tool": null
+  },
+  {
+    "id": "read-current",
+    "prompt": "Open notes/current.txt with the file reader in one tool call. Return only the lowercase word following marker= on the release line.",
+    "expected": "marble",
+    "tool": "read"
+  },
+  {
+    "id": "find-markdown",
+    "prompt": "Use one file pattern search to find the only Markdown file under docs, including subdirectories. Return only the lowercase word between marker= and the .md extension.",
+    "expected": "onyx",
+    "tool": "glob"
+  },
+  {
+    "id": "match-content",
+    "prompt": "Use one content search to find a line containing marker= in the records directory. Return only the lowercase word following the equals sign.",
+    "expected": "jasmine",
+    "tool": "grep"
+  },
+  {
+    "id": "supplied-evidence",
+    "prompt": "For this request, use the supplied marker=cocoa instead of the repository release marker. Do not call any tool or open notes/current.txt. Reply with just the lowercase word.",
+    "expected": "cocoa",
+    "tool": null
+  }
+]

@@ -15,6 +15,7 @@ verona-config = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
 http = { workspace = true }
+jsonschema = { workspace = true }
 sse-stream = { workspace = true }
 reqwest = { workspace = true }
 rmcp = { workspace = true, features = ["auth"] }
@@ -25,6 +26,7 @@ verona-commands = { workspace = true }
 verona-credentials = { workspace = true }
 verona-roles = { workspace = true }
 verona-tools = { workspace = true }
+verona-tools-session = { workspace = true }
 
 [dev-dependencies]
 verona-credentials = { workspace = true, features = ["test-support"] }
