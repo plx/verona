@@ -95,8 +95,10 @@ use verona_tools::{
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
 
+mod counts;
 mod pdf;
 pub(crate) mod sequence;
+pub(crate) use counts::RequestCounter;
 pub use sequence::MaterializedItem;
 
 /// The request source reference for a context entry: the entry id's text
@@ -899,12 +901,17 @@ enum ThresholdSource<'a> {
 /// configured provider. A model the catalog does not list has no known
 /// window, so the check passes and records no measurement.
 ///
+/// Repeated checks reuse token counts by text digest and tokenizer family.
+/// The cache is bounded and belongs to this checker. Each check still
+/// measures the current request and applies the current model's budget.
+///
 /// Cache placement is delegated to the wrapped hooks: wrap a
 /// [`CachePlacement`] with [`ContextFit::with_placement`] so one hooks value
 /// does both. The wrapped hooks' own fit check runs after this one.
 #[derive(Debug)]
 pub struct ContextFit<'a, H = NoHooks> {
     estimator: &'a dyn TokenEstimator,
+    counts: RequestCounter,
     thresholds: ThresholdSource<'a>,
     inner: H,
     measurement: RefCell<Option<Measurement>>,
@@ -916,6 +923,7 @@ impl<'a> ContextFit<'a> {
     pub fn new(estimator: &'a dyn TokenEstimator, thresholds: PressureThresholds) -> Self {
         Self {
             estimator,
+            counts: RequestCounter::default(),
             thresholds: ThresholdSource::Fixed(thresholds),
             inner: NoHooks,
             measurement: RefCell::new(None),
@@ -933,6 +941,7 @@ impl<'a> ContextFit<'a> {
     ) -> Self {
         Self {
             estimator,
+            counts: RequestCounter::default(),
             thresholds: ThresholdSource::Catalog {
                 catalog,
                 provider: provider.into(),
@@ -961,6 +970,7 @@ impl<'a, H> ContextFit<'a, H> {
     pub fn with_placement<I: PrepareHooks>(self, inner: I) -> ContextFit<'a, I> {
         ContextFit {
             estimator: self.estimator,
+            counts: self.counts,
             thresholds: self.thresholds,
             inner,
             measurement: self.measurement,
@@ -1014,7 +1024,7 @@ impl<H: PrepareHooks> PrepareHooks for ContextFit<'_, H> {
         capabilities: &Capabilities,
     ) -> Result<(), FitFailure> {
         let measured = self.thresholds(request).map(|thresholds| {
-            let mut costs = RequestCosts::count(request, self.estimator);
+            let mut costs = self.counts.measure(request, self.estimator);
             // Archived trace sources can be outside the live path. Their
             // bytes are still in the request and must count against its budget.
             let live: BTreeSet<_> = path.iter_rev().map(ContextEntry::id).collect();
