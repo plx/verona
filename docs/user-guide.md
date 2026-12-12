@@ -219,6 +219,30 @@ Use `RequestPreamble::index_manuals` with the session's object store before the 
 
 Choose region retention for guidance used in one attempt. After that attempt folds, the next request contains its result and the manual's body leaves the path. Use session anchoring for standing guidance and rederivable retention for trigger-driven rules. During rebuild planning, `plan_hoist` can place repeated loads from sibling attempts in their nearest shared region. The replacement names its sources and keeps the trigger. [Lifetimes and hoisting](spec/data-model.md#112-lifetimes-and-hoisting)
 
+### Recall learned rules from Rust
+
+A host can record a [learned rule](spec/data-model.md#113-learned-rules-and-learned-tools)
+with `Payload::RuleCandidateRecorded`. Supply a note containing the stated
+fact, its producing attempt, the supporting entries and a reference to a
+stored trigger. Cite an entry from the note or link them through the same
+invocation or operation. Keep the resulting event reference. It identifies
+this candidate in `SessionState::learned`.
+
+Recording a candidate leaves the prompt unchanged. A separate
+`Payload::RulePromoted` event must record the user's confirmation or a
+harness decision backed by a review note or repeated uses. A review note
+cites the candidate event. Repeated uses cite it in original content entries
+from at least two different transitions. The host must assess that evidence
+before recording a decision. The reducer verifies the links and attribution.
+
+When the trigger fires, pass its reference and the note's decoded JSON string
+to `verona_model::learned::load`. If it returns a manual and a transition,
+store the manual with `verona_core::capabilities::store_manual` and commit
+the transition with the event ID supplied to the load. An active rule needs
+no second load. A later cut may remove it, allowing it to load again.
+Promotion applies only within the original session. No rule is installed
+in another session or added automatically by the CLI.
+
 ## Delegate to a child session
 
 In headless runs the model can call `child_spawn` with a task, an optional role and an optional named agent. It receives a `task_id` that belongs to the delegating session. `child_send` queues follow-up guidance using that ID, and `child_wait` returns the child's status, final text and any structured result. The parent can continue other work between starting and collecting a child.

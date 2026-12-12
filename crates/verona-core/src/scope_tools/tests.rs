@@ -1104,3 +1104,126 @@ async fn the_completed_session_plan_survives_a_rewind_and_reopening_its_journal(
     reopened.catch_up().unwrap();
     assert_eq!(reopened.plan().unwrap().items, []);
 }
+
+// Exercise #243 with the invocation provenance produced by the real note tool.
+#[tokio::test]
+async fn a_learned_rule_only_returns_to_the_prompt_on_a_confirmed_load() {
+    use verona_model::{
+        learned::Candidate,
+        refs::{EntryRef, NoteRef},
+    };
+    const FACT: &str = "The build fixture requires target P-482.";
+    let (mut agent, provider) = one_turn(
+        Script::new()
+            .turn(Turn::new().tool_call("open", "scope_enter", json!({"goal":"Build a target"})))
+            .turn(Turn::new().tool_call("note", "scope_note", json!({"text":FACT})))
+            .turn(Turn::new().tool_call("close", "scope_finish", json!({"narrative":"Done."})))
+            .turn(Turn::new().text("Waiting."))
+            .turn(
+                Turn::new()
+                    .expect(Matcher::contains_text(FACT))
+                    .text("Confirmed."),
+            ),
+    );
+    agent.run().await.unwrap();
+    agent.run().await.unwrap();
+    let s = agent.session();
+    let attempt_id = s.state().context.stack().unwrap().top().unwrap().attempt_id;
+    let note = s.state().notes.values().next().unwrap();
+    let fact = NoteRef {
+        session_id: s.id(),
+        note_id: note.id,
+    };
+    let text: String = crate::controls::read_object(s, note.text_ref).unwrap();
+    let author = s.state().context.head().unwrap().iter_rev().find(|e| {
+        matches!(&e.body, EntryBody::Content { source_refs, .. } if source_refs == &note.source_refs)
+    }).unwrap();
+    let evidence = vec![EntryRef {
+        session_id: s.id(),
+        entry_id: author.id(),
+    }];
+    agent.run().await.unwrap();
+    let s = agent.session_mut();
+    let trigger_ref = s.put_json(&json!({"path":"Makefile"})).unwrap();
+    let event = s.next_id();
+    let candidate = s.event_ref(event);
+    s.commit(vec![EventDraft::new(
+        event,
+        ActorRef::Harness,
+        Payload::RuleCandidateRecorded(Candidate {
+            fact,
+            attempt_id,
+            evidence,
+            trigger_ref,
+        }),
+    )])
+    .unwrap();
+    agent.run().await.unwrap();
+    confirm_and_load(agent.session_mut(), candidate, trigger_ref, &text);
+    agent.run().await.unwrap();
+    let requests = provider.canonical_requests();
+    assert_eq!(requests.len(), 5);
+    assert!(
+        !serde_json::to_string(&requests[3].items)
+            .unwrap()
+            .contains(FACT)
+    );
+    assert!(
+        serde_json::to_string(&requests[4].items)
+            .unwrap()
+            .contains(FACT)
+    );
+    assert_eq!(requests[3].preamble, requests[4].preamble);
+    let s = agent.session();
+    assert_eq!(
+        Session::open(s.env().clone(), s.id()).unwrap().state(),
+        s.state()
+    );
+}
+
+fn confirm_and_load(
+    s: &mut Session,
+    candidate: verona_model::refs::EventRef,
+    trigger_ref: verona_model::id::ObjectRef,
+    text: &str,
+) {
+    use verona_model::learned::{self, Confirmation, Load, Promotion};
+
+    s.commit(vec![
+        EventDraft::new(
+            s.next_id(),
+            ActorRef::User,
+            Payload::RulePromoted(Promotion {
+                candidate,
+                confirmation: Confirmation::User,
+            }),
+        )
+        .caused_by(candidate),
+    ])
+    .unwrap();
+    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
+    let event = s.next_id();
+    let (manual, transition) = learned::load(
+        reopened.state(),
+        &Load {
+            candidate,
+            trigger_ref,
+            text,
+            entry_id: s.next_id(),
+            revision_id: s.next_id(),
+            defined_by: s.event_ref(event),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    crate::capabilities::store_manual(s.store(), &manual).unwrap();
+    s.commit(vec![
+        EventDraft::new(
+            event,
+            ActorRef::Harness,
+            Payload::ContextTransitionCommitted(Box::new(transition)),
+        )
+        .caused_by(candidate),
+    ])
+    .unwrap();
+}

@@ -30,11 +30,9 @@
 //!
 //! Proposals, verdicts, and context transitions are applied by
 //! [`crate::transition`] (#97), and signals and their resolutions by
-//! [`crate::unwind`] (#102). Kinds whose records exist but whose state
-//! belongs to later work decode to a typed payload and are applied as no-ops
-//! here: notes and exports. Kinds whose records do not exist yet
-//! stay raw until their owning issue adds a variant: artifacts,
-//! rule candidates, relationships, and workspace references.
+//! [`crate::unwind`] (#102). Notes and learned rules are indexed for replay.
+//! Exports decode to a typed payload without a separate projection. Kinds
+//! without records, including artifacts and relationships, stay raw.
 //!
 //! # Session and operation lifecycles
 //!
@@ -259,8 +257,12 @@ payloads! {
     /// `context.pressure_measured`: a context revision was measured against
     /// a budget (spec 10.1).
     PressureMeasured(PressureMeasured) = ContextPressureMeasured,
-    /// `note.recorded`: a note (spec 9.5). Indexed by later work.
+    /// `note.recorded`: a note (spec 9.5).
     NoteRecorded(Note) = NoteRecorded,
+    /// `rule.candidate_recorded`: a stated fact with a trigger and evidence (spec 11.3).
+    RuleCandidateRecorded(crate::learned::Candidate) = RuleCandidateRecorded,
+    /// `rule.promoted`: a confirmation in the producing session (spec 11.3).
+    RulePromoted(crate::learned::Promotion) = RulePromoted,
     /// `export.recorded`: an export (spec 9.5). Indexed by later work.
     ExportRecorded(ExportRef) = ExportRecorded,
     /// `context.transition_committed`: one atomic context transition
@@ -310,6 +312,9 @@ pub enum ApplyError {
     /// A second note used an existing immutable note identity.
     #[error("note {0} has already been recorded")]
     DuplicateNote(NoteId),
+    /// The recorded rule or its confirmation is invalid.
+    #[error(transparent)]
+    Learned(#[from] crate::learned::Error),
     /// A snapshot failed to name the preceding observation for its source.
     #[error("snapshot for {0} does not follow its recorded predecessor")]
     SnapshotMismatch(String),
@@ -412,6 +417,7 @@ pub fn apply_event(state: &mut SessionState, event: &Event) -> Result<(), ApplyE
         event.event_ref(),
         event.seq,
         &event.caused_by,
+        &event.actor,
     )?;
     advance(state, event);
     Ok(())
@@ -522,6 +528,7 @@ fn apply_payload(
     at: EventRef,
     seq: Seq,
     causes: &[EventRef],
+    actor: &crate::refs::ActorRef,
 ) -> Result<(), ApplyError> {
     match payload {
         Payload::SessionCreated(SessionCreated {}) => create_session(state, at)?,
@@ -549,12 +556,7 @@ fn apply_payload(
                 return Err(ApplyError::GrantNotInForce(ended.grant_id));
             }
         }
-        Payload::MessageReceived(received) => {
-            if state.inbox.get(received.message_id).is_some() {
-                return Err(ApplyError::DuplicateMessage(received.message_id));
-            }
-            state.inbox.receive(received.clone(), at, seq);
-        }
+        Payload::MessageReceived(received) => receive_message(state, received, at, seq)?,
         Payload::MessageSent(sent) => {
             if state.outbox.contains(sent.message_id) {
                 return Err(ApplyError::DuplicateSentMessage(sent.message_id));
@@ -624,8 +626,23 @@ fn apply_payload(
         Payload::SignalRaised(signal) => crate::unwind::record_signal(state, signal)?,
         Payload::SignalResolved(r) => crate::unwind::record_resolution(state, r)?,
         Payload::NoteRecorded(note) => record_note(state, note)?,
+        Payload::RuleCandidateRecorded(rule) => crate::learned::record(state, rule, at)?,
+        Payload::RulePromoted(promotion) => crate::learned::promote(state, promotion, at, actor)?,
         Payload::ExportRecorded(_) => {}
     }
+    Ok(())
+}
+
+fn receive_message(
+    state: &mut SessionState,
+    received: &MessageReceived,
+    at: EventRef,
+    seq: Seq,
+) -> Result<(), ApplyError> {
+    if state.inbox.get(received.message_id).is_some() {
+        return Err(ApplyError::DuplicateMessage(received.message_id));
+    }
+    state.inbox.receive(received.clone(), at, seq);
     Ok(())
 }
 

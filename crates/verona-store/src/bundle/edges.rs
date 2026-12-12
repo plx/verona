@@ -173,7 +173,8 @@ impl Edges {
             | Payload::MessageDispositionRecorded(_)
             | Payload::OperationStarted(_)
             | Payload::OperationCancellationRequested(_)
-            | Payload::OperationTransferred(_) => {}
+            | Payload::OperationTransferred(_)
+            | Payload::RulePromoted(_) => {}
             Payload::SessionProjectAssigned(p) => self.sources(p.source.as_ref()),
             Payload::SessionContinuedFrom(p) => self.plain([p.handoff_ref]),
             Payload::ConfigApplied(p) => {
@@ -253,6 +254,7 @@ impl Edges {
                 self.plain([p.text_ref]);
                 self.sources(&p.source_refs);
             }
+            Payload::RuleCandidateRecorded(p) => self.plain([p.trigger_ref]),
             Payload::ExportRecorded(p) => self.plain([p.descriptor_ref]),
             Payload::ContextTransitionCommitted(t) => self.transition(t),
         }
