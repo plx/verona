@@ -18,14 +18,25 @@ pub(super) fn opening(error: &SdkError<InvokeModelWithResponseStreamError>) -> P
     let retry_after = header("retry-after")
         .and_then(|value| value.parse().ok())
         .map(Duration::from_secs);
-    classify(error, status, request_id, retry_after)
+    classify(error, status, request_id, retry_after, None)
 }
 
 pub(super) fn reading(
     error: &SdkError<ResponseStreamError, RawMessage>,
     request_id: Option<String>,
 ) -> ProviderError {
-    classify(error, None, request_id, None)
+    // The event-stream exception header determines the typed variant. The
+    // service payload may contain only a message with no error code.
+    let kind = error.as_service_error().and_then(|service| match service {
+        ResponseStreamError::ThrottlingException(_) => Some("ThrottlingException"),
+        ResponseStreamError::ModelTimeoutException(_) => Some("ModelTimeoutException"),
+        ResponseStreamError::ValidationException(_) => Some("ValidationException"),
+        ResponseStreamError::ServiceUnavailableException(_) => Some("ServiceUnavailableException"),
+        ResponseStreamError::ModelStreamErrorException(_) => Some("ModelStreamErrorException"),
+        ResponseStreamError::InternalServerException(_) => Some("InternalServerException"),
+        _ => None,
+    });
+    classify(error, None, request_id, None, kind)
 }
 
 fn classify<E: ProvideErrorMetadata, R>(
@@ -33,12 +44,13 @@ fn classify<E: ProvideErrorMetadata, R>(
     status: Option<u16>,
     request_id: Option<String>,
     retry_after: Option<Duration>,
+    kind: Option<&str>,
 ) -> ProviderError {
     // SDK diagnostics can include request headers, model inputs and
     // credentials. Only classify service codes and known failure categories.
     let service = error.as_service_error();
-    let code = service
-        .and_then(ProvideErrorMetadata::code)
+    let code = kind
+        .or_else(|| service.and_then(ProvideErrorMetadata::code))
         .unwrap_or_default();
     let is = |name: &str| code.eq_ignore_ascii_case(name);
     let detail = ErrorDetail {

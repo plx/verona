@@ -64,6 +64,10 @@ fn header(key: &str, value: &str) -> Header {
 }
 
 fn response(events: &[Value]) -> ResponseTemplate {
+    response_with_failure(events, None)
+}
+
+fn response_with_failure(events: &[Value], failure: Option<&str>) -> ResponseTemplate {
     let mut body = Vec::new();
     for event in events {
         let payload = serde_json::to_vec_pretty(event).expect("encode message");
@@ -75,6 +79,13 @@ fn response(events: &[Value]) -> ResponseTemplate {
         .add_header(header(":event-type", "chunk"))
         .add_header(header(":content-type", "application/json"));
         write_message_to(&message, &mut body).expect("encode AWS frame");
+    }
+    if let Some(failure) = failure {
+        let message = Message::new(br#"{"message":"fixture-private"}"#.to_vec())
+            .add_header(header(":message-type", "exception"))
+            .add_header(header(":exception-type", failure))
+            .add_header(header(":content-type", "application/json"));
+        write_message_to(&message, &mut body).expect("encode exception frame");
     }
     ResponseTemplate::new(200)
         .insert_header("x-amzn-requestid", "request-1")
@@ -220,6 +231,30 @@ async fn service_failures_are_classified_once_without_leaking_signed_requests() 
             _ => unreachable!(),
         }
     }
+}
+
+#[tokio::test]
+async fn stream_exception_after_a_partial_reply_preserves_the_service_error_class() {
+    let events = fixture();
+    let server = server(response_with_failure(
+        &events["events"].as_array().unwrap()[..3],
+        Some("throttlingException"),
+    ))
+    .await;
+    let mut frames = stream(&client(&server.uri()), CancelToken::new());
+    while let Some(frame) = frames.next().await {
+        if let Err(ProviderError::StreamInterrupted { cause, decoded }) = frame {
+            assert_eq!(decoded.incomplete, [0]);
+            assert!(!format!("{cause:?}").contains("fixture-private"));
+            assert!(
+                matches!(*cause, ProviderError::RateLimited { .. }),
+                "{cause:?}"
+            );
+            assert!(frames.next().await.is_none());
+            return;
+        }
+    }
+    panic!("expected a throttling exception after the first delta");
 }
 
 #[tokio::test]
