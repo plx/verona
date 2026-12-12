@@ -74,6 +74,20 @@ impl ClaudeEstimator {
             .find(|candidate| candidate.version == parsed)
     }
 
+    /// Estimate a single user message including this tokenizer family's fixed
+    /// frame. Compare like-for-like with the count endpoint for plain text
+    /// without tools or a system prompt (#245). For fragments, use
+    /// [`TokenEstimator::count_text`] to avoid paying that frame repeatedly.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the pinned ctok vocabulary embedded in this build cannot load.
+    #[must_use]
+    pub fn count_user_message(&self, text: &str) -> TokenEstimate {
+        let counter = ctok_rs::counter(self.version).expect("pinned embedded ctok vocabulary");
+        TokenEstimate::new(counter.count(text) as u64, Precision::Offline)
+    }
+
     pub(crate) fn register_all(registry: &mut EstimatorRegistry) {
         for estimator in &FAMILIES {
             registry.register(Arc::new(estimator.clone()));
@@ -117,6 +131,14 @@ mod tests {
             let counter = ctok_rs::counter(estimator.version).unwrap();
             assert_eq!(counter.message_overhead(), frame);
             assert_eq!(counter.count(""), empty_message);
+            assert_eq!(
+                estimator.count_user_message("").tokens,
+                empty_message as u64
+            );
+            assert_eq!(
+                estimator.count_user_message("hello, world"),
+                TokenEstimate::new(full_message as u64, Precision::Offline)
+            );
             assert_eq!(
                 estimator.count_text(""),
                 TokenEstimate::new(0, Precision::Offline)
