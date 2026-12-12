@@ -1,5 +1,7 @@
 //! Reuse the frozen runner for route and representation regressions (#297, #622).
 
+mod notifications;
+
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 use anyhow::{Context, Result, ensure};
