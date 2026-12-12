@@ -1,6 +1,10 @@
-//! Read-only Git checkout summaries for prompts and clients (#191).
+//! Git checkout summaries (#191) and isolated Git commands (#676).
 
-use std::{env, fmt, path::Path, process::Command};
+use std::{
+    env, fmt,
+    path::Path,
+    process::{Command, Output},
+};
 
 use anyhow::{Context, Result, ensure};
 use gix::{
@@ -159,6 +163,17 @@ pub(crate) fn open_for_status(directory: &Path) -> Result<gix::Repository> {
 /// Never inherit a caller's `GIT_DIR`, `GIT_OBJECT_DIRECTORY`,
 /// `GIT_INDEX_FILE`, alternate object databases or command-line config.
 pub(crate) fn command(cwd: &Path) -> Command {
+    // Clearing and restoring PATH with a bare executable makes Rust fall
+    // back to fork. A macOS system callback can abort that child before
+    // exec. Let the system launcher resolve Git in the same environment
+    // and working directory, without a shell or a fixed Git installation.
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut launcher = Command::new("/usr/bin/env");
+        launcher.arg("git");
+        launcher
+    };
+    #[cfg(not(target_os = "macos"))]
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd).env_clear();
     for key in ["PATH", "HOME", "XDG_CONFIG_HOME", "SystemRoot"] {
@@ -173,4 +188,69 @@ pub(crate) fn command(cwd: &Path) -> Command {
         "core.precomposeUnicode=false",
     ]);
     cmd
+}
+
+pub(crate) fn checked_output(output: Output, operation: &str) -> Result<Vec<u8>> {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        let status = output.status;
+        if detail.is_empty() {
+            anyhow::bail!("Git {operation} command failed ({status})");
+        }
+        anyhow::bail!("Git {operation} command failed ({status}): {detail}");
+    }
+    Ok(output.stdout)
+}
+
+#[test]
+fn silent_git_failure_includes_the_exit_status() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("first"), "before")?;
+    std::fs::write(dir.path().join("second"), "after")?;
+    let output = command(dir.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", dir.path().join("no-config"))
+        .args(["diff", "--no-index", "--quiet", "--", "first", "second"])
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, b"");
+    let status = output.status;
+    let error = checked_output(output, "checkpoint").expect_err("different files");
+    assert_eq!(
+        error.to_string(),
+        format!("Git checkpoint command failed ({status})")
+    );
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_git_uses_an_absolute_launcher_and_the_supplied_path() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir()?;
+    let bin = root.path().join("test tools");
+    std::fs::create_dir(&bin)?;
+    symlink("/bin/echo", bin.join("git"))?;
+    let mut git = command(root.path());
+    assert!(Path::new(git.get_program()).is_absolute());
+    assert_eq!(git.get_current_dir(), Some(root.path()));
+    assert!(git.get_envs().all(|(key, _)| matches!(
+        key.to_str(),
+        Some("PATH" | "HOME" | "XDG_CONFIG_HOME" | "SystemRoot" | "GIT_OPTIONAL_LOCKS")
+    )));
+
+    // A relative search directory also checks that the launcher has already
+    // switched to the requested working directory when it looks up Git.
+    let output = git
+        .env("PATH", "test tools")
+        .arg("literal $HOME *")
+        .output()?;
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        b"-c core.fsmonitor=false -c core.precomposeUnicode=false literal $HOME *\n"
+    );
+    Ok(())
 }

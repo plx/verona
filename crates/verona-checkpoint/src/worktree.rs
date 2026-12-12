@@ -219,10 +219,5 @@ fn git(cwd: &Path) -> Command {
 
 fn run(cmd: &mut Command) -> Result<Vec<u8>> {
     let output = cmd.output().context("running Git for a session worktree")?;
-    ensure!(
-        output.status.success(),
-        "Git worktree command failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(output.stdout)
+    crate::git::checked_output(output, "worktree")
 }

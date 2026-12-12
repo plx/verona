@@ -7,6 +7,10 @@ outside the workspace. Keep this directory private because it contains
 the full contents of captured files, including uncommitted edits, and
 the names of excluded paths.
 
+On macOS, Verona uses `/usr/bin/env` to find Git on the supplied `PATH`.
+If a checkpoint or worktree command fails, the error includes its exit
+status even when the command produced no diagnostic text.
+
 For a Verona session, [record the checkpoint in the journal](../../docs/workspace-references.md#using-a-session)
 so a later rewind can explain drift and an explicit restore has a durable
 outcome. The lower-level API below manages file trees alone.
