@@ -206,7 +206,10 @@ async fn fetch(peer: &Peer<RoleClient>) -> Result<(Snapshot, Instant), ToolError
         let mut cursor = None;
         for _ in 0..DEFAULT_LIST_ALL_MAX_PAGES {
             let params = PaginatedRequestParams::default().with_cursor(cursor);
-            let page = peer.list_tools(Some(params)).await.map_err(failed)?;
+            let page = peer
+                .list_tools(Some(params))
+                .await
+                .map_err(crate::connection::request_failed)?;
             let current = Hints::page(Instant::now(), page.ttl_ms, page.cache_scope);
             hints = Some(hints.map_or(current, |previous| current.intersect(previous)));
             for tool in page.tools {

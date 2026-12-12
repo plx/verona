@@ -1,4 +1,4 @@
-//! Real child processes and loopback HTTP exercise both MCP protocol eras (#206).
+//! Real child processes and loopback HTTP exercise both MCP protocol eras (#206, #648).
 
 #[path = "source/elicitation.rs"]
 mod elicitation;
@@ -210,6 +210,76 @@ async fn modern_subscriptions_invalidate_the_catalogue_and_unresponsive_startup_
     )
     .await;
     assert!(matches!(result, Err(ToolError::Timeout { .. })));
+}
+
+#[tokio::test]
+async fn http_failures_identify_the_transport_before_and_after_startup() {
+    use rmcp::{
+        RoleClient,
+        transport::{StreamableHttpClientTransport, Transport},
+    };
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &Request| {
+            let request: Value = req.body_json().unwrap();
+            if req.url.path() == "/running" && request["method"] == "server/discover" {
+                let result = json!({
+                    "resultType":"complete","supportedVersions":["2026-07-28"],
+                    "capabilities":{"tools":{},"resources":{}},"ttlMs":0,"cacheScope":"private"
+                });
+                return ResponseTemplate::new(200)
+                    .set_body_json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}));
+            }
+            if req.url.path() == "/rejected" {
+                return ResponseTemplate::new(400);
+            }
+            ResponseTemplate::new(500)
+        })
+        .mount(&server)
+        .await;
+    let endpoint = |path| Endpoint::Http(format!("{}/{path}", server.uri()).parse().unwrap());
+    let rejected = McpSource::connect(endpoint("rejected"), Lifecycle::Discover, LIMIT)
+        .await
+        .expect_err("rejected discovery");
+    assert!(
+        rejected
+            .to_string()
+            .starts_with("MCP server: JSON-RPC error: -32600:")
+    );
+    let startup = McpSource::connect(endpoint("starting"), Lifecycle::Discover, LIMIT)
+        .await
+        .expect_err("failed discovery");
+    let source = McpSource::connect(endpoint("running"), Lifecycle::Discover, LIMIT)
+        .await
+        .unwrap();
+    let list = source.list().await.unwrap_err();
+    let call = source
+        .call("probe", &ToolContext::new("call"), json!({}))
+        .await
+        .unwrap_err();
+    let resources = source
+        .call(
+            "verona_list_resources",
+            &ToolContext::new("list"),
+            json!({}),
+        )
+        .await
+        .unwrap_err();
+    source.shutdown().await;
+
+    let name = <StreamableHttpClientTransport<reqwest::Client> as Transport<RoleClient>>::name();
+    let transport = format!("Transport [{name}] error: HTTP 500");
+    assert_eq!(
+        startup.to_string(),
+        format!("MCP server: Send message error {transport}, when send discover request")
+    );
+    assert_eq!(
+        list.to_string(),
+        format!("MCP server: Transport send error: {transport}")
+    );
+    assert_eq!(call.to_string(), list.to_string());
+    assert_eq!(resources.to_string(), "MCP server: transport failed");
 }
 
 #[tokio::test]
