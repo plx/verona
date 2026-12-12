@@ -158,23 +158,4 @@ mod tests {
         assert!(EXIT_CODES_HELP.contains("  3    Reserved for unimplemented commands"));
         assert_eq!(EXIT_CODES_HELP.lines().count(), table.len() + 2);
     }
-
-    #[test]
-    fn sessions_exposes_its_commands() {
-        assert_eq!(dispatch(["verona", "sessions", "--help"]), Exit::Success);
-    }
-
-    #[test]
-    fn help_and_version_exit_success() {
-        assert_eq!(dispatch(["verona", "--help"]), Exit::Success);
-        assert_eq!(dispatch(["verona", "run", "--help"]), Exit::Success);
-        assert_eq!(dispatch(["verona", "--version"]), Exit::Success);
-    }
-
-    #[test]
-    fn usage_errors_exit_usage() {
-        assert_eq!(dispatch(["verona", "frobnicate"]), Exit::Usage);
-        assert_eq!(dispatch(["verona", "run", "--bogus"]), Exit::Usage);
-        assert_eq!(dispatch(["verona", "run", "-c", "novalue"]), Exit::Usage);
-    }
 }

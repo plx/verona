@@ -63,7 +63,7 @@ async fn provider(count: usize) -> MockServer {
     server
 }
 
-fn journal(f: &Fixture, approved: bool) {
+pub(super) fn journal(f: &Fixture, approved: bool) {
     let project = ProjectIdentity::resolve(f.0.join("project")).expect("resolve fixture project");
     let data = StorageLayout::under_home(f.0.join("home")).project_data(&project);
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).expect("open project store");
@@ -297,6 +297,7 @@ fn the_worker_checks_directory_identity_again_after_approval() {
         enabled: true,
         worker: Some(std::env::var_os("VERONA_TEST_NONO").unwrap().into()),
         retry_write_root: Some(outside.clone()),
+        ..verona_sandbox::Settings::default()
     };
     let sandbox = settings.configured(&workspace).unwrap().unwrap();
     let env = Arc::new(LocalEnvironment::new(&workspace).unwrap());

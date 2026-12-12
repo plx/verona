@@ -406,6 +406,16 @@ explicit grant. User text supplies purpose and may need independent review.
 Attachments, uncertain targets and missing facts stay visible as omissions.
 The compact packet omits later approvals, independent labels and results.
 
+For a command or model scope, new observations also include the active
+scope's visible goal (the brief when present). The control snapshot
+identifies its author and stored object in `shown_goal`. The text is
+untrusted context from a document or the assistant. Even if a command
+renders as a user message, its text cannot establish user purpose or
+permission. Missing user evidence stays missing. A child scope replaces
+the parent's goal in this view until the child closes. Treat these private
+exports and any worksheets as sensitive, including command arguments
+rendered into goals.
+
 The collector skips registered credentials and malformed packets. These
 filters cannot detect every secret. Review source rights before capture.
 Keep the entire session, exports and backups private. Use `representative`

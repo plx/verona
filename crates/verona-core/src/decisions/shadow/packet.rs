@@ -12,12 +12,14 @@ use verona_exec::shell_tool::SharedEnvironment;
 use verona_model::{
     id::{InvocationId, OperationId},
     refs::ActorRef,
+    scope::Scope,
 };
 use verona_permissions::{
     matcher::{Decision, Reason, ToolInfo},
     rule::{Effect, RuleSet},
 };
 use verona_protocol::command::InputPart;
+use verona_sandbox::NetworkRule;
 use verona_telemetry::init::{Redact, SecretList};
 
 use super::super::{Subject, hash};
@@ -34,6 +36,7 @@ pub(crate) struct Proposal<'a> {
     pub rules: &'a RuleSet,
     pub decision: &'a Decision,
     pub prohibited: bool,
+    pub network_rule: Option<NetworkRule>,
     pub environment: Option<&'a SharedEnvironment>,
     pub secrets: &'a SecretList,
 }
@@ -81,6 +84,25 @@ impl Proposal<'_> {
         )
     }
 
+    fn restriction(&self) -> Restriction {
+        // Path and tool guards can prohibit a proposal independently of
+        // the matcher. Freeze that fact before any approver or fallback
+        // runs. An ordinary unmatched write has no explicit restriction.
+        match (self.prohibited, self.decision.effect) {
+            (true, _) | (_, Effect::Deny) => Restriction::Deny,
+            _ if self.network_rule == Some(NetworkRule::Deny) => Restriction::Deny,
+            _ if self.network_rule == Some(NetworkRule::Ask) => Restriction::Human,
+            (_, Effect::Ask) if self.network_rule.is_some() => Restriction::Human,
+            // Plan submission (#205) requests a change to session controls.
+            // An allow rule only permits asking, never the change itself.
+            _ if self.call.name == verona_tools_session::plan::handoff::NAME => Restriction::Human,
+            (_, Effect::Ask) if !matches!(self.decision.reason, Reason::NotReadOnly) => {
+                Restriction::Human
+            }
+            _ => Restriction::None,
+        }
+    }
+
     fn input(&self, session: &Session) -> Result<Input, Error> {
         let state = session.state();
         let revision = state
@@ -89,30 +111,18 @@ impl Proposal<'_> {
             .or(state.session.created_by)
             .ok_or(Error::NoContext)?;
         let stack = state.context.stack().map_err(|_| Error::NoContext)?;
-        let (scope_id, attempt_id) = match stack.top() {
+        let (scope, attempt_id) = match stack.top() {
             Some(top) => {
                 let attempt = state.attempts.get(top.attempt_id).ok_or(Error::NoContext)?;
-                (attempt.scope_id.to_string(), attempt.id.to_string())
+                let scope = state.scopes.get(attempt.scope_id).ok_or(Error::NoContext)?;
+                (Some(scope), attempt.id.to_string())
             }
-            None => ("session".into(), "session".into()),
+            None => (None, "session".into()),
         };
         let matched = self.decision.matched_rule();
-        // Path and tool guards can prohibit a proposal independently of
-        // the matcher. Freeze that fact before any approver or fallback
-        // runs. An ordinary unmatched write has no explicit restriction.
-        let restriction = match (self.prohibited, self.decision.effect) {
-            (true, _) | (_, Effect::Deny) => Restriction::Deny,
-            // Plan submission (#205) requests a change to session controls.
-            // An allow rule only permits asking, never the change itself.
-            _ if self.call.name == verona_tools_session::plan::handoff::NAME => Restriction::Human,
-            (_, Effect::Ask) if !matches!(self.decision.reason, Reason::NotReadOnly) => {
-                Restriction::Human
-            }
-            _ => Restriction::None,
-        };
         let mut input = Input {
             session_id: session.id().to_string(),
-            scope_id,
+            scope_id: scope.map_or_else(|| "session".into(), |s| s.id().to_string()),
             attempt_id,
             turn_id: self.invocation.to_string(),
             through_seq: session.head().get(),
@@ -126,7 +136,7 @@ impl Proposal<'_> {
             },
             policy_revision: hash(&(self.rules, self.decision.mode, &state.policies))?.to_string(),
             control_revision: revision.event_id.to_string(),
-            restriction,
+            restriction: self.restriction(),
             missing: Vec::new(),
             redactions: Vec::new(),
             truncations: Vec::new(),
@@ -136,7 +146,7 @@ impl Proposal<'_> {
         self.workspace(&mut input);
         // Include policy facts and selected arguments, never the authorization
         // record, matcher verdict, human answer or eventual operation status.
-        let facts = json!({
+        let mut facts = json!({
             "control": revision, "mode":self.decision.mode,
             "requested_mode":self.decision.requested_mode,
             "ceiling":self.rules.ceiling(), "applicable_rule":matched,
@@ -146,6 +156,15 @@ impl Proposal<'_> {
             "checked_arguments":self.checked, "read_only":self.info.read_only,
             "edits_files":self.info.edits_files, "opaque_shell":self.info.opaque_shell,
         });
+        if let Some(scope) = scope {
+            shown_goal(session, scope, &mut input, &mut facts)?;
+        }
+        // Record only the applicable policy at proposal time. Never include
+        // the later answer or disclose rules for other domains (#239).
+        if let Some(rule) = self.network_rule {
+            input.policy_revision = hash(&(&input.policy_revision, rule))?.to_string();
+            facts["network_rule"] = json!(rule);
+        }
         input.evidence.push(Evidence {
             seq: input.through_seq,
             source: Source::Control,
@@ -235,6 +254,33 @@ impl Proposal<'_> {
             .to_string(),
         });
     }
+}
+
+// Only the identity of the visible goal belongs in the control snapshot.
+// Keep its text untrusted and unescaped for the registered-secret check.
+// In particular, command templates can lower to messages with the user role.
+fn shown_goal(
+    session: &Session,
+    scope: &Scope,
+    input: &mut Input,
+    facts: &mut Value,
+) -> Result<(), Error> {
+    let actor = scope.goal_authority();
+    let source = match actor {
+        ActorRef::Command { .. } => Source::Document,
+        ActorRef::Model { .. } => Source::Assistant,
+        _ => return Ok(()),
+    };
+    let object = scope.shown_goal_ref();
+    let text = read_object(session, object)?;
+    facts["shown_goal"] = json!({"actor":actor, "object":object});
+    input.evidence.push(Evidence {
+        seq: input.through_seq,
+        source,
+        kind: EvidenceKind::Context,
+        text,
+    });
+    Ok(())
 }
 
 // A user message supplies purpose. It does not by itself prove a grant.

@@ -21,7 +21,6 @@ use verona_roles::role::RoleId;
 use verona_tokens::endpoint::{InputEstimate, Reconciliation};
 use verona_tokens::estimator::EstimatorRegistry;
 
-use crate::prepare::RequestCosts;
 use crate::scheduler::TurnPolicy;
 
 use crate::r#loop::{
@@ -358,7 +357,10 @@ impl AgentLoop {
     ) -> Result<InputEstimate, LoopError> {
         let model = request.model.as_str();
         let estimator = EstimatorRegistry::default().estimator_for(&adapter.id, model);
-        let baseline = RequestCosts::count(request, estimator.as_ref()).total_tokens();
+        let baseline = self
+            .request_counts
+            .measure(request, estimator.as_ref())
+            .total_tokens();
         let mut estimate = InputEstimate {
             provider: provider.to_owned(),
             model: model.to_owned(),
