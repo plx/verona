@@ -413,10 +413,10 @@ fn preamble(
     instructions: verona_instructions::imports::InstructionSettings,
     store: &ProjectStore,
 ) -> Result<RequestPreamble> {
-    let family = if provider == "openai" {
-        "gpt"
-    } else {
-        "claude"
+    let family = match provider {
+        "openai" => "gpt",
+        "anthropic" => "claude",
+        _ => "generic",
     };
     let prompt = system::assemble(
         &system::system_registry()?,

@@ -53,6 +53,7 @@ use verona_config::paths::{PathsError, StorageLayout};
 pub const DEFAULT_ENV_VARS: &[(&str, &[&str])] = &[
     ("anthropic", &["ANTHROPIC_API_KEY"]),
     ("openai", &["OPENAI_API_KEY"]),
+    ("google", &["GEMINI_API_KEY"]),
     ("openrouter", &["OPENROUTER_API_KEY"]),
     ("subq", &["SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"]),
 ];
@@ -727,6 +728,7 @@ mod tests {
     fn default_env_var_names() {
         assert_eq!(default_env_vars("anthropic"), ["ANTHROPIC_API_KEY"]);
         assert_eq!(default_env_vars("openai"), ["OPENAI_API_KEY"]);
+        assert_eq!(default_env_vars("google"), ["GEMINI_API_KEY"]);
         assert_eq!(default_env_vars("openrouter"), ["OPENROUTER_API_KEY"]);
         assert_eq!(
             default_env_vars("subq"),
