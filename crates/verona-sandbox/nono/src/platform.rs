@@ -24,7 +24,7 @@ fn system() -> Result<CapabilitySet> {
         return Err("Linux Landlock ABI 3 or later is required for file truncation control".into());
     }
 
-    let mut caps = CapabilitySet::new().block_network();
+    let mut caps = CapabilitySet::new().block_network().block_dns();
     for dir in [
         "/bin",
         "/usr/bin",
@@ -37,25 +37,41 @@ fn system() -> Result<CapabilitySet> {
             caps = caps.allow_path(dir, AccessMode::Read)?;
         }
     }
+    // System curl initializes its TLS library even for local HTTP over
+    // a Unix socket. Grant the configuration file alone, never TLS keys.
+    let ssl = Path::new("/etc/ssl/openssl.cnf");
+    if ssl.is_file() {
+        caps = caps.allow_file(ssl, AccessMode::Read)?;
+    }
     Ok(caps)
+}
+
+// The ordinary Linux auto mode can restrict just TCP on recent kernels.
+// Keep non-Unix sockets blocked even on a call with a proxy (#239).
+fn apply(caps: &CapabilitySet) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    Sandbox::apply_seccomp(caps, nono::SeccompOpts::network_baseline())?;
+    #[cfg(target_os = "macos")]
+    Sandbox::apply_auto(caps)?;
+    Ok(())
 }
 
 pub(super) fn run() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let caps = system()?;
     if let [option] = args.as_slice()
-        && option == "--verona-nono-v1-probe"
+        && option == "--verona-nono-v2-probe"
     {
-        Sandbox::apply_auto(&caps)?;
-        println!("verona-nono-v1");
+        apply(&caps)?;
+        println!("verona-nono-v2");
         return Ok(());
     }
-    let [option, root, device, inode, line] = args.as_slice() else {
+    let [option, root, device, inode, options @ .., line] = args.as_slice() else {
         return Err("invalid shell invocation".into());
     };
     let access = match option.to_str() {
-        Some("--verona-nono-v1-write") => AccessMode::ReadWrite,
-        Some("--verona-nono-v1-read") => AccessMode::Read,
+        Some("--verona-nono-v2-write") => AccessMode::ReadWrite,
+        Some("--verona-nono-v2-read") => AccessMode::Read,
         _ => return Err("unknown shell policy".into()),
     };
 
@@ -70,7 +86,16 @@ pub(super) fn run() -> Result<()> {
         .arg(line)
         .env_clear()
         .env("PATH", "/usr/bin:/bin");
-    Sandbox::apply_auto(&caps)?;
+    let caps = match options {
+        [] => caps,
+        [flag, path] if flag == "--proxy" && Path::new(path).is_absolute() => {
+            let caps = caps.allow_unix_socket(path, nono::UnixSocketMode::Connect)?;
+            command.env("VERONA_PROXY", path);
+            caps
+        }
+        _ => return Err("invalid shell options".into()),
+    };
+    apply(&caps)?;
     verify(root, device, inode)?;
     Err(command.exec().into())
 }

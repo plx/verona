@@ -4,6 +4,7 @@
 //! the authorization before execution. Only allowed calls get a started event.
 //! Results are appended in model call order even if reads finish out of order.
 
+mod egress;
 mod file_changes;
 mod handoff;
 mod progress;
@@ -1051,7 +1052,9 @@ impl AgentLoop {
         if let Some(access) = access {
             context =
                 context.with_environment(verona_tools::context::EnvironmentHandle::new(access));
-        } else if let Some(handle) = self.builtin_context(call, denied.is_none())? {
+        } else if let Some(handle) =
+            self.builtin_context(call, denied.is_none(), mode, id, approval.as_ref())?
+        {
             context = context.with_environment(handle);
         }
         if let Some(paths) = paths
@@ -1166,7 +1169,27 @@ impl AgentLoop {
         &mut self,
         call: &ToolCallBlock,
         allowed: bool,
+        mode: Mode,
+        id: OperationId,
+        approval: Option<&ApprovalOutcome>,
     ) -> Result<Option<verona_tools::context::EnvironmentHandle>, SessionError> {
+        if allowed
+            && call.name == verona_exec::shell_tool::SHELL_TOOL_NAME
+            && let Some(sandbox) = &self.scheduler.shell_sandbox
+            && let Some(environment) = self.shared_environment()
+        {
+            let access = match call.arguments.get("egress").and_then(Value::as_str) {
+                Some(domain) => sandbox.bind_egress(
+                    environment.clone(),
+                    mode,
+                    domain,
+                    &id.to_string(),
+                    approval,
+                ),
+                None => sandbox.bind(environment.clone(), mode),
+            };
+            return Ok(Some(verona_tools::context::EnvironmentHandle::new(access)));
+        }
         if allowed && self.prompted_fetch(call) {
             return Ok(Some(verona_tools::context::EnvironmentHandle::new(
                 verona_tools_web::fetch::SummaryInput::default(),
@@ -1284,20 +1307,10 @@ impl AgentLoop {
                 .with_environment(feedback.access(self.session.id(), target.path.clone()));
         }
         if name == verona_exec::shell_tool::SHELL_TOOL_NAME
-            && let Some(sandbox) = &self.scheduler.shell_sandbox
+            && self.scheduler.shell_sandbox.is_some()
         {
-            // A missing host environment fails the call. Never hand out the
-            // unconfined environment when the host requested confinement.
-            if let Some(environment) = self
-                .setup
-                .environment
-                .as_ref()
-                .and_then(|e| e.downcast_ref::<SharedEnvironment>())
-            {
-                return context.with_environment(verona_tools::context::EnvironmentHandle::new(
-                    sandbox.bind(environment.clone(), mode),
-                ));
-            }
+            // Only builtin_context may supply the constrained launcher. A
+            // missing host environment must never give out an ordinary shell.
             return context;
         }
         match &self.setup.environment {
@@ -1385,6 +1398,11 @@ impl AgentLoop {
     ) -> Result<(Option<ApprovalOutcome>, Option<String>), LoopError> {
         match decision.effect {
             Effect::Deny => return Ok((None, Some(decision.explanation()))),
+            _ if info.name == verona_exec::shell_tool::SHELL_TOOL_NAME
+                && args.get("egress").is_some() =>
+            {
+                return Ok(self.review_egress(invocation, id, args, decision).await);
+            }
             _ if info.name == SUBMIT_PLAN => {
                 return self.review_plan(invocation, id, args, decision).await;
             }

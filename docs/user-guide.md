@@ -330,18 +330,66 @@ In default, accept-edits and bypass modes, each permitted command runs under
 `/bin/sh -c` with the **entire working directory selected at session startup**
 as its single writable root. A tool's `cwd` selects a subdirectory, without
 moving that boundary. The worker can read standard system binaries and
-libraries. It sets `PATH=/usr/bin:/bin` and skips login environment loading.
+libraries, plus the system TLS configuration file `/etc/ssl/openssl.cnf`
+when present. It sets `PATH=/usr/bin:/bin` and skips login environment loading.
 Keep secrets, the worker and private session data outside the writable tree.
 Use a dedicated workspace without shared hard links or mounted data.
 
 This setting covers the local shell tool. Hooks, MCP servers, language
 servers and other programs launched by the host have separate trust controls.
-The worker requests nono's network block. There is no domain proxy or retry
-with wider access. Treat this as filesystem confinement, with no general
-network or process isolation guarantee.
+The worker blocks direct IP sockets by default. Linux also requires seccomp
+for this restriction. Reinstall the matching worker when upgrading to the
+version with proxy support. The startup probe rejects older workers.
+
+### Allow a domain for one shell command
+
+To let a command retrieve public HTTPS content, add exact lowercase DNS
+names to your personal sandbox settings. The workspace must leave `/tmp`
+outside its writable root so the host can keep the socket private.
+Begin a new session to expose the optional `egress` argument. An existing
+epoch keeps its recorded tool schema.
+
+```toml
+[sandbox.network]
+"docs.rs" = "allow"
+"www.rust-lang.org" = "ask"
+"internal.example" = "deny"
+```
+
+An unlisted name is denied. Rules cover exactly one domain, including when
+the shell permission mode is bypass. The ordinary command permission still
+applies. An `ask` from either layer requires an interactive answer covering
+both the command and the domain. A timeout, headless fallback or change of
+controls during the review gives no access. Approval expires with the call.
+
+The following shell tool input requests the first domain.
+
+```json
+{
+  "command": "curl -qfsS --unix-socket \"$VERONA_PROXY\" http://docs.rs/",
+  "egress": "docs.rs"
+}
+```
+
+The local HTTP request travels over a temporary Unix socket. The host
+forwards only the GET or HEAD method, path and query to the approved domain
+over HTTPS on port 443. It pins the resolved addresses and refuses private
+and special-purpose addresses. It drops client headers, refuses redirects
+and tunnels, and returns the status and up to 1 MiB of response data.
+A larger response fails. Each command gets at most 16 serial connections,
+one request per connection and 10 seconds per connection. Without
+`egress`, the command gets no proxy. Use a client with Unix socket support.
+
+An approved host can receive information in a URL. Only approve a command
+whose data you intend to send. Treat results as untrusted. The proxy does
+not isolate local IPC or other processes running under the same account.
+In particular, the Linux network filter leaves Unix sockets available.
+Use an isolated environment if the workspace or machine exposes local
+services that can act on the command's behalf.
 
 Run `bash crates/verona-sandbox/tests/check.sh` to exercise the installed
-OS policy with a temporary test workspace and a local model fixture.
+OS policy with a temporary test workspace, system curl, a local model and a
+loopback origin fixture.
 The [comparison](../crates/verona-sandbox/tests/comparison/README.md)
 records the platform tests and the rationale for building nono separately.
 

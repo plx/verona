@@ -5,7 +5,11 @@
 //! Keeping that dependency in its own Cargo workspace also keeps its JSON
 //! ordering feature out of provider requests and the client protocol.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod proxy;
+
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     io,
     path::{Path, PathBuf},
@@ -19,7 +23,19 @@ use verona_exec::{
     process::{self, CommandSpec, Shell},
     shell_tool::{ConfinedShell, SharedEnvironment},
 };
-use verona_permissions::mode::Mode;
+use verona_permissions::{approval::ApprovalOutcome, mode::Mode};
+
+/// A host rule for one exact domain on a single sandboxed command (#239).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkRule {
+    /// Permit the proxy when ordinary shell permission also allows execution.
+    Allow,
+    /// Require an explicit interactive decision for this command and domain.
+    Ask,
+    /// Never expose the proxy. The default for every unlisted domain.
+    Deny,
+}
 
 /// Host-only settings. An enabled sandbox always requires a trusted worker.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -29,6 +45,8 @@ pub struct Settings {
     pub enabled: bool,
     /// Absolute path to the separately installed verona-nono worker.
     pub worker: Option<PathBuf>,
+    /// Exact lowercase DNS names. No patterns, subdomain inheritance or ambient access.
+    pub network: BTreeMap<String, NetworkRule>,
 }
 
 /// Validated launcher bound to a single workspace, independent of tool arguments.
@@ -38,6 +56,7 @@ pub struct Sandbox {
     root: PathBuf,
     device: u64,
     inode: u64,
+    network: BTreeMap<String, NetworkRule>,
 }
 
 impl Settings {
@@ -47,13 +66,30 @@ impl Settings {
     ///
     /// Returns an error for an unsupported OS, invalid root or missing worker.
     pub fn configured(&self, workspace: &Path) -> io::Result<Option<Sandbox>> {
+        if !self.enabled && !self.network.is_empty() {
+            return Err(io::Error::other("sandbox.network requires sandbox.enabled"));
+        }
         if !self.enabled {
             return Ok(None);
         }
         let worker = self.worker.as_deref().ok_or_else(|| {
             io::Error::other("sandbox.worker must name the absolute path to verona-nono")
         })?;
-        Sandbox::new(workspace, worker).map(Some)
+        let mut sandbox = Sandbox::new(workspace, worker)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !self.network.keys().all(|name| proxy::valid_domain(name)) {
+            return Err(io::Error::other(
+                "sandbox.network requires exact lowercase DNS names",
+            ));
+        }
+        if !self.network.is_empty() && Path::new("/tmp").canonicalize()?.starts_with(&sandbox.root)
+        {
+            return Err(io::Error::other(
+                "sandbox.network requires /tmp outside the workspace",
+            ));
+        }
+        sandbox.network.clone_from(&self.network);
+        Ok(Some(sandbox))
     }
 
     /// Probe the configured worker in a clean child before opening a session.
@@ -65,7 +101,7 @@ impl Settings {
         let Some(sandbox) = self.configured(workspace)? else {
             return Ok(None);
         };
-        let probe = CommandSpec::program(&sandbox.worker, ["--verona-nono-v1-probe"])
+        let probe = CommandSpec::program(&sandbox.worker, ["--verona-nono-v2-probe"])
             .env_clear()
             .cwd("/")
             .limit(OutputLimit::new(512))
@@ -75,7 +111,7 @@ impl Settings {
             .map_err(io::Error::other)?;
         if result.success()
             && let CapturedStreams::Separate { stdout, .. } = result.output
-            && stdout.head() == b"verona-nono-v1\n"
+            && stdout.head() == b"verona-nono-v2\n"
         {
             return Ok(Some(sandbox));
         }
@@ -111,6 +147,7 @@ impl Sandbox {
             root,
             device: meta.dev(),
             inode: meta.ino(),
+            network: BTreeMap::new(),
         })
     }
 
@@ -121,6 +158,51 @@ impl Sandbox {
         ))
     }
 
+    /// Attach a single permitted domain to an authorized shell invocation.
+    /// An ask rule always requires a positive, non-fallback answer.
+    #[must_use]
+    pub fn bind_egress(
+        &self,
+        environment: SharedEnvironment,
+        mode: Mode,
+        domain: &str,
+        operation: &str,
+        approval: Option<&ApprovalOutcome>,
+    ) -> ConfinedShell {
+        let mut binding = self.bind(environment, mode);
+        let allowed = match (self.network_rule(domain), approval) {
+            (NetworkRule::Deny, _) | (NetworkRule::Ask, None) => false,
+            (NetworkRule::Allow, None) => true,
+            (_, Some(answer)) => {
+                answer.id.as_str() == operation
+                    && answer.is_allowed()
+                    && !answer.source.is_fallback()
+            }
+        };
+        if allowed && mode != Mode::Plan {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                binding.egress = Some(std::sync::Arc::new(proxy::Proxy::new(domain, operation)));
+            }
+        }
+        binding
+    }
+
+    /// Whether to advertise the optional egress argument in new epochs.
+    #[must_use]
+    pub fn supports_egress(&self) -> bool {
+        self.network.values().any(|rule| *rule != NetworkRule::Deny)
+    }
+
+    /// Look up a single exact domain. Shell allow rules do not override this policy.
+    #[must_use]
+    pub fn network_rule(&self, domain: &str) -> NetworkRule {
+        self.network
+            .get(domain)
+            .copied()
+            .unwrap_or(NetworkRule::Deny)
+    }
+
     /// Bind an invocation to the permission mode used to authorize this call.
     /// The normal matcher denies the shell in plan mode. Even if called under
     /// that mode, the worker receives no write grant. Bypass only affects
@@ -128,8 +210,8 @@ impl Sandbox {
     #[must_use]
     pub fn bind(&self, environment: SharedEnvironment, mode: Mode) -> ConfinedShell {
         let option = match mode {
-            Mode::Plan => "--verona-nono-v1-read",
-            Mode::Default | Mode::AcceptEdits | Mode::Bypass => "--verona-nono-v1-write",
+            Mode::Plan => "--verona-nono-v2-read",
+            Mode::Default | Mode::AcceptEdits | Mode::Bypass => "--verona-nono-v2-write",
         };
         let args = [
             OsString::from(option),
@@ -141,6 +223,7 @@ impl Sandbox {
             environment,
             root: self.root.clone(),
             shell: Shell::new(&self.worker, args),
+            egress: None,
         }
     }
 }

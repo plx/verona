@@ -85,7 +85,13 @@ async fn builder(
         .get(&selection.provider)
         .context("resolved transport is unavailable")?;
     let secrets = provider_logging(&providers, logging)?;
-    let (mut tools, files) = tools()?;
+    let (environment, shell_sandbox) =
+        shell_environment(&cwd, &host, &config, &paths, providers.secret_env.clone()).await?;
+    let (mut tools, files) = tools(
+        shell_sandbox
+            .as_ref()
+            .is_some_and(verona_sandbox::Sandbox::supports_egress),
+    )?;
     let diagnostics = language_tools(&config, &cwd, &mut tools)?;
     let registration = register_search(&mut tools, &host)?;
     let instructions = settings::instruction_settings(&config, &host)?;
@@ -119,8 +125,6 @@ async fn builder(
         preamble
     };
     preamble.web_search = registration;
-    let (environment, shell_sandbox) =
-        shell_environment(&cwd, &host, &config, &paths, providers.secret_env).await?;
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
     let setup = LoopSetup {
@@ -442,7 +446,7 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
     Ok(())
 }
 
-fn tools() -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
+fn tools(egress: bool) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
     let files = Arc::new(FileStateTracker::new());
     let mut registry = ToolRegistry::new();
     let builtins: Vec<Arc<dyn Tool>> = vec![
@@ -455,7 +459,7 @@ fn tools() -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
         Arc::new(GlobTool::new()),
         Arc::new(ListTool::new()),
         Arc::new(GrepTool::new()),
-        Arc::new(ShellTool::new()),
+        Arc::new(ShellTool::new().with_egress(egress)),
         Arc::new(verona_tools_web::fetch::WebFetch::new()?),
         Arc::new(verona_tools_session::plan::PlanTool),
         Arc::new(verona_tools_session::plan::handoff::SubmitPlan),

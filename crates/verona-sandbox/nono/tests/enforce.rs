@@ -53,7 +53,8 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
 
     for (mode, id) in [
         ("--unknown", inode),
-        ("--verona-nono-v1-write", inode.wrapping_add(1)),
+        ("--verona-nono-v1-write", inode),
+        ("--verona-nono-v2-write", inode.wrapping_add(1)),
     ] {
         let result = invoke(&root, mode, id, "printf ran > unexpected");
         assert_eq!(result.status.code(), Some(125), "{result:?}");
@@ -62,7 +63,7 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
 
     let write = invoke(
         &root,
-        "--verona-nono-v1-write",
+        "--verona-nono-v2-write",
         inode,
         "printf ok > inside && /bin/sh -c 'printf changed > alias'",
     );
@@ -76,7 +77,7 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
 
     let read = invoke(
         &root,
-        "--verona-nono-v1-read",
+        "--verona-nono-v2-read",
         inode,
         "/bin/cat inside && printf changed > inside",
     );
