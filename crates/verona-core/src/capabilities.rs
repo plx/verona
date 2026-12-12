@@ -14,7 +14,7 @@ use verona_model::{
     refs::ActorRef,
     transition::{self, Append},
 };
-use verona_provider::request::SystemBlock;
+use verona_provider::request::{RequestItem, SystemBlock, ToolLoad};
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 
 const INDEX_SOURCE: &str = "preamble:capability-index";
@@ -187,16 +187,64 @@ impl Session {
     }
 }
 
-pub(crate) fn materialize(
-    store: &dyn ObjectStore,
-    action: CapabilityAction,
-    reference: ObjectRef,
-) -> Result<Item, MaterializeError> {
-    let manual = read_manual(store, reference).map_err(|e| MaterializeError(e.to_string()))?;
-    Ok(manual_item(&manual, action))
+/// A tool load is a separate object type. Neither user text, ordinary manuals
+/// nor untrusted tool output can masquerade as a function declaration.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Document {
+    // Session::change_capability accepts a manual with SDK-specific fields.
+    // A valid manual always wins, even when those fields resemble a load.
+    Manual(Manual),
+    Tool(ToolLoad),
 }
 
-/// Canonical content for a manual addition or removal, shared by request preparation and inspection.
+pub(crate) fn materialize(
+    store: &dyn ObjectStore,
+    entry: EntryId,
+    action: CapabilityAction,
+    reference: ObjectRef,
+) -> Result<RequestItem, MaterializeError> {
+    let object = store
+        .get(&Digest::from_bytes(*reference.digest()))
+        .map_err(|e| MaterializeError(e.to_string()))?;
+    decode_document(&object.bytes, entry, action)
+}
+
+/// Render a recorded manual or tool definition for preparation and inspection.
+/// The returned item includes the portable text even for a native tool load.
+///
+/// # Errors
+///
+/// Reports an invalid capability document or manual.
+pub fn decode_document(
+    bytes: &[u8],
+    entry: EntryId,
+    action: CapabilityAction,
+) -> Result<RequestItem, MaterializeError> {
+    let source = crate::prepare::entry_source(entry);
+    match serde_json::from_slice::<Document>(bytes).map_err(|e| MaterializeError(e.to_string()))? {
+        Document::Manual(manual) => {
+            manual
+                .validate()
+                .map_err(|e| MaterializeError(e.to_string()))?;
+            Ok(RequestItem::new(source, manual_item(&manual, action)))
+        }
+        Document::Tool(load) if action == CapabilityAction::Add => {
+            let mut item = RequestItem::new(source, load.manual());
+            item.tool_load = Some(load);
+            Ok(item)
+        }
+        Document::Tool(load) => Ok(RequestItem::new(
+            source,
+            Item::text(
+                Role::User,
+                format!("Tool {} is no longer loaded.", load.name),
+            ),
+        )),
+    }
+}
+
+/// Canonical content for a manual addition or removal.
 #[must_use]
 pub fn manual_item(manual: &Manual, action: CapabilityAction) -> Item {
     let text = match action {

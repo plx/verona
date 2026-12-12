@@ -11,6 +11,126 @@ fn base() -> CanonicalRequest {
     CanonicalRequest::new("fixture-model")
 }
 
+#[test]
+fn client_tool_search_links_the_load_to_its_exact_result_and_keeps_the_prefix() {
+    use verona_provider::request::ToolLoad;
+    let mut request = CanonicalRequest::new("gpt-5.4");
+    request.preamble.tools.push(ToolDefinition::function(
+        ToolLoad::SEARCH_SOURCE,
+        ToolLoad::SEARCH,
+        "Find",
+        json!({"type":"object"}),
+    ));
+    let first = checked(&request).1;
+    assert_eq!(first["tools"][0]["type"], "tool_search");
+    assert_eq!(first["tools"][0]["execution"], "client");
+    let load = ToolLoad {
+        call_id: "s2".into(),
+        name: "mcp__remote__weather".into(),
+        description: "Forecast".into(),
+        input_schema: json!({"type":"object"}),
+    };
+    let mut capability = RequestItem::new("load", load.manual());
+    capability.tool_load = Some(load);
+    let search =
+        |id: &str| ToolCallBlock::new(id, ToolLoad::SEARCH, json!({"query":"forecast"})).into();
+    request.items = vec![
+        RequestItem::new("a", Item::assistant(vec![search("s1"), search("s2")])),
+        RequestItem::new(
+            "r",
+            Item::user(vec![result("s1", "empty"), result("s2", "found")]),
+        ),
+        capability,
+    ];
+    let wire = checked(&request).1;
+    assert_eq!(wire["tools"], first["tools"]);
+    assert_eq!(wire["input"].as_array().unwrap().len(), 4);
+    assert_eq!(wire["input"][1]["type"], "tool_search_call");
+    assert_eq!(wire["input"][1]["arguments"], json!({"query":"forecast"}));
+    assert_eq!(wire["input"][2]["tools"], json!([]));
+    assert_eq!(
+        wire["input"][3],
+        json!({"type":"tool_search_output",
+            "execution":"client","status":"completed","call_id":"s2","tools":[{
+                "type":"function","name":"mcp__remote__weather","description":"Forecast",
+                "defer_loading":true,"strict":false,"parameters":{"type":"object"}
+            }]
+        })
+    );
+    for model in ["gpt-5.3-codex", "unknown"] {
+        request.model = model.into();
+        let fallback = checked(&request).1;
+        assert_eq!(fallback["tools"][0]["type"], "function");
+        assert!(fallback["input"].to_string().contains("call_tool"));
+    }
+    request.model = "gpt-6.3-astra".into();
+    request.items.drain(..2);
+    let retained = checked(&request).1;
+    assert_eq!(retained["tools"], first["tools"]);
+    assert!(retained["input"].to_string().contains("call_tool"));
+}
+
+#[test]
+fn client_search_preserves_failed_call_details_beside_an_empty_success() {
+    use verona_provider::request::ToolLoad;
+    let mut request = CanonicalRequest::new("gpt-5.4");
+    request.preamble.tools.push(ToolDefinition::function(
+        ToolLoad::SEARCH_SOURCE,
+        ToolLoad::SEARCH,
+        "Find",
+        json!({"type":"object"}),
+    ));
+    let tools = checked(&request).1["tools"].clone();
+    let search =
+        |id: &str| ToolCallBlock::new(id, ToolLoad::SEARCH, json!({"query":"weather"})).into();
+    let denied = ToolResultBlock::error(
+        "denied",
+        vec![ContentBlock::text("Search denied by policy.")],
+    );
+    request.items = vec![
+        RequestItem::new(
+            "calls",
+            Item::assistant(vec![search("denied"), search("empty")]),
+        ),
+        RequestItem::new(
+            "answers",
+            Item::user(vec![
+                result("empty", "No matches"),
+                ContentBlock::ToolResult(denied),
+            ]),
+        ),
+    ];
+    let (frozen, wire) = checked(&request);
+    let _: sdk::CreateResponse = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(wire["tools"], tools);
+    let input = &wire["input"];
+    assert_eq!(input[0]["type"], "function_call");
+    assert_eq!(input[0]["name"], ToolLoad::SEARCH);
+    assert_eq!(input[0]["call_id"], "denied");
+    assert_eq!(input[1]["type"], "tool_search_call");
+    assert_eq!(
+        input[2],
+        json!({"type":"tool_search_output","call_id":"empty",
+        "execution":"client","status":"completed","tools":[]})
+    );
+    assert_eq!(
+        input[3],
+        json!({"type":"function_call_output","call_id":"denied","output":[
+            {"type":"input_text","text":"Tool execution failed."},
+            {"type":"input_text","text":"Search denied by policy."}
+        ]})
+    );
+    assert_eq!(
+        frozen
+            .source_map
+            .resolve("/input/3")
+            .unwrap()
+            .source
+            .as_str(),
+        "answers"
+    );
+}
+
 fn plain() -> CanonicalRequest {
     let mut r = base();
     r.preamble

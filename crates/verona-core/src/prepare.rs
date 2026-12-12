@@ -169,7 +169,7 @@ impl RequestPreamble {
 
     /// Choose which registered definitions to defer before starting the epoch.
     /// The optional catalog gets one stable index line, independent of contents.
-    /// Deferred names are unavailable for direct dispatch in this epoch.
+    /// Deferred names require a search and a live capability load before dispatch.
     #[must_use]
     pub fn assemble_with_deferred(
         prompt: &SystemPrompt,
@@ -508,6 +508,22 @@ pub trait Materialize {
     ) -> Result<Option<Item>, MaterializeError> {
         let _ = (entry, action, capability_ref);
         Ok(None)
+    }
+
+    /// A capability and its optional provider-native representation (spec 11.1).
+    /// Ordinary manual-only materializers need not implement this method.
+    ///
+    /// # Errors
+    /// When the capability cannot be read.
+    fn capability_item(
+        &self,
+        entry: &ContextEntry,
+        action: CapabilityAction,
+        reference: &ObjectRef,
+    ) -> Result<Option<verona_provider::request::RequestItem>, MaterializeError> {
+        Ok(self
+            .capability(entry, action, reference)?
+            .map(|item| verona_provider::request::RequestItem::new(entry_source(entry.id()), item)))
     }
 }
 
@@ -1091,7 +1107,7 @@ pub fn build_request(
     let stack = input.path.stack()?;
 
     let mut request = CanonicalRequest::new(input.config.model.clone());
-    let (preamble, tool_variants) = input.preamble.for_model(&input.config.model);
+    let (preamble, mut tool_variants) = input.preamble.for_model(&input.config.model);
     request.preamble = preamble;
     input.config.apply_to(&mut request);
 
@@ -1104,7 +1120,22 @@ pub fn build_request(
     let items = sequence::materialize(&entries, epoch_id, materializer)
         .map_err(|(entry, error)| PrepareError::Materialize { entry, error })?;
     for (entry, items) in entries.into_iter().zip(items) {
-        for item in items {
+        for mut item in items {
+            if let Some(load) = &mut item.request.tool_load
+                && let Some(tool) = input.preamble.deferred_tools.get(&load.name)
+                && !tool.variants.is_empty()
+            {
+                let selected = ToolVariant::select(&tool.variants, input.config.model.as_str());
+                if let Some((_, variant)) = selected {
+                    load.description.clone_from(&variant.description);
+                    load.input_schema.clone_from(&variant.input_schema);
+                    item.request.item = load.manual();
+                }
+                tool_variants.insert(
+                    load.name.clone(),
+                    selected.map(|(family, _)| family.clone()),
+                );
+            }
             included.push(SourceRef::Entry {
                 entry: EntryRef {
                     session_id: input.session_id,
@@ -1246,6 +1277,7 @@ pub(crate) fn freeze_selection(
     hooks.check_fit(input.path, &request, &capabilities)?;
 
     let mut lowered = adapter.lower(&request)?;
+    lowered.source_map.record_tool_loads(&request);
     lowered.transformations.splice(..0, conversions);
 
     let entry_ref = |entry_id| EntryRef {

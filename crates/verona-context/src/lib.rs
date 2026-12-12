@@ -9,3 +9,4 @@ pub mod cache;
 pub mod compaction;
 pub mod spill;
 pub mod tool_catalog;
+pub mod tool_search;

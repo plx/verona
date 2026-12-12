@@ -515,7 +515,24 @@ impl<'a> Lowering<'a> {
         body.stop_sequences
             .clone_from(&request.output.stop_sequences);
         body.stream = true;
-        let headers = self.apply_extras(&mut body);
+        let mut headers = self.apply_extras(&mut body);
+        if drafts.iter().any(|draft| {
+            draft.role == Role::System
+                && draft
+                    .content
+                    .iter()
+                    .any(|block| block.kind() == Some("tool_addition"))
+        }) {
+            const INLINE: &str = "inline-tools-2026-09-15";
+            match headers.iter_mut().find(|(key, _)| key == "anthropic-beta") {
+                Some((_, value)) if !value.split(',').any(|beta| beta.trim() == INLINE) => {
+                    value.push(',');
+                    value.push_str(INLINE);
+                }
+                None => headers.push(("anthropic-beta".to_owned(), INLINE.to_owned())),
+                Some(_) => {}
+            }
+        }
         reasoning::validate(&body, &headers, &mut self.violations);
         let reserved = usize::from(body.extra.contains_key("cache_control"))
             + preset_cache_controls(&body, &drafts);
@@ -742,6 +759,23 @@ impl<'a> Lowering<'a> {
         (thinking, effort)
     }
 
+    // A loaded function may be defined by value on the Claude API. Do not
+    // send this beta to cloud routes with no inline-tool support. The item
+    // already contains its manual if the model or placement needs a fallback.
+    fn intended_role(&self, item: &RequestItem) -> ItemRole {
+        if self.rules.system_messages
+            && self.model().starts_with("claude-")
+            && item
+                .tool_load
+                .as_ref()
+                .is_some_and(|load| is_valid_tool_name(&load.name))
+        {
+            ItemRole::System
+        } else {
+            item.item.role
+        }
+    }
+
     /// The role each item's message takes. System items become `system`
     /// messages where allowed and user content otherwise, recorded.
     fn message_roles(&mut self) -> Vec<Role> {
@@ -749,13 +783,13 @@ impl<'a> Lowering<'a> {
         let mut roles = Vec::with_capacity(items.len());
         let mut start = 0;
         while start < items.len() {
-            match items[start].item.role {
+            match self.intended_role(&items[start]) {
                 ItemRole::User => roles.push(Role::User),
                 ItemRole::Assistant => roles.push(Role::Assistant),
                 ItemRole::System => {
                     let end = items[start..]
                         .iter()
-                        .position(|item| item.item.role != ItemRole::System)
+                        .position(|item| self.intended_role(item) != ItemRole::System)
                         .map_or(items.len(), |offset| start + offset);
                     let problem = self.system_run_problem(start, end);
                     for item in &items[start..end] {
@@ -802,6 +836,9 @@ impl<'a> Lowering<'a> {
             .map(|previous| &items[previous].item)
             .is_some_and(|previous| match previous.role {
                 ItemRole::User => true,
+                ItemRole::Assistant if items[start..end].iter().any(|i| i.tool_load.is_some()) => {
+                    false
+                }
                 ItemRole::Assistant => {
                     matches!(
                         previous.content.last(),
@@ -874,6 +911,16 @@ impl<'a> Lowering<'a> {
         role: Role,
     ) -> Option<ContentBlockParam> {
         let source = &item.source;
+        if role == Role::System
+            && let Some(load) = &item.tool_load
+        {
+            return Some(ContentBlockParam::Raw(serde_json::json!({
+                "type":"tool_addition",
+                "tool":{"type":"tool_definition","definition":{
+                    "name":load.name,"description":load.description,"input_schema":load.input_schema
+                }}
+            })));
+        }
         match block {
             ContentBlock::Text(text) => self
                 .lower_text(source, position, text, role)
@@ -1559,6 +1606,77 @@ mod tests {
 
     fn body(lowered: &LoweredRequest) -> Value {
         serde_json::from_slice(&lowered.body).expect("the body is JSON")
+    }
+
+    #[test]
+    fn tool_search_uses_inline_definition_only_in_a_legal_system_turn() {
+        use verona_provider::request::ToolLoad;
+        let load = ToolLoad {
+            call_id: "lookup".into(),
+            name: "mcp__remote__weather".into(),
+            description: "Forecast".into(),
+            input_schema: json!({"type":"object"}),
+        };
+        let mut capability = RequestItem::new("load", load.manual());
+        capability.tool_load = Some(load);
+        let mut request = request(vec![
+            user("q", "Forecast"),
+            assistant(
+                "a",
+                vec![
+                    ToolCallBlock::new("lookup", ToolLoad::SEARCH, json!({"query":"forecast"}))
+                        .into(),
+                ],
+            ),
+            results("r", vec![result("lookup", "Found weather")]),
+            capability,
+        ]);
+        request
+            .preamble
+            .tools
+            .push(function_tool(ToolLoad::SEARCH_SOURCE, ToolLoad::SEARCH));
+        request.extras.insert(
+            PROVIDER.to_owned(),
+            Map::from_iter([("betas".into(), json!(["existing-beta"]))]),
+        );
+        let native = checked(&request);
+        let wire = body(&native);
+        assert_eq!(wire["messages"][3]["role"], "system");
+        assert_eq!(
+            wire["messages"][3]["content"][0],
+            json!({
+                "type":"tool_addition",
+                "tool":{"type":"tool_definition","definition":{
+                    "name":"mcp__remote__weather", "description":"Forecast","input_schema":{"type":"object"}
+                }}
+            })
+        );
+        assert!(native.headers.contains(&(
+            "anthropic-beta".to_string(),
+            "existing-beta,inline-tools-2026-09-15".to_string()
+        )));
+        assert!(!wire["tools"].to_string().contains("weather"));
+
+        for model in ["claude-sonnet-4-6", "us.anthropic.claude-opus-5-5-v1"] {
+            request.model = model.into();
+            let fallback = checked(&request);
+            assert!(
+                body(&fallback)["messages"]
+                    .to_string()
+                    .contains("call_tool")
+            );
+            assert!(
+                !fallback
+                    .headers
+                    .iter()
+                    .any(|(_, v)| v.contains("inline-tools"))
+            );
+        }
+        request.model = MODEL.into();
+        request.items.push(user("extra", "More input."));
+        let fallback = body(&checked(&request));
+        assert!(fallback["messages"].to_string().contains("call_tool"));
+        assert!(!fallback.to_string().contains("tool_addition"));
     }
 
     fn rejection(request: &CanonicalRequest) -> Rejection {

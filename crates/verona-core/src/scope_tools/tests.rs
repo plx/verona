@@ -47,7 +47,7 @@ fn configured(
     mode: ApprovalMode,
     config: LoopConfig,
 ) -> (AgentLoop, Arc<ScriptedProvider>) {
-    configured_with_manuals(script, mode, config, &[])
+    configured_with_manuals(script, mode, config, &[], false)
 }
 
 fn configured_with_manuals(
@@ -55,6 +55,7 @@ fn configured_with_manuals(
     mode: ApprovalMode,
     config: LoopConfig,
     manuals: &[verona_model::capability::Manual],
+    defer_lookup: bool,
 ) -> (AgentLoop, Arc<ScriptedProvider>) {
     let provider = Arc::new(ScriptedProvider::new(script));
     let mut session = Session::create(SessionEnv::new(
@@ -82,7 +83,12 @@ fn configured_with_manuals(
             Arc::new(verona_tools_session::plan::PlanTool),
         )
         .expect("session plan fixture");
-    let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry);
+    let prompt = SystemPrompt { blocks: vec![] };
+    let mut preamble = if defer_lookup {
+        RequestPreamble::assemble_with_deferred(&prompt, &registry, |tool| tool.name() == "lookup")
+    } else {
+        RequestPreamble::assemble(&prompt, &registry)
+    };
     preamble
         .index_manuals(session.store(), manuals)
         .expect("fixture capability index");
@@ -119,6 +125,43 @@ fn configured_with_manuals(
 }
 
 #[tokio::test]
+async fn tool_search_authority_ends_when_the_loading_scope_closes() {
+    let script = Script::new()
+        .turn(Turn::new().tool_call("open", "scope_enter", json!({"goal":"Look up a record"})))
+        .turn(Turn::new().tool_call("find", "tool_search", json!({"query":"record"})))
+        .turn(Turn::new().tool_call("inside", "lookup", json!({"text":"private record"})))
+        .turn(Turn::new().tool_call("close", "scope_finish", json!({"narrative":"Verified"})))
+        .turn(Turn::new().tool_call("outside", "lookup", json!({"text":"outside"})))
+        .turn(Turn::new().text("done"));
+    let (mut agent, provider) = configured_with_manuals(
+        script,
+        ApprovalMode::AcceptAll,
+        LoopConfig::new(ModelConfig::new("scripted")),
+        &[],
+        true,
+    );
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    let requests = provider.canonical_requests();
+    let loaded: Vec<_> = requests
+        .iter()
+        .map(|r| r.items.iter().any(|i| i.tool_load.is_some()))
+        .collect();
+    assert_eq!(loaded, [false, false, true, true, false, false]);
+    assert!(requests.iter().all(|r| r.preamble == requests[0].preamble));
+    assert_eq!(
+        recorded(&agent, outcome.operations[2])["content"][0]["text"],
+        "private record"
+    );
+    assert!(
+        recorded(&agent, outcome.operations[4])["denial"]
+            .as_str()
+            .unwrap()
+            .contains("deferred")
+    );
+}
+
+#[tokio::test]
 async fn the_index_stays_frozen_while_scoped_manuals_enter_and_leave_the_sequence() {
     use verona_model::{
         capability::{Manual, active},
@@ -151,6 +194,7 @@ async fn the_index_stays_frozen_while_scoped_manuals_enter_and_leave_the_sequenc
         ApprovalMode::AcceptAll,
         LoopConfig::new(ModelConfig::new("scripted")),
         &[manual],
+        false,
     );
     agent.run().await.unwrap();
     let preamble = &agent.setup.preamble;

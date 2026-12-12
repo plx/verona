@@ -80,6 +80,27 @@ fn catalog(servers: impl IntoIterator<Item = u8>) -> RequestPreamble {
 
 proptest! {
     #[test]
+    fn installed_search_is_stable_bounded_and_respects_the_frozen_deferred_subset(
+        servers in prop::collection::btree_set(0_u8..32, 0..24)
+    ) {
+        use verona_context::tool_search;
+        let epoch = catalog(servers.iter().copied());
+        let mut registry = Arc::new(ToolRegistry::new());
+        let mut preamble = epoch.base.clone();
+        tool_search::declare(&mut preamble,&registry);
+        let mut empty = catalog(servers.iter().copied().filter(|n| *n == 5)).base;
+        tool_search::declare(&mut empty,&registry);
+        prop_assert_eq!(&preamble,&empty);
+        tool_search::install(&preamble,epoch.deferred_tools(),&mut registry).unwrap();
+        let outcome = futures::executor::block_on(registry.call(
+            "tool_search", &verona_tools::context::ToolContext::new("query"),
+            json!({"query":"eCHO"})));
+        let expected:Vec<_> = epoch.deferred_tools().definitions().iter()
+            .take(3).map(|tool|tool.name.as_str()).collect();
+        prop_assert_eq!(outcome.structured,Some(json!(expected)));
+    }
+
+    #[test]
     fn registration_order_and_deferred_subset_preserve_the_prefix(
         servers in prop::collection::btree_set(0_u8..32, 0..24)
     ) {

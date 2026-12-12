@@ -47,7 +47,16 @@ async fn provider() -> MockServer {
     model
 }
 
-async fn run(f: &Fixture, url: &str) -> SessionId {
+async fn configure(f: &Fixture, url: &str, allowed: &[&str]) {
+    use std::fmt::Write;
+    let mut rules = String::new();
+    for name in allowed {
+        writeln!(
+            rules,
+            "[[permissions.rules]]\neffect='allow'\ntool={{name='mcp__notes__{name}'}}"
+        )
+        .expect("format fixture permissions");
+    }
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/catalog.py");
     let dir = f.0.join(".verona");
@@ -60,9 +69,7 @@ async fn run(f: &Fixture, url: &str) -> SessionId {
 command='python3'
 args=['{}','large']
 disabled_tools=['filtered']
-[[permissions.rules]]
-effect='allow'
-tool={{name='mcp__notes__change'}}
+{rules}
 ",
             script.display()
         ),
@@ -75,6 +82,10 @@ tool={{name='mcp__notes__change'}}
         .await
         .expect("approve fixture checkout");
     assert!(trusted.status.success());
+}
+
+async fn run(f: &Fixture, url: &str) -> SessionId {
+    configure(f, url, &["change"]).await;
     let initial = f.run(url, "json").await;
     assert!(
         initial.status.success(),
@@ -97,6 +108,145 @@ fn snapshots(store: &ProjectStore, id: SessionId) -> Vec<SnapshotRecorded> {
         .filter(|e| e.kind.as_str() == "snapshot.recorded")
         .map(|e| serde_json::from_value(e.data).expect("snapshot record"))
         .collect()
+}
+
+async fn inspect_load(fixture: &Fixture, url: &str, id: &str, name: &str) {
+    for json_output in [false, true] {
+        let mut command = fixture.subcommand(url, "inspect");
+        command
+            .env_remove("ANTHROPIC_API_KEY")
+            .args(["context", "--session", id]);
+        if json_output {
+            command.arg("--json");
+        }
+        let output = command.output().await.expect("inspect recorded context");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).expect("inspector UTF-8");
+        let rendered = if json_output {
+            let report: Value = serde_json::from_str(&text).expect("inspection report");
+            let row = report["entries"]
+                .as_array()
+                .expect("context entries")
+                .iter()
+                .find(|row| row["entry"]["kind"] == "capability")
+                .expect("tool load");
+            assert!(row["estimated_tokens"].as_u64().expect("estimate") > 0);
+            row["content"]["content"][0]["text"]
+                .as_str()
+                .expect("tool manual")
+                .to_owned()
+        } else {
+            text
+        };
+        assert!(rendered.contains("Loaded tool.") && rendered.contains(name));
+        assert!(rendered.contains("visible first") && rendered.contains("input_schema"));
+    }
+}
+
+#[tokio::test]
+async fn tool_search_loads_a_real_deferred_tool_and_rechecks_it_after_restart() {
+    let model = MockServer::start().await;
+    let step = AtomicUsize::new(0);
+    let name = "mcp__notes__visible";
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let index = step.fetch_add(1, Ordering::SeqCst);
+            let call = match index {
+                0 => Some(("tool_search", json!({"query":"visible first"}))),
+                1 | 5 | 7 => Some((name, json!({}))),
+                3 => Some(("call_tool", json!({"name":name,"arguments":{}}))),
+                4 => Some(("mcp__notes__change", json!({}))),
+                _ => None,
+            };
+            let stream = call.map_or_else(response, |(tool, arguments)| {
+                response_with(
+                    &json!({"type":"tool_use","id":format!("tool-{index}"),"name":tool,"input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":arguments.to_string()}),
+                    "tool_use",
+                )
+            });
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+        })
+        .expect(9)
+        .mount(&model)
+        .await;
+
+    let f = Fixture::new();
+    configure(&f, &model.uri(), &["visible", "change"]).await;
+    let initial = f
+        .command(&model.uri())
+        .args([
+            "--model",
+            "claude-opus-5-5",
+            "--output-format",
+            "json",
+            "Find and call the visible tool.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        initial.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initial.stderr)
+    );
+    let result: Value = serde_json::from_slice(&initial.stdout).unwrap();
+    let id = result["session"].as_str().unwrap();
+    inspect_load(&f, &model.uri(), id, name).await;
+    // The first resume replaces the loaded definition via a list-change
+    // notification. Recheck it both then and on a fresh connection.
+    for _ in 0..2 {
+        let resumed = f
+            .subcommand(&model.uri(), "sessions")
+            .args(["resume", id, "--prompt", "Run it again.", "--json"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            resumed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&resumed.stderr)
+        );
+    }
+    let requests = model.received_requests().await.unwrap();
+    let sent: Vec<Value> = requests.iter().map(|r| r.body_json().unwrap()).collect();
+    assert!(sent.iter().all(|r| r["tools"] == sent[0]["tools"]));
+    assert!(!sent[0]["tools"].to_string().contains(name));
+    assert!(sent[0]["tools"].to_string().contains("tool_search"));
+    assert!(
+        requests[1].headers["anthropic-beta"]
+            .to_str()
+            .unwrap()
+            .contains("inline-tools-2026-09-15")
+    );
+    let addition = sent[1]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(addition["role"], "system");
+    assert_eq!(addition["content"][0]["type"], "tool_addition");
+    assert_eq!(addition["content"][0]["tool"]["definition"]["name"], name);
+    assert_eq!(
+        addition["content"][0]["tool"]["definition"]["description"],
+        "visible first"
+    );
+    assert!(
+        sent[2]["messages"]
+            .to_string()
+            .contains("inventory updated")
+    );
+    assert!(sent[4]["messages"].to_string().contains("tool-3"));
+    for i in [6, 8] {
+        assert!(
+            sent[i]["messages"]
+                .to_string()
+                .contains("changed since the epoch"),
+            "changed tool was callable at step {i}"
+        );
+    }
+    let log = std::fs::read_to_string(f.0.join("catalog-methods")).unwrap();
+    assert_eq!(log.lines().filter(|m| *m == "tools/call").count(), 3);
 }
 
 fn verify(store: &ProjectStore, id: SessionId, records: &[SnapshotRecorded]) {

@@ -8,6 +8,7 @@ mod file_changes;
 mod redact;
 mod skills;
 mod spill_reader;
+mod tool_search;
 
 mod patch;
 
@@ -258,11 +259,12 @@ impl AgentLoop {
             self.scheduler.spill.clone(),
         );
         let mut resolved = std::borrow::Cow::Borrowed(calls);
-        let refusals = self.resolve_skill_reads(&mut resolved);
+        let mut refusals = self.resolve_dispatch(&mut resolved)?;
+        refusals.extend(self.resolve_skill_reads(&mut resolved));
         let calls = resolved.as_ref();
         let lifecycle = self.first_context_change(calls);
-        let skill_first = lifecycle.is_some_and(|i| self.native_skill(&calls[i]));
-        let ordered = self.settlement_order(calls, lifecycle, skill_first);
+        let activation_first = lifecycle.is_some_and(|i| self.activation(&calls[i]));
+        let ordered = self.settlement_order(calls, lifecycle, activation_first);
         let mut remaining = ordered.as_slice();
         let mut operations = vec![None; calls.len()];
         while !remaining.is_empty() {
@@ -280,8 +282,8 @@ impl AgentLoop {
                         paths.as_ref(),
                         RequestSource::Tool(refusals.get(&index).map(String::as_str).or_else(
                             || {
-                                (!skill_first && self.native_skill(call)).then_some(
-                                    "Load the skill after the scope transition completes.",
+                                (!activation_first && self.activation(call)).then_some(
+                                    "Load the capability after the scope transition completes.",
                                 )
                             },
                         )),
@@ -314,8 +316,8 @@ impl AgentLoop {
             let results = self
                 .execute_batch(&pending, invocation, interrupted)
                 .await?;
-            if self.native_skill(batch[0].1) {
-                cause = self.settle_skills(&pending, results, group, &spiller)?;
+            if self.activation(batch[0].1) {
+                cause = self.settle_capabilities(&pending, results, group, &spiller)?;
                 continue;
             }
             for (op, result) in pending.into_iter().zip(results) {
@@ -719,7 +721,10 @@ impl AgentLoop {
         let mode = self.permission_mode()?;
         let state = self.session.state();
         let control_revision = state.controls.revision.or(state.session.created_by);
-        let refusal = source.refusal(&self.setup.preamble, &call.name);
+        let refusal = match source {
+            RequestSource::Tool(reason) => reason,
+            RequestSource::Check => None,
+        };
         let patch::Arguments {
             args,
             decision,
@@ -1264,20 +1269,6 @@ impl AgentLoop {
 enum RequestSource<'a> {
     Check,
     Tool(Option<&'a str>),
-}
-
-impl<'a> RequestSource<'a> {
-    fn refusal(self, preamble: &crate::prepare::RequestPreamble, name: &str) -> Option<&'a str> {
-        match self {
-            Self::Check => None,
-            Self::Tool(reason) => reason.or_else(|| {
-                preamble
-                    .deferred_tools()
-                    .get(name)
-                    .map(|_| "the tool is deferred and has not been loaded")
-            }),
-        }
-    }
 }
 
 /// Structured-only results are rendered as JSON text when entering model
