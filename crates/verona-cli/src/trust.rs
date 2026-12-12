@@ -78,7 +78,15 @@ pub(crate) fn before_run(
     let workspace = settings::workspace_trust(cwd, layout)?;
     let requested = settings::permission_mode(config)?;
     let widens_mode = requested.limited_by(settings::permission_mode(host)?) != requested;
-    if (widens_mode || requests_authority(config) || workspace.root().join(".mcp.json").is_file())
+    // Check only for file presence. The contents are off limits until grant.
+    let claude_settings = settings::claude_execution(config, host)?
+        && [".claude/settings.json", ".claude/settings.local.json"]
+            .iter()
+            .any(|file| workspace.root().join(file).is_file());
+    if (widens_mode
+        || requests_authority(config)
+        || claude_settings
+        || workspace.root().join(".mcp.json").is_file())
         && workspace.status()? == TrustStatus::Unknown
         && let Some(answer) = ask(
             &workspace,
