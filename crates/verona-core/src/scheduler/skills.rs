@@ -66,7 +66,7 @@ pub(crate) fn install_skill_tool(
 impl AgentLoop {
     pub(super) fn first_context_change(&self, calls: &[ToolCallBlock]) -> Option<usize> {
         calls.iter().position(|call| {
-            self.native_skill(call)
+            self.activation(call)
                 || crate::scope_tools::command(&self.setup, &call.name)
                     .is_some_and(|c| c.changes_context(&call.arguments))
         })
@@ -82,12 +82,12 @@ impl AgentLoop {
         &self,
         calls: &'a [ToolCallBlock],
         first: Option<usize>,
-        skill_first: bool,
+        activation_first: bool,
     ) -> Vec<(usize, &'a ToolCallBlock)> {
         let mut ordered: Vec<_> = calls.iter().enumerate().collect();
         ordered.sort_by_key(|(index, call)| {
-            if skill_first {
-                self.native_skill(call)
+            if activation_first {
+                self.activation(call)
             } else {
                 Some(*index) == first
             }
@@ -96,11 +96,11 @@ impl AgentLoop {
     }
 
     pub(super) fn ready_batch(&self, remaining: &[(usize, &ToolCallBlock)]) -> usize {
-        let skill_batch = self.native_skill(remaining[0].1);
+        let activation_batch = self.activation(remaining[0].1);
         remaining
             .iter()
             .take_while(|(_, call)| {
-                self.native_skill(call) == skill_batch
+                self.activation(call) == activation_batch
                     && self
                         .setup
                         .tools
@@ -172,7 +172,7 @@ impl AgentLoop {
     /// Complete the operation receipts, native tool-result blocks and fresh capability
     /// entries in one append. A lost writer cannot leave a successful activation without
     /// its manual, or an unresolved call with a manual already loaded.
-    pub(super) fn settle_skills(
+    pub(super) fn settle_capabilities(
         &mut self,
         pending: &[Pending<'_>],
         results: Vec<ExecutionResult>,
@@ -188,27 +188,34 @@ impl AgentLoop {
             .map(capability::active)
             .unwrap_or_default();
         let mut loads = Vec::new();
+        let mut loaded = self.active_tools()?;
         let mut entries = Vec::new();
         let mut drafts = Vec::new();
         let mut causes = Vec::new();
         for (op, (result, end, _)) in pending.iter().zip(results) {
-            if matches!(end, End::Known)
-                && !result.is_error
-                && op.denied.is_none()
-                && let Some(manual) = op.call.arguments["name"]
-                    .as_str()
-                    .and_then(|name| self.skill_catalog.as_ref()?.package(name))
-                    .map(|s| s.manual_ref)
-                && active.insert(manual)
-            {
-                loads.push(capability::entry(
-                    self.session.next_id(),
-                    manual,
-                    CapabilityAction::Add,
-                    Retention::Region,
-                ));
+            if matches!(end, End::Known) && !result.is_error && op.denied.is_none() {
+                let references = if self.native_skill(op.call) {
+                    op.call.arguments["name"]
+                        .as_str()
+                        .and_then(|name| self.skill_catalog.as_ref()?.package(name))
+                        .map(|s| s.manual_ref)
+                        .into_iter()
+                        .collect()
+                } else {
+                    self.tool_loads(op.call, &result, &mut loaded)?
+                };
+                for reference in references {
+                    if active.insert(reference) {
+                        loads.push(capability::entry(
+                            self.session.next_id(),
+                            reference,
+                            CapabilityAction::Add,
+                            Retention::Region,
+                        ));
+                    }
+                }
             }
-            let spill = self.visible_result(spiller, NAME, result)?;
+            let spill = self.visible_result(spiller, &op.call.name, result)?;
             let event = self.settled_event(op, &spill.result, spill.record, end)?;
             causes.push(self.session.event_ref(event.id));
             drafts.push(event);

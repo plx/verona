@@ -18,6 +18,7 @@ tokio = { workspace = true }
 tempfile = { workspace = true }
 toml_edit = { workspace = true, features = ["serde"] }
 verona-config = { workspace = true }
+verona-content = { workspace = true }
 
 verona-syntax = { workspace = true, features = ["bash"] }
 

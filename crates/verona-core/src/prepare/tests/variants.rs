@@ -122,5 +122,7 @@ fn legacy_epoch_bytes_and_hash_are_stable_without_variants() {
     let original = serde_json::to_vec(&fixture.preamble.base).unwrap();
     let loaded: RequestPreamble = serde_json::from_slice(&original).unwrap();
     assert_eq!(loaded.to_bytes().unwrap(), original);
-    assert_eq!(loaded.object_ref().unwrap(), fixture.epoch.preamble_ref);
+    assert_eq!(loaded.object_ref().unwrap(), ObjectRef::of(&original));
+    assert!(!loaded.label_tool_results);
+    assert!(fixture.preamble.label_tool_results);
 }

@@ -393,9 +393,13 @@ fn context_row<'a>(
             action,
             capability_ref,
         } => {
-            let manual = serde_json::from_slice(&object(objects, *capability_ref)?.bytes)
-                .with_context(|| format!("decoding capability of entry {}", entry.id()))?;
-            let item = verona_core::capabilities::manual_item(&manual, *action);
+            let item = verona_core::capabilities::decode_document(
+                &object(objects, *capability_ref)?.bytes,
+                entry.id(),
+                *action,
+            )
+            .with_context(|| format!("decoding capability of entry {}", entry.id()))?
+            .item;
             (
                 RequestCosts::item_tokens(&item, estimator),
                 Some(serde_json::to_value(item)?),

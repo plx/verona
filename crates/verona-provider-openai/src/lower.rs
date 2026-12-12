@@ -17,6 +17,8 @@ use verona_provider::request::{
 
 use crate::wire::{Body, sdk};
 
+mod search;
+
 /// Provider identity used for binding checks and request extras.
 pub const PROVIDER: &str = "openai";
 
@@ -207,15 +209,24 @@ pub fn lower_with_catalog(
         sources.map.push(pointer, system.source.clone(), None);
         sources.cache(&system.source, system.cache_breakpoint.is_some());
     }
-    lower_tools(&request.preamble.tools, &mut body.tools, &mut sources)?;
+    let search = search::ClientSearch::plan(request);
+    lower_tools(
+        &request.preamble.tools,
+        &mut body.tools,
+        &mut sources,
+        search.enabled,
+    )?;
     for item in &request.items {
-        lower_item(
-            item,
-            body.model,
-            supports_reasoning,
-            &mut body.input,
-            &mut sources,
-        )?;
+        if !search.includes(item) {
+            lower_item(
+                item,
+                body.model,
+                supports_reasoning,
+                &mut body.input,
+                &mut sources,
+                &search,
+            )?;
+        }
         sources.cache(&item.source, item.cache_breakpoint.is_some());
     }
     let mut lowered = LoweredRequest::new(
@@ -306,6 +317,7 @@ fn lower_tools(
     tools: &[verona_provider::request::ToolDefinition],
     out: &mut Vec<Value>,
     sources: &mut Sources,
+    client_search: bool,
 ) -> Result<(), Rejection> {
     for tool in tools {
         let wire = match &tool.spec {
@@ -321,13 +333,19 @@ fn lower_tools(
                         "function needs a name and an object schema",
                     ));
                 }
-                serde_json::to_value(sdk::Tool::Function(sdk::FunctionTool {
-                    name: name.clone(),
-                    description: Some(description.clone()),
-                    parameters: Some(input_schema.clone()),
-                    strict: Some(false),
-                    ..Default::default()
-                }))?
+                if client_search
+                    && tool.source.as_str() == verona_provider::request::ToolLoad::SEARCH_SOURCE
+                {
+                    json!({"type":"tool_search","execution":"client","description":description,"parameters":input_schema})
+                } else {
+                    serde_json::to_value(sdk::Tool::Function(sdk::FunctionTool {
+                        name: name.clone(),
+                        description: Some(description.clone()),
+                        parameters: Some(input_schema.clone()),
+                        strict: Some(false),
+                        ..Default::default()
+                    }))?
+                }
             }
             ToolSpec::Native {
                 provider,
@@ -411,6 +429,7 @@ fn lower_item(
     supports_reasoning: bool,
     input: &mut Vec<Value>,
     sources: &mut Sources,
+    search: &search::ClientSearch<'_>,
 ) -> Result<(), Rejection> {
     let mut parts = Vec::new();
     for (n, block) in item.item.content.iter().enumerate() {
@@ -427,6 +446,9 @@ fn lower_item(
             ContentBlock::Text(_) | ContentBlock::Image(_) | ContentBlock::Document(_) => {
                 parts.push((n, content_part(block, item, n, sources)?));
                 continue;
+            }
+            ContentBlock::ToolCall(call) if search.searched(&call.id) => {
+                json!({"type":"tool_search_call","execution":"client","call_id":call.id,"status":"completed","arguments":call.arguments})
             }
             ContentBlock::ToolCall(call) => {
                 if call.caller.is_some() {
@@ -447,6 +469,10 @@ fn lower_item(
                     namespace: call.toolset.clone(),
                     ..Default::default()
                 }))?
+            }
+            ContentBlock::ToolResult(result) if search.searched(&result.call_id) => {
+                flush_message(input, sources, item, &mut parts);
+                search.output(&result.call_id, input.len(), sources)
             }
             ContentBlock::ToolResult(result) => function_output(result, item, n, sources)?,
             ContentBlock::Reasoning(reasoning) => {

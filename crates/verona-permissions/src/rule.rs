@@ -289,6 +289,9 @@ pub struct Rule {
     pub effect: Effect,
     /// The tools the rule covers.
     pub tool: ToolSelector,
+    /// Restrict this ask or deny rule to requests containing untrusted evidence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub when_untrusted: bool,
     /// Conditions on the arguments. All of them must match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<ArgPattern>,
@@ -304,6 +307,7 @@ impl Rule {
         Rule {
             effect,
             tool,
+            when_untrusted: false,
             args: Vec::new(),
             examples: RuleExamples::default(),
         }
@@ -327,6 +331,14 @@ impl Rule {
         Rule::new(Effect::Deny, tool)
     }
 
+    /// Apply this restriction only in the presence of untrusted observations.
+    /// The matcher rejects the condition on an allow rule.
+    #[must_use]
+    pub fn when_untrusted(mut self) -> Self {
+        self.when_untrusted = true;
+        self
+    }
+
     /// Add an argument pattern that must also match.
     #[must_use]
     pub fn with_arg(mut self, pattern: ArgPattern) -> Self {
@@ -346,6 +358,9 @@ impl fmt::Display for Rule {
                 write!(f, ", {pattern}")?;
             }
             f.write_str(")")?;
+        }
+        if self.when_untrusted {
+            f.write_str(" with untrusted observations in context")?;
         }
         Ok(())
     }

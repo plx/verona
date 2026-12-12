@@ -116,6 +116,7 @@ impl AgentLoop {
             &estimate,
             measurement.budget_tokens,
             self.session.event_ref(measured),
+            self.setup.preamble.label_tool_results,
         )?;
         Ok((estimate, Some(pending)))
     }
@@ -128,6 +129,7 @@ impl Pending {
         main_estimate: &InputEstimate,
         budget: u64,
         pressure: EventRef,
+        label_tool_results: bool,
     ) -> Result<Self, LoopError> {
         let input = &prepared.input;
         let path = s.state().context.head().ok_or(LoopError::NoEpoch)?;
@@ -147,7 +149,12 @@ impl Pending {
         let mut focus = None;
         for (e, group) in entries.into_iter().zip(items) {
             let mut lines = Vec::new();
-            for item in group {
+            for mut item in group {
+                // New excerpts retain the distinction even when converting
+                // tool output to text. Account retained entries as displayed.
+                if label_tool_results || sources.contains(&e.id()) {
+                    verona_permissions::provenance::mark_tool_results(&mut item.request.item);
+                }
                 if item.request.provenance == verona_provider::request::Provenance::Original
                     && item
                         .request
@@ -420,7 +427,7 @@ impl AgentLoop {
                 "the compaction role must return a completed text handoff".into(),
             ));
         }
-        let item = Item::text(Role::User, format!("Conversation handoff:\n{summary}"));
+        let item = summary_item(&self.session, input, &summary);
         let baseline = plan
             .retained
             .saturating_add(RequestCosts::item_tokens(&item, plan.estimator.as_ref()));
@@ -493,6 +500,18 @@ impl AgentLoop {
             .cut_rules();
         Ok(facts.transition(s.state(), s.env().ids.as_ref(), &rules)?)
     }
+}
+
+fn summary_item(session: &Session, input: &InvocationInput, summary: &str) -> Item {
+    let mut text = String::from("Conversation handoff:\n");
+    if crate::prepare::selected_observations(session, &input.included_source_refs, None)
+        == verona_permissions::provenance::Observations::Present
+    {
+        text.push_str(verona_permissions::provenance::HANDOFF_NOTICE);
+        text.push('\n');
+    }
+    text.push_str(summary);
+    Item::text(Role::User, text)
 }
 
 fn cap_summary_output(model: &mut crate::prepare::ModelConfig, max_tokens: u32) {

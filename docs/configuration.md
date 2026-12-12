@@ -113,7 +113,7 @@ When a server advertises MCP resources, the same filters govern two additional l
 
 For example, `mcp__notes__verona_list_resources` takes `{}` for the first page. If the result has a `nextCursor`, pass its exact value as `cursor` for the next page. Call `mcp__notes__verona_read_resource` with `{"uri":"notes://project/today"}` to return the server’s ordered text and base64 blob parts. Verona sends the URI to that server and never opens it locally. Each page or complete read is limited to 256 KiB of compact JSON. An oversized response fails without returning partial data. Verona reserves these two names in every MCP namespace and rejects a server tool that uses either one.
 
-Verona sorts enabled tools by local name within each MCP server. New CLI and editor sessions declare the first 64 per server and retain the rest in the epoch’s deferred catalogue. A deferred tool cannot be called directly. Use `enabled_tools` to select a smaller set if a tool you need falls outside that prefix.
+Verona sorts enabled tools by local name within each MCP server. New CLI and editor sessions declare the first 64 per server and retain the rest in the epoch’s deferred catalogue. The model can use [`tool_search`](user-guide.md#find-and-load-deferred-tools) to load a tool beyond that prefix. Searches respect `enabled_tools` and `disabled_tools`. To grant or deny execution, write the permission rule for the qualified target name, such as `mcp__notes__archive`. Permission to search never grants permission to run the target.
 
 Catalogue reads reuse complete lists only on the original connection, until the earliest page expires or the server reports a change. A missing `ttlMs` requires another read. A missing or mixed `cacheScope` counts as private. Private catalogues on OAuth connections require a new read because credentials can change. Resource and prompt replies are never cached.
 
@@ -121,7 +121,7 @@ With the Claude source enabled, Verona also reads `mcpServers` from the host's C
 
 Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root.
 
-Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
+Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. If the latest catalogue removes or changes a loaded tool, Verona refuses calls under the old definition. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
 
 ### Answering an MCP form
 
@@ -180,6 +180,44 @@ Run `verona inspect cache` to see reported cache reads and writes in session ord
 An interactive approver can allow one tool call and remember the suggested rule. Session scope keeps the grant in that session's journal, including after reopening it. Project scope writes to your private project configuration shared across linked worktrees. User scope writes to your user configuration. Shared-project scope writes to the current checkout's `.verona/config.toml`. A new session still applies the normal trust policy for project-supplied rules.
 
 New sessions in a running engine can use grants saved in user or personal settings, and shared-project grants in a trusted checkout. The engine checks that each new grant still appears in its file. When an active profile defines its own rule array, Verona writes the grant to that array. A profile that inherits the base rules continues to use the base array. Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
+
+## Rules for untrusted observations
+
+Use `when_untrusted = true` on an `ask` or `deny` rule to require extra
+scrutiny when the model has seen external evidence. For example, this rule
+asks before a write even in `accept-edits` mode when a result is in context.
+
+```toml
+[[permissions.rules]]
+effect = "ask"
+tool = { name = "write" }
+when_untrusted = true
+```
+
+Verona checks the selected input to the successful model invocation. Tool
+results, including web and MCP output, provider-run tool results, documents
+and selected tool traces are untrusted evidence. The same condition applies
+to every call proposed together. A result from one call first affects a
+later request that includes it. Rewinding past the observation removes its
+effect unless another observation remains.
+
+When compaction summarizes evidence, the handoff keeps the restriction
+and a notice even if the summary omits the original wording. Verona checks
+the original blocks of selected excerpts, including provider-run tool
+results and documents, across restarts. If an original is unavailable, the
+restriction still applies. A read on a discarded branch does not affect
+an unrelated request.
+
+The rule order stays the same. An explicit denial still wins. A conditional
+allowance is invalid. Without the condition the rule keeps its usual meaning.
+Text in a result cannot grant permission, even when the provider carries it
+in a user message.
+
+New epochs include a notice inside each harness tool result before sending
+it to the model. Verona preserves the archived receipt and any native
+provider payloads. Older epochs retain their previous rendering so signed
+provider content keeps its original message prefix. The permission check
+uses the structured sources in both cases.
 
 ## Shell permission rules
 

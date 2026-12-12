@@ -544,7 +544,16 @@ impl AgentLoop {
         crate::scheduler::install_spill_reader(&mut setup, session.epoch().is_none())
             .map_err(ScheduleError::from)?;
         let skill_catalog = crate::scheduler::install_skill_tool(&session, &mut setup)?;
+        if session.epoch().is_none() {
+            verona_context::tool_search::declare(&mut setup.preamble.base, &setup.tools);
+        }
         crate::api::apply_child_profile(&session, &mut setup)?;
+        verona_context::tool_search::install(
+            &setup.preamble.base,
+            setup.preamble.deferred_tools(),
+            &mut setup.tools,
+        )
+        .map_err(ScheduleError::from)?;
         catalog::record(&mut session, &setup.tools, setup.tools.source_origins())?;
         let catalogs = setup.tools.clone();
         if session.epoch().is_none() {
@@ -681,7 +690,7 @@ impl AgentLoop {
             }
             self.queue_file_changes().await?;
             self.session.include_queued_messages()?;
-            let Some((input, output, attempt)) = self
+            let Some((input, output, attempt, observations)) = self
                 .invoke_with_retry(invocations, operations, limit)
                 .await?
             else {
@@ -706,6 +715,7 @@ impl AgentLoop {
                         invocation_id,
                         accepted.group,
                         accepted.at,
+                        observations,
                     )
                     .await?,
                 );

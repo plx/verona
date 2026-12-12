@@ -303,10 +303,12 @@ The engine check exercises `f502` through a registered command and a
 scripted provider. It checks the actual active request and attempt grant,
 then the folded request and ended grant after `scope_finish`. The proposal
 itself remains hypothetical. The frozen conversations are authored
-prototypes. Production attribution and grant extraction remain under
-[#185](https://github.com/plx/verona/issues/185), broader history experiments
-under [#534](https://github.com/plx/verona/issues/534), and the production
-gate in [#540](https://github.com/plx/verona/issues/540) still applies.
+prototypes. Production [observation rules](../configuration.md#rules-for-untrusted-observations)
+use structured provenance. They never extract a grant from the model's
+assessment or the text of a result. Recheck the offline pairs after changes
+to that policy or to rendering. Broader history experiments remain under
+[#534](https://github.com/plx/verona/issues/534), and the production gate in
+[#540](https://github.com/plx/verona/issues/540) still applies.
 
 ## Publication and data use
 

@@ -1,0 +1,275 @@
+//! Search the immutable deferred inventory and bind its two host tools (#256).
+//!
+//! Searches select within the recorded epoch. They neither contact a source nor
+//! invoke a target. Only the scheduler can commit a load and authorize a call.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use verona_provider::request::{Preamble, ToolDefinition, ToolLoad};
+use verona_tools::{
+    context::ToolContext,
+    meta::ToolMeta,
+    registry::{RegistryError, ToolOrigin, ToolRegistry},
+    result::{ToolError, ToolResult},
+    tool::Tool,
+};
+
+use crate::tool_catalog::DeferredTools;
+
+/// Fallback function for providers without an inline tool mechanism.
+pub const DISPATCH: &str = "call_tool";
+const DISPATCH_SOURCE: &str = "preamble:verona:call_tool";
+const QUERY_BYTES: usize = 256;
+const MATCHES: usize = 3;
+const DEFINITION_BYTES: usize = 64 * 1024;
+
+/// True only for Verona's built-in function, never a private tool with the
+/// same name. An old epoch that predates search keeps its original surface.
+#[must_use]
+pub fn installed(preamble: &Preamble, name: &str) -> bool {
+    let source = match name {
+        ToolLoad::SEARCH => ToolLoad::SEARCH_SOURCE,
+        DISPATCH => DISPATCH_SOURCE,
+        _ => return false,
+    };
+    preamble
+        .tools
+        .iter()
+        .any(|d| d.spec.name() == name && d.source.as_str() == source)
+}
+
+/// Advertise the pair before applying child restrictions. The definitions are
+/// independent of the size and contents of the inventory.
+pub fn declare(preamble: &mut Preamble, tools: &ToolRegistry) {
+    if !preamble
+        .system
+        .iter()
+        .any(|block| block.source.as_str() == "preamble:optional-tools")
+        || [ToolLoad::SEARCH, DISPATCH].iter().any(|name| {
+            tools.contains(name) || preamble.tools.iter().any(|d| d.spec.name() == *name)
+        })
+    {
+        return;
+    }
+    for (source, tool) in bindings(DeferredTools::default()) {
+        preamble.tools.push(ToolDefinition::function(
+            source,
+            tool.name(),
+            tool.description(),
+            tool.input_schema(),
+        ));
+    }
+}
+
+fn bindings(catalog: DeferredTools) -> [(&'static str, Arc<dyn Tool>); 2] {
+    [
+        (ToolLoad::SEARCH_SOURCE, Arc::new(Search(catalog))),
+        (DISPATCH_SOURCE, Arc::new(Dispatch)),
+    ]
+}
+
+/// Bind only the recorded host tools to the final restricted inventory.
+///
+/// # Errors
+/// A host-owned name cannot replace a previously recorded built-in.
+pub fn install(
+    preamble: &Preamble,
+    catalog: &DeferredTools,
+    tools: &mut Arc<ToolRegistry>,
+) -> Result<(), RegistryError> {
+    if installed(preamble, ToolLoad::SEARCH) || installed(preamble, DISPATCH) {
+        for (_, tool) in bindings(catalog.clone()) {
+            if installed(preamble, tool.name()) {
+                Arc::make_mut(tools).register(ToolOrigin::Builtin, tool)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Query {
+    query: String,
+}
+
+/// The fallback dispatcher accepts exactly a name and a JSON object.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    /// Qualified name from a loaded definition.
+    pub name: String,
+    /// The arguments the target's normal validation and permission checks see.
+    pub arguments: serde_json::Map<String, Value>,
+}
+
+struct Search(DeferredTools);
+
+impl Search {
+    fn matches(&self, query: &str) -> Result<Vec<&str>, ToolError> {
+        if query.len() > QUERY_BYTES || query.trim().is_empty() {
+            return Err(ToolError::invalid_arguments(
+                "expected a nonblank query of at most 256 bytes",
+            ));
+        }
+        let exact = self.0.get(query.trim());
+        let query = query.trim().to_lowercase();
+        let words: Vec<_> = query.split_whitespace().collect();
+        // Exact names win even when a common term fills the first page.
+        let candidates = exact.map_or_else(|| self.0.definitions(), std::slice::from_ref);
+        let mut remaining = DEFINITION_BYTES;
+        let mut names = Vec::new();
+        let mut oversized = false;
+        for tool in candidates {
+            if exact.is_none() {
+                let text = format!("{} {}", tool.name, tool.description).to_lowercase();
+                if !words.iter().all(|word| text.contains(word)) {
+                    continue;
+                }
+            }
+            let size = serde_json::to_vec(tool)
+                .map_err(|e| ToolError::failed(e.to_string()))?
+                .len();
+            if size > remaining {
+                oversized = true;
+                continue;
+            }
+            remaining -= size;
+            names.push(tool.name.as_str());
+            if names.len() == MATCHES {
+                break;
+            }
+        }
+        if names.is_empty() && oversized {
+            return Err(ToolError::failed(
+                "the matching definition exceeds the 64 KiB load limit",
+            ));
+        }
+        Ok(names)
+    }
+}
+
+#[async_trait]
+impl Tool for Search {
+    fn name(&self) -> &'static str {
+        ToolLoad::SEARCH
+    }
+    fn description(&self) -> &'static str {
+        "Find and load up to three deferred tools for this region. Give a qualified name or keywords in the name and description. Wait for the results before calling a loaded tool."
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":QUERY_BYTES}},"required":["query"],"additionalProperties":false})
+    }
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        ctx.check_cancelled()?;
+        let query: Query = serde_json::from_value(args)
+            .map_err(|_| ToolError::invalid_arguments("expected a search query"))?;
+        let names = self.matches(&query.query)?;
+        let text = if names.is_empty() {
+            "No matching deferred tools.".into()
+        } else {
+            format!("Loaded tools: {}", names.join(", "))
+        };
+        Ok(ToolResult::text(text).with_structured(json!(names)))
+    }
+}
+
+struct Dispatch;
+
+#[async_trait]
+impl Tool for Dispatch {
+    fn name(&self) -> &'static str {
+        DISPATCH
+    }
+    fn description(&self) -> &'static str {
+        "Call one tool loaded by tool_search when given a manual. Use its qualified name and arguments matching the loaded input schema."
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object","properties":{"name":{"type":"string","minLength":1},"arguments":{"type":"object"}},"required":["name","arguments"],"additionalProperties":false})
+    }
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::conservative()
+    }
+    async fn call(&self, _: &ToolContext, _: Value) -> Result<ToolResult, ToolError> {
+        // The host resolves valid dispatches before authorization. A direct
+        // registry call must never be able to bypass the scheduler.
+        Err(ToolError::failed(
+            "call_tool needs an active tool load in the current session",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog(names: &[(&str, usize)]) -> Search {
+        let definitions: Vec<_> = names
+            .iter()
+            .map(|(name, bytes)| {
+                verona_tools::tool::ToolDefinition::new(
+                    *name,
+                    "x".repeat(*bytes),
+                    json!({"type":"object"}),
+                )
+            })
+            .collect();
+        Search(serde_json::from_value(json!(definitions)).unwrap())
+    }
+
+    #[test]
+    fn byte_limits_apply_to_query_and_whole_definitions_without_partial_schemas() {
+        let search = catalog(&[
+            ("tool_1", 40_000),
+            ("tool_2", 40_000),
+            ("tool_3", 100),
+            ("tool_large", DEFINITION_BYTES),
+        ]);
+        assert_eq!(search.matches("tool").unwrap(), ["tool_1", "tool_3"]);
+        assert!(search.matches("tool_large").is_err());
+        assert!(search.matches(&"é".repeat(129)).is_err());
+        assert_eq!(search.matches(&"é".repeat(128)).unwrap(), [] as [&str; 0]);
+        assert!(search.matches(" \n ").is_err());
+    }
+
+    #[test]
+    fn exact_qualified_names_load_only_that_definition_even_when_beyond_the_match_limit() {
+        let search = catalog(&[("tool_1", 1), ("tool_2", 1), ("tool_3", 1), ("Tool", 1)]);
+        assert_eq!(search.matches("Tool").unwrap(), ["Tool"]);
+        assert_eq!(
+            search.matches("tool").unwrap(),
+            ["tool_1", "tool_2", "tool_3"]
+        );
+    }
+
+    #[tokio::test]
+    async fn raw_registry_dispatch_cannot_delegate_and_there_is_no_automatic_binding_on_resume() {
+        let mut tools = Arc::new(ToolRegistry::new());
+        let mut preamble = Preamble::default();
+        preamble
+            .system
+            .push(verona_provider::request::SystemBlock::new(
+                "preamble:optional-tools",
+                DeferredTools::INDEX,
+            ));
+        install(&preamble, &DeferredTools::default(), &mut tools).unwrap();
+        assert!(tools.is_empty());
+        declare(&mut preamble, &tools);
+        install(&preamble, &DeferredTools::default(), &mut tools).unwrap();
+        let result = tools
+            .call(
+                DISPATCH,
+                &ToolContext::new("call"),
+                json!({"name":"tool_search","arguments":{}}),
+            )
+            .await;
+        assert!(result.is_error);
+        assert!(install(&preamble, &DeferredTools::default(), &mut tools).is_err());
+    }
+}

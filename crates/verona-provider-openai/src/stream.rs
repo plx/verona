@@ -458,7 +458,14 @@ impl StreamDecoder {
     ) -> WireResult<()> {
         let kind = string(value, "type")?;
         let id = value["id"].as_str();
-        let function = if kind == "function_call" {
+        let client_search = kind == "tool_search_call" && value["execution"] == "client";
+        let function = if client_search {
+            Some(ToolCallBlock::new(
+                string(value, "call_id")?,
+                verona_provider::request::ToolLoad::SEARCH,
+                serde_json::json!({}),
+            ))
+        } else if kind == "function_call" {
             Some(function_block(value)?)
         } else {
             None
@@ -496,20 +503,30 @@ impl StreamDecoder {
                     }
                 }
             }
-            "function_call" => {
+            _ if function.is_some() => {
                 self.start(
                     key,
                     BlockKind::Arguments,
-                    function.expect("constructed function call block").into(),
+                    function.expect("constructed tool call block").into(),
                     out,
                 )?;
-                self.block(key)?.update(
-                    Field::Arguments,
-                    string(value, "arguments")?,
-                    true,
-                    out,
-                )?;
-                self.tool_call = true;
+                // A client search supplies a complete arguments object at
+                // completion, unlike a function's streamed JSON fragments.
+                if !client_search || done {
+                    let search_args;
+                    let arguments = if client_search {
+                        if !value["arguments"].is_object() {
+                            return Err("client tool search needs an arguments object".into());
+                        }
+                        search_args = value["arguments"].to_string();
+                        &search_args
+                    } else {
+                        string(value, "arguments")?
+                    };
+                    self.block(key)?
+                        .update(Field::Arguments, arguments, true, out)?;
+                    self.tool_call = true;
+                }
             }
             "reasoning" => {
                 self.start(

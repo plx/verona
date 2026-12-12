@@ -66,6 +66,43 @@ fn fixture_transcripts_match_canonical_events_and_responses() {
 }
 
 #[test]
+fn only_client_tool_search_yields_an_executable_call() {
+    for execution in ["client", "server"] {
+        let item = json!({"type":"tool_search_call","execution":execution,"status":"completed",
+            "id":"ts1","call_id":"lookup","arguments":{"query":"calendar"}});
+        let mut start = item.clone();
+        start["arguments"] = json!({});
+        let frames = [
+            json!({"type":"response.created","response":{"id":"resp1","model":"gpt-5.4","output":[]}}),
+            json!({"type":"response.output_item.added","output_index":0,"item":start}),
+            json!({"type":"response.output_item.done","output_index":0,"item":item}),
+            json!({"type":"response.completed","response":{"id":"resp1","status":"completed","model":"gpt-5.4","output":[item]}}),
+        ];
+        let mut acc = ResponseAccumulator::new();
+        for event in collect(
+            frames
+                .map(|data| Ok(format!("data: {data}\n\n").into_bytes()))
+                .into(),
+        ) {
+            acc.apply(&event.unwrap()).unwrap();
+        }
+        let response = acc.finish();
+        assert_eq!(response.blocks.len(), 1);
+        if execution == "client" {
+            assert_eq!(response.stop, Some(StopReason::ToolUse));
+            let ContentBlock::ToolCall(search) = &response.blocks[0] else {
+                panic!("missing search")
+            };
+            assert_eq!(search.id, "lookup");
+            assert_eq!(search.name, "tool_search");
+            assert_eq!(search.arguments, json!({"query":"calendar"}));
+        } else {
+            assert!(matches!(response.blocks[0], ContentBlock::Opaque(_)));
+        }
+    }
+}
+
+#[test]
 fn completed_reasoning_and_tool_arguments_are_replayable_and_usage_is_not_double_counted() {
     let mut acc = ResponseAccumulator::new();
     for event in collect(vec![Ok(wire(INTERLEAVED))]) {
