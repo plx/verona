@@ -7,6 +7,7 @@ pub mod client;
 pub mod diagnostics;
 pub mod manager;
 pub mod registry;
+pub mod symbols;
 mod transport;
 
 /// Protocol message types accepted by the client.

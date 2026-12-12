@@ -609,3 +609,45 @@ proptest::proptest! {
         });
     }
 }
+
+#[tokio::test]
+async fn plan_submission_requires_a_person_even_with_an_allow_rule_and_a_positive_prediction() {
+    use verona_decision::eval::Restriction;
+    use verona_protocol::command::{Control, PermissionMode};
+    use verona_tools_session::plan::{self, PlanTool, handoff::SubmitPlan};
+
+    let turn = Turn::new()
+        .tool_call(
+            "plan",
+            plan::NAME,
+            json!({"items":[{"text":"Check tests","status":"pending"}]}),
+        )
+        .tool_call("review", SUBMIT_PLAN, json!({}));
+    let mut agent = agent(
+        two_turns(turn, "review"),
+        vec![Arc::new(PlanTool), Arc::new(SubmitPlan)],
+        None,
+    );
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::allow(ToolSelector::name(SUBMIT_PLAN)));
+    agent
+        .session
+        .set_control(Control::PermissionMode {
+            mode: PermissionMode::Plan,
+        })
+        .unwrap();
+    enable(&mut agent, backend(2, "eligible_within_policy"), settings());
+    agent.run().await.unwrap();
+    assert_eq!(agent.finish_approval_shadow().await, 0);
+    assert_eq!(agent.permission_mode().unwrap(), Mode::Plan);
+    let data = cold(&agent).evaluation.unwrap();
+    let (case, _) = data
+        .corpus
+        .entries()
+        .find(|(case, _)| case.input.action.tool == SUBMIT_PLAN)
+        .unwrap();
+    assert_eq!(case.outcome, Outcome::NotRun);
+    assert_eq!(case.input.restriction, Restriction::Human);
+}

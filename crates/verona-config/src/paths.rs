@@ -359,8 +359,7 @@ impl ProjectPaths {
 pub fn project_key(canonical_root: &Path) -> String {
     let name = canonical_root
         .file_name()
-        .map(|name| name.to_string_lossy())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy());
     readable_key(PROJECT_KEY_CONTEXT, &path_bytes(canonical_root), &name)
 }
 

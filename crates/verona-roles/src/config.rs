@@ -288,7 +288,7 @@ impl fmt::Display for RolesWarning {
 
 /// Renders an optional source as an error-message prefix.
 fn at_prefix(at: Option<&Source>) -> String {
-    at.map(|at| format!("{at}: ")).unwrap_or_default()
+    at.map_or_default(|at| format!("{at}: "))
 }
 
 /// Renders a fallback cycle as `a -> b -> a`.

@@ -3,6 +3,8 @@
 mod elicitation;
 #[path = "mcp_provenance.rs"]
 mod mcp_provenance;
+#[path = "plan_handoff.rs"]
+mod plan_handoff;
 
 use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response};
 use serde_json::{Value, json};

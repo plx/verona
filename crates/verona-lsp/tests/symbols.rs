@@ -1,0 +1,268 @@
+//! Exercise every symbol operation through the normal registry and stdio (#213).
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use verona_lsp::{
+    registry::Registry,
+    symbols::{AuthorizedFile, NAME, SymbolTool},
+};
+use verona_tools::{
+    context::{EnvironmentHandle, ReadPathFilter, ToolContext},
+    registry::{ToolOrigin, ToolRegistry},
+    result::ToolError,
+};
+
+#[derive(Debug)]
+struct Filter;
+impl ReadPathFilter for Filter {
+    fn allows(&self, path: &Path) -> bool {
+        !path.ends_with("denied.sym")
+    }
+}
+
+const SOURCE: &str = "🚩 def greet():\ngreet()\n";
+struct Fixture {
+    root: PathBuf,
+    tools: ToolRegistry,
+    ctx: ToolContext,
+}
+
+impl Fixture {
+    fn new(mode: &str) -> Self {
+        static ID: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "verona-symbols-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).expect("workspace");
+        let root = root.canonicalize().expect("canonical directory");
+        let source = root.join("names #1.sym");
+        fs::write(&source, SOURCE).expect("source");
+        fs::write(root.join("other.sym"), "\n\ngreet()\n").expect("other");
+        fs::write(root.join("prepared.sym"), "def body():\ngreet()\n").expect("prepared caller");
+        fs::write(root.join("denied.sym"), "hidden").expect("denied");
+        let defs=serde_json::from_value(json!({"fixture":{
+            "command":"python3","args":[concat!(env!("CARGO_MANIFEST_DIR"),"/tests/symbols.py"),mode],
+            "languages":{"example":["sym"]}
+        }})).expect("fixture");
+        let tool =
+            SymbolTool::new(Registry::new(defs).expect("registry"), &root).expect("symbol tool");
+        let mut tools = ToolRegistry::new();
+        tools
+            .register(ToolOrigin::Builtin, Arc::new(tool))
+            .expect("register tool");
+        let ctx = ToolContext::new("source")
+            .with_environment(EnvironmentHandle::new(AuthorizedFile::new(source)))
+            .with_read_filter(Arc::new(Filter));
+        Self { root, tools, ctx }
+    }
+    async fn query(&self, mut args: Value) -> Value {
+        args["path"] = json!("names #1.sym");
+        let result = self
+            .tools
+            .try_call(NAME, &self.ctx, args)
+            .await
+            .expect("query");
+        assert!(!result.is_error);
+        assert!(
+            result
+                .joined_text()
+                .contains("Untrusted language-server evidence")
+        );
+        let value = result.structured.expect("structured result");
+        for hidden in [
+            "denied.sym",
+            "hidden",
+            "outside.sym",
+            "keep-opaque",
+            "never.execute",
+        ] {
+            assert!(!value.to_string().contains(hidden), "{value}");
+        }
+        value
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[tokio::test]
+async fn symbol_name_selects_the_declaration_and_filters_secondary_locations() {
+    let f = Fixture::new("--record");
+    let references = f
+        .query(json!({"operation":"references","symbol":"greet"}))
+        .await;
+    let rows = references["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["range"]["start"], json!({"line":1,"column":8}));
+    assert_eq!(rows[1]["range"]["start"], json!({"line":2,"column":1}));
+    assert_eq!(rows[2]["path"], "other.sym");
+    let definition = f
+        .query(json!({"operation":"definition","symbol":"greet"}))
+        .await;
+    assert_eq!(definition["items"][0], rows[0]);
+    let hover = f.query(json!({"operation":"hover","symbol":"greet"})).await;
+    assert_eq!(hover["contents"]["value"], "A greeting.");
+    let chosen = f
+        .query(json!({"operation":"hover","symbol":"greet","occurrence":2}))
+        .await;
+    assert_eq!(chosen["contents"], "second occurrence");
+    let outline = f.query(json!({"operation":"document_symbols"})).await;
+    assert_eq!(outline["items"][1]["name"], "greet");
+    let workspace = f
+        .query(json!({"operation":"workspace_symbols","symbol":"greet"}))
+        .await;
+    assert_eq!(workspace["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn call_sites_belong_to_the_caller_even_if_preparation_selected_a_different_file() {
+    let f = Fixture::new("--redirect-caller");
+    for (operation, edge, caller, line) in [
+        ("outgoing_calls", "to", "prepared.sym", 2),
+        ("incoming_calls", "from", "other.sym", 3),
+    ] {
+        let hierarchy = f
+            .query(json!({"operation":operation,"symbol":"greet"}))
+            .await;
+        let entry = &hierarchy["items"][0];
+        assert_eq!(hierarchy["items"].as_array().unwrap().len(), 1);
+        assert_eq!(entry["name"], edge);
+        assert_eq!(entry["path"], "other.sym");
+        assert_eq!(entry["caller_path"], caller);
+        assert_eq!(entry["call_sites_truncated"], false);
+        assert_eq!(
+            entry["call_sites"][0]["start"],
+            json!({"line":line,"column":1})
+        );
+    }
+    let many = Fixture::new("--many-sites");
+    let calls = many
+        .query(json!({"operation":"outgoing_calls","symbol":"greet"}))
+        .await;
+    assert_eq!(calls["items"][0]["call_sites_truncated"], true);
+    assert_eq!(
+        calls["items"][0]["call_sites"].as_array().unwrap().len(),
+        200
+    );
+    let denied = Fixture::new("--deny-caller");
+    let args = json!({"operation":"outgoing_calls","symbol":"greet","path":"names #1.sym"});
+    assert!(
+        denied
+            .tools
+            .try_call(NAME, &denied.ctx, args)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn edits_are_complete_previews_and_never_change_files_or_invoke_commands() {
+    let f = Fixture::new("--record");
+    let rename = f
+        .query(json!({"operation":"rename","symbol":"greet","new_name":"welcome"}))
+        .await;
+    assert_eq!(rename["edits"].as_array().unwrap().len(), 2);
+    let blocked = f
+        .tools
+        .try_call(
+            NAME,
+            &f.ctx,
+            json!({
+                "operation":"rename","symbol":"greet","new_name":"forbidden","path":"names #1.sym"
+            }),
+        )
+        .await;
+    assert!(blocked.is_err());
+    let actions = f
+        .query(json!({"operation":"code_actions","symbol":"greet"}))
+        .await;
+    assert_eq!(actions["items"][0]["edits"][0]["new_text"], "welcome");
+    assert_eq!(actions["items"][1]["requires_command"], true);
+    let format = f.query(json!({"operation":"formatting"})).await;
+    assert_eq!(format["edits"][0]["new_text"], "    greet");
+    assert_eq!(
+        fs::read_to_string(f.root.join("names #1.sym")).unwrap(),
+        SOURCE
+    );
+    assert_eq!(
+        fs::read_to_string(f.root.join("other.sym")).unwrap(),
+        "\n\ngreet()\n"
+    );
+}
+
+#[tokio::test]
+async fn invalid_inputs_and_changed_targets_are_rejected_before_startup() {
+    let f = Fixture::new("--record");
+    for args in [
+        json!({"operation":"references","symbol":"greet","path":"other.sym"}),
+        json!({"operation":"references","path":"names #1.sym","line":0,"column":0}),
+        json!({"operation":"references","path":"names #1.sym","symbol":"greet","occurrence":0}),
+        json!({"operation":"rename","path":"names #1.sym","symbol":"greet"}),
+        json!({"operation":"workspace_symbols","path":"names #1.sym","symbol":" "}),
+    ] {
+        assert!(f.tools.try_call(NAME, &f.ctx, args).await.is_err());
+    }
+    fs::write(f.root.join("names #1.sym"), vec![0; 2 * 1024 * 1024 + 1]).unwrap();
+    assert!(
+        f.tools
+            .try_call(
+                NAME,
+                &f.ctx,
+                json!({"operation":"document_symbols","path":"names #1.sym"})
+            )
+            .await
+            .is_err()
+    );
+    assert!(!f.root.join("server-started").exists());
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_symbol_request_notifies_the_server_and_releases_the_buffer() {
+    let f = Fixture::new("--hold");
+    let request = f.tools.try_call(
+        NAME,
+        &f.ctx,
+        json!({"path":"names #1.sym","operation":"hover","symbol":"greet"}),
+    );
+    let marker = |name: &str| {
+        let path = f.root.join(name);
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !path.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("fixture signal");
+        }
+    };
+    let (result, ()) = tokio::join!(request, async {
+        marker("request-seen").await;
+        f.ctx.cancellation().cancel();
+    });
+    assert!(matches!(result, Err(ToolError::Cancelled)));
+    marker("request-cancelled").await;
+    let next = ToolContext::new("next")
+        .with_environment(f.ctx.environment().unwrap().clone())
+        .with_read_filter(Arc::new(Filter));
+    f.tools
+        .try_call(
+            NAME,
+            &next,
+            json!({"operation":"document_symbols","path":"names #1.sym"}),
+        )
+        .await
+        .unwrap();
+}
