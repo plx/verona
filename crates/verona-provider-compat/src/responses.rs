@@ -1,0 +1,225 @@
+//! Stateless Open Responses over HTTP and SSE (#221).
+//!
+//! Use a separate provider ID for each deployment. It namespaces model
+//! options, rate limits, raw events and provider-bound replay.
+//! Optional features belong to the exact deployed model. A model ID
+//! resembling an OpenAI model never opts a server into OpenAI extensions.
+//!
+//! ```
+//! use verona_provider::adapter::ProviderAdapter;
+//! use verona_provider::request::CanonicalRequest;
+//! use verona_provider_compat::responses::{Feature, OpenResponsesClient};
+//! let client = OpenResponsesClient::new("local", "http://127.0.0.1:8080/v1")?
+//!     .with_model("my-model", [Feature::Images]);
+//! let request = CanonicalRequest::new("my-model");
+//! assert!(client.capabilities(&request.model).images);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+use std::collections::BTreeMap;
+
+use thiserror::Error;
+use verona_content::{
+    block::{ContentBlock, MediaSource},
+    item::Role,
+};
+use verona_provider::{
+    adapter::{
+        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
+        ProviderStream,
+    },
+    error::LowerError,
+    http::{HttpClient, HttpConfig},
+    request::{CanonicalRequest, ModelId, ReasoningEffort, ToolSpec},
+};
+use verona_provider_openai::{
+    client::{ClientError, ResponsesTransport},
+    lower,
+};
+
+/// Deployment setup errors. No model is contacted during setup.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// Provide a separate, nonempty deployment name.
+    #[error("invalid or reserved Open Responses provider name")]
+    Provider,
+    /// The HTTP pool or API base URL was invalid.
+    #[error(transparent)]
+    Transport(#[from] ClientError),
+}
+
+/// Optional functionality verified by the host for an exact model ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// Accept input images, including images in tool results.
+    Images,
+    /// Accept input files.
+    Documents,
+    /// Accept reasoning controls and stateless encrypted reasoning.
+    Reasoning,
+    /// Accept an explicit request for multiple tool calls in one response.
+    ParallelTools,
+}
+
+/// The portable Responses profile. Unlisted models support text and
+/// function tools by default. Each invocation sends the complete history
+/// with `store: false` and consumes typed server-sent events.
+#[derive(Clone, Debug)]
+pub struct OpenResponsesClient {
+    transport: ResponsesTransport,
+    models: BTreeMap<ModelId, Capabilities>,
+}
+
+impl OpenResponsesClient {
+    /// Append `responses` to an API root such as `https://example.org/v1`.
+    ///
+    /// # Errors
+    /// Rejects invalid provider names, roots and HTTP configuration.
+    pub fn new(provider: &str, base_url: &str) -> Result<Self, Error> {
+        let http = HttpClient::new(HttpConfig::default()).map_err(ClientError::Http)?;
+        Self::with_http(provider, base_url, http)
+    }
+
+    /// Use the host's shared HTTP client, including its connection and rate limits.
+    ///
+    /// # Errors
+    /// Rejects invalid provider names, the built-in OpenAI identity, and
+    /// invalid roots, including embedded credentials, queries or fragments.
+    pub fn with_http(provider: &str, base_url: &str, http: HttpClient) -> Result<Self, Error> {
+        if provider.is_empty()
+            || provider.eq_ignore_ascii_case(lower::PROVIDER)
+            || !provider
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return Err(Error::Provider);
+        }
+        let adapter = AdapterInfo::new(provider, "open-responses-v1");
+        Ok(Self {
+            transport: ResponsesTransport::new(http, base_url, adapter)?,
+            models: BTreeMap::new(),
+        })
+    }
+
+    /// Set the complete list of optional features for one case-sensitive model ID.
+    #[must_use]
+    pub fn with_model(
+        mut self,
+        id: impl Into<ModelId>,
+        features: impl IntoIterator<Item = Feature>,
+    ) -> Self {
+        let mut caps = Capabilities::default();
+        for feature in features {
+            match feature {
+                Feature::Images => caps.images = true,
+                Feature::Documents => caps.documents = true,
+                Feature::Reasoning => caps.reasoning = true,
+                Feature::ParallelTools => caps.parallel_tool_calls = true,
+            }
+        }
+        self.models.insert(id.into(), caps);
+        self
+    }
+}
+
+impl ProviderAdapter for OpenResponsesClient {
+    fn info(&self) -> AdapterInfo {
+        self.transport.info().clone()
+    }
+
+    fn deployment_scope(&self) -> Option<Vec<&[u8]>> {
+        Some(self.transport.deployment_scope())
+    }
+
+    fn capabilities(&self, model: &ModelId) -> Capabilities {
+        self.models.get(model).copied().unwrap_or_default()
+    }
+
+    fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
+        let caps = self.capabilities(&request.model);
+        if matches!(
+            request.reasoning.as_ref().and_then(|r| r.effort),
+            Some(ReasoningEffort::Minimal | ReasoningEffort::Max)
+        ) {
+            return Err(unsupported("reasoning.effort"));
+        }
+        if request.parallel_tool_calls == Some(true) && !caps.parallel_tool_calls {
+            return Err(unsupported("parallel_tool_calls"));
+        }
+        if request
+            .extras
+            .get(&self.transport.info().id)
+            .is_some_and(|fields| fields.contains_key("prompt_cache_retention"))
+        {
+            return Err(unsupported("prompt_cache_retention"));
+        }
+        for tool in &request.preamble.tools {
+            let ToolSpec::Function { name, .. } = &tool.spec else {
+                return Err(unsupported("native tool definition"));
+            };
+            check_name(name)?;
+        }
+        for item in &request.items {
+            for block in &item.item.content {
+                match block {
+                    ContentBlock::ToolCall(call) => {
+                        if call.toolset.is_some()
+                            || call.id.is_empty()
+                            || call.id.chars().count() > 64
+                        {
+                            return Err(unsupported("function namespace or call identifier"));
+                        }
+                        check_name(&call.name)?;
+                    }
+                    ContentBlock::ToolResult(result) => {
+                        for part in &result.content {
+                            check_media(part, Role::User, caps)?;
+                        }
+                    }
+                    part => check_media(part, item.item.role, caps)?,
+                }
+            }
+        }
+        Ok(lower::lower_for(request, self.info(), caps.reasoning)?)
+    }
+
+    fn stream(
+        &self,
+        request: LoweredRequest,
+        credentials: Credentials,
+        cancel: CancelToken,
+    ) -> ProviderStream {
+        self.transport.stream(&request, credentials, cancel)
+    }
+}
+
+fn check_media(block: &ContentBlock, role: Role, caps: Capabilities) -> Result<(), LowerError> {
+    let source = match block {
+        ContentBlock::Image(_) if !caps.images => return Err(unsupported("input_image")),
+        ContentBlock::Document(_) if !caps.documents => return Err(unsupported("input_file")),
+        ContentBlock::Image(image) => &image.source,
+        ContentBlock::Document(document) => &document.source,
+        _ => return Ok(()),
+    };
+    // Only user messages and function outputs accept media. The shared
+    // contract has URLs and inline data but no provider file identifiers.
+    if role != Role::User || matches!(source, MediaSource::File { .. }) {
+        return Err(unsupported("media role or file_id"));
+    }
+    Ok(())
+}
+
+fn check_name(name: &str) -> Result<(), LowerError> {
+    if !(1..=64).contains(&name.len())
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Err(unsupported("invalid function name"));
+    }
+    Ok(())
+}
+
+fn unsupported(what: &str) -> LowerError {
+    LowerError::Unsupported { what: what.into() }
+}
