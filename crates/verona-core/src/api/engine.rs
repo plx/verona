@@ -1,4 +1,4 @@
-//! Project engine, session command dispatch and the active writer (#116).
+//! Project engine, session command dispatch and the active writer (#116, #631).
 
 mod child_tools;
 mod children;
@@ -47,7 +47,7 @@ use verona_store::{
     projections::{open_read_only, session_creation},
     schema::StoreOptions,
 };
-use verona_telemetry::export::Exporter;
+use verona_telemetry::export::{Exporter, Writer};
 
 type CommandResult = Result<(), ErrorInfo>;
 
@@ -484,8 +484,11 @@ impl Engine {
                 ApprovalFlow::interactive(*scheduler.approvals.config(), approvals.clone());
         }
         agent.set_scheduler(scheduler);
-        if let Some(exporter) = &self.builder.telemetry {
-            let mut trace = exporter.writer(agent.session().id(), agent.setup.tools.names());
+        if let Some(mut trace) = Writer::for_session(
+            self.builder.telemetry.as_ref(),
+            agent.session().id(),
+            agent.setup.tools.names(),
+        ) {
             let state = agent.session().state();
             if let Ok(stack) = state.context.stack() {
                 for frame in stack.frames() {

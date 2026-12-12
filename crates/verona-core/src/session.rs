@@ -962,6 +962,70 @@ mod tests {
     }
 
     #[test]
+    fn local_spans_skip_conflicting_appends_and_catch_up() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use verona_model::operation::{OperationRecord, OperationSettled};
+        use verona_telemetry::LogConfig;
+
+        let writes = Arc::new(AtomicUsize::new(0));
+        let count = writes.clone();
+        let dispatch = LogConfig {
+            filter: Some("verona_telemetry::span=info".into()),
+            ..LogConfig::default()
+        }
+        .build_with_writer(
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                std::io::sink()
+            },
+            None,
+        )
+        .unwrap();
+        tracing::dispatcher::with_default(&dispatch, || {
+            let env = env();
+            let mut session = Session::create(env.clone()).unwrap();
+            let mut other = Session::open(env, session.id()).unwrap();
+            session.trace =
+                Writer::for_session(None, session.id(), ["read"].into_iter()).map(Box::new);
+            assert!(session.trace.is_some());
+
+            let request = session
+                .put_json(&serde_json::json!({"name":"read"}))
+                .unwrap();
+            let batch = |s: &Session| {
+                let operation_id = s.next_id();
+                [
+                    Payload::OperationRequested(OperationRecord::requested(
+                        operation_id,
+                        s.id(),
+                        None,
+                        None,
+                        request,
+                    )),
+                    Payload::OperationCancelled(OperationSettled {
+                        operation_id,
+                        result_ref: None,
+                    }),
+                ]
+                .map(|payload| EventDraft::new(s.next_id(), ActorRef::Harness, payload))
+                .to_vec()
+            };
+            other.commit(batch(&other)).unwrap();
+            let pending = batch(&session);
+            assert!(
+                session
+                    .commit(pending.clone())
+                    .unwrap_err()
+                    .is_head_conflict()
+            );
+            assert_eq!(session.catch_up().unwrap(), 2);
+            assert_eq!(writes.load(Ordering::SeqCst), 0);
+            session.commit(pending).unwrap();
+            assert_eq!(writes.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    #[test]
     fn a_moved_head_is_surfaced_and_changes_nothing() {
         let env = env();
         let mut session = Session::create(env.clone()).expect("create");

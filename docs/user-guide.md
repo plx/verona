@@ -510,6 +510,27 @@ With an open `verona_store::layout::ProjectStore`, call `store.search(&ArchiveQu
 
 The default limit is 50 hits, newest first. Each hit has a snippet and the event reference for the original message, context entry, note, outcome, or export. If a restore is still copying referenced objects, the result's `incomplete_events` count tells you how many events may have missing text. Run the same query after the objects arrive to pick them up.
 
+## Read local session traces
+
+For a line of JSON on each completed invocation and operation, enable
+info logging and choose a log file. The CLI defaults to warnings.
+
+```sh
+verona run --log-level info --log-format json --log-file trace.jsonl "Review the README."
+```
+
+Filter for `target` equal to `verona_telemetry::span`. The `spans` array
+starts with the session ID and includes any enclosing attempts. The
+current `span` has the invocation or operation ID and an `outcome` of
+`ok`, `error` or `cancelled`. Invocations include provider, model and any
+reported token counts. Input includes cache reads and writes. For tools,
+`span.name` is `operation` and `span.operation_name` is the registered tool
+name. Unrecognized operations use `unknown`.
+
+The same metadata appears in text logs. These events exclude prompts,
+model responses, arguments, results and raw errors. Resuming a session
+logs new work only. Local logs work without a collector.
+
 ## Export session traces
 
 To connect a live session to your OpenTelemetry collector, pass its full

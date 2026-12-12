@@ -1,4 +1,4 @@
-//! Scripted command attempts, parent chats, rejected calls and replay (#263).
+//! Scripted command attempts, parent chats, rejected calls and replay (#263, #631).
 
 use super::*;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
@@ -7,6 +7,50 @@ use verona_provider::{
     event::Usage,
 };
 use verona_telemetry::export::Exporter;
+use verona_telemetry::init::{FileSink, LogConfig};
+
+fn locally<T>(fixture: &Fixture, open: impl FnOnce() -> T) -> T {
+    let dispatch = LogConfig {
+        filter: Some("verona_telemetry::span=info".into()),
+        stderr: None,
+        file: Some(FileSink::json(fixture.0.join("local.jsonl"))),
+        ..LogConfig::default()
+    }
+    .build()
+    .expect("local JSON subscriber");
+    // Only opening runs under this subscriber. The engine commits from
+    // other tasks after the thread-local dispatcher has been restored.
+    tracing::dispatcher::with_default(&dispatch, open)
+}
+
+fn local_events(fixture: &Fixture) -> Vec<Value> {
+    let log = std::fs::read_to_string(fixture.0.join("local.jsonl")).expect("local output");
+    assert!(!log.contains("private-") && !log.contains("Hello."));
+    log.lines()
+        .map(|line| serde_json::from_str(line).expect("structured log record"))
+        .collect()
+}
+
+fn assert_local_tree(events: &[Value], session: SessionId, attempt: &SpanData) {
+    assert_eq!(events.len(), 5, "{events:#?}");
+    let id = attr(attempt, "verona.attempt.id").expect("exported attempt ID");
+    for event in &events[..4] {
+        assert_eq!(event["spans"][0]["session_id"], session.to_string());
+        assert_eq!(event["spans"][1]["attempt_id"], id);
+        assert_eq!(event["span"]["outcome"], "ok");
+    }
+    assert_eq!(events[0]["span"]["input_tokens"], 18);
+    assert_eq!(events[1]["span"]["operation_name"], "change");
+    assert_eq!(events[3]["span"]["operation_name"], "scope_finish");
+    assert_eq!(
+        events[4]["spans"]
+            .as_array()
+            .expect("root invocation stack")
+            .len(),
+        2
+    );
+    assert_eq!(events[4]["span"]["name"], "invocation");
+}
 
 fn collector() -> (Exporter, InMemorySpanExporter) {
     let memory = InMemorySpanExporter::default();
@@ -107,11 +151,8 @@ fn one<'a>(spans: &'a [SpanData], name: &str) -> &'a SpanData {
     first
 }
 
-#[tokio::test]
-async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work() {
-    let (exporter, memory) = collector();
-    let f = Fixture::new();
-    let script = Script::new()
+fn scoped_script() -> Script {
+    Script::new()
         .turn(
             Turn::new()
                 .tool_call(
@@ -128,8 +169,14 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
                 }),
         )
         .turn(Turn::new().tool_call("exit", "scope_finish", json!({"structured":true})))
-        .turn(Turn::new().text("private-reply"));
-    let provider = ScriptedProvider::new(script);
+        .turn(Turn::new().text("private-reply"))
+}
+
+#[tokio::test]
+async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work() {
+    let (exporter, memory) = collector();
+    let f = Fixture::new();
+    let provider = ScriptedProvider::new(scoped_script());
     let commands = registry(&[(
         "task",
         "---\ndescription: Task\ntool_grants: [change, scope_finish]\nresult_contract: {type: boolean}\n---\nprivate-goal",
@@ -139,7 +186,7 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
         .with_commands(commands)
         .telemetry(Some(exporter.clone()))
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = locally(&f, || engine.open(start())).unwrap();
     let id = handle.id();
     let command = invoke(&handle, "private-id", "task", &["change", "scope_finish"]);
     handle.submit(command.clone()).await.unwrap();
@@ -151,6 +198,8 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
     assert_eq!(spans.len(), 7, "{spans:#?}");
     let root = one(&spans, "invoke_agent verona");
     let attempt = one(&spans, "attempt");
+    let local = local_events(&f);
+    assert_local_tree(&local, id, attempt);
     let change = one(&spans, "execute_tool change");
     let finish = one(&spans, "execute_tool scope_finish");
     assert_eq!(attr(root, "gen_ai.conversation.id"), Some(id.to_string()));
@@ -191,14 +240,16 @@ async fn scripted_writer_exports_a_scoped_tree_without_content_or_replayed_work(
         .configured_builder(ScriptedProvider::new(Script::new()), true)
         .telemetry(Some(exporter.clone()))
         .build();
-    let next = engine
-        .open(ClientCommand::new(
+    let next = locally(&f, || {
+        engine.open(ClientCommand::new(
             "resume",
             Command::ResumeSession { session: id },
         ))
-        .unwrap();
+    })
+    .unwrap();
     next.submit(command).await.unwrap();
     drop((next, engine));
+    assert_eq!(local_events(&f), local);
     let resume = memory.get_finished_spans().unwrap();
     assert_eq!(resume.len(), 1, "{resume:#?}");
     let new_root = one(&resume, "invoke_agent verona");
@@ -230,13 +281,18 @@ async fn failed_dispatch_and_rejected_tool_are_closed_without_raw_errors_or_untr
         )
         .telemetry(Some(exporter.clone()))
         .build();
-    let handle = engine.open(start()).unwrap();
+    let handle = locally(&f, || engine.open(start())).unwrap();
     handle.submit(message(&handle)).await.unwrap();
     assert!(handle.wait_idle().await.is_err());
     drop((handle, engine));
     let spans = memory.get_finished_spans().unwrap();
     assert_eq!(spans.len(), 4, "{spans:#?}");
     let unknown = one(&spans, "execute_tool unknown");
+    let local = local_events(&f);
+    assert_eq!(local.len(), 3);
+    assert_eq!(local[1]["span"]["operation_name"], "unknown");
+    assert_eq!(local[1]["span"]["outcome"], "error");
+    assert_eq!(local[2]["span"]["outcome"], "error");
     assert_eq!(attr(unknown, "verona.outcome").as_deref(), Some("error"));
     assert_eq!(
         spans
