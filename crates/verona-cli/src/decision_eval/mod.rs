@@ -55,7 +55,7 @@ pub(crate) struct Args {
     /// Plan JSON with model, split, policies and optional case selections.
     #[arg(long)]
     plan: PathBuf,
-    /// Private JSONL log. Required except for freeze, review or native shadow replay.
+    /// Private append-only JSONL file. Required except for freeze, review or native shadow replay.
     #[arg(long)]
     log: Option<PathBuf>,
     /// Saved observations from inspect approval-shadow. Offline development replay only.
