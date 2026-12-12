@@ -53,6 +53,14 @@ If a provider exhausts its transport retries for an overload, quota, network or 
 
 The failed transport attempt records the cause, originating session and invocation, and the earliest retry time. The next resolution trace explains why it skipped that provider. A successful call after the cooldown records recovery. Shared registrations carry these observations between active sessions, and reopening a session restores observations for the same account and deployment. A replacement account or endpoint starts eligible. Adapters without a stable deployment identity share health only through their live registration. Request-specific errors and partial output keep their existing handling.
 
+## Summarizing a web page
+
+When `web_fetch` includes a nonblank `prompt` of up to 2,048 characters, Verona resolves `summarizer` after the authorized fetch succeeds. Run `verona models resolve summarizer --explain` to inspect the provider and model that would receive the page. Depending on your settings, this may be a different provider from `main`.
+
+The request contains a fixed instruction, the question and the bounded page text. It has no tools or conversation history. The answer is limited to 1,024 output tokens or a smaller configured or model limit. A provider error, incomplete answer or tool proposal fails the operation without automatically fetching the page again.
+
+The session records the request, role resolution and outcome, including a link to the fetch. Live and replayed client events show the invocation's token usage. Only the tool result can display its validated answer. The extra invocation counts against the same session budgets and iteration guard as a main turn. If a child session reaches its budget during the fetch, the parent receives the stop reason without any summary text. A fetch without a prompt uses no additional model invocation.
+
 ## How a role resolves
 
 1. Providers are tried in priority order. A provider is skipped when it has

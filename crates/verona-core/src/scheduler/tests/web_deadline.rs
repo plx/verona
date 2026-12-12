@@ -1,0 +1,185 @@
+//! One execution deadline covers the page and summarizer (#274).
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::time::{Instant, advance, sleep, timeout};
+use verona_provider::error::{ErrorDetail, ProviderError};
+use verona_tools::context::ToolTimeouts;
+
+use super::*;
+use crate::controls::read_object;
+use crate::r#loop::{FailureRecord, ToolDeadline};
+use crate::retry::{TransportAttempt, TransportOutcome};
+use crate::roles::RoleProviders;
+
+const LIMIT: Duration = Duration::from_secs(1);
+
+#[tokio::test(start_paused = true)]
+async fn no_new_allowance_after_a_slow_download() {
+    let start = Instant::now();
+    advance(Duration::from_millis(750)).await;
+    let deadline = ToolDeadline::new(start, LIMIT);
+    assert!(
+        deadline
+            .wait(sleep(Duration::from_millis(500)))
+            .await
+            .is_none()
+    );
+    assert!(
+        deadline
+            .wait(async { panic!("dispatched after expiry") })
+            .await
+            .is_none()
+    );
+}
+
+async fn page() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut lines = BufReader::new(&mut stream).lines();
+        assert!(
+            lines
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap()
+                .starts_with("GET / ")
+        );
+        while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+        let response = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\
+                         Content-Length: 7\r\nConnection: close\r\n\r\nTuesday";
+        stream.write_all(response).await.unwrap();
+    });
+    url
+}
+
+fn harness(script: Script) -> (AgentLoop, Arc<ScriptedProvider>) {
+    let adapter = Arc::new(ScriptedProvider::new(script));
+    let mut providers = RoleProviders::new(verona_catalog::snapshot::bundled().unwrap());
+    providers.register("anthropic", adapter.clone(), Credentials::None);
+    let config = verona_config::load::Loader::new()
+        .defaults(toml::toml! {
+            [roles.main]
+            [roles.summarizer]
+            [providers.priority]
+            global = ["anthropic"]
+            [providers.anthropic.roles.main]
+            model = "claude-opus-5-5"
+            [providers.anthropic.roles.summarizer]
+            model = "claude-sonnet-4-6"
+        })
+        .load()
+        .unwrap();
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(
+            ToolOrigin::Builtin,
+            Arc::new(verona_tools_web::fetch::WebFetch::new().unwrap()),
+        )
+        .unwrap();
+    let session = Session::create(SessionEnv::new(
+        Arc::new(SqliteJournal::open_in_memory().unwrap()),
+        Arc::new(MemoryObjectStore::new()),
+    ))
+    .unwrap();
+    let mut agent = AgentLoop::start_with_providers(
+        session,
+        LoopSetup {
+            adapter: adapter.clone(),
+            credentials: Credentials::None,
+            preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools),
+            tools: Arc::new(tools),
+            environment: None,
+            config: LoopConfig::new(ModelConfig::new("claude-opus-5-5")),
+        },
+        Some(&config),
+        providers,
+    )
+    .unwrap();
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::allow(ToolSelector::name("web_fetch")));
+    agent
+        .submit(&Item::text(Role::User, "Check the page."))
+        .unwrap();
+    (agent, adapter)
+}
+
+async fn times_out(
+    summary: Turn,
+    configure: impl FnOnce(&mut SchedulerConfig),
+) -> (FailureRecord, TransportOutcome) {
+    let fetch = Turn::new().tool_call(
+        "page",
+        "web_fetch",
+        json!({"url": page().await, "prompt":"What day?"}),
+    );
+    let script = Script::new().turn(fetch).turn(summary).turn(
+        Turn::new()
+            .expect(RequestMatcher::tool_result("page"))
+            .text("done"),
+    );
+    let (mut agent, adapter) = harness(script);
+    configure(&mut agent.scheduler);
+    let run = timeout(Duration::from_secs(6), agent.run())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.stop, LoopStop::EndTurn);
+    assert_eq!(run.operations.len(), 1);
+    assert_eq!(run.invocations.len(), 3);
+    adapter.assert_finished();
+    let requests = adapter.canonical_requests();
+    assert_eq!(requests.len(), 3);
+    let last = serde_json::to_string(&requests[2]).unwrap();
+    assert!(last.contains("timed out after 1s"));
+    assert!(!last.contains("Tuesday"));
+    let live = agent.session();
+    let replay = Session::open(live.env().clone(), live.id()).unwrap();
+    let op = replay.state().operations.get(run.operations[0]).unwrap();
+    assert_eq!(op.state, OperationState::Failed);
+    let invocation = replay.state().invocations.get(run.invocations[1]).unwrap();
+    assert_eq!(invocation.transport_attempts.len(), 1);
+    let attempt: TransportAttempt = read_object(&replay, invocation.transport_attempts[0]).unwrap();
+    assert!(attempt.provider_health.is_none());
+    let record: FailureRecord = read_object(&replay, invocation.error_ref.unwrap()).unwrap();
+    assert!(!record.interrupted);
+    assert_eq!(record.kind, verona_protocol::event::ErrorKind::Internal);
+    assert!(record.message.contains("deadline"));
+    (record, attempt.outcome)
+}
+
+#[tokio::test]
+async fn global_deadline_preserves_known_usage_from_a_stalled_summary() {
+    let delayed = Turn::new()
+        .tokens(11, 3)
+        .delay(Duration::from_secs(30))
+        .text("Tuesday");
+    let (failure, outcome) = times_out(delayed, |config| config.timeout = LIMIT).await;
+    assert!(matches!(outcome, TransportOutcome::GaveUp { .. }));
+    let usage = failure.partial.unwrap().usage;
+    assert_eq!(usage.input_tokens, Some(11));
+    assert_eq!(usage.output_tokens, Some(3));
+}
+
+#[tokio::test]
+async fn tool_deadline_can_expire_during_the_server_requested_retry_delay() {
+    let wait = Duration::from_secs(10);
+    let busy = Turn::error(ProviderError::Overloaded {
+        detail: ErrorDetail::new("busy"),
+        retry_after: Some(wait),
+    });
+    let (_, outcome) = times_out(busy, |config| {
+        config.tool_timeouts.insert(
+            "web_fetch".into(),
+            ToolTimeouts {
+                default: LIMIT,
+                maximum: LIMIT,
+            },
+        );
+    })
+    .await;
+    assert!(matches!(outcome, TransportOutcome::RetryScheduled {delay,..} if delay == wait));
+}

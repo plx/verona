@@ -10,7 +10,7 @@ use verona_model::{
     apply::{AnyEvent, Payload},
     control::ConfigLayer,
     event::{JournalEvent, RawEvent},
-    id::{AttemptId, ObjectRef},
+    id::{AttemptId, ObjectRef, OperationId},
     invocation::{InvocationInput, InvocationProgress, InvocationProgressed},
     operation::{OperationOutcomeUnknown, OperationSettled, OperationState},
     refs::ActorRef,
@@ -192,12 +192,13 @@ pub(super) fn project(
             };
             stream::finished(
                 step.invocation_id,
+                attribution.operation_id,
                 stream::completed(reason),
                 Some(&response),
             )
         }
         Payload::InvocationFailed(step) => {
-            let Some(event) = failed_invocation(store, &step)? else {
+            let Some(event) = failed_invocation(store, &step, attribution.operation_id)? else {
                 return Ok(None);
             };
             event
@@ -276,18 +277,21 @@ fn settled_tool(
 fn failed_invocation(
     store: &dyn ObjectStore,
     step: &InvocationProgressed,
+    operation: Option<OperationId>,
 ) -> Result<Option<Durable>, ApiError> {
     Ok(Some(match step.progress {
         InvocationProgress::Failed { error_ref } => {
             let failure: FailureRecord = read_object(store, error_ref)?;
             stream::finished(
                 step.invocation_id,
+                operation,
                 failure.outcome(),
                 failure.partial.as_ref(),
             )
         }
         InvocationProgress::OutcomeUnknown => stream::finished(
             step.invocation_id,
+            operation,
             verona_protocol::event::InvocationOutcome::Failed {
                 error: verona_protocol::event::ErrorInfo::new(
                     verona_protocol::event::ErrorKind::Internal,
