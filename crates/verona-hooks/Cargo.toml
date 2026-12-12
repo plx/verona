@@ -11,18 +11,18 @@ publish.workspace = true
 [dependencies]
 async-trait = { workspace = true }
 futures = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
-url = { workspace = true }
 verona-content = { workspace = true }
 verona-model = { workspace = true }
 verona-provider = { workspace = true }
 verona-tools = { workspace = true }
 
 [dev-dependencies]
-proptest = { workspace = true }
 wiremock = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

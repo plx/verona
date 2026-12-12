@@ -1,7 +1,5 @@
 //! Real agent-loop hook behavior and cold replay (#261).
 
-mod http;
-
 use super::*;
 use crate::{
     controls::read_object,
@@ -30,6 +28,8 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+
+mod http;
 
 #[derive(Default)]
 struct Trace {

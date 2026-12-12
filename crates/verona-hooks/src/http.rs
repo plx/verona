@@ -7,7 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use url::Url;
+use reqwest::Url;
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 
 use crate::{FailurePolicy, Handler, Outcome, Request};
