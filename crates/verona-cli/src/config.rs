@@ -113,6 +113,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             config.section::<verona_tools_patch::selection::EditPolicy>("editing")?;
             let roles = load_roles(&config)?;
             verona_decision::rules::RulesBackend::from_config(&config)?;
+            verona_core::decisions::shadow::Config::local_rules(&host)?;
             verona_decision::local::LocalBackend::from_config(&host)?;
             let execution = config.execution_settings()?;
             verona_lsp::registry::Registry::from_config(&config)?;
