@@ -1,5 +1,4 @@
-//! Span helpers and naming conventions. Owned by #74 (Logging and tracing
-//! setup).
+//! Span helpers and naming conventions (#74, #631).
 //!
 //! Every span Verona opens for a unit of work from the data model comes from
 //! one of the helpers here, so names and fields stay uniform across crates
@@ -18,15 +17,15 @@
 //! | `session` | [`session_span`] | `session_id` |
 //! | `attempt` | [`attempt_span`] | `attempt_id`, `scope_id` |
 //! | `invocation` | [`invocation_span`] | `invocation_id`, `provider`, `model`, `outcome` (later), `input_tokens` (later), `output_tokens` (later) |
-//! | `operation` | [`operation_span`] | `operation_id`, `kind`, `name`, `outcome` (later) |
+//! | `operation` | [`operation_span`] | `operation_id`, `kind`, `operation_name`, `outcome` (later) |
 //!
 //! - `session` covers the work done for one session journal.
 //! - `attempt` covers one execution of a scope.
 //! - `invocation` covers one model inference, from preparing the request to
 //!   the end of the response stream, retries included.
 //! - `operation` covers one tool call, script, background job, or other
-//!   execution. `kind` is an [`OperationKind`]; `name` is the tool or job
-//!   name.
+//!   execution. `kind` is an [`OperationKind`]. `operation_name` is the tool
+//!   or job name. JSON reserves `name` for the span itself.
 //! - `outcome` is an [`Outcome`]: `ok`, `error`, or `cancelled`.
 //!
 //! The names and fields are also exported as constants in [`names`] and
@@ -82,7 +81,7 @@ pub mod fields {
     /// The [`OperationKind`](super::OperationKind) of an operation.
     pub const KIND: &str = "kind";
     /// The tool, script, or job name of an operation.
-    pub const NAME: &str = "name";
+    pub const NAME: &str = "operation_name";
     /// The [`Outcome`](super::Outcome) of an invocation or operation.
     pub const OUTCOME: &str = "outcome";
 }
@@ -136,9 +135,9 @@ impl Outcome {
     }
 }
 
-/// Opens the `session` span.
+/// Opens the `session` span as a root, independent of other active writers.
 pub fn session_span(session_id: impl Display) -> Span {
-    tracing::info_span!("session", session_id = %session_id)
+    tracing::info_span!(parent: None, "session", session_id = %session_id)
 }
 
 /// Opens the `attempt` span for one execution of `scope_id`.
@@ -165,7 +164,7 @@ pub fn operation_span(operation_id: impl Display, kind: OperationKind, name: &st
         "operation",
         operation_id = %operation_id,
         kind = kind.as_str(),
-        name,
+        operation_name = name,
         outcome = Empty,
     )
 }
@@ -177,8 +176,32 @@ pub fn record_outcome(span: &Span, outcome: Outcome) {
 
 /// Records token usage on an invocation span.
 pub fn record_usage(span: &Span, input_tokens: u64, output_tokens: u64) {
-    span.record(fields::INPUT_TOKENS, input_tokens);
-    span.record(fields::OUTPUT_TOKENS, output_tokens);
+    record_counts(span, Some(input_tokens), Some(output_tokens));
+}
+
+pub(crate) fn record_counts(span: &Span, input: Option<u64>, output: Option<u64>) {
+    if let Some(input) = input {
+        span.record(fields::INPUT_TOKENS, input);
+    }
+    if let Some(output) = output {
+        span.record(fields::OUTPUT_TOKENS, output);
+    }
+}
+
+/// The engine can move a writer to another worker thread. Use the original
+/// dispatcher for both new children and their terminal events. The
+/// synchronous closure cannot keep a span guard across an await.
+pub(crate) fn within<T>(parent: &Span, work: impl FnOnce() -> T) -> Option<T> {
+    parent.with_subscriber(|(_, dispatcher)| {
+        tracing::dispatcher::with_default(dispatcher, || parent.in_scope(work))
+    })
+}
+
+pub(crate) fn finished(span: &Span, outcome: Outcome) {
+    within(span, || {
+        record_outcome(span, outcome);
+        tracing::info!("finished");
+    });
 }
 
 #[cfg(test)]
@@ -283,7 +306,7 @@ mod tests {
         });
         assert!(
             out.contains(
-                r#"operation{operation_id=op-9 kind="script" name="build" outcome="cancelled"}"#
+                r#"operation{operation_id=op-9 kind="script" operation_name="build" outcome="cancelled"}"#
             ),
             "{out}"
         );
