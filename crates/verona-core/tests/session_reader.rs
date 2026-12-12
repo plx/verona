@@ -99,6 +99,7 @@ async fn live_and_every_reconnect_cursor_agree_with_cold_replay() {
     }
     assert!(!active);
     let durable: Vec<_> = seen.into_iter().filter(ClientEvent::is_durable).collect();
+    check_transcript_pages(&reader, &durable);
     let kinds: Vec<_> = durable.iter().map(ClientEvent::kind).collect();
     assert_eq!(
         kinds,
@@ -146,6 +147,28 @@ async fn live_and_every_reconnect_cursor_agree_with_cold_replay() {
                 .filter(|e| e.seq().unwrap() > after)
                 .cloned()
                 .collect::<Vec<_>>()
+        );
+    }
+}
+
+// Include a one-event page for each tool settlement so that replay must
+// find the corresponding request before the lower cursor (#672).
+fn check_transcript_pages(reader: &SessionReader, durable: &[ClientEvent]) {
+    let head = reader.head().expect("final journal position");
+    assert_eq!(
+        reader
+            .transcript(Seq::ZERO, head)
+            .expect("complete transcript"),
+        durable
+    );
+    for event in durable {
+        let through = event.seq().expect("durable event position");
+        let after = Seq::new(through.get() - 1);
+        assert_eq!(
+            reader
+                .transcript(after, through)
+                .expect("single-event transcript"),
+            std::slice::from_ref(event)
         );
     }
 }
