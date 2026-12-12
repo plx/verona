@@ -285,11 +285,20 @@ Use the other scope tools when the next step changes the direction of the work.
 | Tool | When to call it |
 | --- | --- |
 | `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. A signal from the root attempt goes to the user. |
+| `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. |
 | `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. |
 | `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
 | `scope_fold` | Request the offered positions, then give a cut, the retroactive goal and an optional outcome. To show a trace, select tool call IDs from the covered work and note IDs for stated facts. |
 | `scope_note` | Save a finding with optional metadata. Its ID remains available after a fold or unwind. |
 | `scope_export` | Register an artifact by kind and describe its contents, dependencies, and lifetime. The closing outcome links the attempt's own exports. |
+
+For example, an investigation might narrow from finding a failing test to
+reproducing a specific race. An approved `scope_succeed` supersedes the
+top attempt and returns a new handle. Its predecessor's grants expire.
+The new goal keeps the same parent and working history. A later finish
+answers the original `scope_enter` call. Command templates and automated
+repair checks keep their own completion criteria. Older sessions retain
+the tool list they started with.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
@@ -560,8 +569,17 @@ From the project that owns the session, use the context view to see the current 
 
 ```sh
 verona inspect context
+verona inspect scopes
 verona inspect scopes --json
 ```
+
+The scopes view shows each attempt’s goal or brief, its narrative and the
+available result projections. The context view shows the projection selected
+for that revision. Both commands display plain scope text on a single line,
+escaping control characters. Mixed content and unrecognized fields stay
+visible in their stored form. Add `--json` to retain the original scope
+strings, including serialized content items. Context estimates still use
+the recorded projection.
 
 These views default to the most recently used session in the project. Supply `--session` to choose another session or `-C` to locate the project from another directory. The example commands assume `verona` is on your `PATH`. For a local build, use `./target/debug/verona`.
 
@@ -609,6 +627,27 @@ budget, send a request or store a new invocation.
 Treat the body and its source map as private session data. For a past
 invocation, use `verona inspect invocation` to read the frozen bytes and
 dispatch status.
+
+### Inspect history from Rust
+
+Save the preview's journal position to see which scopes, controls and
+invocations were in effect at that point. With the same `SessionReader`,
+you can later compare that state with a newer one.
+
+```rust
+let then = reader.state_at(view.as_of_seq)?;
+let end = reader.head()?;
+let changes = reader.events(view.as_of_seq, end)?;
+let now = reader.state_at(end)?;
+```
+
+The event list starts just after the preview and includes the event at
+`end`. It contains the recorded envelopes, including internal facts and
+unrecognized versions. Treat them as private session data. Use
+`verona_model::id::Seq::ZERO` as the lower bound to start at the first
+event. Equal bounds return an empty list. A state needs a committed
+position starting at 1. Reversed ranges and positions beyond the current
+head return errors. These reads do not restart work or change the session.
 
 ### Retrieve archived work in a session
 

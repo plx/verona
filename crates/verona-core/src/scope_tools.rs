@@ -1,4 +1,4 @@
-//! Model-facing scope tools and scope-result materialization (#113).
+//! Model-facing scope tools and scope-result materialization (#113, #657).
 
 pub mod materialize;
 
@@ -28,12 +28,13 @@ pub(crate) use lifecycle::{ScopeCall, separate_decision};
 pub(crate) use records::artifacts;
 
 /// Instructions supplied in the epoch that advertises the scope tools.
-pub const SCOPE_GUIDANCE: &str = "Use scope_enter to open a subtask with a clear goal and success criteria. Its reply gives the attempt handle and goal brief. Work normally inside the scope. Use scope_finish to close the current attempt and tell the parent what it needs to continue. A rejected finish leaves the attempt open so you can revise it. Use scope_retry for another try. Ask scope_rewind or scope_fold for the offered cuts before choosing one.";
+pub const SCOPE_GUIDANCE: &str = "Use scope_enter to open a subtask with a clear goal and success criteria. Its reply gives the attempt handle and goal brief. Work normally inside the scope. Use scope_finish to close the current attempt and tell the parent what it needs to continue. A rejected finish leaves the attempt open so you can revise it. Use scope_succeed to revise your current goal in place and keep the work so far. Use scope_retry for another try at the same goal. Ask scope_rewind or scope_fold for the offered cuts before choosing one.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     Enter,
     Finish,
+    Succeed,
     Retry,
     Rewind,
     Fold,
@@ -42,7 +43,7 @@ pub(crate) enum Command {
     Export,
 }
 
-const COMMANDS: [Command; 8] = [
+const COMMANDS: [Command; 9] = [
     Command::Enter,
     Command::Finish,
     Command::Retry,
@@ -51,6 +52,7 @@ const COMMANDS: [Command; 8] = [
     Command::Raise,
     Command::Note,
     Command::Export,
+    Command::Succeed,
 ];
 
 static TOOLS: LazyLock<Vec<(Command, Arc<dyn Tool>)>> = LazyLock::new(|| {
@@ -107,7 +109,7 @@ impl Command {
         match self {
             Self::Note | Self::Export => false,
             Self::Rewind | Self::Fold => arguments.get("cut").is_some(),
-            Self::Enter | Self::Finish | Self::Retry | Self::Raise => true,
+            Self::Enter | Self::Finish | Self::Succeed | Self::Retry | Self::Raise => true,
         }
     }
 }
@@ -127,6 +129,7 @@ impl Tool for Command {
         match self {
             Self::Enter => "scope_enter",
             Self::Finish => "scope_finish",
+            Self::Succeed => "scope_succeed",
             Self::Retry => "scope_retry",
             Self::Rewind => "scope_rewind",
             Self::Fold => "scope_fold",
@@ -161,6 +164,9 @@ impl Tool for Command {
             }
             Self::Enter => {
                 "Open a nested attempt. Give its full goal, including success criteria. Optionally supply a shorter brief and a JSON Schema for the structured outcome."
+            }
+            Self::Succeed => {
+                "Revise the current model-created goal while keeping the work so far. Give the new full goal and success criteria, including any brief, signal hints and outcome schema that should apply. The prior attempt ends and its grants expire."
             }
             Self::Finish => {
                 "Close the current attempt and replace its region with the outcome. Supply a narrative, structured data, both, or neither as the goal and outcome contract require."
@@ -197,7 +203,7 @@ impl Tool for Command {
             Self::Retry => {
                 json!({"type":"object","properties":{"attempt":{"type":"string"},"placement":{"enum":["resume","result","head"]},"lessons":{"type":"string"}},"additionalProperties":false})
             }
-            Self::Enter => json!({"type":"object","properties":{
+            Self::Enter | Self::Succeed => json!({"type":"object","properties":{
                 "goal":{"type":"string","minLength":1}, "brief":{"type":"string","minLength":1},
                 "signal_hints":{"type":"array","items":{"type":"string","minLength":1}},"outcome_contract":{"anyOf":[{"type":"object"},{"type":"boolean"}]}
             },"required":["goal"],"additionalProperties":false}),
