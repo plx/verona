@@ -42,6 +42,7 @@ struct Writer<'a> {
 // constraints are still checked by the host against the original schema.
 #[derive(Default)]
 struct Object<'a> {
+    requires_mapping: bool,
     fields: BTreeMap<&'a str, &'a Value>,
     required: BTreeSet<&'a str>,
     extra: Option<&'a Value>,
@@ -50,6 +51,7 @@ struct Object<'a> {
 
 impl<'a> Object<'a> {
     fn collect(&mut self, schema: &'a Value) {
+        self.requires_mapping |= schema.get("type").and_then(Value::as_str) == Some("object");
         for part in array(schema, "allOf") {
             self.collect(part);
         }
@@ -87,11 +89,13 @@ impl Writer<'_> {
     fn parameters(&mut self, schema: &Value) -> String {
         let mut object = Object::default();
         object.collect(schema);
-        if object.fields.keys().any(|key| !keyword_candidate(key))
-            || !alternatives(schema).is_empty()
-        {
+        if !alternatives(schema).is_empty() {
             let annotation = self.annotation(schema);
             return format!("arguments: {annotation}, /");
+        }
+        // The host call convention itself requires a dictionary at the root.
+        if object.fields.keys().any(|key| !keyword_candidate(key)) {
+            return format!("arguments: {}, /", self.dictionary(&object));
         }
         let mut params = Vec::new();
         if !object.fields.is_empty() {
@@ -141,7 +145,9 @@ impl Writer<'_> {
         }
         let mut object = Object::default();
         object.collect(schema);
-        if !object.fields.is_empty() {
+        // An allOf conjunct may require an object. Properties and required
+        // alone constrain only objects and still admit every non-object.
+        if object.requires_mapping {
             return self.dictionary(&object);
         }
         // Recursion left by the local reference resolver is opaque here.
@@ -160,6 +166,9 @@ impl Writer<'_> {
             "boolean" => "bool".into(),
             "string" => "str".into(),
             "null" => "None".into(),
+            // With a tuple prefix, items only applies to the remaining
+            // positions. The original validator checks each index.
+            "array" if !array(schema, "prefixItems").is_empty() => "list[Any]".into(),
             "array" => format!("list[{}]", self.annotation(&schema["items"])),
             "object" => {
                 let mut object = Object::default();

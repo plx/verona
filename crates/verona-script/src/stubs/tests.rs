@@ -281,6 +281,35 @@ fn typed_results_and_map_arguments_are_rendered_without_leaking_descriptions() {
 }
 
 #[test]
+fn object_keywords_do_not_exclude_scalars_without_an_object_type() {
+    let fields = json!({"properties":{"name":{"type":"string"}},"required":["name"]});
+    for item in [fields.clone(), json!({"allOf":[fields]})] {
+        let tree = build(json!({"properties":{"item":item},"required":["item"]}));
+        assert!(tree.declarations().contains("item: Any"));
+        for value in [
+            json!(42),
+            json!(null),
+            json!(false),
+            json!([]),
+            json!({"name":"a"}),
+        ] {
+            assert!(
+                tree.checked_name("tool_read", &json!({"item":value}))
+                    .is_ok()
+            );
+        }
+        for invalid in [json!({}), json!({"name":42})] {
+            assert!(
+                tree.checked_name("tool_read", &json!({"item":invalid}))
+                    .is_err()
+            );
+        }
+    }
+    let tree = build(json!({"properties":{"item":{"allOf":[{"type":"object"}, fields]}}}));
+    assert!(tree.declarations().contains(r#"{"name": str}"#));
+}
+
+#[test]
 fn dictionary_stubs_allow_pattern_keys_and_the_schema_checks_their_names_and_values() {
     let tree = build(json!({
         "type":"object",
@@ -491,6 +520,39 @@ mod worker {
         assert!(
             matches!(next.resume(HostReply::Value(json!(true))).unwrap(), Step::Complete(answer) if answer == json!(true))
         );
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Monty worker"]
+    fn conditional_keywords_do_not_narrow_other_valid_values_before_dispatch() {
+        let typed = runtime().with_stubs(build(json!({
+            "type":"object",
+            "properties":{
+                "item":{"properties":{"name":{"type":"string"}},"required":["name"]},
+                "row":{"type":"array","prefixItems":[{"type":"string"}],"items":{"type":"integer"}}
+            }
+        })));
+        for (source, expected) in [
+            ("item=42", json!({"item":42})),
+            ("item=None", json!({"item":null})),
+            ("item={'name':'a'}", json!({"item":{"name":"a"}})),
+            ("row=['a', 1]", json!({"row":["a",1]})),
+        ] {
+            let Step::Suspended(call) = typed
+                .start(&format!("await tool_read({source})"), LIMITS)
+                .unwrap()
+            else {
+                panic!("expected a validated call")
+            };
+            assert_eq!(call.call().arguments, &expected);
+        }
+        for bad in ["item={}", "item={'name':42}", "row=[1]", "row=['a','b']"] {
+            let result = typed.start(&format!("await tool_read({bad})"), LIMITS);
+            assert!(
+                matches!(result, Err(RuntimeError::Script(_))),
+                "{bad}: {result:?}"
+            );
+        }
     }
 
     #[test]

@@ -70,6 +70,11 @@ their values, while `false` closes the dictionary. Pattern keys are checked
 by the original JSON Schema validator. These declarations run only in the
 worker's type checker and require no Python packages on the host.
 
+A nested schema with `properties` or `required` can accept a number,
+boolean, array or null unless it also requires an object. The checker
+keeps these values open. It leaves per-position constraints for arrays
+with `prefixItems` to the original validator as well.
+
 Install the snapshot with `runtime.with_stubs(stubs)`. Monty checks the
 entire script before the first operation, so a bad argument in a later
 line can prevent an earlier call. The adapter maps checked calls back to
