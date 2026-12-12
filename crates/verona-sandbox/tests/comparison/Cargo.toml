@@ -1,0 +1,25 @@
+[package]
+name = "verona-sandbox-comparison"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Like the ACP reference client, keep the spike's serde_json/preserve_order
+# out of the harness. No sandbox implementation is selected by this test.
+[workspace]
+resolver = "3"
+
+[workspace.dependencies]
+nono = { version = "=0.83.0", default-features = false }
+
+[dependencies]
+nono.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "deny"
+pedantic = "deny"
