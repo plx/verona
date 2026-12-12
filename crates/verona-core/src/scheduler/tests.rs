@@ -1173,6 +1173,16 @@ async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions(
         .unwrap();
     agent.scheduler.secrets.add_credential("1");
     agent.scheduler.secrets.add_credential("0");
+    // Reuse the same bytes from a prior text object (#664). The check's
+    // projection remains a canonical item even when the store deduplicates it.
+    let line = "Check passed: test -f marker";
+    agent
+        .session()
+        .put(
+            &verona_store::objects::MediaType::TEXT_UTF8,
+            &serde_json::to_vec(&verona_content::item::Item::text(Role::User, line)).unwrap(),
+        )
+        .unwrap();
     let outcome = agent.run().await.unwrap();
     assert_eq!(outcome.operations.len(), 4);
     for index in [1, 3] {
@@ -1195,5 +1205,5 @@ async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions(
             closed.push(headline.unwrap());
         }
     }
-    assert_eq!(closed, ["Check passed: test -f marker"]);
+    assert_eq!(closed, [line]);
 }

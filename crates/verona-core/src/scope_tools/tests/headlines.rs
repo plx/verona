@@ -52,7 +52,7 @@ fn check_headline(s: &Session, outcome: &Outcome, author: InvocationId, text: &s
 #[tokio::test]
 async fn a_finish_keeps_the_result_and_replays_the_exact_line_only_when_supplied() {
     let line = r#"  {"summary":"読み込み ✓"}  "#;
-    for headline in [Some(line), None] {
+    for (headline, prior_text) in [(Some(line), false), (Some(line), true), (None, false)] {
         let mut args = json!({"narrative":"Found the parser bug.","structured":true});
         if let Some(line) = headline {
             args["headline"] = json!(line);
@@ -76,6 +76,14 @@ async fn a_finish_keeps_the_result_and_replays_the_exact_line_only_when_supplied
                     .text("done"),
             );
         let (mut agent, model) = engine(script, ApprovalMode::AcceptAll);
+        if prior_text {
+            // The store retains the media type of the first writer per digest.
+            let bytes = serde_json::to_vec(&Item::text(Role::User, line)).unwrap();
+            agent
+                .session()
+                .put(&verona_store::objects::MediaType::TEXT_UTF8, &bytes)
+                .unwrap();
+        }
         let reader = agent.session().reader();
         let subscription = reader.subscribe(Seq::ZERO).unwrap();
         let run = agent.run().await.unwrap();
