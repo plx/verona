@@ -17,7 +17,6 @@ use verona_context::compaction::{self, Handoff};
 use verona_model::{
     apply::Payload,
     control::ApprovalMode,
-    entry::EntryBody,
     event::Attribution,
     id::{EntryId, ObjectRef, RevisionId},
     invocation::{InvocationInput, InvocationProgress, InvocationProgressed},
@@ -182,21 +181,10 @@ impl Pending {
                         visible(&item.request.item.content)
                     ));
                 } else if !e.body.is_scope_marker() {
-                    if let EntryBody::Content {
-                        content_ref,
-                        source_refs,
-                        ..
-                    } = &e.body
-                        && source_refs.iter().any(|source| match source {
-                            SourceRef::Message { message_id } => s
-                                .state()
-                                .inbox
-                                .get(*message_id)
-                                .is_some_and(|message| message.received.from == ActorRef::User),
-                            _ => false,
-                        })
+                    if let Some(content) =
+                        crate::inputs::user_message_content(&s.state().inbox, &e.body)
                     {
-                        focus = Some((*content_ref, e.id(), visible(&item.request.item.content)));
+                        focus = Some((content, e.id(), visible(&item.request.item.content)));
                     }
                     kept.items.push(item.request);
                 }

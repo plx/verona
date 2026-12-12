@@ -9,8 +9,10 @@ use verona_content::{
 };
 use verona_exec::env::Environment;
 use verona_model::{
+    entry::EntryBody,
     id::{ObjectRef, OperationId},
-    refs::ActorRef,
+    refs::{ActorRef, SourceRef},
+    state::InboxProjection,
 };
 use verona_prompt::{
     attachments::{Attachment, AttachmentLimits, AttachmentResolver},
@@ -22,6 +24,25 @@ use verona_protocol::{
     event::{ErrorInfo, ErrorKind},
 };
 use verona_store::objects::Digest;
+
+/// Resolve the content from a recorded user receipt, even after a carry.
+/// Notices and peer messages can also be rendered in the user role (#665, #666).
+pub(crate) fn user_message_content(inbox: &InboxProjection, body: &EntryBody) -> Option<ObjectRef> {
+    let EntryBody::Content {
+        content_ref,
+        source_refs,
+        ..
+    } = body
+    else {
+        return None;
+    };
+    source_refs.iter().find_map(|source| {
+        let SourceRef::Message { message_id } = source else {
+            return None;
+        };
+        (inbox.get(*message_id)?.received.from == ActorRef::User).then_some(*content_ref)
+    })
+}
 
 /// Additional metadata in the immutable message item. Earlier items contain
 /// only `role` and `content`, which still decode identically.
