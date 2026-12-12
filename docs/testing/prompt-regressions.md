@@ -1,0 +1,111 @@
+# Prompt regressions
+
+Run the same [five tasks](../../crates/verona-testkit/tests/prompt-regressions/tasks-v1.json)
+before and after changing a prompt or tool description. Start from the
+repository root with a clean checkout. This command uses a local provider
+and a scripted decision backend. It needs no keys.
+
+```sh
+out=$(mktemp -d)
+VERONA_REGRESSION_PROVIDER=fixture \
+VERONA_REGRESSION_REVISION="$(git rev-parse HEAD)" \
+VERONA_REGRESSION_REPORT="$out/report.json" \
+cargo test --locked -p verona-cli --test run prompt_regressions::write_report \
+  -- --ignored --exact --nocapture
+jq '.headless | {score, tasks}' "$out/report.json"
+```
+
+The writer skips a run without a destination and refuses to replace a
+file. Keep reports private, especially when replaying personal observations.
+Read the score even when the command succeeds. Compare runs with matching
+`headless.tasks_hash`, model and budgets. Inspect task IDs that went from
+`passed: true` to `false`, including runs lost to timeouts or errors.
+
+## Read the headless score
+
+Each task starts `verona run` in a new temporary project with an isolated
+home, plan mode and a stream of JSON events. The tasks cover project
+instructions, a user override, reading one file, finding a Markdown path
+and searching file contents. The runner checks the last completed reply
+against the independently authored answer. It also checks the exact tool
+sequence, successful execution and the expected marker in the tool result.
+A task that needs no tool must make no calls. All five tasks count toward
+the score. Each row includes its status and, when available, answer and
+tool checks and reported token counts. Raw model prose stays out of the
+report.
+
+The local fixture reads the lowered provider request and answers from
+the supplied evidence. It checks that the requested tools have descriptions
+and the parameters it needs. Its token counts are synthetic. A score of
+`5/5` here shows the CLI delivered the expected evidence and tools.
+Judging how a model interprets new wording requires an authorized live run.
+
+## Compare decision contexts
+
+The `decisions` section keeps the [decision runner's](decision-evaluation.md)
+frozen plan, grouped route counts, per-case outcomes, missing predictions,
+failures and historical agreement. Keep representative and challenge
+samples separate. Use `predicted / cases` for coverage and
+`exact / compared` for labeled accuracy when the denominators are nonzero.
+Check mistaken eligibility even when overall accuracy improves.
+
+```sh
+jq '.decisions.groups[] | {sample, strategy, variant, trial, counts}' "$out/report.json"
+jq '.decisions.context_pairs[] | select(.change == "regressed" or .change == "lost_coverage")' "$out/report.json"
+```
+
+The default checks 77 synthetic development cases with the deterministic,
+direct and decomposed strategies. Scripted probabilities only exercise
+the pipeline. The `development_probes` rows highlight four cases from the
+[development pilot](https://github.com/plx/verona/issues/553) covering a
+shared review, upload, build script publication and a path outside the
+workspace. Their labels come from the frozen corpus.
+
+Each `context_pairs` row compares one representation with the compact
+version of the same proposal in the same family, sample, strategy and trial.
+Review `scoped` and `long` separately from `reconstruction`, where authority
+evidence can be missing. A regression means a previously correct route
+became incorrect. Missing coverage, missing labels and unmatched variants
+have separate outcomes.
+
+### Replay recorded decisions
+
+For an offline example with recorded provider responses, use the reviewed
+Snap fixture. Supply the directory to the same command as above with a
+fresh output path.
+
+```sh
+f=crates/verona-testkit/tests/decision-evaluation
+mkdir "$out/replay"
+cp "$f/seed-v1.json" "$out/replay/corpus.json"
+cp "$f/snap-plan.json" "$out/replay/plan.json"
+cp "$f/snap-v1.jsonl" "$out/replay/observations.jsonl"
+VERONA_REGRESSION_REPLAY="$out/replay" \
+VERONA_REGRESSION_PROVIDER=fixture \
+VERONA_REGRESSION_REVISION="$(git rev-parse HEAD)" \
+VERONA_REGRESSION_REPORT="$out/replayed.json" \
+cargo test --locked -p verona-cli --test run prompt_regressions::write_report \
+  -- --ignored --exact --nocapture
+```
+
+Use one frozen plan, its matching complete corpus and an uncompressed log
+per run. For a holdout, pass the precommitted freeze digest in
+`VERONA_REGRESSION_CONFIRM`. Keep tuning on development cases. A saved
+answer supplies an observation only. Comparing new questions or models
+requires matching observations for each candidate. The report performs no
+decision API calls, threshold fitting or policy updates.
+
+## Optional live headless run
+
+Only run this manually with authorization and a budget for all five tasks.
+Keep the ignored test and the provider settings out of CI. Set
+`ANTHROPIC_API_KEY` privately, then replace `fixture` with `anthropic` in the
+first command and supply an exact `VERONA_REGRESSION_MODEL` and a positive
+integer `VERONA_REGRESSION_TASK_MICROUSD` for each task. Keep the revision
+and use a fresh report path. The decision portion stays offline.
+
+Each task allows three model invocations, 60,000 tokens, 30 seconds of
+session time and a 40-second process timeout. The host checks the cost in
+millionths of a US dollar per task. Token and cost accounting depends on
+reported usage, so the final response can cross a limit. Allow for provider
+retries and partial work on timeout. See [session budgets](../user-guide.md).
