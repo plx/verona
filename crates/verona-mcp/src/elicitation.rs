@@ -45,7 +45,7 @@ pub(super) async fn call(
         } else {
             peer.call_tool_once(request.clone())
                 .await
-                .map_err(crate::failed)?
+                .map_err(crate::connection::request_failed)?
         };
         let input = match response {
             CallToolResponse::Complete(result) => return Ok(result),
@@ -106,13 +106,13 @@ async fn interactive(
             PeerRequestOptions::no_options().with_meta(meta),
         )
         .await
-        .map_err(crate::failed)?;
+        .map_err(crate::connection::request_failed)?;
     let mut pending = Pending(Some(call));
     let result = (&mut pending.0.as_mut().expect("in-flight request").rx).await;
     pending.0 = None;
     let result = result
         .map_err(|_| ToolError::failed("MCP tool connection closed"))?
-        .map_err(crate::failed)?;
+        .map_err(crate::connection::request_failed)?;
     match result {
         ServerResult::CallToolResult(result) => Ok(CallToolResponse::Complete(result)),
         ServerResult::InputRequiredResult(input) => Ok(CallToolResponse::InputRequired(input)),
