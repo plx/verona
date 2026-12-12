@@ -2,6 +2,7 @@
 
 pub mod materialize;
 
+pub(crate) mod cost;
 mod cuts;
 mod inputs;
 mod lifecycle;

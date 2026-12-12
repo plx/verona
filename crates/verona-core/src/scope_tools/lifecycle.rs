@@ -69,6 +69,38 @@ impl From<verona_model::transition::TransitionError> for DraftError {
     }
 }
 
+// Freeze the estimate and verdict before committing the accepted cut (#654).
+fn accepted(
+    session: &Session,
+    at: EventRef,
+    mode: ApprovalMode,
+    mut transition: ContextTransition,
+    result: ToolResult,
+) -> Result<ScopeAction, LoopError> {
+    super::cost::record(session, session.state(), &mut transition)?;
+    let mut events = Vec::new();
+    if mode == ApprovalMode::Manual {
+        let Some(LifecycleDecision::Embedded { proposal, verdict }) = transition.decision.take()
+        else {
+            unreachable!("the validated scope command has an embedded decision");
+        };
+        transition.decision = Some(LifecycleDecision::Recorded {
+            proposal_id: proposal.id,
+        });
+        events = separate_decision(session, *proposal, *verdict);
+    }
+    events.push(EventDraft::new(
+        at.event_id,
+        ActorRef::Harness,
+        Payload::ContextTransitionCommitted(Box::new(transition)),
+    ));
+    Ok(ScopeAction {
+        result,
+        events,
+        replaces_result: true,
+    })
+}
+
 impl ScopeCall<'_> {
     pub(crate) fn propose(
         &self,
@@ -142,29 +174,8 @@ impl ScopeCall<'_> {
                 verdict: Box::new(verdict.clone()),
             };
             match self.build(session, at, &author, top, decision) {
-                Ok((mut transition, result)) => {
-                    let mut events = Vec::new();
-                    if mode == ApprovalMode::Manual {
-                        let Some(LifecycleDecision::Embedded { proposal, verdict }) =
-                            transition.decision.take()
-                        else {
-                            unreachable!("the validated scope command has an embedded decision");
-                        };
-                        transition.decision = Some(LifecycleDecision::Recorded {
-                            proposal_id: proposal.id,
-                        });
-                        events = separate_decision(session, *proposal, *verdict);
-                    }
-                    events.push(EventDraft::new(
-                        at.event_id,
-                        ActorRef::Harness,
-                        Payload::ContextTransitionCommitted(Box::new(transition)),
-                    ));
-                    return Ok(ScopeAction {
-                        result,
-                        events,
-                        replaces_result: true,
-                    });
+                Ok((transition, result)) => {
+                    return accepted(session, at, mode, transition, result);
                 }
                 Err(DraftError::Refuse(message)) => refusal = Some(message),
                 Err(DraftError::Engine(e)) => return Err(*e),

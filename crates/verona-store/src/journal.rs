@@ -1,6 +1,6 @@
 //! The session journal: a durable, ordered, append-only event log per session.
 //!
-//! Owned by #70: SQLite journal: append-only events with expected-head checks.
+//! SQLite journal with expected-head checks (#70) and bounded reads (#661).
 //!
 //! Each session's events carry a sequence number ([`Seq`]) that counts from 1
 //! with no gaps. A session's *head* is the sequence number of its last event,
@@ -383,17 +383,37 @@ pub trait Journal: Send + Sync {
     /// event or a column disagrees with it, and otherwise as for
     /// [`Journal::read`].
     fn read_events(&self, session: &SessionId, after: Seq) -> Result<Vec<RawEvent>, JournalError> {
-        self.read(&session.to_string(), after)?
-            .into_iter()
-            .map(|row| {
-                row.to_raw().map_err(|source| JournalError::CorruptRow {
-                    session: row.session.clone(),
-                    seq: row.seq,
-                    source,
-                })
-            })
-            .collect()
+        decode_rows(self.read(&session.to_string(), after)?)
     }
+
+    /// Reads the stored envelopes in `(after, through]` (spec 16, #661).
+    /// Only selected payloads are decoded. The default filters the rows from
+    /// [`Self::read`]. SQLite applies both bounds in the query.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::read_events`], limited to the selected envelopes.
+    fn read_events_through(
+        &self,
+        session: &SessionId,
+        after: Seq,
+        through: Seq,
+    ) -> Result<Vec<RawEvent>, JournalError> {
+        let rows = self.read(&session.to_string(), after)?;
+        decode_rows(rows.into_iter().take_while(|row| row.seq <= through))
+    }
+}
+
+fn decode_rows(rows: impl IntoIterator<Item = StoredEvent>) -> Result<Vec<RawEvent>, JournalError> {
+    rows.into_iter()
+        .map(|row| {
+            row.to_raw().map_err(|source| JournalError::CorruptRow {
+                session: row.session.clone(),
+                seq: row.seq,
+                source,
+            })
+        })
+        .collect()
 }
 
 /// A [`Journal`] that keeps every session in one SQLite database.
@@ -481,22 +501,21 @@ impl SqliteJournal {
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
 
-impl Journal for SqliteJournal {
-    fn head(&self, session: &str) -> Result<Seq, JournalError> {
-        head_of(&self.conn(), session)
-    }
-
-    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+    fn read_rows(
+        &self,
+        session: &str,
+        after: Seq,
+        through: i64,
+    ) -> Result<Vec<StoredEvent>, JournalError> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
             "SELECT seq, event_id, kind, schema_version, recorded_at, payload
              FROM events
-             WHERE session_id = ?1 AND seq > ?2
+             WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3
              ORDER BY seq",
         )?;
-        let rows = stmt.query_map((session, to_sql_seq(after)?), |row| {
+        let rows = stmt.query_map((session, to_sql_seq(after)?, through), |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -520,6 +539,26 @@ impl Journal for SqliteJournal {
             })
         })
         .collect()
+    }
+}
+
+impl Journal for SqliteJournal {
+    fn head(&self, session: &str) -> Result<Seq, JournalError> {
+        head_of(&self.conn(), session)
+    }
+
+    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+        self.read_rows(session, after, i64::MAX)
+    }
+
+    fn read_events_through(
+        &self,
+        session: &SessionId,
+        after: Seq,
+        through: Seq,
+    ) -> Result<Vec<RawEvent>, JournalError> {
+        let end = i64::try_from(through.get()).unwrap_or(i64::MAX);
+        decode_rows(self.read_rows(&session.to_string(), after, end)?)
     }
 
     fn append_with(
@@ -1083,6 +1122,36 @@ mod tests {
                 serde_json::from_slice(&rows[0].payload).expect("payload is JSON");
             assert_eq!(stored["data"]["title"], "title 2");
             assert_eq!(stored["seq"], 2);
+        }
+
+        #[test]
+        fn a_range_selects_only_the_requested_session_and_envelopes() {
+            let ids = SequentialIdGen::new();
+            let journal = SqliteJournal::open_in_memory().expect("journal");
+            let id: SessionId = ids.next_id();
+            let other: SessionId = ids.next_id();
+            let selected = raw(id, 2, ids.next_id());
+            let second = NewEvent::from_stored(&selected.to_stored().expect("encode"));
+            journal
+                .append(
+                    &id.to_string(),
+                    Seq::ZERO,
+                    &[event("earlier"), second, event("later")],
+                )
+                .expect("three events");
+            journal
+                .append(&other.to_string(), Seq::ZERO, &[event("one"), event("two")])
+                .expect("another session");
+
+            let read = |lo, hi| journal.read_events_through(&id, Seq::new(lo), Seq::new(hi));
+            assert_eq!(read(1, 2).expect("middle"), [selected]);
+            assert_eq!(read(1, 1).expect("empty"), []);
+            assert!(
+                matches!(read(0, 2), Err(JournalError::CorruptRow { seq, .. }) if seq == Seq::new(1))
+            );
+            assert!(
+                matches!(read(1, u64::MAX), Err(JournalError::CorruptRow { seq, .. }) if seq == Seq::new(3))
+            );
         }
 
         #[test]

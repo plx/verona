@@ -297,6 +297,15 @@ Cut handles belong to the requesting operation. The engine checks the selected p
 
 The user-request position keeps the latest user message on the selected path. A later harness notice or message from another session leaves that position unchanged. If the path contains no user request, neither tool offers a cut by that name.
 
+When a scope tool cuts the live context, the journal records an estimate in
+`context.transition_committed`. The `cost.tokens_billed_again` field counts
+previously sent items that lose cache coverage, move with a carried
+correction or reappear in a selected native trace. The optional
+`cost.bound_content_dropped` list identifies original entries whose
+provider-bound content leaves the live path. A zero estimate is explicit.
+Older events can lack an estimate entirely. Use `verona usage` for
+provider-reported token counts.
+
 ### Continue under hard context pressure
 
 During a live session, Verona reuses up to 4,096 token counts for unchanged text. This in-memory cache stores only content digests, tokenizer families and counts. Each request still uses the selected model’s budget and current usage calibration. Reopening a session starts with an empty count cache. The byte-length fallback counts directly.
@@ -564,8 +573,17 @@ From the project that owns the session, use the context view to see the current 
 
 ```sh
 verona inspect context
+verona inspect scopes
 verona inspect scopes --json
 ```
+
+The scopes view shows each attempt’s goal or brief, its narrative and the
+available result projections. The context view shows the projection selected
+for that revision. Both commands display plain scope text on a single line,
+escaping control characters. Mixed content and unrecognized fields stay
+visible in their stored form. Add `--json` to retain the original scope
+strings, including serialized content items. Context estimates still use
+the recorded projection.
 
 These views default to the most recently used session in the project. Supply `--session` to choose another session or `-C` to locate the project from another directory. The example commands assume `verona` is on your `PATH`. For a local build, use `./target/debug/verona`.
 
@@ -613,6 +631,27 @@ budget, send a request or store a new invocation.
 Treat the body and its source map as private session data. For a past
 invocation, use `verona inspect invocation` to read the frozen bytes and
 dispatch status.
+
+### Inspect history from Rust
+
+Save the preview's journal position to see which scopes, controls and
+invocations were in effect at that point. With the same `SessionReader`,
+you can later compare that state with a newer one.
+
+```rust
+let then = reader.state_at(view.as_of_seq)?;
+let end = reader.head()?;
+let changes = reader.events(view.as_of_seq, end)?;
+let now = reader.state_at(end)?;
+```
+
+The event list starts just after the preview and includes the event at
+`end`. It contains the recorded envelopes, including internal facts and
+unrecognized versions. Treat them as private session data. Use
+`verona_model::id::Seq::ZERO` as the lower bound to start at the first
+event. Equal bounds return an empty list. A state needs a committed
+position starting at 1. Reversed ranges and positions beyond the current
+head return errors. These reads do not restart work or change the session.
 
 ### Retrieve archived work in a session
 
