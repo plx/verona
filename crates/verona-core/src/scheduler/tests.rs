@@ -1,5 +1,6 @@
 //! Scripted scheduling scenarios for #111.
 
+mod progress;
 mod search;
 mod shadow_capture;
 
