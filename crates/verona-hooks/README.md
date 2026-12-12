@@ -1,9 +1,10 @@
 # Lifecycle hooks
 
 Rust hosts can register in-process handlers with `verona_hooks::Registry`.
-Install the registry on an `AgentLoop` before submitting user input. Every
-registration is explicit. The engine never discovers commands or contacts a
-network service to install a handler.
+Install the registry on an `AgentLoop` before submitting user input or
+pass it to `EngineBuilder::with_hooks`. The CLI builds this registry from
+[authorized settings](../../docs/configuration.md#lifecycle-hooks).
+Library hosts opt in explicitly.
 
 ```rust
 use std::sync::Arc;
@@ -182,6 +183,59 @@ During a run, the engine accepts input and control changes while a handler
 waits. Interrupting an active observation cancels the handler operation and
 preserves the observed message, tool outcome or scope transition.
 
+## Settings files
+
+`verona_hooks::config::load` reads the current executable configuration.
+Call it with the same checkout root used to decide workspace trust. The
+loader never starts a handler. `Registry::matching` lists subscriptions,
+while `Registry::for_event` selects handlers for delivery. A skipped
+matcher produces no operation. Verona attaches subscriptions before it
+accepts input and runs startup hooks before observing the first message.
+
+The CLI can reuse a foreground [Claude command hook](https://code.claude.com/docs/en/hooks).
+For example, this settings file subscribes to two tools.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "write|edit",
+      "hooks": [{
+        "type": "command",
+        "command": "/opt/hooks/review-input",
+        "args": [],
+        "timeout": 5
+      }]
+    }]
+  }
+}
+```
+
+Verona imports only command entries on overlapping events. It runs the
+selected handlers serially, in registration order. Tool names refer to
+Verona tools. `SessionStart` matches `startup` and `SessionEnd` matches
+`other`. `Stop` and `UserPromptSubmit` ignore matchers. Omitted matchers,
+an empty string or `*` match all values. Simple names separated by commas
+or pipes match exactly. Other patterns use unanchored Rust regular
+expressions. Patterns outside that syntax fail validation.
+
+Each settings file is limited to 1 MiB. Invalid settings and unsupported
+command conditions such as `if`, background execution and PowerShell
+commands fail validation. Verona uses a clean command environment. For
+Claude imports it sets `CLAUDE_PROJECT_DIR` to the starting directory and
+expands `${CLAUDE_PROJECT_DIR}` in direct program and argument strings.
+Shell commands read the environment variable in the ordinary way. Claude
+timeouts use seconds and default to 30 for `UserPromptSubmit`, 1.5 per
+`SessionEnd` handler and 600 otherwise, subject to the engine deadline.
+
+For imported `PreToolUse` commands, `onFailure` defaults to `"continue"`.
+Set it to `"block"` to withhold the proposal on command errors, timeouts
+or an unsuccessful exit, including a nonzero exit with an allow reply.
+Native `before_tool` settings use `failure_policy` and default to
+`"block"`. Exit 2 still refuses the tool under either policy. Verona
+rejects `onFailure: "block"` outside `PreToolUse`. Failure cannot veto
+an already recorded observation.
+
 ## Command hooks
 
 Use a trusted command in a host registration. For example, a host can
@@ -219,8 +273,9 @@ the scheduler timeout to leave time for process cleanup.
 | `PostToolUseFailure` | `AfterTool` otherwise | Same tool fields plus `error` and `is_interrupt` |
 | `Stop` | `Stop` | `stop_hook_active` is true after a forced continuation in this run |
 
-The two post-tool events share a registration. Check the event name in
-the script. Tool names and arguments use Verona's schemas. Scripts that
+The two post-tool events share a native point. Claude settings filter
+them by event name. A native registration sees both. Tool names and
+arguments use Verona's schemas. Scripts that
 rely on Claude-specific tool names, `transcript_path` or `permission_mode`
 need adaptation. Scope transitions have no command mapping.
 
@@ -249,6 +304,6 @@ text on exit 0 supplies context for `SessionStart` and `UserPromptSubmit`.
 Other plain output leaves the event unchanged.
 
 Verona treats stdout enclosed in braces as a JSON reply. Invalid JSON,
-wrong event names, process errors and timeouts fail the handler and
-withhold a proposed call. Each stream is limited to 64 KiB. Truncation
+wrong event names, process errors and timeouts fail the handler. The
+failure policy then applies. Each stream is limited to 64 KiB. Truncation
 fails the handler before any partial output can take effect.

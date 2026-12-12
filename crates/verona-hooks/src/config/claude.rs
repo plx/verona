@@ -1,0 +1,258 @@
+//! Command hook groups from the Claude Code settings layout (#284).
+//! See <https://code.claude.com/docs/en/hooks>.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{ErrorKind, Read},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::Error;
+use crate::{
+    Event, FailurePolicy, Registry,
+    command::{CommandEvent, CommandHook},
+};
+
+const MAX_FILE: usize = 1 << 20;
+type Result<T> = std::result::Result<T, &'static str>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Settings {
+    disable_all_hooks: Option<bool>,
+    #[serde(default)]
+    hooks: BTreeMap<String, Value>,
+}
+
+fn read(file: &Path) -> Result<Option<Settings>> {
+    let file = match File::open(file) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("cannot open settings"),
+    };
+    let mut bytes = Vec::new();
+    let size = file
+        .take(MAX_FILE as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot read settings")?;
+    if size > MAX_FILE {
+        return Err("settings exceed 1 MiB");
+    }
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| "invalid settings JSON")
+}
+
+pub(super) fn import(
+    registry: &mut Registry,
+    cwd: &Path,
+    home: Option<&Path>,
+    trusted: Option<&Path>,
+) -> std::result::Result<(), Error> {
+    let mut enabled = true;
+    let mut sources = Vec::new();
+    for (layer, file) in [
+        ("user", home.map(|dir| dir.join("settings.json"))),
+        (
+            "project",
+            trusted.map(|dir| dir.join(".claude/settings.json")),
+        ),
+        (
+            "local",
+            trusted.map(|dir| dir.join(".claude/settings.local.json")),
+        ),
+    ] {
+        if let Some(path) = file
+            && let Some(settings) = read(&path).map_err(|reason| Error::Claude { layer, reason })?
+        {
+            if let Some(disabled) = settings.disable_all_hooks {
+                enabled = !disabled;
+            }
+            sources.push((layer, settings));
+        }
+    }
+    if enabled {
+        let mut identities = BTreeMap::new();
+        for (layer, settings) in sources {
+            settings
+                .register(registry, layer, cwd, &mut identities)
+                .map_err(|reason| Error::Claude { layer, reason })?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Group {
+    #[serde(default)]
+    matcher: String,
+    hooks: Vec<Value>,
+}
+
+impl Settings {
+    fn register(
+        self,
+        registry: &mut Registry,
+        layer: &str,
+        cwd: &Path,
+        identities: &mut BTreeMap<String, usize>,
+    ) -> Result<()> {
+        for (key, groups) in self.hooks {
+            let Ok(event) = CommandEvent::deserialize(Value::String(key.clone())) else {
+                // Non-overlapping Claude events have no Verona equivalent.
+                continue;
+            };
+            let groups: Vec<Group> = serde_json::from_value(groups)
+                .map_err(|_| "expected groups with a matcher and hooks array")?;
+            for (i, group) in groups.into_iter().enumerate() {
+                for (j, hook) in group.hooks.into_iter().enumerate() {
+                    let kind = hook
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .ok_or("missing hook type")?;
+                    if kind != "command" {
+                        continue;
+                    }
+                    // A duplicate in another settings layer can have a
+                    // different matcher. Select the first matching entry
+                    // for each command when the event is actually delivered.
+                    let next = identities.len();
+                    let identity = *identities.entry(hook.to_string()).or_insert(next);
+                    let filter = Selector::new(event, &group.matcher, identity)?;
+                    let command: CommandSettings = serde_json::from_value(hook)
+                        .map_err(|_| "invalid command or unsupported condition or option")?;
+                    registry.register_when(
+                        event.point(),
+                        format!("claude.{layer}.{key}.{i}.{j}"),
+                        Arc::new(command.build(cwd, event)?),
+                        Some(filter),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommandSettings {
+    #[serde(rename = "type")]
+    _kind: String,
+    command: String,
+    args: Option<Vec<String>>,
+    timeout: Option<f64>,
+    on_failure: Option<FailurePolicy>,
+    shell: Option<String>,
+    #[serde(default, rename = "async")]
+    asynchronous: bool,
+    #[serde(default)]
+    async_rewake: bool,
+    #[serde(rename = "statusMessage")]
+    _status: Option<String>,
+    // Claude ignores this option in settings files.
+    #[serde(rename = "once")]
+    _once: Option<bool>,
+}
+
+impl CommandSettings {
+    fn build(mut self, cwd: &Path, event: CommandEvent) -> Result<CommandHook> {
+        if self.asynchronous || self.async_rewake {
+            return Err("background command hooks are unsupported");
+        }
+        let dir = cwd.to_str().ok_or("working directory is not UTF-8")?;
+        if let Some(args) = &mut self.args {
+            for argument in std::iter::once(&mut self.command).chain(args) {
+                *argument = argument.replace("${CLAUDE_PROJECT_DIR}", dir);
+            }
+        } else if self.shell.as_deref().is_some_and(|shell| shell != "bash") {
+            return Err("unsupported command shell");
+        }
+        let seconds = self.timeout.unwrap_or(match event {
+            CommandEvent::SessionEnd => 1.5,
+            CommandEvent::UserPromptSubmit => 30.0,
+            _ => 600.0,
+        });
+        let timeout = Duration::try_from_secs_f64(seconds).map_err(|_| "invalid timeout")?;
+        let spec =
+            super::spec(self.command, self.args, cwd, timeout)?.env("CLAUDE_PROJECT_DIR", cwd);
+        let hook = CommandHook::new(spec)?;
+        if event == CommandEvent::PreToolUse {
+            Ok(hook.with_failure_policy(self.on_failure.unwrap_or(FailurePolicy::Continue)))
+        } else if self.on_failure == Some(FailurePolicy::Block) {
+            Err("onFailure block requires a PreToolUse hook")
+        } else {
+            Ok(hook)
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Selector {
+    event: CommandEvent,
+    matcher: Matcher,
+    identity: usize,
+}
+
+#[derive(Clone)]
+enum Matcher {
+    All,
+    Exact(Vec<String>),
+    Pattern(Regex),
+}
+
+impl Selector {
+    pub(super) fn new(event: CommandEvent, matcher: &str, identity: usize) -> Result<Self> {
+        let matcher = if matches!(event, CommandEvent::Stop | CommandEvent::UserPromptSubmit)
+            || matches!(matcher, "" | "*")
+        {
+            Matcher::All
+        } else if matcher
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_- ,|".contains(&b))
+        {
+            Matcher::Exact(
+                matcher
+                    .split([',', '|'])
+                    .map(|s| s.trim().to_owned())
+                    .collect(),
+            )
+        } else {
+            Matcher::Pattern(Regex::new(matcher).map_err(|_| "invalid hook matcher")?)
+        };
+        Ok(Self {
+            event,
+            matcher,
+            identity,
+        })
+    }
+
+    pub(crate) fn select(&self, event: &Event, selected: &mut BTreeSet<usize>) -> bool {
+        self.matches(event) && selected.insert(self.identity)
+    }
+
+    pub(super) fn matches(&self, event: &Event) -> bool {
+        if CommandEvent::from_event(event) != Some(self.event) {
+            return false;
+        }
+        let value = match event {
+            Event::BeforeTool { call, .. } | Event::AfterTool { call, .. } => call.name.as_str(),
+            Event::SessionStart => "startup",
+            Event::SessionEnd => "other",
+            _ => return true,
+        };
+        match &self.matcher {
+            Matcher::All => true,
+            Matcher::Exact(names) => names.iter().any(|name| name == value),
+            Matcher::Pattern(regex) => regex.is_match(value),
+        }
+    }
+}

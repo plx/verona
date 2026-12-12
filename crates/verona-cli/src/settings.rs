@@ -89,6 +89,28 @@ pub(crate) fn config_root(cwd: &Path) -> PathBuf {
     find_git_root(cwd).unwrap_or_else(|| cwd.to_owned())
 }
 
+/// Execution-capable imports require both host and active source opt-ins.
+pub(crate) fn claude_execution(config: &Config, host: &Config) -> Result<bool> {
+    use verona_instructions::imports::InstructionSettings;
+    let enabled = |settings: &Config| {
+        settings
+            .section::<InstructionSettings>("instructions")
+            .map(|s| s.unwrap_or_default().sources.claude)
+    };
+    Ok(enabled(host)? && enabled(config.execution_settings()?.as_ref())?)
+}
+
+pub(crate) fn hooks(config: &Config, host: &Config, cwd: &Path) -> Result<verona_hooks::Registry> {
+    let homes = verona_instructions::layouts::HarnessHomes::from_env();
+    Ok(verona_hooks::config::load(
+        config,
+        cwd,
+        &config_root(cwd),
+        claude_execution(config, host)?,
+        homes.claude.as_deref(),
+    )?)
+}
+
 pub(crate) fn loader(
     cwd: &Path,
     layout: &StorageLayout,

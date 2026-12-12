@@ -1,0 +1,330 @@
+//! Current-checkout hook authorization through run, resume and config (#284).
+
+use super::*;
+
+use std::fs;
+
+fn put(f: &Fixture, path: &str, content: impl AsRef<[u8]>) {
+    let file = f.0.join(path);
+    fs::create_dir_all(file.parent().expect("fixture directory")).expect("create config parent");
+    fs::write(file, content).expect("write hook settings");
+}
+
+async fn serve(expected: u64) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .and(header("x-api-key", "fixture-only-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(response(), "text/event-stream"))
+        .expect(expected)
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn success(command: &mut Command) -> Output {
+    let output = command.output().await.expect("run fixture CLI");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+async fn start(f: &Fixture, url: &str) -> String {
+    let out = success(f.command(url).args(["Test hooks", "-o", "json"])).await;
+    let result: Value = serde_json::from_slice(&out.stdout).expect("run JSON");
+    result["session"].as_str().expect("session ID").to_owned()
+}
+
+async fn resume(f: &Fixture, url: &str, id: &str) {
+    let out = success(f.subcommand(url, "sessions").args([
+        "resume",
+        id,
+        "--prompt",
+        "Another turn",
+        "--json",
+    ]))
+    .await;
+    let result: Value = serde_json::from_slice(&out.stdout).expect("resume JSON");
+    assert_eq!(result["session"], id);
+}
+
+fn claude_command(label: &str) -> Value {
+    json!({
+        "type": "command", "command": "python3",
+        "args": ["-c", r#"
+import json, os, sys
+request = json.load(sys.stdin)
+assert request["cwd"] == os.getcwd() == os.environ["CLAUDE_PROJECT_DIR"] == sys.argv[1]
+assert "ANTHROPIC_API_KEY" not in os.environ
+with open("events", "a") as out:
+    print(sys.argv[2], request["hook_event_name"], file=out)
+"#, "${CLAUDE_PROJECT_DIR}", label],
+        "timeout": 10
+    })
+}
+
+#[tokio::test]
+async fn project_hooks_wait_for_trust_and_cold_resume_rechecks_it_without_replay() {
+    let f = Fixture::new();
+    let server = serve(4).await;
+    let url = server.uri();
+    let events = f.0.join("events");
+    put(
+        &f,
+        ".verona/config.toml",
+        r#"
+        [[hooks.handlers]]
+        name = "submitted"
+        point = "user_message"
+        type = "command"
+        command = "echo native >> events"
+        timeout_secs = 5
+    "#,
+    );
+    put(
+        &f,
+        ".claude/settings.json",
+        json!({"hooks":{
+            "SessionStart":[
+                {"matcher":"resume","hooks":[claude_command("wrong")]},
+                {"matcher":"startup","hooks":[claude_command("project")]}
+            ],
+            "UserPromptSubmit":[{"hooks":[claude_command("project")]}]
+        }})
+        .to_string(),
+    );
+    put(
+        &f,
+        ".claude/settings.local.json",
+        json!({"hooks":{
+            "UserPromptSubmit":[{"hooks":[claude_command("local")]}]
+        }})
+        .to_string(),
+    );
+    start(&f, &url).await;
+    assert!(!events.exists());
+    success(f.subcommand("", "trust").arg("--yes")).await;
+    success(f.subcommand("", "config").arg("validate")).await;
+    assert!(!events.exists(), "validation must never spawn a hook");
+    let id = start(&f, &url).await;
+    let turn = "native\nproject UserPromptSubmit\nlocal UserPromptSubmit\n";
+    let first = format!("project SessionStart\n{turn}");
+    assert_eq!(fs::read_to_string(&events).unwrap(), first);
+    resume(&f, &url, &id).await;
+    let before_revoke = format!("{first}{turn}");
+    assert_eq!(fs::read_to_string(&events).unwrap(), before_revoke);
+    success(f.subcommand("", "trust").arg("--revoke")).await;
+    resume(&f, &url, &id).await;
+    assert_eq!(fs::read_to_string(&events).unwrap(), before_revoke);
+}
+
+#[tokio::test]
+async fn host_hooks_survive_untrusted_disabling_and_honor_the_host_source_toggle() {
+    let f = Fixture::new();
+    let server = serve(2).await;
+    let native = r#"
+        [[hooks.handlers]]
+        name = "host"
+        point = "user_message"
+        type = "command"
+        command = "/bin/sh"
+        args = ["-c", "echo host >> events"]
+        timeout_secs = 5
+    "#;
+    put(&f, "home/config/config.toml", native);
+    put(
+        &f,
+        "user/.claude/settings.json",
+        json!({"hooks":{
+            "UserPromptSubmit":[{"hooks":[claude_command("user")]}]
+        }})
+        .to_string(),
+    );
+    put(&f, ".verona/config.local.toml", "[hooks]\nhandlers=[]");
+    put(&f, ".claude/settings.json", r#"{"disableAllHooks":true}"#);
+    start(&f, &server.uri()).await;
+    assert_eq!(
+        fs::read_to_string(f.0.join("events")).unwrap(),
+        "host\nuser UserPromptSubmit\n"
+    );
+    put(
+        &f,
+        "home/config/config.toml",
+        format!("{native}\n[instructions.sources]\nclaude=false\n"),
+    );
+    start(&f, &server.uri()).await;
+    assert_eq!(
+        fs::read_to_string(f.0.join("events")).unwrap(),
+        "host\nuser UserPromptSubmit\nhost\n"
+    );
+}
+
+#[tokio::test]
+async fn matching_command_can_block_an_allowed_tool_even_under_continue_policy() {
+    let f = Fixture::new();
+    put(
+        &f,
+        ".verona/config.toml",
+        "[permissions]\nallow = ['Bash(printf:*)']\n",
+    );
+    let server = MockServer::start().await;
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |_: &wiremock::Request| {
+            let index = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let body = if index.is_multiple_of(2) {
+                response_with(
+                    &json!({"type":"tool_use","id":format!("hooks-{index}"),"name":"shell","input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":r#"{"command":"printf 'fixture allowed'"}"#}),
+                    "tool_use",
+                )
+            } else {
+                response()
+            };
+            ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+        })
+        .expect(6).mount(&server).await;
+    success(f.subcommand("", "trust").arg("--yes")).await;
+    for (index, code, policy, blocked) in [
+        (1, 1, "continue", false),
+        (3, 1, "block", true),
+        (5, 2, "continue", true),
+    ] {
+        put(
+            &f,
+            ".claude/settings.json",
+            json!({"hooks":{"PreToolUse":[
+                {"matcher":"read|write","hooks":[claude_command("unexpected")]},
+                {"matcher":"^shell$","hooks":[{
+                    "type":"command","onFailure":policy,
+                    "command":format!("echo matched >> events; echo fixture-note >&2; exit {code}")
+                }]}
+            ]}})
+            .to_string(),
+        );
+        success(
+            f.command(&server.uri())
+                .env("SHELL", "/bin/sh")
+                .arg("Call the fixture tool"),
+        )
+        .await;
+        let body: Value = server.received_requests().await.unwrap()[index]
+            .body_json()
+            .unwrap();
+        let last = body["messages"].as_array().unwrap().last().unwrap();
+        let result = &last["content"][0];
+        assert_eq!(result["type"], "tool_result");
+        assert_eq!(
+            result["is_error"].as_bool().unwrap_or(false),
+            blocked,
+            "{result}"
+        );
+        if code == 2 {
+            assert!(result.to_string().contains("fixture-note"), "{result}");
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(f.0.join("events")).unwrap(),
+        "matched\nmatched\nmatched\n"
+    );
+}
+
+#[tokio::test]
+async fn http_and_verification_need_trust_and_share_the_configured_continuation_bound() {
+    let f = Fixture::new();
+    let server = serve(4).await;
+    let endpoint = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/event"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"outcome":"continue"})))
+        .expect(1)
+        .mount(&endpoint)
+        .await;
+    put(
+        &f,
+        ".verona/config.local.toml",
+        format!(
+            r#"
+        [hooks]
+        max_continuations = 2
+
+        [[hooks.handlers]]
+        name = "receipts"
+        type = "http"
+        point = "user_message"
+        url = "{}/event"
+        timeout_secs = 10
+
+        [[hooks.handlers]]
+        name = "review"
+        type = "verify_until_green"
+        command = "echo check >> checks && exit 1"
+        timeout_secs = 5
+    "#,
+            endpoint.uri()
+        ),
+    );
+    start(&f, &server.uri()).await;
+    assert!(!f.0.join("checks").exists());
+    assert_eq!(endpoint.received_requests().await.unwrap().len(), 0);
+    success(f.subcommand("", "trust").arg("--yes")).await;
+    success(f.subcommand("", "config").arg("validate")).await;
+    assert_eq!(endpoint.received_requests().await.unwrap().len(), 0);
+    assert!(!f.0.join("checks").exists());
+    let id = start(&f, &server.uri()).await;
+    assert_eq!(
+        fs::read_to_string(f.0.join("checks")).unwrap(),
+        "check\ncheck\ncheck\n"
+    );
+    let event: Value = endpoint.received_requests().await.unwrap()[0]
+        .body_json()
+        .unwrap();
+    assert_eq!(event["session_id"], id);
+    assert_eq!(event["event"]["point"], "user_message");
+}
+
+#[tokio::test]
+async fn validation_ignores_untrusted_settings_and_reports_invalid_granted_commands() {
+    let f = Fixture::new();
+    put(
+        &f,
+        ".claude/settings.local.json",
+        json!({"hooks":{
+            "PreToolUse":[{"hooks":[{"type":"command", "command":"private-label", "if":"read"}]}]
+        }})
+        .to_string(),
+    );
+    success(f.subcommand("", "config").arg("validate")).await;
+    success(f.subcommand("http://127.0.0.1:1", "doctor").arg("--json")).await;
+    success(f.subcommand("", "trust").arg("--yes")).await;
+    let error = f
+        .subcommand("", "config")
+        .arg("validate")
+        .output()
+        .await
+        .unwrap();
+    assert!(!error.status.success());
+    let report = String::from_utf8_lossy(&error.stderr);
+    assert!(report.contains("local Claude hooks"), "{report}");
+    assert!(!report.contains("private-label"));
+    let doctor = f
+        .subcommand("http://127.0.0.1:1", "doctor")
+        .arg("--json")
+        .output()
+        .await
+        .unwrap();
+    assert!(!doctor.status.success());
+    let diagnostic: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert!(
+        diagnostic["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| { check["name"] == "hooks" && check["status"] == "failed" })
+    );
+    assert!(!diagnostic.to_string().contains("private-label"));
+}

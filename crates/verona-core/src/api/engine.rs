@@ -76,6 +76,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Debug, Clone)]
 pub struct EngineBuilder {
     commands: Arc<verona_commands::registry::Registry>,
+    hooks: verona_hooks::Registry,
     child_limits: ChildLimits,
     child_profiles: Option<BTreeMap<String, verona_commands::agent::Agent>>,
     store: Arc<ProjectStore>,
@@ -101,6 +102,7 @@ impl EngineBuilder {
         Self {
             store,
             commands: Arc::new(verona_commands::registry::Registry::new()),
+            hooks: verona_hooks::Registry::default(),
             project,
             setup,
             config: None,
@@ -118,6 +120,15 @@ impl EngineBuilder {
     #[must_use]
     pub fn with_commands(mut self, commands: verona_commands::registry::Registry) -> Self {
         self.commands = Arc::new(commands);
+        self
+    }
+
+    /// Install current host-authorized handlers before accepting input.
+    /// Reopening a session only observes new events. Handler registrations
+    /// are never restored from a journal or frozen configuration.
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: verona_hooks::Registry) -> Self {
+        self.hooks = hooks;
         self
     }
 
@@ -462,12 +473,18 @@ impl Engine {
             child_tools::install(self, &session, &mut setup)?;
         }
         let config = self.builder.config.as_ref();
-        if let Some(providers) = &self.builder.roles {
+        let mut agent = if let Some(providers) = &self.builder.roles {
             AgentLoop::start_with_providers(session, setup, config, providers.clone())
         } else {
             AgentLoop::start_configured(session, setup, config)
         }
-        .map_err(run_error)
+        .map_err(run_error)?;
+        if !self.builder.hooks.is_empty() {
+            agent
+                .stage_hooks(self.builder.hooks.clone())
+                .map_err(run_error)?;
+        }
+        Ok(agent)
     }
 
     fn attach(

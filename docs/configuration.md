@@ -35,7 +35,7 @@ Embedded hosts can also authorize a remote MCP server with its approved OAuth is
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
 
-`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings and the configured after-edit command. It prints warnings for unknown sections, and exits with status 1 when a configuration check fails. These commands read local settings without invoking credential helpers or sending provider requests.
+`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
 All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
@@ -76,6 +76,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[login_environment]` | `verona-exec` | Host-approved login shell and toolchain paths for trusted Unix sessions. |
 | `[ask_user]` | `verona-tools-session` | Default numbered answer and interactive question timeout. |
 | `[checks]` | `verona-core` | Check commands to run after file edits. |
+| `[hooks]` | `verona-hooks` | Lifecycle handlers and their execution limits. |
 | `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
 | `[lsp]` | `verona-lsp` | Language server commands and file detection. |
 | `[instructions]` | `verona-instructions` | Instruction file precedence and external imports. |
@@ -164,6 +165,80 @@ Run `verona trust -C <checkout>` to review the exact directory and answer the pr
 Verona stores trust under its host state directory. Each canonical checkout root has its own record, including linked Git worktrees. Reopening a session after a trust change re-evaluates executable settings and the configured permission mode. An active repair scope pauses its checkout-supplied check after revocation unless the host independently configures the same command. Explicit session controls remain recorded.
 
 Embedders can call `Config::execution_settings` for the hook and server configuration authorized by the host. For credential resolution, use `Config::host_settings`.
+
+### Lifecycle hooks
+
+Configure an ordered array of handlers. Each name must be unique at its
+point. Higher layers replace the whole array. With `args` present, even
+an empty array, Verona runs the executable directly. Without `args`, it
+sends the command to the system shell. Use a positive integer timeout in
+seconds. The engine's own handler deadline also applies.
+
+```toml
+[hooks]
+max_continuations = 1
+
+[[hooks.handlers]]
+name = "review-input"
+point = "before_tool"
+type = "command"
+command = "/opt/hooks/review-input"
+args = []
+timeout_secs = 5
+failure_policy = "block"
+
+[[hooks.handlers]]
+name = "verify"
+type = "verify_until_green"
+command = "/opt/hooks/check"
+args = ["--quick"]
+timeout_secs = 10
+```
+
+The [command protocol](../crates/verona-hooks/README.md#command-hooks)
+supports `session_start`, `session_end`, `user_message`, `before_tool`,
+`after_tool` and `stop`. The CLI starts handlers on the first run of a new
+session. Session end requires explicit termination by the host. Closing a
+client or stopping a turn leaves the session resumable.
+
+Use `type = "verify_until_green"` without a point to check a natural turn
+ending. A failed check requests another invocation with a short diagnostic.
+`max_continuations` limits extra turns for the whole run. The default is one
+and zero allows observation only. A final failing check at the limit stays
+visible in the journal. See [bounded continuation](../crates/verona-hooks/README.md#stop-checks-and-bounded-continuation).
+
+For a [native HTTP handler](../crates/verona-hooks/README.md#http-handlers),
+set `type = "http"` and `url = "https://example.org/hook"` in place of
+the command and its arguments. Use the same name, point and timeout
+fields. HTTP also supports `scope_enter` and `scope_close`. The endpoint
+receives the full selected event, including any message or tool arguments.
+Choose a destination authorized to handle that content. For a native
+`before_tool` handler, `failure_policy` defaults to `"block"`. Set
+`"continue"` to keep evaluating subsequent handlers and ordinary permissions
+after a recorded failure. Explicit refusals still block the tool.
+
+User and personal hooks apply immediately. Treat them as trusted programs
+that can run in **any** working directory for which they are configured.
+Verona ignores hooks from `.verona/config.toml`, `.verona/config.local.toml`,
+`.claude/settings.json` and `.claude/settings.local.json` until you trust
+the checkout. Review the files and the programs they call before granting
+trust. Restart a running host to pick up a changed decision. A fresh CLI
+resume uses current settings and never replays prior hooks.
+`verona doctor` and `verona config validate` check the same enabled hook
+settings without launching a handler.
+
+By default Verona also imports foreground command hooks from
+[`~/.claude/settings.json` and trusted project settings](https://code.claude.com/docs/en/hooks).
+An absolute `CLAUDE_CONFIG_DIR` replaces `~/.claude`. Set
+`instructions.sources.claude = false` in host settings to disable the
+Claude layout. The highest enabled Claude settings layer specifying
+`disableAllHooks` controls the Claude import independently of Verona hooks.
+
+Native registrations run first. Claude groups follow in user, project and
+local order. When multiple groups match the same event, Verona runs each
+identical command entry once at its first matching position.
+Tool matchers use Verona tool names. For the supported events and limits,
+see the [settings guide](../crates/verona-hooks/README.md#settings-files).
 
 ## Editing tools by model
 

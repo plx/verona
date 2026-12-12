@@ -43,7 +43,7 @@ impl AgentLoop {
             } else {
                 BTreeSet::new()
             };
-        for (name, handler) in registry.matching(event.point()) {
+        for (name, handler) in registry.for_event(event) {
             if self.steering.interrupted() {
                 break;
             }

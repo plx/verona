@@ -60,6 +60,13 @@ impl AgentLoop {
     /// # Errors
     /// Fails on repeated installation, a sealed session or a journal error.
     pub async fn install_hooks(&mut self, registry: Registry) -> Result<(), LoopError> {
+        self.stage_hooks(registry)?;
+        self.activate_hooks().await
+    }
+
+    // Stage before the engine can accept its first message. Wait until the
+    // new session's journal is attached before executing any handler.
+    pub(crate) fn stage_hooks(&mut self, registry: Registry) -> Result<(), LoopError> {
         if self.hooks.registry.is_some() || self.session.state().session.is_sealed() {
             return Err(LoopError::HookLifecycle(
                 "hooks already installed or session sealed",
@@ -67,7 +74,12 @@ impl AgentLoop {
         }
         self.hooks.cursor = self.session.head();
         self.hooks.registry = Some(Arc::new(registry));
-        if self.hooks.fresh {
+        Ok(())
+    }
+
+    async fn activate_hooks(&mut self) -> Result<(), LoopError> {
+        if self.hooks.fresh && self.hooks.registry.is_some() {
+            self.hooks.fresh = false;
             let source = self.session.state().session.created_by;
             self.notify(source, &mut Event::SessionStart).await?;
         }

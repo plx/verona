@@ -18,7 +18,7 @@ use verona_exec::{
     process::{self, CommandSpec, ProcessExit},
 };
 
-use crate::{Handler, Outcome, Request};
+use crate::{FailurePolicy, Handler, Outcome, Request};
 
 pub use input::CommandEvent;
 
@@ -30,6 +30,7 @@ const OUTPUT_BYTES: usize = 64 * 1024;
 #[derive(Clone)]
 pub struct CommandHook {
     command: CommandSpec,
+    policy: Option<FailurePolicy>,
 }
 
 impl fmt::Debug for CommandHook {
@@ -60,6 +61,7 @@ impl CommandHook {
             return Err("command hook working directory is not UTF-8");
         }
         Ok(Self {
+            policy: None,
             command: command
                 .cwd(cwd)
                 .env_clear()
@@ -69,10 +71,21 @@ impl CommandHook {
                 .limit(OutputLimit::new(OUTPUT_BYTES)),
         })
     }
+
+    // Preserve the default host registration behavior. Settings can opt
+    // into Claude's onFailure handling for unsuccessful command statuses.
+    pub(crate) fn with_failure_policy(mut self, policy: FailurePolicy) -> Self {
+        self.policy = Some(policy);
+        self
+    }
 }
 
 #[async_trait]
 impl Handler for CommandHook {
+    fn failure_policy(&self) -> FailurePolicy {
+        self.policy.unwrap_or_default()
+    }
+
     async fn run(&self, request: &Request) -> Result<Outcome, String> {
         let (event, bytes) = input::encode(request, self.command.cwd.as_deref())?;
         let command = self.command.clone().stdin(bytes);
@@ -95,7 +108,17 @@ impl Handler for CommandHook {
         }
         let stdout =
             String::from_utf8(stdout.to_bytes()).map_err(|_| "command hook stdout is not UTF-8")?;
-        let outcome = output::decode(event, code, stdout.trim(), &stderr.to_lossy_string())?;
+        let stdout = stdout.trim();
+        let outcome = output::decode(event, code, stdout, &stderr.to_lossy_string())?;
+        if event == CommandEvent::PreToolUse
+            && !matches!(code, 0 | 2)
+            && let Some(policy) = self.policy
+            && (policy == FailurePolicy::Block
+                || !(stdout.starts_with('{') && stdout.ends_with('}')))
+            && !matches!(outcome, Outcome::Block { .. })
+        {
+            return Err("pre-tool command hook exited unsuccessfully".into());
+        }
         outcome.validate(request.event.point())?;
         Ok(outcome)
     }

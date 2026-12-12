@@ -1,4 +1,4 @@
-//! Install the minimum system-read profile and the requested workspace grant (#215).
+//! Install the system-read profile, workspace grant and optional retry grant (#215, #240).
 
 use std::{
     env,
@@ -50,7 +50,7 @@ pub(super) fn run() -> Result<()> {
         println!("verona-nono-v1");
         return Ok(());
     }
-    let [option, root, device, inode, line] = args.as_slice() else {
+    let [option, root, device, inode, extra @ .., line] = args.as_slice() else {
         return Err("invalid shell invocation".into());
     };
     let access = match option.to_str() {
@@ -60,10 +60,37 @@ pub(super) fn run() -> Result<()> {
     };
 
     let root = Path::new(root);
-    verify(root, device, inode)?;
-    let caps = caps.allow_path(root, access)?;
+    let retry = match extra {
+        [] => None,
+        [flag, path, dev, ino] if flag == "--retry-write" && access == AccessMode::ReadWrite => {
+            let path = Path::new(path);
+            if root.starts_with(path)
+                || path.starts_with(root)
+                || env::current_exe()?.starts_with(path)
+            {
+                return Err("invalid sandbox retry directory".into());
+            }
+            Some((path, dev, ino))
+        }
+        _ => return Err("unknown shell extension".into()),
+    };
+    let verify = || -> Result<()> {
+        verify_directory(root, device, inode)?;
+        if !env::current_dir()?.starts_with(root) {
+            return Err("the working directory left the workspace".into());
+        }
+        if let Some((path, dev, ino)) = retry {
+            verify_directory(path, dev, ino)?;
+        }
+        Ok(())
+    };
+    verify()?;
+    let mut caps = caps.allow_path(root, access)?;
+    if let Some((path, ..)) = retry {
+        caps = caps.allow_path(path, AccessMode::ReadWrite)?;
+    }
     // Recheck after nono resolves its path and before granting control.
-    verify(root, device, inode)?;
+    verify()?;
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
@@ -71,21 +98,20 @@ pub(super) fn run() -> Result<()> {
         .env_clear()
         .env("PATH", "/usr/bin:/bin");
     Sandbox::apply_auto(&caps)?;
-    verify(root, device, inode)?;
+    verify()?;
     Err(command.exec().into())
 }
 
-fn verify(root: &Path, device: &OsStr, inode: &OsStr) -> Result<()> {
+fn verify_directory(root: &Path, device: &OsStr, inode: &OsStr) -> Result<()> {
     let meta = fs::metadata(root)?;
     if !root.is_absolute()
         || root.parent().is_none()
         || !meta.is_dir()
         || fs::canonicalize(root)? != root
-        || !env::current_dir()?.starts_with(root)
         || device.to_str() != Some(&meta.dev().to_string())
         || inode.to_str() != Some(&meta.ino().to_string())
     {
-        return Err("the workspace or working directory changed before confinement".into());
+        return Err("a sandbox directory changed before confinement".into());
     }
     Ok(())
 }
