@@ -29,7 +29,20 @@ Report whether the edit succeeded.",
     .expect("command");
     let settings = tmp.path().join("verona/config");
     fs::create_dir_all(&settings).expect("example settings");
-    fs::create_dir(tmp.path().join("home")).expect("isolated home");
+    let home = tmp.path().join("home");
+    fs::create_dir(&home).expect("isolated home");
+    // TMPDIR can be inside a checkout. Keep command, settings and instruction
+    // discovery inside the example, including the Git summary in the prompt.
+    let init = std::process::Command::new("git")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &home)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(&dir)
+        .args(["init", "--quiet", "--template=", "-b", "verona-example"])
+        .status()
+        .expect("run git init for the example");
+    assert!(init.success());
     fs::write(
         settings.join("config.toml"),
         r#"
@@ -135,6 +148,10 @@ async fn model() -> MockServer {
 async fn exercise(granted: bool) -> (TempDir, Value) {
     let tmp = project();
     let root = tmp.path();
+    if !granted {
+        fs::create_dir(root.join(".git")).expect("outer checkout");
+        fs::write(root.join("AGENTS.md"), "OUTER_INSTRUCTION").expect("outer instructions");
+    }
     let server = model().await;
     let mut run = cli(root);
     run.env("ANTHROPIC_API_KEY", "example-only")
@@ -154,6 +171,10 @@ async fn exercise(granted: bool) -> (TempDir, Value) {
     let output = json(&mut run).await;
     let requests = server.received_requests().await.expect("local requests");
     drop(server);
+    for request in &requests {
+        let text = std::str::from_utf8(&request.body).expect("request text");
+        assert!(!text.contains("OUTER_INSTRUCTION"));
+    }
     assert_eq!(output["status"], "completed", "{output}");
     assert_eq!(output["command_result"], granted);
     let expected = if granted { AFTER } else { BEFORE };

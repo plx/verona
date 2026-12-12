@@ -12,7 +12,9 @@ cargo build --locked -p verona-cli
 Run this example from the repository root on macOS or Linux. A local
 fixture plays the model. The real `verona run` reads and edits a meeting
 note, finishes a scope and saves the session. The example creates a
-private temporary project and a separate Verona home. It gives the child
+private temporary project and a separate Verona home. It runs `git init`
+inside the new project so command and instruction discovery stop there,
+even if your temporary directory is in another checkout. It gives the child
 process a clean environment and a placeholder key for the loopback server.
 Building the binary and tests may download dependencies.
 
