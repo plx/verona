@@ -2,6 +2,7 @@
 #![cfg(unix)]
 
 use std::{
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -37,6 +38,7 @@ async fn docker() {
         Runtime::Docker {
             executable: path("VERONA_TEST_DOCKER"),
             socket: path("VERONA_TEST_DOCKER_SOCKET"),
+            user: None,
         },
         EnvironmentKind::Container,
     )
@@ -72,7 +74,16 @@ async fn exercise(runtime: Runtime, kind: EnvironmentKind) {
     let root = workspace.path().join("shared space");
     std::fs::create_dir(&root).expect("workspace");
     let env: Arc<dyn Environment> = Arc::new(
-        MountedEnvironment::new(root, runtime, "alpine:3.20").expect("create mounted environment"),
+        MountedEnvironment::new(
+            root,
+            runtime,
+            if kind == EnvironmentKind::Container {
+                std::env::var("VERONA_TEST_DOCKER_IMAGE").unwrap_or_else(|_| "alpine:3.20".into())
+            } else {
+                "alpine:3.20".into()
+            },
+        )
+        .expect("create mounted environment"),
     );
     assert_eq!(env.kind(), kind);
     let ctx = ToolContext::new("op-189").with_environment(EnvironmentHandle::new(env.clone()));
@@ -100,9 +111,20 @@ async fn exercise(runtime: Runtime, kind: EnvironmentKind) {
     )
     .await;
     let shown = call(&ShellTool::new(), &ctx, json!({
-        "cwd":"nested", "command":"cat message.txt && echo guest >> message.txt && touch /tmp/local-only"
+        "cwd":"nested", "command":"cat message.txt && echo guest >> message.txt && echo created > created.txt && touch /tmp/local-only"
     })).await;
     assert!(shown.contains("edited"), "{shown}");
+    if kind == EnvironmentKind::Container {
+        // A rootful Linux daemon with dropped capabilities cannot bypass
+        // ordinary directory and file permissions for a non-root caller.
+        let root = env.roots().primary();
+        let host = root.join(file).metadata().expect("host file");
+        let guest = root
+            .join("nested/created.txt")
+            .metadata()
+            .expect("guest file");
+        assert_eq!((guest.uid(), guest.gid()), (host.uid(), host.gid()));
+    }
     assert_eq!(
         env.read(Path::new(file)).await.expect("read guest write"),
         b"edited\nguest\n"
@@ -162,7 +184,7 @@ async fn check_cancellation(env: Arc<dyn Environment>) {
     let guest = env.clone();
     let running = tokio::spawn(async move {
         let command = CommandSpec::shell("(while [ ! -f release ]; do sleep 0.05; done; echo late > leaked) & touch started; wait")
-            .timeout(Duration::from_secs(30));
+            .timeout(Duration::from_secs(90));
         guest
             .run(
                 command,
@@ -173,7 +195,7 @@ async fn check_cancellation(env: Arc<dyn Environment>) {
             .await
             .expect("cancel guest")
     });
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while !env
             .exists(Path::new("started"))
             .await

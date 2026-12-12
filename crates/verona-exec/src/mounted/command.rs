@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, ffi::OsString, path::Path, time::Duration};
 
+use rustix::process::{getegid, geteuid};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -19,6 +20,7 @@ pub(super) struct Commands {
     pub create: CommandSpec,
     pub execute: CommandSpec,
     pub remove: CommandSpec,
+    pub list_guest: Option<CommandSpec>,
     // No runtime config or providers from the invoking user's home.
     _home: TempDir,
 }
@@ -33,30 +35,19 @@ impl Commands {
         let name = format!("verona-{}", Uuid::now_v7());
         let stdin = matches!(spec.stdin, Stdin::Bytes(_));
         let args = guest_args(env, &spec)?;
-        let (create, mut execute, remove) = match &env.runtime {
-            Runtime::Docker { executable, socket } => {
+        let (create, mut execute, remove, list_guest) = match &env.runtime {
+            Runtime::Docker {
+                executable,
+                socket,
+                user,
+            } => {
                 let cli = |args: Vec<OsString>| {
                     let mut endpoint = OsString::from("unix://");
                     endpoint.push(socket);
                     let prefix = [OsString::from("--host"), endpoint];
                     control(executable, home.path(), prefix.into_iter().chain(args))
                 };
-                let mut create = words(&[
-                    "container",
-                    "create",
-                    "--pull=never",
-                    "--network=none",
-                    "--cap-drop=ALL",
-                    "--security-opt=no-new-privileges",
-                    "--name",
-                    &name,
-                    "--mount",
-                    &format!("type=bind,src={0},dst={0}", root.display()),
-                    "--entrypoint",
-                    "/usr/bin/env",
-                    "--workdir",
-                ]);
-                create.push(cwd.into());
+                let mut create = docker_create(root, cwd, &name, *user);
                 let mut start = words(&["container", "start", "--attach"]);
                 if stdin {
                     create.push("--interactive".into());
@@ -69,6 +60,17 @@ impl Commands {
                     cli(create),
                     cli(start),
                     cli(words(&["container", "rm", "--force", &name])),
+                    Some(
+                        cli(words(&[
+                            "container",
+                            "ls",
+                            "--all",
+                            "--quiet",
+                            "--filter",
+                            &format!("name={name}"),
+                        ]))
+                        .timeout(Duration::from_secs(5)),
+                    ),
                 )
             }
             Runtime::Microsandbox {
@@ -102,6 +104,7 @@ impl Commands {
                     cli(create),
                     cli(exec),
                     cli(words(&["remove", "--local", "--quiet", "--force", &name])),
+                    None,
                 )
             }
         };
@@ -115,9 +118,35 @@ impl Commands {
             create,
             execute,
             remove,
+            list_guest,
             _home: home,
         })
     }
+}
+
+fn docker_create(root: &Path, cwd: &Path, name: &str, user: Option<(u32, u32)>) -> Vec<OsString> {
+    // The ordinary daemon preserves numeric ownership on bind
+    // mounts. Match the caller without adding capabilities.
+    let (uid, gid) = user.unwrap_or_else(|| (geteuid().as_raw(), getegid().as_raw()));
+    let mut create = words(&[
+        "container",
+        "create",
+        "--pull=never",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--user",
+        &format!("{uid}:{gid}"),
+        "--security-opt=no-new-privileges",
+        "--name",
+        name,
+        "--mount",
+        &format!("type=bind,src={0},dst={0}", root.display()),
+        "--entrypoint",
+        "/usr/bin/env",
+        "--workdir",
+    ]);
+    create.push(cwd.into());
+    create
 }
 
 fn control(program: &Path, home: &Path, args: impl IntoIterator<Item = OsString>) -> CommandSpec {

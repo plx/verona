@@ -51,7 +51,9 @@ case "$1" in
         printf 123456789abcdef ;;
     remove)
         test -e created
+        echo "$5" >> attempts
         if [ -e busy ]; then exit 42; fi
+        if [ -e transient ] && [ ! -e retried ]; then touch retried; exit 23; fi
         touch removed ;;
     *) exit 17 ;;
 esac
@@ -190,6 +192,13 @@ async fn failed_create_does_not_run_and_failed_teardown_never_reports_success() 
     let err = busy.run().await.expect_err("removal failed");
     assert!(err.to_string().contains("removal"));
     assert!(busy.state.join("dispatched").exists());
+    assert_eq!(
+        fs::read_to_string(busy.state.join("attempts"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -281,6 +290,7 @@ fn docker_uses_one_local_endpoint_and_mount_for_the_whole_guest_lifetime() {
     let runtime = Runtime::Docker {
         executable: f.temp.path().join("launcher"),
         socket: socket.clone(),
+        user: None,
     };
     fs::write(&socket, b"not a socket").expect("file");
     assert!(MountedEnvironment::new(root, runtime.clone(), "alpine:3.20").is_err());
@@ -298,7 +308,12 @@ fn docker_uses_one_local_endpoint_and_mount_for_the_whole_guest_lifetime() {
     assert_ne!(c.name, plan().name);
     let endpoint = format!("unix://{}", socket.canonicalize().expect("path").display());
     let mount = format!("type=bind,src={0},dst={0}", root.display());
-    for cmd in [&c.create, &c.execute, &c.remove] {
+    for cmd in [
+        &c.create,
+        &c.execute,
+        &c.remove,
+        c.list_guest.as_ref().expect("probe"),
+    ] {
         assert!(cmd.env_clear);
         assert!(
             cmd.env
@@ -313,9 +328,18 @@ fn docker_uses_one_local_endpoint_and_mount_for_the_whole_guest_lifetime() {
             .map(|a| a.to_str().expect("text"))
             .collect::<Vec<_>>();
         assert_eq!(&words[..3], ["--host", &endpoint, "container"]);
-        assert!(words.contains(&c.name.as_str()));
+        if words[3] != "ls" {
+            assert!(words.contains(&c.name.as_str()));
+        }
         match words[3] {
             "create" => {
+                let caller = format!(
+                    "{}:{}",
+                    rustix::process::geteuid().as_raw(),
+                    rustix::process::getegid().as_raw()
+                );
+                assert!(words.windows(2).any(|p| p == ["--user", &caller]));
+                assert!(words.contains(&"--cap-drop=ALL"));
                 assert!(words.windows(2).any(|p| p == ["--mount", &mount]));
                 assert!(words.contains(&"--network=none") && words.contains(&"--pull=never"));
                 assert!(words.contains(&"--interactive"));
@@ -332,7 +356,92 @@ fn docker_uses_one_local_endpoint_and_mount_for_the_whole_guest_lifetime() {
             }
             "start" => assert_eq!(&words[4..], ["--attach", "--interactive", &c.name]),
             "rm" => assert_eq!(&words[4..], ["--force", &c.name]),
+            "ls" => assert_eq!(
+                &words[4..],
+                ["--all", "--quiet", "--filter", &format!("name={}", c.name)]
+            ),
             _ => panic!("unexpected command"),
         }
     }
+}
+
+#[test]
+fn mapped_docker_users_come_from_host_configuration() {
+    let f = Fixture::new();
+    let root = f.env.roots().primary();
+    let socket = f.state.join("docker.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("socket");
+    let runtime = Runtime::Docker {
+        executable: f.temp.path().join("launcher"),
+        socket,
+        user: Some((1234, 4321)),
+    };
+    let env = MountedEnvironment::new(root, runtime, "alpine:3.20").expect("mount");
+    let spec = CommandSpec::shell("true")
+        .env("UID", "123")
+        .env("GID", "321");
+    let commands = command::Commands::new(&env, root, spec).expect("prepare");
+    let Invocation::Program { args, .. } = commands.create.invocation else {
+        unreachable!()
+    };
+    assert!(
+        args.windows(2)
+            .any(|p| p[0] == "--user" && p[1] == "1234:4321")
+    );
+}
+
+#[tokio::test]
+async fn temporary_removal_failure_retries_only_the_same_guest() {
+    let f = Fixture::new();
+    f.mark("transient");
+    assert!(f.run().await.expect("second attempt").success());
+    assert!(f.state.join("removed").exists());
+    let attempts = fs::read_to_string(f.state.join("attempts")).expect("log");
+    let names = attempts.lines().collect::<Vec<_>>();
+    assert_eq!(names.len(), 2);
+    assert!(names[0].starts_with("verona-"));
+    assert_eq!(names[0], names[1]);
+}
+
+#[tokio::test]
+async fn a_lost_docker_removal_reply_requires_independent_confirmation() {
+    let f = Fixture::new();
+    let socket = f.state.join("docker.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).expect("socket");
+    let executable = f.temp.path().join("launcher");
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+set -eu
+cd "$(dirname "${2#unix://}")"
+case "$4" in
+    create|start) exit 0 ;;
+    rm) exit 1 ;;
+    ls)
+        if [ -e offline ]; then exit 42; fi
+        if [ -e present ]; then echo abc123; fi
+        if [ -e warning ]; then echo warning >&2; fi ;;
+    *) exit 17 ;;
+esac
+"#,
+    )
+    .expect("launcher");
+    let env = MountedEnvironment::new(
+        f.env.roots().primary(),
+        Runtime::Docker {
+            executable,
+            socket,
+            user: None,
+        },
+        "alpine:3.20",
+    )
+    .expect("mount");
+    let run = || env.run(CommandSpec::shell("true"), never_cancel());
+    for marker in ["present", "offline", "warning"] {
+        f.mark(marker);
+        let err = run().await.expect_err("guest removal unconfirmed");
+        assert!(err.to_string().contains("verona-"));
+        fs::remove_file(f.state.join(marker)).expect("clear marker");
+    }
+    assert!(run().await.expect("confirmed missing").success());
 }

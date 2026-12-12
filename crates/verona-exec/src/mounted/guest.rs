@@ -58,8 +58,7 @@ async fn lifecycle(
 
     // A failed launcher can still leave a guest registered at the daemon.
     // Creation and removal address the same fresh, host-generated UUID.
-    let removed = process::run(&commands.remove, future::pending()).await;
-    if !removed.as_ref().is_ok_and(ProcessOutput::success) {
+    if !remove(&commands).await {
         let failure = match &result {
             Ok(_) => "guest removal failed".to_owned(),
             Err(err) => format!("{err}, guest removal unconfirmed"),
@@ -69,6 +68,35 @@ async fn lifecycle(
     let mut output = result?;
     output.duration = started.elapsed();
     Ok(output)
+}
+
+// The daemon may still be detaching a cancelled command or briefly
+// unavailable. Only teardown of the same named guest is safe to repeat.
+async fn remove(commands: &Commands) -> bool {
+    for attempt in 0..2 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if process::run(&commands.remove, future::pending())
+            .await
+            .is_ok_and(|output| output.success())
+        {
+            return true;
+        }
+    }
+    // Docker can finish removal after the CLI timed out. In that case
+    // the retry also fails because the guest no longer exists. Check
+    // running AND stopped containers. A failed lookup proves nothing.
+    let Some(list) = &commands.list_guest else {
+        return false;
+    };
+    process::run(list, future::pending())
+        .await
+        .is_ok_and(|output| {
+            output.success()
+                && matches!(&output.output, CapturedStreams::Separate { stdout, stderr }
+            if stdout.total_bytes() == 0 && stderr.total_bytes() == 0)
+        })
 }
 
 async fn execute(

@@ -42,6 +42,9 @@ pub enum Runtime {
         executable: PathBuf,
         /// Unix socket path, without the `unix://` prefix.
         socket: PathBuf,
+        /// Guest UID and GID. By default use the host process's effective
+        /// IDs. Override for a daemon with explicit user namespace mapping.
+        user: Option<(u32, u32)>,
     },
     /// microsandbox with a private local image cache.
     Microsandbox {
@@ -62,7 +65,9 @@ impl Runtime {
 
     fn validate(&mut self, root: &Path) -> EnvResult<()> {
         let (executable, state) = match self {
-            Self::Docker { executable, socket } => (executable, socket),
+            Self::Docker {
+                executable, socket, ..
+            } => (executable, socket),
             Self::Microsandbox { executable, home } => (executable, home),
         };
         let check = |path: &Path| -> EnvResult<PathBuf> {
