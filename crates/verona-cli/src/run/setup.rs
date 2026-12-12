@@ -406,6 +406,7 @@ fn tools(
         Arc::new(ShellTool::new()),
         Arc::new(verona_tools_web::fetch::WebFetch::new()?),
         Arc::new(verona_tools_session::plan::PlanTool),
+        Arc::new(verona_tools_session::plan::handoff::SubmitPlan),
         Arc::new(verona_tools_session::ask_user::AskUserTool),
     ];
     for tool in builtins {

@@ -578,6 +578,13 @@ impl Session {
     ///
     /// When the control is unsupported or the event cannot be committed.
     pub fn set_control(&mut self, control: Control) -> Result<EventRef, SettingsError> {
+        let draft = self.user_control_draft(control)?;
+        Ok(self.commit(vec![draft])?[0])
+    }
+
+    // Plan approval (#205) needs the identical user action in the same
+    // transaction as the successful operation and its model-visible result.
+    pub(crate) fn user_control_draft(&self, control: Control) -> Result<EventDraft, SettingsError> {
         if !matches!(
             control,
             Control::Role { .. }
@@ -587,13 +594,12 @@ impl Session {
         ) {
             return Err(SettingsError::UnsupportedControl);
         }
-        let draft = self.settings_draft(
+        Ok(self.settings_draft(
             &Values::User { control },
             ConfigLayer::UserAction,
             ActorRef::User,
             "set_control".into(),
-        )?;
-        Ok(self.commit(vec![draft])?[0])
+        )?)
     }
 }
 

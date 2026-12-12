@@ -1,5 +1,6 @@
 //! Scripted scheduling scenarios for #111.
 
+mod handoff;
 mod search;
 
 use std::sync::Mutex;
