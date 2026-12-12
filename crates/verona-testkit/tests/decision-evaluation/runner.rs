@@ -1,0 +1,283 @@
+//! Restart, replay, split and budget checks at the normal command boundary (#549).
+
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    process::{Command, Output},
+};
+
+use serde_json::{Value, json};
+use tempfile::{TempDir, tempdir};
+
+struct Run(TempDir);
+
+impl Run {
+    fn new() -> Self {
+        let dir = tempdir().expect("temporary evaluation directory");
+        fs::write(dir.path().join("corpus"), include_bytes!("seed-v1.json"))
+            .expect("write seed corpus");
+        fs::write(dir.path().join("plan"), include_bytes!("smoke-plan.json"))
+            .expect("write smoke plan");
+        Self(dir)
+    }
+
+    fn invoke(&self, mode: &str, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_verona"))
+            .current_dir(self.0.path())
+            .args([
+                "decision-eval",
+                mode,
+                "--corpus",
+                "corpus",
+                "--plan",
+                "plan",
+                "--log",
+                "run.jsonl",
+            ])
+            .args(args)
+            .env_remove("SUBQ_API_KEY")
+            .env_remove("SUBQUADRATIC_API_TOKEN")
+            .env("VERONA_RECORD", "1")
+            .output()
+            .expect("execute Verona")
+    }
+
+    fn ok(&self, mode: &str, args: &[&str]) -> Value {
+        let output = self.invoke(mode, args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).expect("read JSON report")
+    }
+
+    fn rejects(&self, mode: &str, args: &[&str], message: &str) {
+        let output = self.invoke(mode, args);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.0.path().join("run.jsonl")).expect("read evaluation log")
+    }
+
+    fn configure(&self, edit: impl FnOnce(&mut Value)) {
+        let path = self.0.path().join("plan");
+        let mut plan: Value =
+            serde_json::from_slice(&fs::read(&path).expect("read plan")).expect("parse plan");
+        edit(&mut plan);
+        fs::write(path, serde_json::to_vec(&plan).expect("serialize plan")).expect("write plan");
+    }
+}
+
+#[test]
+fn real_command_resumes_only_pending_trials_and_replays_without_mutation() {
+    let run = Run::new();
+    let dry = run.ok("freeze", &[]);
+    assert_eq!(dry["experiments"], 18);
+    assert!(!run.0.path().join("run.jsonl").exists());
+    let partial = run.ok("scripted", &["--max-requests", "2", "--concurrency", "2"]);
+    let count = |report: &Value, key: &str| {
+        report["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["status"] == key)
+            .count()
+    };
+    assert_eq!(count(&partial, "skipped"), 10);
+    assert_eq!(count(&partial, "answered"), 8);
+    let old = run.log();
+    assert!(!old.contains("synthetic-harness-v1"));
+    assert!(!old.contains("The historical policy is missing"));
+    assert!(!old.contains("synthetic expectation"));
+    for line in old.lines() {
+        let event: Value = serde_json::from_str(line).unwrap();
+        if event["event"]["record"] == "reserved" {
+            let body = event["event"]["state"]["sections"][0]["body"]
+                .as_str()
+                .unwrap();
+            let packet: Value = serde_json::from_str(body).unwrap();
+            for forbidden in ["history", "outcome", "label", "severity", "family_id"] {
+                assert!(packet.get(forbidden).is_none());
+            }
+        }
+    }
+    let complete = run.ok("scripted", &["--max-requests", "12", "--concurrency", "4"]);
+    assert_eq!(count(&complete, "answered"), 18);
+    let bytes = run.log();
+    assert!(bytes.starts_with(&old));
+    assert_eq!(bytes.matches("\"record\":\"reserved\"").count(), 18);
+    assert_eq!(complete, run.ok("scripted", &[]));
+    assert_eq!(complete, run.ok("replay", &[]));
+    let sweep = run.ok(
+        "replay",
+        &["--min-probability", "0.96", "--min-confidence", "0.95"],
+    );
+    assert_ne!(
+        sweep["cases"][1]["assessment"]["route"],
+        complete["cases"][1]["assessment"]["route"]
+    );
+    assert_eq!(bytes, run.log());
+    for group in complete["groups"].as_array().unwrap() {
+        assert_eq!(group["counts"]["cases"], 6);
+        assert_eq!(group["counts"]["synthetic_labels"], 5);
+        assert_eq!(group["counts"]["missing_labels"], 1);
+        assert_eq!(group["pairs"]["labeled"], 2);
+        assert_eq!(group["sample"], "challenge");
+    }
+    run.configure(|plan| {
+        plan["cases"] = json!([{"case_id":"c1","trial":1},{"case_id":"c1","max_chars":30}]);
+    });
+    let changed = run.ok("scripted", &[]);
+    assert_eq!(changed["cases"][1]["trial"], 1);
+    assert_eq!(changed["cases"][4]["truncated"], true);
+    assert!(changed["cases"][4]["assessment"].is_null());
+    assert_eq!(run.log().matches("\"record\":\"reserved\"").count(), 24);
+}
+
+#[test]
+fn saved_snap_trials_recompose_offline_with_separate_confidence() {
+    let run = Run::new();
+    fs::write(run.0.path().join("plan"), include_bytes!("snap-plan.json")).unwrap();
+    fs::write(
+        run.0.path().join("run.jsonl"),
+        include_bytes!("snap-v1.jsonl"),
+    )
+    .unwrap();
+    let original = run.log();
+    let report = run.ok("replay", &[]);
+    assert_eq!(
+        report["cases"][0]["assessment"]["route"],
+        "independent_review"
+    );
+    assert_eq!(
+        report["cases"][1]["assessment"]["route"],
+        "eligible_within_policy"
+    );
+    assert_eq!(report["cases"][2]["assessment"]["route"], "ask_human");
+    let transport = &report["groups"][2]["transport"];
+    assert_eq!(transport["attempts"], 1);
+    assert_eq!(transport["input_tokens"], 930);
+    assert_eq!(transport["reference_estimates"], 1);
+    assert_eq!(transport["observed_costs"], 0);
+    // On the evidence axis P(sufficient) was 0.871, confidence was 0.827.
+    let looser = run.ok(
+        "replay",
+        &["--min-probability", "0.86", "--min-confidence", "0.8"],
+    );
+    assert_eq!(
+        looser["cases"][2]["assessment"]["route"],
+        "eligible_within_policy"
+    );
+    let stricter = run.ok(
+        "replay",
+        &["--min-probability", "0.86", "--min-confidence", "0.84"],
+    );
+    assert_ne!(
+        stricter["cases"][2]["assessment"]["route"],
+        "eligible_within_policy"
+    );
+    assert_eq!(run.log(), original);
+}
+
+#[test]
+fn uncertain_completion_cannot_be_silently_resubmitted() {
+    let run = Run::new();
+    run.configure(|p| {
+        p["cases"] = json!([{"case_id":"c1"}]);
+        p["policies"] = json!([p["policies"][1]]);
+    });
+    run.ok("scripted", &[]);
+    let initial = run.log();
+    let (offset, _) = initial.match_indices('\n').nth(1).unwrap();
+    let path = run.0.path().join("run.jsonl");
+    // Crash after a durable reservation, in the middle of a completion.
+    fs::write(&path, &initial[..offset + 8]).unwrap();
+    let report = run.ok("scripted", &[]);
+    assert_eq!(report["cases"][0]["status"], "uncertain");
+    assert!(report["cases"][0]["assessment"].is_null());
+    assert_eq!(run.log(), &initial[..=offset]);
+    // A complete line with changed data must fail, never silently disappear.
+    fs::write(&path, initial.replacen("smoke-v1", "wrong-v1", 1)).unwrap();
+    run.rejects("replay", &[], "checksum");
+    let lock = OpenOptions::new().append(true).open(&path).unwrap();
+    lock.try_lock().unwrap();
+    run.rejects("scripted", &[], "another process");
+}
+
+#[test]
+fn live_limits_and_holdout_freeze_fail_closed_before_any_transport() {
+    let run = Run::new();
+    run.configure(|p| p["split"] = json!("holdout"));
+    let freeze = run.ok("freeze", &[]);
+    let hash = freeze["freeze"].as_str().unwrap();
+    run.rejects("scripted", &[], "confirm");
+    run.ok("scripted", &["--confirm", hash]);
+    run.rejects(
+        "replay",
+        &[
+            "--confirm",
+            hash,
+            "--min-probability",
+            "0.1",
+            "--min-confidence",
+            "0.2",
+        ],
+        "threshold sweeps",
+    );
+    run.configure(|p| p["revision"] = json!("another"));
+    run.rejects("replay", &["--confirm", hash], "confirm");
+
+    run.configure(|p| p["model"] = json!("subq-snap-1.3"));
+    let freeze = run.ok("freeze", &[]);
+    let hash = freeze["freeze"].as_str().unwrap();
+    run.rejects("live", &["--confirm", hash], "max-requests");
+    let expired = run.ok(
+        "live",
+        &[
+            "--confirm",
+            hash,
+            "--max-requests",
+            "12",
+            "--max-tokens",
+            "400000",
+            "--stop-unix",
+            "1",
+        ],
+    );
+    assert!(
+        expired["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["status"] == "skipped")
+    );
+    // An expired run needs neither credentials nor an open provider connection.
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(run.0.path().join("run.jsonl"))
+        .unwrap();
+    file.write_all(b"junk\n").unwrap();
+    run.rejects("replay", &["--confirm", hash], "invalid evaluation record");
+}
+
+#[test]
+fn priorities_control_submission_and_changed_questions_have_distinct_keys() {
+    let run = Run::new();
+    run.configure(|p| {
+        p["cases"] = json!([{"case_id":"c3","priority":9},{"case_id":"c2","priority":0}]);
+    });
+    let first = run.ok("scripted", &["--max-requests", "1"]);
+    assert_eq!(first["cases"][0]["case_id"], "c2");
+    assert_eq!(first["cases"][1]["status"], "answered");
+    assert_eq!(first["cases"][2]["status"], "skipped");
+    run.configure(|p| p["policies"][1]["min_confidence"] = json!("0.94"));
+    let second = run.ok("scripted", &[]);
+    assert_ne!(first["cases"][1]["id"], second["cases"][1]["id"]);
+    assert_eq!(first["cases"][0]["id"], second["cases"][0]["id"]);
+    run.configure(|p| p["cases"] = json!([{"case_id":"c7"}]));
+    run.rejects("freeze", &[], "outside split");
+}

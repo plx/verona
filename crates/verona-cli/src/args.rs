@@ -53,6 +53,8 @@ pub(crate) enum Command {
     Sessions(crate::sessions::SessionsArgs),
     /// Discover and invoke user-facing slash commands.
     Commands(crate::commands::CommandsArgs),
+    /// Freeze, run or replay a hypothetical decision evaluation.
+    DecisionEval(crate::decision_eval::Args),
     /// Inspect a session's journal, context, and scope tree.
     Inspect(crate::inspect::InspectArgs),
     /// List models and show how roles resolve to them.
@@ -77,6 +79,7 @@ impl Command {
             Self::Serve(_) => "serve",
             Self::Sessions(_) => "sessions",
             Self::Commands(_) => "commands",
+            Self::DecisionEval(_) => "decision-eval",
             Self::Inspect(_) => "inspect",
             Self::Models(_) => "models",
             Self::Credentials(_) => "credentials",
@@ -640,6 +643,7 @@ mod tests {
             "serve",
             "sessions",
             "commands",
+            "decision-eval",
             "inspect",
             "models",
             "credentials",

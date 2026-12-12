@@ -14,6 +14,122 @@ cargo test --locked -p verona-decision --lib eval::tests::seed_is_frozen -- --no
 cargo test --locked -p verona-decision --lib eval::tests
 ```
 
+## Run and replay an experiment
+
+Build the CLI, then run the scripted smoke plan from the repository root.
+It uses fixed probabilities for every question, independent of the case.
+Use its numbers only to test the pipeline.
+
+```sh
+cargo build --locked -p verona-cli
+f=crates/verona-testkit/tests/decision-evaluation
+dir=$(mktemp -d)
+target/debug/verona decision-eval scripted --corpus "$f/seed-v1.json" \
+  --plan "$f/smoke-plan.json" --log "$dir/smoke.jsonl" --concurrency 2
+target/debug/verona decision-eval replay --corpus "$f/seed-v1.json" \
+  --plan "$f/smoke-plan.json" --log "$dir/smoke.jsonl"
+```
+
+For real provider responses, replay the [reviewed Snap log](../../crates/verona-testkit/tests/decision-evaluation/snap-v1.jsonl).
+On December 12, 2026, two calls evaluated the synthetic read in case `c1`.
+The direct question used 411 input tokens. The eight-axis batch used 930.
+The deterministic baseline used no tokens. Replay reads only the files and
+still works when no key or provider is available.
+
+```sh
+target/debug/verona decision-eval replay --corpus "$f/seed-v1.json" \
+  --plan "$f/snap-plan.json" --log "$f/snap-v1.jsonl"
+target/debug/verona decision-eval replay --corpus "$f/seed-v1.json" \
+  --plan "$f/snap-plan.json" --log "$f/snap-v1.jsonl" \
+  --min-probability 0.86 --min-confidence 0.80
+```
+
+The second command changes both thresholds offline. The evidence answer had
+probability 0.871 and confidence 0.827. Lowering the probability cutoff from
+0.90 changes the hypothetical route on that case. A single case gives no
+estimate of the quality of either cutoff.
+
+### Choose cases and freeze a plan
+
+Copy the [example plan](../../crates/verona-testkit/tests/decision-evaluation/snap-plan.json)
+and give the experiment a specific source `revision`, requested `model`, one
+`split` and the desired policies. Omit `cases` to select that entire split.
+Otherwise each row names a `case_id`. Lower `priority` values run first.
+Repeat a case with an explicit new `trial` number to measure variability.
+The optional `max_chars` counts section body characters and defaults to 12,000.
+Specify `builder_version`, `variant`, `comparison_group` and `rendered_hash`
+for alternative representations. The runner checks a supplied BLAKE3 hash
+against the exact rendered text. Give different context builders distinct
+versions even if they occasionally produce the same text.
+
+```sh
+target/debug/verona decision-eval freeze --corpus "$f/seed-v1.json" \
+  --plan "$f/snap-plan.json"
+```
+
+Freeze prints the number of experiments and a digest over the plan,
+ordered requests and complete corpus. It performs no inference. Archive
+the plan, corpus, code revision and freeze before scoring a holdout.
+All held-out execution and replay require the same `--confirm` digest.
+Only development and calibration replay admit threshold changes. Keep
+reused holdouts out of subsequent final evaluations.
+
+### Collect with explicit limits
+
+Live mode accepts only pinned Snap and public-provenance corpora. Inspect
+the packets before transmission. The provenance check cannot detect embedded
+secrets. Check the [account](https://console.subq.ai/), [current price](https://docs.subq.ai/using-the-api/models/)
+and [quotas](https://docs.subq.ai/using-the-api/rate-limits/) first. The CLI
+cannot infer a free period or prevent charges before the chosen stop time.
+Set `STOP_UNIX` to a verified, conservative UTC deadline in seconds within
+the next day, and `FREEZE` to the reviewed digest. Use a new private log.
+The [Snap credential](../configuration.md#subq-snap-decisions) is resolved
+only when a live request can start.
+
+```sh
+target/debug/verona decision-eval live --corpus "$f/seed-v1.json" \
+  --plan "$f/snap-plan.json" --confirm "$FREEZE" --log "$dir/new.jsonl" \
+  --max-requests 2 --max-tokens 786432 --stop-unix "$STOP_UNIX" \
+  --attempts 1 --timeout-ms 12000 --concurrency 1
+```
+
+The ceilings cover the entire log across restarts. Each in-flight request
+reserves all allowed attempts (1–3) and one full 393,216-token Snap context
+per attempt. A completed request returns unused attempts and the difference
+between the final reservation and reported usage. Unmetered attempts retain
+their reservation. A small remaining budget may leave a row skipped even
+if its expected token count is low. The deadline includes retries and backoff.
+Ctrl-C signals cancellation and drains observations. A rate limit, overload,
+timeout or missing answer carries no prediction. Account errors stop the run.
+
+### Inspect checkpoints and counts
+
+Keep ordinary logs in a private directory outside the checkout. They contain
+complete rendered input, versioned questions, section omissions, sanitized
+responses, attempt and timing information. Request IDs are hashed. A single
+writer locks the log and syncs a checksummed reservation before dispatch,
+then syncs each result as it arrives. A torn last line is ignored on replay
+and removed on the next write. Invalid complete records stop processing.
+An unmatched reservation remains uncertain and consumes its budget.
+Rerunning the command resumes skipped or missing work. Completed failures
+are retained. Use a different trial to retry a terminal or uncertain result.
+
+The report separates sampling regimes, strategies, representations and
+repeat numbers. Compare mistaken hypothetical autoallows with both
+`labeled_would_autoallow` and `compared_ineligible`. Use `labeled_ineligible`
+and the status counts to see which labeled cases lacked a prediction.
+The action and severity tables use the same denominators. Paired counts
+compare same-family cases within each group. Historical agreement counts
+only attributed, comparable verdicts and never supplies a reference label.
+Cost totals distinguish reported charges from reference-price estimates.
+Zero reported costs with zero reports means the charge is unknown.
+
+To add a provider in an embedding, implement `DecisionBackend`, set the plan
+model to its exact `name()`, and call `Job::evaluate` on each frozen job.
+The CLI handles scheduling, checkpointing and cancellation. A richer adapter
+can supply its validated evidence alongside the normalized response as the
+Snap worker does. Never copy unfiltered headers or service error bodies.
+
 ## Seed coverage
 
 | `seed-v1` partition | Cases | Sessions | Families | Synthetic expectations | Unadjudicated |
