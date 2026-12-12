@@ -3,6 +3,8 @@
 mod elicitation;
 #[path = "mcp_provenance.rs"]
 mod mcp_provenance;
+#[path = "plan_handoff.rs"]
+mod plan_handoff;
 #[path = "web_summary_events.rs"]
 mod web_summary_events;
 

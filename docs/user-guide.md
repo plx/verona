@@ -380,6 +380,14 @@ The `update_plan` tool records an ordered task list for the session. The client 
 
 The list survives a context rewind and reopening the session. A failed or denied update leaves the previous list available.
 
+### Approve a plan before edits
+
+Start a new session through `verona serve --stdio -c permissions.default_mode=plan` to work in read-only plan mode. The model saves the task list with `update_plan` and calls `submit_plan` with `{}` as its last call in a turn. Your client shows the saved tasks and the requested permission change in a [pending approval](protocol.md). Decline with feedback to keep planning.
+
+Accepting switches this session to `accept-edits`. Future workspace edits can run without another prompt, subject to permission rules, protected paths and any parent session limit. The change survives reopening the session. Review the whole list before accepting. The tasks describe the proposal and do not constrain later edits to the listed files.
+
+Each submission requires an explicit answer. An allow rule, a previous answer, a timeout or a headless fallback cannot approve it. If you interrupt the turn or change a control during review, request a fresh submission.
+
 ### Answer a structured question
 
 A model can call `ask_user` with two to four numbered choices. A headless run uses option 1 by default. To select another option for a new session, run `verona run -c ask_user.default_option=2 "Help me choose a test strategy"`. Native wire clients can negotiate structured questions and send a selection or an allowed written reply. [Question protocol](protocol.md#structured-questions) · [Default and timeout settings](configuration.md#structured-question-defaults)

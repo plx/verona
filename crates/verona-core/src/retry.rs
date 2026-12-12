@@ -276,7 +276,8 @@ impl AgentLoop {
             let invocation = prepared.input.invocation_id;
             let observations = prepared.observations(&self.session);
             let cause = previous.take().map(|(event, _)| event);
-            let dispatch = self.record_prepared(&prepared, &choice, cause, None)?;
+            let dispatch =
+                self.record_prepared(&prepared, &choice, cause, None, compaction.is_some())?;
             invocations.push(invocation);
             let (observed, result) = self
                 .send_with_retry(

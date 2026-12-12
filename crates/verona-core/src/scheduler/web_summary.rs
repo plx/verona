@@ -195,7 +195,7 @@ impl AgentLoop {
         }
 
         let invocation = prepared.input.invocation_id;
-        let dispatch = self.record_prepared(&prepared, &choice, Some(op.at), Some(op.id))?;
+        let dispatch = self.record_prepared(&prepared, &choice, Some(op.at), Some(op.id), false)?;
         invocations.push(invocation);
         let (observed, output) = self
             .send_summary(dispatch, &choice, &provider, prepared.lowered, &estimate)

@@ -1,0 +1,290 @@
+//! Symbol queries and edit previews for a local workspace (#213).
+//!
+//! The scheduler authorizes a source file and provides a read filter for
+//! secondary locations. The tool only asks a language server for information.
+//! No operation runs a server command or applies a workspace edit.
+
+mod positions;
+mod query;
+
+use std::{
+    num::NonZeroUsize,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use lsp_types::Uri;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::{io::AsyncReadExt, sync::Mutex};
+use verona_tools::{
+    context::{ReadPathFilter, ToolContext},
+    meta::ToolMeta,
+    result::{ToolError, ToolResult},
+    tool::Tool,
+};
+
+use crate::{
+    manager::{Error, Manager},
+    registry::Registry,
+};
+
+/// Built-in name used by the permission scheduler.
+pub const NAME: &str = "lsp";
+const MAX_BYTES: u64 = 2 * 1024 * 1024;
+const RESULT_BYTES: usize = 128 * 1024;
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// Canonical path approved for one operation. Supply it as the tool's
+/// environment alongside a [read filter](ToolContext::with_read_filter).
+#[derive(Debug)]
+pub struct AuthorizedFile(PathBuf);
+
+impl AuthorizedFile {
+    /// Bind an authorized, absolute file path to this request.
+    #[must_use]
+    pub fn new(canonical: PathBuf) -> Self {
+        Self(canonical)
+    }
+}
+
+/// A lazy language-server pool and a symbol-level tool for one local workspace.
+#[derive(Debug)]
+pub struct SymbolTool {
+    root: PathBuf,
+    manager: Mutex<Manager>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    Definition,
+    References,
+    Hover,
+    DocumentSymbols,
+    WorkspaceSymbols,
+    IncomingCalls,
+    OutgoingCalls,
+    Rename,
+    CodeActions,
+    Formatting,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arguments {
+    operation: Operation,
+    path: PathBuf,
+    symbol: Option<String>,
+    occurrence: Option<NonZeroUsize>,
+    new_name: Option<String>,
+}
+
+impl Arguments {
+    fn parse(value: Value) -> Result<Self, ToolError> {
+        let args: Self = serde_json::from_value(value).map_err(|_| {
+            ToolError::invalid_arguments("Expected a valid LSP operation and path.")
+        })?;
+        let name =
+            |s: &String| !s.trim().is_empty() && s.len() <= 1024 && !s.contains(['\0', '\n', '\r']);
+        let named = !matches!(
+            args.operation,
+            Operation::DocumentSymbols | Operation::Formatting
+        );
+        if args.path.as_os_str().is_empty()
+            || args.symbol.is_some() != named
+            || args.symbol.as_ref().is_some_and(|s| !name(s))
+            || args.new_name.is_some() != (args.operation == Operation::Rename)
+            || args.new_name.as_ref().is_some_and(|s| !name(s))
+            || args.occurrence.is_some()
+                && (!named || args.operation == Operation::WorkspaceSymbols)
+        {
+            return Err(ToolError::invalid_arguments(
+                "Supply path and symbol, omitting symbol for document_symbols or formatting. Only rename needs new_name.",
+            ));
+        }
+        Ok(args)
+    }
+}
+
+struct Scope<'a> {
+    root: &'a Path,
+    file: &'a Path,
+    filter: &'a dyn ReadPathFilter,
+}
+
+impl Scope<'_> {
+    fn visible(&self, uri: &Uri) -> Option<String> {
+        let url = url::Url::parse(uri.as_str()).ok()?;
+        if url.scheme() != "file"
+            || url.host_str().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return None;
+        }
+        let path = url.to_file_path().ok()?;
+        path.strip_prefix(self.root).ok()?;
+        let real = path.canonicalize().ok()?;
+        let relative = real.strip_prefix(self.root).ok()?;
+        if (path != self.file || real != self.file)
+            && (!self.filter.allows(&path) || !self.filter.allows(&real))
+        {
+            return None;
+        }
+        relative.to_str().map(str::to_owned)
+    }
+}
+
+impl SymbolTool {
+    /// Build a pool only when the host opted into symbol queries.
+    ///
+    /// # Errors
+    /// Returns a manager error for an inaccessible root.
+    pub fn configured(registry: &Registry, root: &Path) -> Result<Option<Self>, Error> {
+        registry
+            .tools
+            .then(|| Self::new(registry.clone(), root))
+            .transpose()
+    }
+
+    /// Create the tool without starting a server or enabling installation.
+    ///
+    /// # Errors
+    /// Returns a manager error for an inaccessible root.
+    pub fn new(registry: Registry, root: &Path) -> Result<Self, Error> {
+        let root = root.canonicalize()?;
+        let manager = Mutex::new(Manager::new(registry, [root.clone()])?);
+        Ok(Self { root, manager })
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: &Arguments) -> Result<ToolResult, ToolError> {
+        let approved = &ctx.environment_as::<AuthorizedFile>()?.0;
+        let filter = ctx
+            .read_filter()
+            .ok_or_else(|| ToolError::permission_denied("LSP requires a read policy."))?;
+        let named = self.root.join(&args.path);
+        let denied =
+            || ToolError::permission_denied("LSP requires an authorized local workspace file.");
+        let mut manager = self.manager.lock().await;
+        if !approved.starts_with(&self.root) || named.canonicalize().ok().as_ref() != Some(approved)
+        {
+            return Err(denied());
+        }
+        let invalid = || ToolError::failed("Expected a UTF-8 source file of at most 2 MiB.");
+        if !manager.handles(approved) {
+            return Err(ToolError::failed(
+                "No managed language server handles this file.",
+            ));
+        }
+        let meta = tokio::fs::metadata(approved).await.map_err(|_| invalid())?;
+        if !meta.is_file() || meta.len() > MAX_BYTES {
+            return Err(invalid());
+        }
+        let file = tokio::fs::File::open(approved)
+            .await
+            .map_err(|_| invalid())?;
+        let mut text = String::new();
+        let bytes = file
+            .take(MAX_BYTES + 1)
+            .read_to_string(&mut text)
+            .await
+            .map_err(|_| invalid())?;
+        if bytes as u64 > MAX_BYTES {
+            return Err(invalid());
+        }
+        if named.canonicalize().ok().as_ref() != Some(approved)
+            || approved.canonicalize().ok().as_ref() != Some(approved)
+        {
+            return Err(denied());
+        }
+        let scope = Scope {
+            root: &self.root,
+            file: approved,
+            filter: filter.as_ref(),
+        };
+        let uri = manager
+            .synchronize(approved, text.clone())
+            .await
+            .map_err(|_| unavailable())?;
+        let opened = OpenBuffer {
+            manager: &mut manager,
+            path: approved,
+        };
+        let client = opened
+            .manager
+            .client(approved)
+            .await
+            .map_err(|_| unavailable())?;
+        let result = query::run(client, args, &scope, uri, &text).await?;
+        let body = result.to_string();
+        if body.len() > RESULT_BYTES {
+            return Err(too_many());
+        }
+        Ok(ToolResult::text(format!(
+            "Untrusted language-server evidence. Positions are one-based UTF-16. Edits are previews only.\n{body}"
+        )).with_structured(result))
+    }
+}
+
+// The pool can outlive this operation. Closing on drop prevents stale buffers
+// from surviving an interrupt, a timeout, or an early protocol error.
+struct OpenBuffer<'a> {
+    manager: &'a mut Manager,
+    path: &'a Path,
+}
+impl Drop for OpenBuffer<'_> {
+    fn drop(&mut self) {
+        let _ = self.manager.close(self.path);
+    }
+}
+
+fn unavailable() -> ToolError {
+    ToolError::failed("The language server was unavailable or did not support this request.")
+}
+
+fn too_many() -> ToolError {
+    ToolError::failed("The complete result would be too large. Narrow the query.")
+}
+
+#[async_trait]
+impl Tool for SymbolTool {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn description(&self) -> &'static str {
+        "Query a language server by path and symbol. Use path to select a server even for workspace_symbols. Omit symbol for document_symbols and formatting. Use occurrence to select a one-based textual match. Rename, code actions and formatting return edit previews only."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type":"object",
+            "properties":{
+                "operation":{"type":"string","enum":["definition","references","hover","document_symbols","workspace_symbols","incoming_calls","outgoing_calls","rename","code_actions","formatting"]},
+                "path":{"type":"string","minLength":1},
+                "symbol":{"type":"string","minLength":1},
+                "occurrence":{"type":"integer","minimum":1},
+                "new_name":{"type":"string","minLength":1}
+            },
+            "required":["operation","path"],
+            "additionalProperties":false
+        })
+    }
+
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+
+    async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        ctx.check_cancelled()?;
+        let args = Arguments::parse(args)?;
+        tokio::select! {
+            biased;
+            () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
+            result = tokio::time::timeout(DEADLINE, self.execute(ctx, &args)) =>
+                result.map_err(|_| ToolError::timeout(DEADLINE))?,
+        }
+    }
+}
