@@ -2,6 +2,7 @@
 
 mod authority;
 mod roles;
+mod turn;
 
 use super::*;
 use crate::{
@@ -148,7 +149,7 @@ async fn each_invocation_identifies_its_selected_output_and_absent_output_is_inc
             calls.last().unwrap().state.render().matches(text).count(),
             1
         );
-        let capped = Context::capture(agent.session(), &subject, 12).unwrap();
+        let capped = Context::capture(agent.session(), &subject, 12, None).unwrap();
         assert!(capped.unavailable && capped.state.is_truncated());
     }
     let absent = registry

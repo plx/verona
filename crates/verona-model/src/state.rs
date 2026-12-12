@@ -116,6 +116,8 @@ pub struct SessionState {
     pub context: ContextState,
     /// Journaled notes by identity, including facts selected by trace projections.
     pub notes: BTreeMap<NoteId, crate::outcome::Note>,
+    /// Session-local learned rules and their recorded promotions (spec 11.3).
+    pub learned: crate::learned::Rules,
     /// The policies the session selected (spec 17), once one is selected.
     pub policies: Option<PolicySet>,
     /// Signals raised, their resolutions, and the unwinds that carried them

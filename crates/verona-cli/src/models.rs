@@ -37,6 +37,15 @@ pub(crate) struct ModelsArgs {
 
 #[derive(Debug, Subcommand)]
 enum View {
+    /// Read model IDs and serving windows from a loopback server without running a model.
+    Discover {
+        /// Local dialect (ollama, llama-cpp, lm-studio, vllm).
+        #[arg(long)]
+        server: verona_provider_compat::chat::local::LocalServer,
+        /// Loopback API root, e.g. <http://127.0.0.1:11434/v1>.
+        #[arg(long)]
+        base_url: String,
+    },
     /// Fetch and validate the latest model catalog, keeping the previous copy on failure.
     Refresh {
         /// Skip the fetch when a valid cache is younger than this many seconds.
@@ -61,6 +70,9 @@ enum View {
 }
 
 pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
+    if let View::Discover { server, base_url } = &args.view {
+        return discover(*server, base_url, args.json, out);
+    }
     let layout = StorageLayout::from_env();
     if let View::Refresh {
         source,
@@ -154,6 +166,33 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         write_json(out, &json!({"roles":choices,"sources":sources}))?;
     } else {
         write_sources(out, &sources)?;
+    }
+    Ok(Exit::Success)
+}
+
+fn discover(
+    server: verona_provider_compat::chat::local::LocalServer,
+    base_url: &str,
+    json_output: bool,
+    out: &mut impl Write,
+) -> Result<Exit> {
+    let models = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(server.discover(base_url))?;
+    if json_output {
+        write_json(out, &json!({"profile":server,"models":models}))?;
+    } else {
+        for model in models {
+            match (model.context_window, model.suggested_output_limit) {
+                (Some(window), Some(limit)) => writeln!(
+                    out,
+                    "{:?}  {window} context, {limit} suggested output tokens",
+                    model.id
+                )?,
+                _ => writeln!(out, "{:?}  serving window unknown", model.id)?,
+            }
+        }
     }
     Ok(Exit::Success)
 }

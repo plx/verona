@@ -27,6 +27,37 @@ Construct a `Registry` from the layered Verona config and pass it with the works
 
 Executables are located by absolute path or by name in absolute host PATH directories. Project and checkout-local server commands require an explicit trust decision for that checkout. If a binary is missing, a host can provide an `install` array of program and arguments and explicitly enable `with_installation(true)` on its manager. A successful installer must leave the configured binary discoverable. Ordinary lookups use preinstalled binaries by default.
 
+## Symbol queries
+
+Set `lsp.tools = true` in your user settings or pass `-c lsp.tools=true` when starting Verona. The default is off. Only host settings can enable this tool. The registry still requires checkout trust before it will use a project-provided language server. Choose servers you trust to run against the workspace. They can read files to build their own indexes.
+
+Ask Verona to find references to a symbol by name. For example, the model can send this request to `lsp`.
+
+```json
+{"operation":"references","path":"src/main.c","symbol":"greet"}
+```
+
+Every request names a local file so Verona can select the workspace, language and server. Supported operations depend on the server.
+
+| Operation | Arguments in addition to `path` | Result |
+| --- | --- | --- |
+| `definition`, `references` | `symbol` | Definition or reference locations, including declarations for references |
+| `hover` | `symbol` | Type or documentation text |
+| `document_symbols` | None | Outline of the named document |
+| `workspace_symbols` | `symbol` | Workspace search matches for the query |
+| `incoming_calls`, `outgoing_calls` | `symbol` | Callers or callees with call sites |
+| `rename` | `symbol`, `new_name` | Proposed text changes across readable files |
+| `code_actions` | `symbol` | Available fixes and refactorings with text previews |
+| `formatting` | None | Proposed formatting with a four-space tab size |
+
+For a position-based operation, Verona resolves the named declaration with the server's document outline or uses a unique whole-name match. To select a specific textual match, add `"occurrence": 2` for the second occurrence in source order. Lines and UTF-16 columns in the output start at one. End positions are exclusive.
+
+For call hierarchies, `path` and `range` locate each returned symbol. The ranges in `call_sites` belong to `caller_path`. An outgoing call can point to a callee declared in another file. If the caller has more than 200 sites for that call, `call_sites_truncated` is true.
+
+Verona checks the `lsp` and `read` rules for the requested file. It filters returned locations to readable workspace files and withholds an edit proposal if any of its targets are inaccessible. The tool returns untrusted evidence. It never executes a server command or applies the suggested changes. To use a proposal, have Verona make the change through its ordinary editing tools and permission checks.
+
+Source files must be UTF-8 and at most 2 MiB. Queries have a 30-second deadline. Lists report truncation beyond 200 items. Oversized edits and results above 128 KiB fail without returning a partial edit.
+
 ## Feedback after edits
 
 Enable diagnostics in host configuration for the headless run. The default mode is `off`.

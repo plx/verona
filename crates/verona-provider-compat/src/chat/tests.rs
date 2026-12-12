@@ -1,5 +1,7 @@
 //! Chat Completions stream, transport and lowering tests (#157).
 
+mod profiles;
+
 use super::*;
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -64,7 +66,7 @@ fn decode(s: &str, width: usize) -> ProviderStream {
         .map(|c| Ok(c.to_vec()))
         .collect::<Vec<_>>();
     decoded_stream(
-        decode::Decoder::new(None),
+        decode::Decoder::new(None, None),
         stream::iter(packets),
         CancelToken::new(),
     )
@@ -300,7 +302,7 @@ async fn cancellation_after_a_delta_keeps_the_exact_partial_output() {
     let token = CancelToken::new();
     let bytes = chunk(&json!({"content":"partial"}), None);
     let chunks = stream::iter([Ok(bytes.into_bytes())]).chain(stream::pending());
-    let mut events = decoded_stream(decode::Decoder::new(None), chunks, token.clone());
+    let mut events = decoded_stream(decode::Decoder::new(None, None), chunks, token.clone());
     for _ in 0..3 {
         events.next().await.expect("event").expect("valid frame");
     }

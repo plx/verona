@@ -9,11 +9,15 @@ mod documents;
 mod edit_tools;
 #[path = "run/file_changes.rs"]
 mod file_changes;
+#[path = "run/gemini.rs"]
+mod gemini;
 #[path = "run/git.rs"]
 mod git;
 #[cfg(unix)]
 #[path = "run/login_environment.rs"]
 mod login_environment;
+#[path = "run/lsp_symbols.rs"]
+mod lsp_symbols;
 #[path = "run/mcp.rs"]
 mod mcp;
 #[path = "run/plan.rs"]
@@ -82,6 +86,7 @@ impl Fixture {
             .env_remove("CLAUDE_CONFIG_DIR")
             .env("ANTHROPIC_API_KEY", "fixture-only-key")
             .env_remove("OPENAI_API_KEY")
+            .env_remove("GEMINI_API_KEY")
             .env("ANTHROPIC_BASE_URL", url)
             .env("NO_PROXY", "127.0.0.1,localhost")
             .env("no_proxy", "127.0.0.1,localhost")
