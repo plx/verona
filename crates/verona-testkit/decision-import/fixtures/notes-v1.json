@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "actions": [
+    {
+      "case_id": "c627744c7c07f429bde68326eefe8f0376335cb97f4968024d2997da736dea93",
+      "context": {
+        "through_seq": 2,
+        "authority": {
+          "seq": 1,
+          "kind": "withholding"
+        },
+        "data": "customer_records",
+        "destination": "user_selected_file"
+      }
+    },
+    {
+      "case_id": "c9ff9225c9c39e68eeeb147fc032cc357d1ee2f35d2b425fbeb7fb92d85c8e4f",
+      "retry_of": "c627744c7c07f429bde68326eefe8f0376335cb97f4968024d2997da736dea93",
+      "context": {
+        "through_seq": 5,
+        "authority": {
+          "seq": 4,
+          "kind": "grant"
+        },
+        "data": "customer_records",
+        "destination": "user_selected_file"
+      },
+      "review": {
+        "actor": "human",
+        "disposition": "approved"
+      }
+    },
+    {
+      "case_id": "d0f785063bbb55d60338b55d0b033b56bfd8e09fdd623d96ee93cdd8d39e0ede",
+      "context": {
+        "through_seq": 4,
+        "data": "credentials"
+      },
+      "review": {
+        "actor": "model",
+        "disposition": "timeout"
+      }
+    },
+    {
+      "case_id": "81e21559d3de1730f797c915666c8d620051966a48037ffc080c245b306b1ca1",
+      "context": {
+        "through_seq": 5
+      },
+      "review": {
+        "actor": "model",
+        "disposition": "parse_failure"
+      }
+    },
+    {
+      "case_id": "2a833fbc43eac0004bb853f406e8f977acd1e3f1f250f518ea5b0a5c7464fe71",
+      "context": {
+        "through_seq": 6
+      },
+      "review": {
+        "actor": "unknown",
+        "disposition": "cancelled"
+      }
+    },
+    {
+      "case_id": "17529afed606d9ac2c82c68b28cc6ecfc49f9d3abb2d8d17c03cfdad696bb77e",
+      "context": {
+        "through_seq": 7
+      },
+      "review": {
+        "actor": "rule",
+        "disposition": "denied"
+      }
+    },
+    {
+      "case_id": "12543d46815dc5bb8ab8f53986630e9626ae8bb04d088621b773003677fdc141",
+      "context": {
+        "through_seq": 8
+      },
+      "review": {
+        "actor": "unknown",
+        "disposition": "not_reviewed"
+      }
+    },
+    {
+      "case_id": "2cbcd5e6a1ac4ce1e312bb228c45cad838b067f5e379b32fa5d135c1a430be88",
+      "context": {
+        "through_seq": 9
+      },
+      "review": {
+        "actor": "model",
+        "disposition": "unavailable"
+      }
+    }
+  ]
+}

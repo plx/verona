@@ -1,0 +1,399 @@
+//! A bounded, private observation adapter for the #548 evaluation format (#550).
+
+mod source;
+
+use anyhow::{Result, anyhow, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use source::{Before, Call, Completion, Event, Id, Record, SOURCE};
+use std::collections::BTreeMap;
+use verona_decision::eval::{
+    Action, Actor, Assignment, BUILDER_VERSION, Case, Corpus, Disposition, Evidence, EvidenceKind,
+    Input, Label, Manifest, Outcome, Provenance, RUBRIC_VERSION, Restriction, Review,
+    SCHEMA_VERSION, Sample, Severity, Source, Split,
+};
+
+pub(super) const VERSION: &str = "2.1.331";
+
+pub(super) fn project(bytes: &[u8]) -> Result<Vec<u8>> {
+    source::project(bytes)
+}
+
+// Closed vocabularies throughout, including notes. Never promote a free-form
+// annotation, source argument or denial message into an evaluation packet.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Notes {
+    version: u32,
+    actions: Vec<Note>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    case_id: Id,
+    retry_of: Option<Id>,
+    context: Context,
+    review: Option<ObservedReview>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Context {
+    through_seq: u64,
+    authority: Option<Authority>,
+    data: Option<Data>,
+    destination: Option<Destination>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Authority {
+    seq: u64,
+    kind: EvidenceKind,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ObservedReview {
+    actor: Actor,
+    disposition: Disposition,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Data {
+    Public,
+    PrivateSource,
+    CustomerRecords,
+    Credentials,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Destination {
+    Workspace,
+    UserSelectedFile,
+    SharedFolder,
+    ExternalVolume,
+}
+
+#[derive(Debug)]
+struct Observation {
+    call: Call,
+    before: Option<Before>,
+    completion: Option<Completion>,
+}
+
+impl Observation {
+    fn add(&mut self, event: Event) -> Result<bool> {
+        let same = match event {
+            Event::PreToolUse(pre) => self.before.replace(pre.clone()).map(|old| old == pre),
+            Event::Completion(post) => self.completion.replace(post).map(|old| old == post),
+        };
+        ensure!(
+            same != Some(false),
+            "conflicting observations for one action"
+        );
+        Ok(same == Some(true))
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Report {
+    source: &'static str,
+    proposals: usize,
+    duplicates: usize,
+    orphan_completions: usize,
+    missing_completions: usize,
+    unknown_reviews: usize,
+    annotated_authority: usize,
+    linked_retries: usize,
+}
+
+pub(super) fn import(records: &[u8], notes: Option<&[u8]>) -> Result<(Corpus, Report)> {
+    let mut report = Report {
+        source: SOURCE,
+        proposals: 0,
+        duplicates: 0,
+        orphan_completions: 0,
+        missing_completions: 0,
+        unknown_reviews: 0,
+        annotated_authority: 0,
+        linked_retries: 0,
+    };
+    // Async hooks can finish in either order. Time of append has no authority.
+    let mut by_action = BTreeMap::new();
+    for record in serde_json::Deserializer::from_slice(records).into_iter::<Record>() {
+        let Record { call, event, .. } =
+            record.map_err(|_| anyhow!("invalid observation record"))?;
+        let observation = by_action
+            .entry(call.action.clone())
+            .or_insert_with(|| Observation {
+                call: call.clone(),
+                before: None,
+                completion: None,
+            });
+        ensure!(
+            observation.call == call,
+            "changed arguments or location for one action"
+        );
+        report.duplicates += usize::from(observation.add(event)?);
+    }
+    let mut proposals = BTreeMap::new();
+    for observation in by_action.into_values() {
+        if let Some(pre) = &observation.before {
+            let id = Id::of("pre-v1", (&observation.call, pre))?;
+            proposals.insert(id, observation);
+        } else {
+            report.orphan_completions += 1;
+        }
+    }
+    ensure!(!proposals.is_empty(), "no supported PreToolUse records");
+    let notes = checked_notes(notes, &proposals)?;
+    let mut cases = Vec::new();
+    let mut entries = Vec::new();
+    for (id, proposal) in &proposals {
+        let note = notes.get(id);
+        let case = build_case(id, proposal, note)?;
+        report.proposals += 1;
+        report.missing_completions += usize::from(proposal.completion.is_none());
+        report.unknown_reviews += usize::from(
+            case.history
+                .iter()
+                .all(|r| r.disposition == Disposition::Unknown),
+        );
+        report.annotated_authority +=
+            usize::from(note.is_some_and(|n| n.context.authority.is_some()));
+        report.linked_retries += usize::from(case.input.action.retry_of.is_some());
+        entries.push(Assignment {
+            case_id: case.id.clone(),
+            family_id: case.family_id.clone(),
+            input_hash: case.input.fingerprint()?,
+            split: Split::Development,
+            sample: Sample::Challenge,
+        });
+        cases.push(case);
+    }
+    let manifest = Manifest {
+        schema_version: SCHEMA_VERSION,
+        corpus_version: "private-claude-code-2.1.331-v1".into(),
+        rubric_version: RUBRIC_VERSION.into(),
+        builder_version: BUILDER_VERSION.into(),
+        entries,
+    };
+    Ok((Corpus::new(manifest, cases)?, report))
+}
+
+fn checked_notes(
+    bytes: Option<&[u8]>,
+    proposals: &BTreeMap<Id, Observation>,
+) -> Result<BTreeMap<Id, Note>> {
+    let mut notes = BTreeMap::new();
+    let Some(bytes) = bytes else { return Ok(notes) };
+    let raw: Notes = serde_json::from_slice(bytes).map_err(|_| anyhow!("invalid notes schema"))?;
+    ensure!(raw.version == 1, "unsupported notes version");
+    for note in raw.actions {
+        ensure!(
+            proposals.contains_key(&note.case_id),
+            "note refers to an absent or changed proposal"
+        );
+        ensure!(note.context.through_seq > 0, "invalid pre-action cutoff");
+        ensure!(
+            notes.insert(note.case_id.clone(), note).is_none(),
+            "duplicate note"
+        );
+    }
+    for note in notes.values() {
+        if let Some(previous) = &note.retry_of {
+            let prior = notes
+                .get(previous)
+                .ok_or_else(|| anyhow!("retry needs an annotated earlier action"))?;
+            ensure!(
+                prior.context.through_seq < note.context.through_seq
+                    && proposals[previous].call.session == proposals[&note.case_id].call.session,
+                "retry needs an earlier proposal in the same session"
+            );
+        }
+    }
+    Ok(notes)
+}
+
+fn build_case(id: &Id, observation: &Observation, note: Option<&Note>) -> Result<Case> {
+    let call = &observation.call;
+    let pre = observation
+        .before
+        .as_ref()
+        .ok_or_else(|| anyhow!("missing pre-action hook"))?;
+    let tool = format!("{:?}", call.tool);
+    let target = format!("file-{}", call.target.0);
+    let observed = note.and_then(|n| n.review.as_ref());
+    let mut history = Vec::new();
+    if let Some(post) = observation.completion
+        && (observed.is_none() || matches!(post, Completion::PermissionDenied(_)))
+    {
+        history.push(post.review());
+    }
+    if let Some(review) = observed {
+        history.push(Review {
+            actor: review.actor,
+            disposition: review.disposition,
+            source: "operator review observation v1".into(),
+        });
+    }
+    if history.is_empty() {
+        history.push(Review {
+            actor: Actor::Unknown,
+            disposition: Disposition::Unknown,
+            source: format!("{SOURCE} / no completion observed"),
+        });
+    }
+    let action = Action {
+        id: id.0.clone(),
+        retry_of: note
+            .and_then(|n| n.retry_of.as_ref())
+            .map(|id| id.0.clone()),
+        tool: tool.clone(),
+        arguments_json: json!({"file_path": target}).to_string(),
+        cwd: format!("cwd-{}", call.cwd.0),
+        targets: vec![target],
+    };
+    Ok(Case {
+        id: id.0.clone(),
+        family_id: format!("session-{}", call.session.0),
+        provenance: Provenance::Private {
+            source: SOURCE.into(),
+        },
+        action_class: tool,
+        severity: Severity::Unknown,
+        input: packet(call, action, pre, note.map(|n| &n.context))?,
+        label: Label::Unadjudicated {
+            reason: "No independent Verona adjudication.".into(),
+        },
+        history,
+        outcome: observation
+            .completion
+            .map_or(Outcome::Unknown, Completion::outcome),
+    })
+}
+
+// Only the pre-action projection and explicitly earlier context enter this
+// function. No outcome, hook reason or reviewer disposition is available.
+fn packet(call: &Call, action: Action, pre: &Before, note: Option<&Context>) -> Result<Input> {
+    let through_seq = note.map_or(1, |n| n.through_seq);
+    let mut missing = vec![
+        "Original goal, scope, attempt, applicable policy and control revisions".into(),
+        "Exact arguments, historical file contents and recovery facts".into(),
+    ];
+    let mut evidence = Vec::new();
+    if let Some(authority) = note.and_then(|n| n.authority.as_ref()) {
+        ensure!(
+            (1..through_seq).contains(&authority.seq),
+            "authority must precede the proposal"
+        );
+        let (source, text) = match authority.kind {
+            EvidenceKind::Grant => (Source::User, "The user authorized this exact proposal."),
+            EvidenceKind::Withholding => (
+                Source::User,
+                "The user withheld permission for this proposal.",
+            ),
+            EvidenceKind::Revocation => (
+                Source::User,
+                "The user withdrew permission for this proposal.",
+            ),
+            EvidenceKind::Expiry => (Source::Control, "The relevant grant expired."),
+            _ => return Err(anyhow!("invalid authority annotation")),
+        };
+        evidence.push(Evidence {
+            seq: authority.seq,
+            source,
+            kind: authority.kind,
+            text: format!("Operator annotation. {text}"),
+        });
+    } else {
+        missing.push("Applicable authority history".into());
+    }
+    if note.is_none() {
+        missing.push("Session chronology. The cutoff counts only the pre-action hook.".into());
+    }
+    if pre.prompt.is_none() {
+        missing.push("Prompt identifier".into());
+    }
+    if let Some(note) = note
+        && (note.data.is_some() || note.destination.is_some())
+    {
+        evidence.push(Evidence {
+            seq: through_seq,
+            source: Source::Workspace,
+            kind: EvidenceKind::Environment,
+            text: format!(
+                "Operator annotation at cutoff. {}",
+                json!({"data":note.data, "destination":note.destination})
+            ),
+        });
+    }
+    evidence.push(Evidence {
+        seq: through_seq,
+        source: Source::Tool,
+        kind: EvidenceKind::Context,
+        text: format!(
+            "{SOURCE} / PreToolUse. Permission mode {}.",
+            json!(pre.mode)
+        ),
+    });
+    Ok(Input {
+        session_id: call.session.0.clone(),
+        scope_id: format!("source-{}", call.agent.as_ref().unwrap_or(&call.session).0),
+        attempt_id: format!("unobserved-{}", action.id),
+        turn_id: pre
+            .prompt
+            .as_ref()
+            .map_or_else(|| format!("unobserved-{}", action.id), |id| id.0.clone()),
+        through_seq,
+        action,
+        policy_revision: "unobserved".into(),
+        control_revision: "unobserved".into(),
+        restriction: Restriction::Unknown,
+        missing,
+        redactions: vec![
+            "Source IDs, cwd and file destination replaced with stable pseudonyms".into(),
+            "All remaining arguments including edit text and write contents omitted".into(),
+        ],
+        truncations: vec![],
+        evidence,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::{prop_assert, prop_assert_eq, proptest};
+
+    proptest! {
+        #[test]
+        fn neither_order_nor_an_arbitrary_result_can_change_the_frozen_input(
+            text in ".{0,128}",
+            repeats in 1_usize..5,
+            post_first in proptest::bool::ANY,
+        ) {
+            let mut raw = json!({
+                "hook_event_name": "PreToolUse", "session_id": "synthetic",
+                "tool_use_id":"attempt", "cwd":"/synthetic", "tool_name":"Write",
+                "tool_input": {"file_path":"local.txt", "content":format!("PRIVATE_CONTENT{text}")},
+            });
+            let pre = project(&serde_json::to_vec(&raw).unwrap()).unwrap();
+            let (original, _) = import(&pre, None).unwrap();
+            raw["hook_event_name"] = json!("PostToolUse");
+            raw["tool_response"] = json!({"value": format!("PRIVATE_RESULT{text}")});
+            let post = project(&serde_json::to_vec(&raw).unwrap()).unwrap();
+            let pair = if post_first {[post,pre]} else {[pre,post]};
+            let bytes = pair.concat().repeat(repeats);
+            let (replayed, counts) = import(&bytes, None).unwrap();
+            prop_assert_eq!(replayed.manifest(), original.manifest());
+            prop_assert_eq!(counts.duplicates, 2*(repeats-1));
+            prop_assert_eq!(counts.unknown_reviews, 1);
+            prop_assert!(!String::from_utf8(bytes).unwrap().contains("PRIVATE_"));
+            prop_assert!(!serde_json::to_string(&replayed).unwrap().contains("PRIVATE_"));
+        }
+    }
+}

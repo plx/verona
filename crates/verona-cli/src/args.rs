@@ -61,6 +61,8 @@ pub(crate) enum Command {
     Credentials(crate::credentials::CredentialArgs),
     /// Inspect or change trust for a checkout.
     Trust(crate::trust::TrustArgs),
+    /// Capture or import local Claude Code tool observations for offline evaluation.
+    DecisionImport(crate::decision_import::ImportArgs),
     /// Inspect and validate layered configuration.
     Config(crate::config::ConfigArgs),
     /// Report recorded token usage and estimated USD cost.
@@ -83,6 +85,7 @@ impl Command {
             Self::Config(_) => "config",
             Self::Usage(_) => "usage",
             Self::Trust(_) => "trust",
+            Self::DecisionImport(_) => "decision-import",
             Self::Doctor(_) => "doctor",
         }
     }
@@ -644,6 +647,7 @@ mod tests {
             "models",
             "credentials",
             "trust",
+            "decision-import",
             "config",
             "usage",
             "doctor",
