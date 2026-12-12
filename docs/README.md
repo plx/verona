@@ -7,6 +7,7 @@
 | [Protocol](protocol.md) | Command envelopes, event delivery and replay cursors | [Engine API and wire protocol](https://github.com/plx/verona/issues/39) |
 | [Model roles](roles.md) | Model selection, provider priority and fallback | [Roles and resolution](https://github.com/plx/verona/issues/14) |
 | [Open Responses](testing/open-responses.md) | Stateless library client, endpoint capabilities and acceptance tests | [Compatibility adapters](https://github.com/plx/verona/issues/11) |
+| [Claude on Bedrock](testing/bedrock.md) | Opt-in AWS transport, inference profiles and local replay | [Cloud transports](https://github.com/plx/verona/issues/12) |
 | [Language-server client](../crates/verona-lsp/README.md) | Headless stdio sessions, document synchronization and diagnostics | [Language servers](https://github.com/plx/verona/issues/32) |
 | [Vertex AI](testing/vertex.md) | Configure Google credentials and replay Claude and Gemini exchanges offline | [Cloud transports](https://github.com/plx/verona/issues/12) |
 | [Serena over MCP](testing/serena.md) | Try symbol navigation on a small C++ project and compare it with built-in tools | [Language servers](https://github.com/plx/verona/issues/250) |
@@ -19,5 +20,6 @@
 | [Dependency audit](dependency-audit.md) | License allowlist, RustSec advisories, and checks for release dependencies | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Decision evaluation](testing/decision-evaluation.md) | Approval rubric, frozen evidence and grouped evaluation cases | [Decision evaluation](https://github.com/plx/verona/issues/546) |
 | [Prompt regressions](testing/prompt-regressions.md) | Score headless tasks and compare decision contexts offline | [Test kit](https://github.com/plx/verona/issues/44) |
+| [Harbor adapter](../bench/harbor/README.md) | Run Verona in Linux tasks and collect each trial's journal | [Benchmark adapter](https://github.com/plx/verona/issues/45) |
 | [Data model specification](spec/data-model.md) | Journal facts, context, scopes, invocations and immutable objects | [Session data model](https://github.com/plx/verona/issues/5) |
 | [Workspace references](workspace-references.md) | Attach file evidence to a checkpoint and report drift during rewind | [Session data model](https://github.com/plx/verona/issues/5) |

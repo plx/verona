@@ -326,7 +326,7 @@ impl ToolSource for McpSource {
         let run = async {
             let peer = self.peer().await?;
             if resources::reserved(name) {
-                return tokio::time::timeout(self.timeout, resources::call(&peer, name, args))
+                return tokio::time::timeout(self.timeout, resources::call(&peer, ctx, name, args))
                     .await
                     .map_err(|_| ToolError::timeout(self.timeout))?;
             }

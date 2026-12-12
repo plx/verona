@@ -1129,7 +1129,17 @@ impl AgentLoop {
         mode: Mode,
         cause: EventRef,
     ) -> ToolContext {
-        let context = ToolContext::new(id.to_string());
+        let mut context = ToolContext::new(id.to_string());
+        if let Some(trace) = &self.session.trace
+            && let Some(tool) = self.setup.tools.get(name)
+            && matches!(
+                tool.origin(),
+                verona_tools::registry::ToolOrigin::Mcp { .. }
+            )
+            && let Some(parent) = trace.traceparent(id)
+        {
+            context = context.with_traceparent(parent);
+        }
         if self.questions.interactive()
             && self.has_frozen_builtin(verona_tools_session::ask_user::NAME)
             && let Some(tool) = self.setup.tools.get(name)

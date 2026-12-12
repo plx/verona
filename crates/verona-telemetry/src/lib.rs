@@ -8,7 +8,9 @@
 //!   kept out by default, and a redaction hook for secrets (#74).
 //! - [`span`](mod@span) opens the session, attempt, invocation, and operation spans and
 //!   documents their names and fields (#74).
+//! - [`export`] projects committed live work into opt-in OpenTelemetry spans (#263).
 
+pub mod export;
 pub mod init;
 pub mod span;
 pub mod usage;

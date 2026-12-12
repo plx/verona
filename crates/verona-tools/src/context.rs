@@ -299,6 +299,7 @@ impl fmt::Debug for EnvironmentHandle {
 #[derive(Clone)]
 pub struct ToolContext {
     operation_id: String,
+    traceparent: Option<String>,
     cancellation: CancellationToken,
     progress: Arc<dyn ProgressSink>,
     environment: Option<EnvironmentHandle>,
@@ -312,6 +313,7 @@ impl ToolContext {
     pub fn new(operation_id: impl Into<String>) -> Self {
         Self {
             operation_id: operation_id.into(),
+            traceparent: None,
             cancellation: CancellationToken::new(),
             progress: Arc::new(NoopProgress),
             environment: None,
@@ -324,6 +326,19 @@ impl ToolContext {
     pub fn with_read_filter(mut self, filter: Arc<dyn ReadPathFilter>) -> Self {
         self.read_filter = Some(filter);
         self
+    }
+
+    /// Attach the host's W3C trace parent for this operation.
+    #[must_use]
+    pub fn with_traceparent(mut self, value: String) -> Self {
+        self.traceparent = Some(value);
+        self
+    }
+
+    /// This operation's trace parent, only when the host opts into propagation.
+    #[must_use]
+    pub fn traceparent(&self) -> Option<&str> {
+        self.traceparent.as_deref()
     }
 
     /// The path filter for a directory walk, if the caller supplied one.

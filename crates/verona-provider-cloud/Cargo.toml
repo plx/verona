@@ -10,6 +10,18 @@ publish.workspace = true
 
 [features]
 default = []
+bedrock = [
+    "dep:aws-config",
+    "dep:aws-sdk-bedrockruntime",
+    "dep:aws-smithy-eventstream",
+    "dep:aws-smithy-types",
+    "dep:futures",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:verona-catalog",
+    "dep:verona-provider",
+    "dep:verona-provider-anthropic",
+]
 vertex = [
     "dep:futures",
     "dep:google-cloud-auth",
@@ -24,6 +36,10 @@ vertex = [
 ]
 
 [dependencies]
+aws-config = { workspace = true, optional = true }
+aws-sdk-bedrockruntime = { workspace = true, optional = true }
+aws-smithy-eventstream = { workspace = true, optional = true }
+aws-smithy-types = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 google-cloud-auth = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
@@ -31,15 +47,21 @@ serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
+verona-catalog = { workspace = true, optional = true }
 verona-provider = { workspace = true, optional = true }
 verona-provider-anthropic = { workspace = true, optional = true }
 verona-provider-compat = { workspace = true, optional = true }
 
 [dev-dependencies]
+base64 = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 verona-content = { workspace = true }
 wiremock = { workspace = true }
+
+[[test]]
+name = "bedrock"
+required-features = ["bedrock"]
 
 [lints]
 workspace = true

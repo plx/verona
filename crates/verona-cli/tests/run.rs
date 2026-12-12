@@ -28,6 +28,8 @@ mod prompt_regressions;
 mod secret_output;
 #[path = "run/shadow.rs"]
 mod shadow;
+#[path = "run/telemetry.rs"]
+mod telemetry;
 #[path = "run/web_fetch.rs"]
 mod web_fetch;
 #[path = "run/web_search.rs"]
