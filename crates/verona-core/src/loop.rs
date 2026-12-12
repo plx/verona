@@ -1964,6 +1964,7 @@ mod tests {
         let mut expected = vec![
             "session.created",
             "config.applied",
+            "policy.selected",
             "epoch.started",
             "message.received",
             "context.transition_committed",

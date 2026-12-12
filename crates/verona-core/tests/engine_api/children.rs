@@ -19,6 +19,8 @@ fn assert_routing(
         .state()
         .expect("replay session state");
     let link = remote.session.parent.expect("child parent link");
+    assert!(state.policies.is_some());
+    assert_eq!(remote.policies, state.policies);
     assert_eq!(link.cause, state.session.children[&child_id].1);
     assert_eq!(link.parent_session_id, parent.id());
     let initial = remote.inbox.get(task).expect("initial task");

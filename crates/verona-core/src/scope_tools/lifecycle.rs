@@ -1,4 +1,4 @@
-//! Turns a permission-checked tool call into a scope proposal (#113).
+//! Turns a permission-checked tool call into a scope proposal (#113, #657).
 
 use serde_json::{Value, json};
 use verona_content::block::{ContentBlock, ToolCallBlock, ToolResultBlock};
@@ -6,7 +6,7 @@ use verona_content::item::Item;
 use verona_model::apply::Payload;
 use verona_model::control::ApprovalMode;
 use verona_model::entry::EntryBody;
-use verona_model::id::{AttemptId, InvocationId, OperationId, PolicyId, ProtocolGroupId};
+use verona_model::id::{AttemptId, InvocationId, OperationId, ProtocolGroupId};
 use verona_model::outcome::{ContractCheck, ContractResult};
 use verona_model::proposal::{
     Decision, InformedBy, Proposal, ProposalKind, ProposalSurface, Verdict,
@@ -14,7 +14,7 @@ use verona_model::proposal::{
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::scope::{ClosureDisposition, Declaration, Scope, ScopeDraft};
 use verona_model::transition::{
-    ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, enter, finish,
+    ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, Succeed, enter, finish, succeed,
 };
 use verona_permissions::approval::{ApprovalOutcome, ApprovalRequest};
 use verona_permissions::matcher::Reason;
@@ -69,6 +69,38 @@ impl From<verona_model::transition::TransitionError> for DraftError {
     }
 }
 
+// Freeze the estimate and verdict before committing the accepted cut (#654).
+fn accepted(
+    session: &Session,
+    at: EventRef,
+    mode: ApprovalMode,
+    mut transition: ContextTransition,
+    result: ToolResult,
+) -> Result<ScopeAction, LoopError> {
+    super::cost::record(session, session.state(), &mut transition)?;
+    let mut events = Vec::new();
+    if mode == ApprovalMode::Manual {
+        let Some(LifecycleDecision::Embedded { proposal, verdict }) = transition.decision.take()
+        else {
+            unreachable!("the validated scope command has an embedded decision");
+        };
+        transition.decision = Some(LifecycleDecision::Recorded {
+            proposal_id: proposal.id,
+        });
+        events = separate_decision(session, *proposal, *verdict);
+    }
+    events.push(EventDraft::new(
+        at.event_id,
+        ActorRef::Harness,
+        Payload::ContextTransitionCommitted(Box::new(transition)),
+    ));
+    Ok(ScopeAction {
+        result,
+        events,
+        replaces_result: true,
+    })
+}
+
 impl ScopeCall<'_> {
     pub(crate) fn propose(
         &self,
@@ -88,6 +120,7 @@ impl ScopeCall<'_> {
         let top = session.state().context.stack()?.top().map(|f| f.attempt_id);
         let kind = match self.command {
             Command::Enter => ProposalKind::Enter,
+            Command::Succeed => ProposalKind::Succeed,
             Command::Finish => ProposalKind::Finish,
             Command::Retry => ProposalKind::Retry,
             Command::Rewind => ProposalKind::Rewind,
@@ -114,10 +147,9 @@ impl ScopeCall<'_> {
         } else {
             session.state().controls.approval.lifecycle_proposal
         };
-        let policy_id = session.state().policies.as_ref().map_or_else(
-            || PolicyId::new("scope.approval", 1).expect("valid static policy name"),
-            |policies| policies.approval.clone(),
-        );
+        let policy_id = crate::controls::session_policies(session.state())
+            .approval
+            .clone();
         let mut verdict = Verdict {
             proposal_id: proposal.id,
             mode,
@@ -141,29 +173,8 @@ impl ScopeCall<'_> {
                 verdict: Box::new(verdict.clone()),
             };
             match self.build(session, at, &author, top, decision) {
-                Ok((mut transition, result)) => {
-                    let mut events = Vec::new();
-                    if mode == ApprovalMode::Manual {
-                        let Some(LifecycleDecision::Embedded { proposal, verdict }) =
-                            transition.decision.take()
-                        else {
-                            unreachable!("the validated scope command has an embedded decision");
-                        };
-                        transition.decision = Some(LifecycleDecision::Recorded {
-                            proposal_id: proposal.id,
-                        });
-                        events = separate_decision(session, *proposal, *verdict);
-                    }
-                    events.push(EventDraft::new(
-                        at.event_id,
-                        ActorRef::Harness,
-                        Payload::ContextTransitionCommitted(Box::new(transition)),
-                    ));
-                    return Ok(ScopeAction {
-                        result,
-                        events,
-                        replaces_result: true,
-                    });
+                Ok((transition, result)) => {
+                    return accepted(session, at, mode, transition, result);
                 }
                 Err(DraftError::Refuse(message)) => refusal = Some(message),
                 Err(DraftError::Engine(e)) => return Err(*e),
@@ -259,7 +270,21 @@ impl ScopeCall<'_> {
         decision: LifecycleDecision,
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
         match self.command {
-            Command::Enter => self.enter(s, at, author, decision),
+            Command::Enter => self.open(s, at, author, None, decision),
+            Command::Succeed => {
+                let id = top.ok_or_else(|| {
+                    DraftError::Refuse("There is no open scope to revise.".into())
+                })?;
+                let state = s.state();
+                let attempt = state.attempts.get(id).expect("open attempt");
+                let prior = state.scopes.get(attempt.scope_id).expect("open scope");
+                if !matches!(prior.goal_authority(), ActorRef::Model { .. }) {
+                    return Err(DraftError::Refuse(
+                        "Only a model-created goal can be revised with scope_succeed.".into(),
+                    ));
+                }
+                self.open(s, at, author, Some(prior), decision)
+            }
             Command::Note | Command::Export => unreachable!("records are handled directly"),
             Command::Raise => unreachable!("raises use a signal resolution"),
             Command::Retry => self.retry(s, at, top, decision),
@@ -273,11 +298,12 @@ impl ScopeCall<'_> {
         }
     }
 
-    fn enter(
+    fn open(
         &self,
         s: &Session,
         at: EventRef,
         author: &ActorRef,
+        previous: Option<&Scope>,
         decision: LifecycleDecision,
     ) -> Result<(ContextTransition, ToolResult), DraftError> {
         let args = &self.call.arguments;
@@ -288,26 +314,7 @@ impl ScopeCall<'_> {
                 .map_err(|e| DraftError::Refuse(format!("Invalid outcome contract: {e}")))?;
         }
         let attempt_id = s.next_id();
-        let handle = format!("a{}", s.state().context.revisions().count() + 1);
-        let mut opening = format!("Opened {handle}. {}", brief.unwrap_or(goal));
-        if let Some(skill) = &self.skill {
-            use std::fmt::Write as _;
-            write!(
-                opening,
-                " Loaded skill {} for this attempt.",
-                skill.skill.name
-            )
-            .expect("write opening acknowledgment");
-        }
-        let result = ToolResult::text(opening);
-        let ack = Item::user(vec![
-            ToolResultBlock::new(
-                self.call.id.clone(),
-                vec![ContentBlock::text(result.joined_text())],
-            )
-            .into(),
-        ]);
-        let scope = Scope::new(ScopeDraft {
+        let draft = ScopeDraft {
             id: s.next_id(),
             goal_ref: s.put_json(&goal)?,
             goal_brief_ref: brief.map(|v| s.put_json(&v)).transpose()?,
@@ -330,25 +337,44 @@ impl ScopeCall<'_> {
             revises: None,
             template_ref: None,
             defined_by: at,
-        });
-        let mut initial = vec![NewEntry::new(
-            s.next_id(),
-            EntryBody::Content {
-                content_ref: s.put_json(&ack)?,
-                source_refs: vec![SourceRef::Operation {
-                    operation_id: self.operation,
-                }],
-                origin_attempt_id: Some(attempt_id),
-                protocol_group_id: self.group,
-            },
-        )];
+        };
+        if let Some(prior) = previous
+            && prior.goal_ref() == draft.goal_ref
+            && prior.outcome_contract_ref() == draft.outcome_contract_ref
+        {
+            return Err(DraftError::Refuse(
+                "The goal and success criteria are unchanged. Continue working or use scope_retry for a new attempt.".into(),
+            ));
+        }
+        let (acknowledgment, result) = self.opening_answer(s, attempt_id, brief.unwrap_or(goal))?;
+        if let Some(prior) = previous {
+            let transition = succeed(
+                s.state(),
+                Succeed {
+                    expected_head: s.state().head_revision_id,
+                    revision_id: s.next_id(),
+                    successor: prior.successor(draft),
+                    attempt_id,
+                    marker_id: s.next_id(),
+                    revised_goal: acknowledgment,
+                    reason_ref: None,
+                    operations: Vec::new(),
+                    decision,
+                    trigger: None,
+                    defined_by: at,
+                },
+            )?;
+            return Ok((transition, result));
+        }
+
+        let mut initial = vec![acknowledgment];
         initial.extend(self.skill.as_ref().map(ScopedSkill::entry));
         let transition = enter(
             s.state(),
             Enter {
                 expected_head: s.state().head_revision_id,
                 revision_id: s.next_id(),
-                scope,
+                scope: Scope::new(draft),
                 attempt_id,
                 marker_id: s.next_id(),
                 initial,
@@ -358,6 +384,50 @@ impl ScopeCall<'_> {
             },
         )?;
         Ok((transition, result))
+    }
+
+    fn opening_answer(
+        &self,
+        s: &Session,
+        attempt_id: AttemptId,
+        shown: &str,
+    ) -> Result<(NewEntry, ToolResult), DraftError> {
+        let handle = format!("a{}", s.state().context.revisions().count() + 1);
+        let revision = if self.command == Command::Succeed {
+            "Revised the goal. "
+        } else {
+            ""
+        };
+        let mut opening = format!("{revision}Opened {handle}. {shown}");
+        if let Some(skill) = &self.skill {
+            use std::fmt::Write as _;
+            write!(
+                opening,
+                " Loaded skill {} for this attempt.",
+                skill.skill.name
+            )
+            .expect("write opening acknowledgment");
+        }
+        let result = ToolResult::text(opening);
+        let ack = Item::user(vec![
+            ToolResultBlock::new(
+                self.call.id.clone(),
+                vec![ContentBlock::text(result.joined_text())],
+            )
+            .into(),
+        ]);
+        let acknowledgment = NewEntry::new(
+            s.next_id(),
+            EntryBody::Content {
+                content_ref: s.put_json(&ack)?,
+                source_refs: vec![SourceRef::Operation {
+                    operation_id: self.operation,
+                }],
+                origin_attempt_id: Some(attempt_id),
+                protocol_group_id: self.group,
+            },
+        );
+        Ok((acknowledgment, result))
     }
 
     fn finish(
