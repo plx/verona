@@ -621,6 +621,27 @@ Treat the body and its source map as private session data. For a past
 invocation, use `verona inspect invocation` to read the frozen bytes and
 dispatch status.
 
+### Inspect history from Rust
+
+Save the preview's journal position to see which scopes, controls and
+invocations were in effect at that point. With the same `SessionReader`,
+you can later compare that state with a newer one.
+
+```rust
+let then = reader.state_at(view.as_of_seq)?;
+let end = reader.head()?;
+let changes = reader.events(view.as_of_seq, end)?;
+let now = reader.state_at(end)?;
+```
+
+The event list starts just after the preview and includes the event at
+`end`. It contains the recorded envelopes, including internal facts and
+unrecognized versions. Treat them as private session data. Use
+`verona_model::id::Seq::ZERO` as the lower bound to start at the first
+event. Equal bounds return an empty list. A state needs a committed
+position starting at 1. Reversed ranges and positions beyond the current
+head return errors. These reads do not restart work or change the session.
+
 ### Retrieve archived work in a session
 
 In a headless session, ask the model to find a note or outcome from earlier work. The model can call `archive_search` with a literal phrase such as `{"query":"migration plan"}`. Each hit includes a short excerpt and a handle. Passing the handle to `archive_load` brings the indexed text into the current conversation as a fresh tool result. The result entry and the next invocation record the source event. A closed scope stays closed.
