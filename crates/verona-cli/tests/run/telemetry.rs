@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 async fn provider() -> MockServer {
     let model = MockServer::start().await;
     let index = AtomicUsize::new(0);
-    Mock::given(method("POST")).and(path("/v1/messages"))
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
         .respond_with(move |_: &wiremock::Request| {
             let step = index.fetch_add(1, Ordering::SeqCst);
             let call = match step {
@@ -16,14 +17,24 @@ async fn provider() -> MockServer {
             };
             let stream = call.map_or_else(response, |(tool, input)| {
                 response_with(
-                    &json!({"type":"tool_use","id":format!("private-{step}"),"name":format!("mcp__notes__{tool}"),"input":{}}),
-                    &json!({"type":"input_json_delta","partial_json":input.to_string()}),
-                    "tool_use")
+                    &json!({
+                        "type": "tool_use",
+                        "id": format!("private-{step}"),
+                        "name": format!("mcp__notes__{tool}"),
+                        "input": {}
+                    }),
+                    &json!({
+                        "type": "input_json_delta",
+                        "partial_json": input.to_string()
+                    }),
+                    "tool_use",
+                )
             });
-            ResponseTemplate::new(200).set_body_raw(stream,"text/event-stream")
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
         })
         .expect(4)
-        .mount(&model).await;
+        .mount(&model)
+        .await;
     model
 }
 
@@ -33,7 +44,7 @@ async fn run_with_mcp(collector: &MockServer, enabled: bool) -> Vec<String> {
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/resources.py");
     let dir = f.0.join("home/config");
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).expect("make host configuration directory");
     std::fs::write(
         dir.join("config.toml"),
         format!(
@@ -41,7 +52,7 @@ async fn run_with_mcp(collector: &MockServer, enabled: bool) -> Vec<String> {
             script.display()
         ),
     )
-    .unwrap();
+    .expect("write fixture MCP settings");
     let mut command = f.command(&model.uri());
     let url = format!("{}/v1/traces", collector.uri());
     command
@@ -58,23 +69,28 @@ async fn run_with_mcp(collector: &MockServer, enabled: bool) -> Vec<String> {
     if enabled {
         command.args(["--otel-traces-endpoint", &url]);
     }
-    let out = command.output().await.unwrap();
+    let out = command.output().await.expect("run instrumented session");
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let requests = model.received_requests().await.unwrap();
-    let sent: Value = requests[3].body_json().unwrap();
+    let requests = model.received_requests().await.expect("captured requests");
+    let sent: Value = requests[3].body_json().expect("decode final request");
     assert!(sent["messages"].to_string().contains("private-output"));
-    let parents = std::fs::read_to_string(f.0.join("parents")).unwrap();
+    let parents = std::fs::read_to_string(dir.join("parents")).expect("captured trace parents");
     parents.lines().map(str::to_owned).collect()
 }
 
 fn wire_id(hex: &str) -> Vec<u8> {
     hex.as_bytes()
-        .chunks_exact(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).expect("ASCII digit pair"), 16)
+                .expect("hex digits")
+        })
         .collect()
 }
 

@@ -3,8 +3,9 @@
 use verona_model::{
     apply::Payload,
     event::Attribution,
-    id::{AttemptId, InvocationId, ObjectRef, OperationId, ScopeId},
+    id::{AttemptId, InvocationId, ObjectRef, OperationId, ScopeId, SessionId},
     invocation::InvocationProgress,
+    operation::{OperationAnchor, OperationOwner},
 };
 
 /// Span changes pending one journal append. Drop the batch on a failed commit.
@@ -30,21 +31,24 @@ pub(super) enum Change {
         invocation: Option<InvocationId>,
     },
     Settled(OperationId, &'static str),
+    Transfer(OperationId, SessionId),
 }
 
 impl Batch {
     /// Project the lifecycle of a proposed event in journal order. A
-    /// cancellation request alone never marks its target as cancelled.
+    /// cancellation request or unknown outcome leaves an operation open
+    /// until reconciliation records the result or ownership moves away.
     pub fn push(&mut self, payload: &Payload, attribution: Option<&Attribution>) {
         let change = match payload {
             Payload::ContextTransitionCommitted(tx) => {
-                self.0
-                    .extend(tx.closed.iter().map(|a| Change::Close(a.attempt_id)));
+                // A retroactive fold can open and close one attempt together.
                 self.0.extend(
                     tx.opened
                         .iter()
                         .map(|a| Change::Open(a.id, a.scope_id, a.parent_attempt_id)),
                 );
+                self.0
+                    .extend(tx.closed.iter().map(|a| Change::Close(a.attempt_id)));
                 return;
             }
             Payload::InvocationPrepared(input) => Change::Infer {
@@ -66,10 +70,27 @@ impl Batch {
                 attempt: op.origin_attempt_id,
                 invocation: op.origin_invocation_id,
             },
+            Payload::OperationTransferred(op) => {
+                let Some(OperationOwner::Session(recipient)) = op.new_owner else {
+                    return;
+                };
+                Change::Transfer(op.operation_id, recipient)
+            }
+            Payload::OperationAdopted(adoption) => {
+                let op = &adoption.transfer.operation;
+                Change::Requested {
+                    id: op.id,
+                    request: op.request_ref,
+                    attempt: match adoption.anchor {
+                        OperationAnchor::Attempt(id) => Some(id),
+                        OperationAnchor::Session => None,
+                    },
+                    invocation: op.origin_invocation_id,
+                }
+            }
             Payload::OperationCompleted(op) => Change::Settled(op.operation_id, "ok"),
             Payload::OperationFailed(op) => Change::Settled(op.operation_id, "error"),
             Payload::OperationCancelled(op) => Change::Settled(op.operation_id, "cancelled"),
-            Payload::OperationOutcomeUnknown(op) => Change::Settled(op.operation_id, "unknown"),
             _ => return,
         };
         self.0.push(change);

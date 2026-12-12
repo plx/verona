@@ -1,4 +1,4 @@
-//! Opt-in journal projection to OpenTelemetry GenAI spans (#263).
+//! Opt-in journal projection to OpenTelemetry `GenAI` spans (#263).
 //!
 //! There is no global subscriber. The SDK receives only selected metadata
 //! from successful commits on this writer, never a replay of old inferences.
@@ -233,6 +233,13 @@ impl Writer {
                 Change::Settled(id, outcome) => {
                     if let Some(cx) = self.operations.remove(&id) {
                         end(&cx, outcome);
+                    }
+                }
+                Change::Transfer(id, recipient) => {
+                    if recipient != self.id
+                        && let Some(cx) = self.operations.remove(&id)
+                    {
+                        end(&cx, "transferred");
                     }
                 }
             }

@@ -16,6 +16,81 @@ fn collector() -> (Exporter, InMemorySpanExporter) {
     (Exporter::new(sdk), memory)
 }
 
+proptest::proptest! {
+    #[test]
+    fn only_committed_settlements_or_foreign_transfers_finish_live_operations(
+        cases in proptest::collection::vec((0..3_u8, 0..4_u8), 1..9),
+    ) {
+        use verona_model::{
+            apply::Payload,
+            id::{IdGen, ObjectRef, SequentialIdGen},
+            operation::{
+                OperationCancellationRequested, OperationDisposition, OperationDispositionKind,
+                OperationOutcomeUnknown, OperationOwner, OperationRecord, OperationSettled,
+            },
+        };
+        use verona_telemetry::export::Batch;
+        let ids = SequentialIdGen::new();
+        let session = ids.next_id();
+        let (exporter, memory) = collector();
+        let mut writer = exporter.writer(session, ["known"].into_iter());
+        let request = br#"{"name":"known","arguments":{"text":"private-argument"}}"#;
+        let mut pending = Vec::new();
+        let mut parents = std::collections::BTreeSet::new();
+        let transfer = |operation_id, to| Payload::OperationTransferred(OperationDisposition {
+            operation_id,
+            disposition: OperationDispositionKind::Transferred,
+            new_owner: Some(OperationOwner::Session(to)),
+        });
+        for (phase, response) in cases {
+            let operation_id = ids.next_id();
+            let open = Payload::OperationRequested(OperationRecord::requested(
+                operation_id, session, None, None, ObjectRef::of(request),
+            ));
+            let mut abandoned = Batch::default();
+            abandoned.push(&open, None);
+            drop(abandoned);
+            assert!(writer.traceparent(operation_id).is_none());
+            let mut batch = Batch::default();
+            batch.push(&open, None);
+            writer.commit(batch, |_| Some(request.to_vec()));
+            let parent = writer.traceparent(operation_id).expect("live operation");
+            assert!(parents.insert(parent.clone()));
+            let uncertain = match phase {
+                0 => Payload::OperationCancellationRequested(OperationCancellationRequested { operation_id }),
+                1 => Payload::OperationOutcomeUnknown(OperationOutcomeUnknown { operation_id, reason_ref: None }),
+                _ => transfer(operation_id, session),
+            };
+            let mut batch = Batch::default();
+            batch.push(&uncertain, None);
+            writer.commit(batch, |_| None);
+            pending.push((operation_id, parent, response));
+        }
+        assert_eq!(memory.get_finished_spans().unwrap(), Vec::<SpanData>::new());
+        for (index, (operation_id, parent, response)) in pending.into_iter().rev().enumerate() {
+            assert_eq!(writer.traceparent(operation_id), Some(parent));
+            let result = OperationSettled { operation_id, result_ref: None };
+            let (event, outcome) = match response {
+                0 => (Payload::OperationCompleted(result), "ok"),
+                1 => (Payload::OperationFailed(result), "error"),
+                2 => (Payload::OperationCancelled(result), "cancelled"),
+                _ => (transfer(operation_id, ids.next_id()), "transferred"),
+            };
+            let mut batch = Batch::default();
+            batch.push(&event, None);
+            writer.commit(batch, |_| None);
+            assert!(writer.traceparent(operation_id).is_none());
+            let spans = memory.get_finished_spans().unwrap();
+            assert_eq!(spans.len(), index + 1);
+            let span = &spans[index];
+            assert_eq!(span.name, "execute_tool known");
+            assert_eq!(attr(span, "verona.operation.id"), Some(operation_id.to_string()));
+            assert_eq!(attr(span, "verona.outcome").as_deref(), Some(outcome));
+            assert!(!format!("{span:?}").contains("private-"));
+        }
+    }
+}
+
 fn attr(span: &SpanData, name: &str) -> Option<String> {
     span.attributes
         .iter()
