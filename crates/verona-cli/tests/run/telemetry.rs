@@ -1,6 +1,133 @@
-//! Actual OTLP/HTTP flush and per-operation MCP propagation (#263).
+//! Local committed spans, OTLP/HTTP flush and MCP propagation (#631, #263).
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn events(fixture: &Fixture, name: &str) -> Vec<Value> {
+    let log = std::fs::read_to_string(fixture.0.join(name)).expect("local CLI log");
+    for private in ["private-", "fixture-only-key"] {
+        assert!(!log.contains(private), "{log}");
+    }
+    log.lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("structured log record"))
+        .filter(|event| event["target"] == "verona_telemetry::span")
+        .collect()
+}
+
+async fn logged(f: &Fixture, command: &mut Command, name: &str) -> (Value, Vec<Value>) {
+    let result = command
+        .args([
+            "--log-level",
+            "info",
+            "--log-format",
+            "json",
+            "--log-file",
+            name,
+        ])
+        .output()
+        .await
+        .expect("run instrumented CLI");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    (
+        serde_json::from_slice(&result.stdout).expect("CLI result JSON"),
+        events(f, name),
+    )
+}
+
+#[tokio::test]
+async fn an_actual_read_logs_only_live_committed_metadata_across_reopen() {
+    let f = Fixture::new();
+    std::fs::write(f.0.join("private-fixture.txt"), "private-result").unwrap();
+    let model = MockServer::start().await;
+    let index = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let stream = if index.fetch_add(1, Ordering::SeqCst) == 0 {
+                response_with(
+                    &json!({"type":"tool_use","id":"private-call","name":"read","input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":r#"{"path":"private-fixture.txt"}"#}),
+                    "tool_use",
+                )
+            } else {
+                response_with(
+                    &json!({"type":"text","text":""}),
+                    &json!({"type":"text_delta","text":"private-reply"}),
+                    "end_turn",
+                )
+            };
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+        })
+        .expect(4)
+        .mount(&model)
+        .await;
+    let url = model.uri();
+    let (result, log) = logged(
+        &f,
+        f.command(&url).args(["private-question", "-o", "json"]),
+        "fresh",
+    )
+    .await;
+    let id = result["session"].as_str().unwrap();
+    let sent: Value = model.received_requests().await.unwrap()[1]
+        .body_json()
+        .unwrap();
+    assert!(sent["messages"].to_string().contains("private-result"));
+    assert_eq!(log.len(), 3, "{log:#?}");
+    for event in &log {
+        assert_eq!(event["spans"][0]["session_id"], id);
+        assert_eq!(event["span"]["outcome"], "ok");
+    }
+    let a = &log[0]["span"];
+    let op = &log[1]["span"];
+    let b = &log[2]["span"];
+    for inference in [a, b] {
+        assert_eq!(inference["name"], "invocation");
+        assert!(inference["invocation_id"].is_string());
+        assert_eq!(inference["provider"], "anthropic");
+        assert!(inference["model"].is_string());
+        assert_eq!(inference["input_tokens"], 8);
+        assert_eq!(inference["output_tokens"], 2);
+    }
+    assert_ne!(a["invocation_id"], b["invocation_id"]);
+    assert_eq!(op["name"], "operation");
+    assert_eq!(op["kind"], "tool");
+    assert_eq!(op["operation_name"], "read");
+    assert!(op["operation_id"].is_string());
+
+    let (_, resumed) = logged(
+        &f,
+        f.subcommand(&url, "sessions")
+            .args(["resume", id, "--prompt", "private-next", "--json"]),
+        "resume",
+    )
+    .await;
+    assert_eq!(resumed.len(), 1, "{resumed:#?}");
+    assert_eq!(resumed[0]["spans"][0]["session_id"], id);
+    let next = &resumed[0]["span"];
+    assert_eq!(next["name"], "invocation");
+    assert_ne!(next["invocation_id"], a["invocation_id"]);
+    assert_ne!(next["invocation_id"], b["invocation_id"]);
+
+    let quiet = f
+        .command(&url)
+        .env_remove("VERONA_LOG")
+        .env_remove("RUST_LOG")
+        .args([
+            "private-quiet",
+            "--log-format",
+            "json",
+            "--log-file",
+            "quiet",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(quiet.status.success());
+    assert_eq!(events(&f, "quiet"), Vec::<Value>::new());
+}
 
 async fn provider() -> MockServer {
     let model = MockServer::start().await;
@@ -69,12 +196,8 @@ async fn run_with_mcp(collector: &MockServer, enabled: bool) -> Vec<String> {
     if enabled {
         command.args(["--otel-traces-endpoint", &url]);
     }
-    let out = command.output().await.expect("run instrumented session");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let (_, local) = logged(&f, &mut command, "mcp-log").await;
+    assert_eq!(local.len(), 7, "one event per model and MCP operation");
     let requests = model.received_requests().await.expect("captured requests");
     let sent: Value = requests[3].body_json().expect("decode final request");
     assert!(sent["messages"].to_string().contains("private-output"));

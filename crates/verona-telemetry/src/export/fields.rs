@@ -1,7 +1,7 @@
-//! Positive list of metadata read from frozen objects (#263). Unknown fields,
+//! Positive list of metadata read from frozen objects (#263, #631). Unknown fields,
 //! including tool arguments, messages, model blocks and credentials, are skipped.
 
-use opentelemetry::{Context, KeyValue, trace::TraceContextExt};
+use opentelemetry::{KeyValue, trace::TraceContextExt};
 use serde::{Deserialize, de::DeserializeOwned};
 use verona_model::id::ObjectRef;
 use verona_provider::event::Usage;
@@ -56,7 +56,7 @@ pub(super) fn tool(
 }
 
 pub(super) fn counts(
-    span: &Context,
+    active: &super::Active,
     get: &impl Fn(ObjectRef) -> Option<Vec<u8>>,
     output: ObjectRef,
 ) {
@@ -64,6 +64,10 @@ pub(super) fn counts(
         return;
     };
     let input = usage.input_tokens.map(|_| usage.total_input_tokens());
+    crate::span::record_counts(&active.local, input, usage.output_tokens);
+    let Some(span) = &active.remote else {
+        return;
+    };
     for (key, value) in [
         ("gen_ai.usage.input_tokens", input),
         ("gen_ai.usage.output_tokens", usage.output_tokens),

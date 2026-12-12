@@ -14,4 +14,5 @@ fi
     cargo test --locked --all-targets
 )
 export VERONA_TEST_NONO="$CARGO_TARGET_DIR/debug/verona-nono"
+cargo test --locked -p verona-sandbox --lib proxy:: -- --include-ignored
 cargo test --locked -p verona-cli --test run sandbox:: -- --include-ignored

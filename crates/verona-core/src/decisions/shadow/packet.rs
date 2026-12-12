@@ -19,6 +19,7 @@ use verona_permissions::{
     rule::{Effect, RuleSet},
 };
 use verona_protocol::command::InputPart;
+use verona_sandbox::NetworkRule;
 use verona_telemetry::init::{Redact, SecretList};
 
 use super::super::{Subject, hash};
@@ -35,6 +36,7 @@ pub(crate) struct Proposal<'a> {
     pub rules: &'a RuleSet,
     pub decision: &'a Decision,
     pub prohibited: bool,
+    pub network_rule: Option<NetworkRule>,
     pub environment: Option<&'a SharedEnvironment>,
     pub secrets: &'a SecretList,
 }
@@ -82,6 +84,25 @@ impl Proposal<'_> {
         )
     }
 
+    fn restriction(&self) -> Restriction {
+        // Path and tool guards can prohibit a proposal independently of
+        // the matcher. Freeze that fact before any approver or fallback
+        // runs. An ordinary unmatched write has no explicit restriction.
+        match (self.prohibited, self.decision.effect) {
+            (true, _) | (_, Effect::Deny) => Restriction::Deny,
+            _ if self.network_rule == Some(NetworkRule::Deny) => Restriction::Deny,
+            _ if self.network_rule == Some(NetworkRule::Ask) => Restriction::Human,
+            (_, Effect::Ask) if self.network_rule.is_some() => Restriction::Human,
+            // Plan submission (#205) requests a change to session controls.
+            // An allow rule only permits asking, never the change itself.
+            _ if self.call.name == verona_tools_session::plan::handoff::NAME => Restriction::Human,
+            (_, Effect::Ask) if !matches!(self.decision.reason, Reason::NotReadOnly) => {
+                Restriction::Human
+            }
+            _ => Restriction::None,
+        }
+    }
+
     fn input(&self, session: &Session) -> Result<Input, Error> {
         let state = session.state();
         let revision = state
@@ -99,19 +120,6 @@ impl Proposal<'_> {
             None => (None, "session".into()),
         };
         let matched = self.decision.matched_rule();
-        // Path and tool guards can prohibit a proposal independently of
-        // the matcher. Freeze that fact before any approver or fallback
-        // runs. An ordinary unmatched write has no explicit restriction.
-        let restriction = match (self.prohibited, self.decision.effect) {
-            (true, _) | (_, Effect::Deny) => Restriction::Deny,
-            // Plan submission (#205) requests a change to session controls.
-            // An allow rule only permits asking, never the change itself.
-            _ if self.call.name == verona_tools_session::plan::handoff::NAME => Restriction::Human,
-            (_, Effect::Ask) if !matches!(self.decision.reason, Reason::NotReadOnly) => {
-                Restriction::Human
-            }
-            _ => Restriction::None,
-        };
         let mut input = Input {
             session_id: session.id().to_string(),
             scope_id: scope.map_or_else(|| "session".into(), |s| s.id().to_string()),
@@ -128,7 +136,7 @@ impl Proposal<'_> {
             },
             policy_revision: hash(&(self.rules, self.decision.mode, &state.policies))?.to_string(),
             control_revision: revision.event_id.to_string(),
-            restriction,
+            restriction: self.restriction(),
             missing: Vec::new(),
             redactions: Vec::new(),
             truncations: Vec::new(),
@@ -150,6 +158,12 @@ impl Proposal<'_> {
         });
         if let Some(scope) = scope {
             shown_goal(session, scope, &mut input, &mut facts)?;
+        }
+        // Record only the applicable policy at proposal time. Never include
+        // the later answer or disclose rules for other domains (#239).
+        if let Some(rule) = self.network_rule {
+            input.policy_revision = hash(&(&input.policy_revision, rule))?.to_string();
+            facts["network_rule"] = json!(rule);
         }
         input.evidence.push(Evidence {
             seq: input.through_seq,

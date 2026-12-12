@@ -1,5 +1,8 @@
 //! Capture, read a cold session, and replay a private assessment offline (#269).
 
+#[path = "shadow/worksheet.rs"]
+mod worksheet;
+
 use super::*;
 
 fn json_output(result: &Output) -> Value {
@@ -97,22 +100,11 @@ async fn replay(fixture: &Fixture, dataset: &Value) {
     save("corpus", &corpus);
     save("plan", &dataset["report"]["plan"]);
     save("records", &dataset["observations"]);
-    let run = || {
-        let mut cmd = fixture.subcommand("http://127.0.0.1:0", "decision-eval");
-        cmd.env_remove("ANTHROPIC_API_KEY").args([
-            "replay",
-            "--corpus",
-            "corpus",
-            "--plan",
-            "plan",
-            "--shadow-records",
-            "records",
-        ]);
-        cmd
-    };
+    let run = || replay_command(fixture);
     let raw = json_output(&run().output().await.expect("offline replay"));
     assert_eq!(raw, dataset["report"]);
     assert_eq!(raw["groups"][0]["counts"]["compared"], 0);
+    worksheet::exercise(fixture, dataset).await;
     let sweep = ["--min-probability", "0.9", "--min-confidence", "0.8"];
     assert!(
         !run()
@@ -155,4 +147,18 @@ async fn replay(fixture: &Fixture, dataset: &Value) {
             .status
             .success()
     );
+}
+
+fn experiment(fixture: &Fixture, mode: &str) -> Command {
+    let mut cmd = fixture.subcommand("http://127.0.0.1:0", "decision-eval");
+    cmd.env_remove("ANTHROPIC_API_KEY")
+        .env_remove("SUBQUADRATIC_API_TOKEN")
+        .args([mode, "--corpus", "corpus", "--plan", "plan"]);
+    cmd
+}
+
+fn replay_command(fixture: &Fixture) -> Command {
+    let mut cmd = experiment(fixture, "replay");
+    cmd.args(["--shadow-records", "records"]);
+    cmd
 }
