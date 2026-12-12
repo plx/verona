@@ -1,4 +1,6 @@
 //! Normal engine-entry scenarios for the scope tools (#113).
+mod pressure;
+
 use super::*;
 use crate::r#loop::{AgentLoop, LoopConfig, LoopStop};
 use crate::prepare::{ModelConfig, RequestPreamble};
@@ -250,6 +252,7 @@ async fn scoped_work_rejects_an_invalid_finish_and_replaces_the_opening_call() {
     let requests = provider.canonical_requests();
     let before = serde_json::to_string(&requests[3]).unwrap();
     assert!(before.contains("scope's contract"));
+    assert_eq!(before.matches("Context pressure: unmeasured").count(), 1);
     let after = serde_json::to_string(&requests[4]).unwrap();
     assert!(after.contains("run the parser test"));
     assert!(after.contains("retained-sibling"));
@@ -321,8 +324,7 @@ async fn manual_mode_requires_a_lifecycle_verdict_even_with_tool_permission() {
 
 #[tokio::test]
 async fn manual_acceptance_records_the_user_and_exact_pressure_measurement() {
-    use std::num::NonZeroUsize;
-    use verona_model::pressure::{PressureMeasured, PressureTier};
+    use verona_model::pressure::PressureTier;
     use verona_permissions::approval::{
         ApprovalConfig, ApprovalDecision, ApprovalFlow, ApprovalRequest, Approver,
         ApproverUnavailable,
@@ -339,35 +341,30 @@ async fn manual_acceptance_records_the_user_and_exact_pressure_measurement() {
         }
     }
     let script = Script::new()
-        .turn(Turn::new().tool_call("o", "scope_enter", json!({"goal":"test"})))
+        .turn(
+            Turn::new()
+                .tool_call("o", "scope_enter", json!({"goal":"test"}))
+                .tokens(6800, 2),
+        )
         .turn(
             Turn::new()
                 .expect(Matcher::contains_text("Context pressure: soft"))
                 .tool_call("f", "scope_finish", json!({})),
         );
-    let config =
-        LoopConfig::new(ModelConfig::new("scripted")).with_max_iterations(NonZeroUsize::MIN);
-    let (mut agent, _) = configured(script, ApprovalMode::Manual, config);
+    let (mut agent, provider) = pressure::fixture(script, ApprovalMode::Manual);
     agent.scheduler.approvals =
         ApprovalFlow::interactive(ApprovalConfig::default(), Arc::new(Confirm));
     agent.run().await.unwrap();
-    let s = &mut agent.session;
-    let at = s.event_ref(s.next_id());
-    let measure = PressureMeasured {
-        revision_id: s.state().head_revision_id.unwrap(),
-        model_config_ref: s.put_json(&"scripted").unwrap(),
-        estimated_tokens: 800,
-        budget_tokens: 1000,
-        tier: PressureTier::Soft,
-    };
-    s.commit(vec![EventDraft::new(
-        at.event_id,
-        ActorRef::Harness,
-        Payload::PressureMeasured(measure),
-    )])
-    .unwrap();
-    agent.run().await.unwrap();
+    let run = agent.run().await.unwrap();
+    provider.assert_finished();
     let s = agent.session();
+    let input = &s.state().invocations.get(run.invocations[0]).unwrap().input;
+    let at = s.state().pressure_event.unwrap();
+    let measured = s.state().pressure.unwrap();
+    assert_eq!(measured.revision_id, input.context_revision_id);
+    assert_eq!(measured.model_config_ref, input.model_config_ref);
+    assert_eq!(measured.tier, PressureTier::Soft);
+    assert_eq!(measured.budget_tokens, 8000);
     let result = s.state().context.head().unwrap().head().unwrap();
     let proposal = s
         .state()

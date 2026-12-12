@@ -191,6 +191,17 @@ fn a_reopened_rebuild_uses_its_new_preamble_and_omits_the_original_signature() {
     let reopened = Session::open(env, s.id()).unwrap();
     assert_eq!(reopened.epoch(), s.epoch());
     assert_eq!(reopened.state(), s.state());
+    let preview = reopened
+        .reader()
+        .preview(
+            &ModelConfig::new("claude-opus-4-5"),
+            &AnthropicClient::new().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(preview.preamble_ref, preamble.object_ref().unwrap());
+    let body = std::str::from_utf8(&preview.lowered.body).unwrap();
+    assert!(body.contains("Rebuilt instructions.") && body.contains("An observable answer."));
+    assert!(!body.contains("frozen-signature") && !body.contains("private fixture thought"));
     let new = wire(&reopened, &preamble);
     assert!(new.contains("Rebuilt instructions.") && new.contains("An observable answer."));
     assert!(!new.contains("frozen-signature") && !new.contains("private fixture thought"));

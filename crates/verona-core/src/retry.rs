@@ -266,14 +266,14 @@ impl AgentLoop {
                 let (_, error) = previous.expect("the primary is eligible on the first dispatch");
                 return Err(error);
             };
-            let (prepared, provider) = self.prepare(&choice, &settings, compaction)?;
-            let (estimate, pending) = self.check_input(
-                &prepared,
-                choice.provider.as_str(),
-                &provider.adapter.info(),
-                compaction.is_some(),
-            )?;
-            if let Some(plan) = pending {
+            let crate::r#loop::TurnInput {
+                prepared,
+                provider,
+                estimate,
+                hard,
+            } = self.prepare(&choice, &settings, compaction)?;
+            if let Some(hard) = hard {
+                let plan = self.hard_pressure(&prepared, &estimate, hard)?;
                 return Ok(AttemptResult::Pressure(Box::new(plan)));
             }
             let invocation = prepared.input.invocation_id;

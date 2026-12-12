@@ -191,6 +191,13 @@ for the current region, use `load_skill` as usual.
 
 Call `scope_enter` with a goal that includes its success criteria. An optional brief appears with the short attempt handle, and an optional JSON Schema specifies the structured outcome. Ordinary work then accumulates under that attempt. Call `scope_finish` with the narrative or structured result the parent needs. If the result fails the contract, the tool explains the mismatch and the attempt stays open. On success, the selected result replaces the attempt's region in subsequent model requests. Earlier requests and the full attempt remain available in the inspector.
 
+Inside an open scope, Verona shows the model which operations are still
+outstanding and how close the next request is to the selected model's input
+budget. The status reads `fits` below 80% and `soft` from that threshold
+through the budget. Without catalog limits it reads `unmeasured`. The status
+updates when those facts change. A transport retry uses the same frozen
+request. A finish proposal records the evidence the model saw.
+
 When a scope result selects a trace, subsequent requests show its archived calls and observations in their original order. The trace also shows any stated facts and how many entries and failed operations were elided. The source map links native items to their original entries. Copied provider-bound reasoning is omitted. A trace that would split a tool round or repeat an earlier call ID uses its cached rendering when one exists. A later call leaves earlier trace placements intact.
 
 Use the other scope tools when the next step changes the direction of the work.
@@ -461,6 +468,31 @@ Invocation comparisons search all sessions in the project unless you supply `--s
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
 
 Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
+
+### Preview a request from Rust
+
+Use `SessionReader::preview` to see how an adapter would render the current
+working context with a prospective model configuration. Get the reader
+from `handle.reader()` or reopen the recorded session with
+`SessionReader::open`.
+
+```rust
+let view = reader.preview(&model_config, &adapter)?;
+let revision = view.head_revision_id;
+let through = view.as_of_seq;
+let sources = &view.lowered.source_map;
+```
+
+The revision, journal position and epoch preamble come from one snapshot.
+A future turn may include queued input or a fresh scope status and use
+a different revision. An empty context or incomplete
+tool round can prevent rendering. The read uses fresh cache placement and
+leaves hosted search delegation off. It does not run tools, check a live
+budget, send a request or store a new invocation.
+
+Treat the body and its source map as private session data. For a past
+invocation, use `verona inspect invocation` to read the frozen bytes and
+dispatch status.
 
 ### Retrieve archived work in a session
 
