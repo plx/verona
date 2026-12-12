@@ -147,7 +147,15 @@ impl Client {
             "workspace":{"configuration":true,"workspaceFolders":true},
             "window":{"workDoneProgress":true},
             "general":{"positionEncodings":["utf-16"]},
-            "textDocument":{"publishDiagnostics":{"versionSupport":true}}
+            "textDocument":{
+                "publishDiagnostics":{"versionSupport":true},
+                "documentSymbol":{"hierarchicalDocumentSymbolSupport":true},
+                "definition":{"linkSupport":true},
+                "callHierarchy":{"dynamicRegistration":false},
+                "codeAction":{"codeActionLiteralSupport":{"codeActionKind":{"valueSet":[
+                    "", "quickfix", "refactor", "source"
+                ]}}}
+            }
         }))?;
         let params: InitializeParams = serde_json::from_value(json!({
             "processId":std::process::id(), "clientInfo":{"name":"verona"},

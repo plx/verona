@@ -93,6 +93,8 @@ For custom servers, see [Chat Completions providers](roles.md#chat-completions-p
 
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
 
+Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/verona-lsp/README.md#symbol-queries) in new sessions. This is independent of diagnostic mode and defaults to false. Project settings cannot enable it.
+
 ## Workspace trust
 
 ### MCP servers

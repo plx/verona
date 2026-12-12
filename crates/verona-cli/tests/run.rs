@@ -14,6 +14,8 @@ mod git;
 #[cfg(unix)]
 #[path = "run/login_environment.rs"]
 mod login_environment;
+#[path = "run/lsp_symbols.rs"]
+mod lsp_symbols;
 #[path = "run/mcp.rs"]
 mod mcp;
 #[path = "run/plan.rs"]

@@ -28,6 +28,7 @@ use verona_content::block::{ToolCallBlock, ToolResultBlock};
 use verona_content::item::Item;
 use verona_context::spill::{SpillError, SpillPolicy, SpilledResult, Spiller, TruncationRecord};
 use verona_exec::shell_tool::SharedEnvironment;
+use verona_lsp::symbols::{AuthorizedFile, NAME as LSP};
 use verona_model::apply::Payload;
 use verona_model::control::{Grant, GrantScope};
 use verona_model::entry::EntryBody;
@@ -148,11 +149,46 @@ struct WalkPolicy {
     decision: Decision,
 }
 
+impl WalkPolicy {
+    fn bind(self, mut context: ToolContext) -> ToolContext {
+        if self.info.name == LSP
+            && let Some(canonical) = self.args["path"].as_str()
+        {
+            context = context.with_environment(verona_tools::context::EnvironmentHandle::new(
+                AuthorizedFile::new(PathBuf::from(canonical)),
+            ));
+        }
+        context.with_read_filter(Arc::new(self))
+    }
+}
+
 impl ReadPathFilter for WalkPolicy {
     fn allows(&self, path: &Path) -> bool {
         let Ok(checked) = self.paths.check(path, Access::Read) else {
             return false;
         };
+        // Secondary locations from an LSP response have no individual
+        // approval. Both the query and normal read rules must allow them.
+        if self.info.name == LSP {
+            let read = ToolInfo::new("read").read_only().path_arg("path");
+            let permitted = |spelling: &Path| {
+                let Some(path) = spelling.to_str() else {
+                    return false;
+                };
+                let mut args = self.args.clone();
+                args["path"] = Value::from(path);
+                let mode = self.decision.requested_mode;
+                self.matcher.decide(&self.info, &args, mode).effect == Effect::Allow
+                    && self
+                        .matcher
+                        .decide(&read, &serde_json::json!({"path":path}), mode)
+                        .effect
+                        == Effect::Allow
+            };
+            return [path, &checked.canonical].into_iter().all(|p| {
+                permitted(p) && p.strip_prefix(self.paths.workspace()).is_ok_and(permitted)
+            });
+        }
         let mut args = self.args.clone();
         let Some(path) = checked.canonical.to_str() else {
             return false;
@@ -885,15 +921,16 @@ impl AgentLoop {
             context = context.with_environment(plan);
         }
         if let Some(paths) = paths
-            && matches!(call.name.as_str(), "list" | "glob" | "grep")
+            && matches!(call.name.as_str(), "list" | "glob" | "grep" | LSP)
         {
-            context = context.with_read_filter(Arc::new(WalkPolicy {
+            context = WalkPolicy {
                 paths: paths.clone(),
                 matcher: matcher.clone(),
                 info,
                 args,
                 decision: decision.clone(),
-            }));
+            }
+            .bind(context);
         }
         if let Some(rule) = approval.as_ref().and_then(|a| a.remembered.as_ref()) {
             match self.persist_approval(rule).await {
@@ -962,6 +999,16 @@ impl AgentLoop {
         }
         if name == verona_tools_session::plan::NAME && !self.has_plan(name) {
             return Some("the session plan tool is unavailable in this epoch".into());
+        }
+        if name == LSP
+            && (!self.has_frozen_builtin(name)
+                || !self
+                    .shared_environment()
+                    .is_some_and(|e| e.kind() == verona_exec::env::EnvironmentKind::Local))
+        {
+            return Some(
+                "LSP queries require a local workspace and an enabled tool in this epoch".into(),
+            );
         }
         if name == verona_tools_session::ask_user::NAME && !self.has_frozen_builtin(name) {
             return Some("the ask-user tool is unavailable in this epoch".into());
@@ -1620,7 +1667,7 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
         info = info.read_only();
     }
     match name {
-        "read" | "view_image" | "glob" | "list" | "grep" | crate::diagnostics::TOOL => {
+        "read" | "view_image" | "glob" | "list" | "grep" | LSP | crate::diagnostics::TOOL => {
             info.path_arg("path")
         }
         "write" | "edit" | "multi_edit" => info.path_arg("path").edits_files(),
@@ -1664,7 +1711,7 @@ fn call_decision(
         matcher.decide(info, canonical, mode),
         matcher.decide(info, &call.arguments, mode),
     );
-    if call.name != "view_image" {
+    if !matches!(call.name.as_str(), "view_image" | LSP) {
         return named;
     }
     let read = ToolInfo::new("read").read_only().path_arg("path");
