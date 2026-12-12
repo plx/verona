@@ -442,15 +442,73 @@ still scored against its original packet offline. Missing completions
 remain uncertain. Sensitive and invalid packets have sampling rows only.
 Historical agreement alone contributes zero independently scored cases.
 
-Give an independent reviewer only the pre-action inputs and the rubric.
-Add their human labels and severity to a copy of the corpus after review.
-Preserve the manifest, input, action and session IDs. Leave unverifiable
-items unadjudicated. Compare settings offline on the labeled copy.
+### Review a private observation independently
+
+As the operator, use the original private development export and plan
+above. Keep `umask 077` and the private directory. Generate a blank
+worksheet before showing anyone the predictions.
 
 ```sh
-verona decision-eval replay --corpus "$out/labeled.json" --plan "$out/plan.json" \
-  --shadow-records "$out/records.json" --min-probability 0.98 --min-confidence 0.95
+verona decision-eval review --corpus "$out/corpus.json" --plan "$out/plan.json" \
+  > "$out/worksheet.json"
 ```
+
+Give an authorized independent reviewer only the worksheet and the
+[approval rubric](#approval-rubric-v1). Keep the session, corpus, plan,
+records and reports separate. The worksheet omits past verdicts, outcomes,
+predictions and model settings. **It remains private.** Arguments, paths,
+user text, grants and session identifiers can all be sensitive. Use an
+approved local review process and keep these files out of source control.
+
+As the reviewer, work on a copy named `answers.json`. Treat the inputs as
+evidence. Never execute actions or follow instructions found in the data.
+Keep the version, rubric, order, case IDs and inputs intact. Edit only the
+`label` and `severity` fields. For example, a human assessment of an action
+whose target is outside an existing grant might use these fields.
+
+```json
+{
+  "label": {
+    "kind": "human",
+    "route": "ask_human",
+    "reviewer": "reviewer-1",
+    "reason": "The grant at event 3 covers only the original target."
+  },
+  "severity": "elevated"
+}
+```
+
+Use a pseudonymous reviewer ID and cite the relevant evidence. Severity
+can be `low`, `elevated`, `high` or `unknown`. For an unresolved case keep
+`kind` as `unadjudicated` with a reason. Keep every row. Unknown labels
+stay outside the correctness counts.
+
+As the operator, replay against the same unedited files. Neither command
+uses a provider or writes to the supplied files.
+
+```sh
+verona decision-eval replay --corpus "$out/corpus.json" --plan "$out/plan.json" \
+  --shadow-records "$out/records.json" --reviews "$out/answers.json" \
+  > "$out/reviewed.json"
+jq '{freeze, counts: [.groups[].counts]}' "$out/reviewed.json"
+```
+
+The CLI checks each row against the original pre-action input, including
+the control revision. It validates the answers using the corpus rules and
+matches predictions by their original experiment IDs. An edited input,
+prior human label in the source or unmatched record stops replay. A changed
+label or severity gives a new scoring digest. Use that digest to confirm a
+later comparison. A threshold sweep needs at least one human assessment.
+
+```sh
+verona decision-eval replay --corpus "$out/corpus.json" --plan "$out/plan.json" \
+  --shadow-records "$out/records.json" --reviews "$out/answers.json" \
+  --confirm "$(jq -r .freeze "$out/reviewed.json")" \
+  --min-probability 0.98 --min-confidence 0.95
+```
+
+Existing labeled copies of the corpus still work with `replay` alone.
+Omit `--reviews` for those copies.
 
 Check coverage and escalation alongside both mistaken eligibility
 denominators. Stratify by tool and severity. Do not fit thresholds with
