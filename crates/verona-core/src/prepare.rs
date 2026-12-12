@@ -136,6 +136,9 @@ pub struct RequestPreamble {
     /// Edit tool selection available in this epoch. Earlier epochs keep their original tool list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editing: Option<EditPolicy>,
+    /// Optional host-authorized search routes bound to this epoch (#204).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<verona_tools_web::search::Registration>,
     /// Recorded inventory and selection of installed skills. The provider receives
     /// only the corresponding metadata block in the base preamble.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,6 +169,7 @@ impl From<Preamble> for RequestPreamble {
             variants: BTreeMap::new(),
             capability_index: verona_model::capability::Index::default(),
             editing: None,
+            web_search: None,
             skill_catalog_ref: None,
             deferred_tools: DeferredTools::default(),
             mcp_descriptions: BTreeMap::new(),
@@ -251,6 +255,7 @@ impl RequestPreamble {
             variants,
             capability_index: verona_model::capability::Index::default(),
             editing,
+            web_search: None,
             skill_catalog_ref: None,
             deferred_tools,
             mcp_descriptions,
@@ -288,6 +293,9 @@ impl RequestPreamble {
 
     /// Retains the base definitions and family-specific presentations of the allowed tools.
     pub(crate) fn retain_tools(&mut self, allows: impl Fn(&str) -> bool) {
+        if !allows(verona_tools_web::search::WEB_SEARCH) {
+            self.web_search = None;
+        }
         self.base.tools.retain(|tool| allows(tool.spec.name()));
         self.variants.retain(|name, _| allows(name));
         self.mcp_descriptions.retain(|name, _| allows(name));
@@ -1378,19 +1386,12 @@ pub fn prepare(
     adapter: &dyn ProviderAdapter,
     store: &dyn ObjectStore,
 ) -> Result<PreparedInvocation, PrepareError> {
-    prepare_resolved(input, materializer, hooks, adapter, store, None)
-}
-
-pub(crate) fn prepare_resolved(
-    input: &PrepareInput<'_>,
-    materializer: &dyn Materialize,
-    hooks: &dyn PrepareHooks,
-    adapter: &dyn ProviderAdapter,
-    store: &dyn ObjectStore,
-    role_resolution_ref: Option<ObjectRef>,
-) -> Result<PreparedInvocation, PrepareError> {
-    let built = build_request(input, materializer)?;
-    freeze_selection(input, built, hooks, adapter, store, role_resolution_ref)
+    let mut built = build_request(input, materializer)?;
+    if let Some(search) = input.preamble.web_search {
+        // Standalone preparation has no live delegation policy.
+        search.select(&mut built.request, &adapter.info().id, false);
+    }
+    freeze_selection(input, built, hooks, adapter, store, None)
 }
 
 fn report_notices(

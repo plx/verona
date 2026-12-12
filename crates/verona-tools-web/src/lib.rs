@@ -4,3 +4,4 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod fetch;
+pub mod search;
