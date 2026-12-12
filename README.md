@@ -1,6 +1,8 @@
 # verona
 Verona is an experimental Rust coding-agent harness.
 
+See [binary packages](docs/releases.md) for installing a tagged release without a Rust toolchain.
+
 [User guide, configuration and protocol documentation](docs/README.md)
 
 ## Layout

@@ -6,7 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://github.com/plx/verona/blob/main/docs/user-guide.md"
 publish.workspace = true
+
+[package.metadata.dist]
+dist = true
+formula = "verona"
 
 [[bin]]
 name = "verona"
