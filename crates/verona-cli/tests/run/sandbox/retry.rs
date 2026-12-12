@@ -63,7 +63,7 @@ async fn provider(count: usize) -> MockServer {
     server
 }
 
-fn journal(f: &Fixture, approved: bool) {
+pub(super) fn journal(f: &Fixture, approved: bool) {
     let project = ProjectIdentity::resolve(f.0.join("project")).expect("resolve fixture project");
     let data = StorageLayout::under_home(f.0.join("home")).project_data(&project);
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).expect("open project store");

@@ -294,3 +294,79 @@ async fn a_timeout_releases_the_socket_and_an_offline_call_has_no_endpoint() {
     assert!(!block["is_error"].as_bool().unwrap_or(false), "{block}");
     assert_eq!(fs::read(root.join("captured")).unwrap(), b"");
 }
+
+#[tokio::test]
+#[ignore = "requires the isolated verona-nono worker"]
+async fn shadow_freezes_the_domain_rule_before_the_approval_answer() {
+    let mut revisions = std::collections::BTreeSet::new();
+    for (rule, restriction) in [("ask", "human"), ("deny", "deny"), ("allow", "none")] {
+        let f = fixture(&format!(
+            r#"{}
+[sandbox.network]
+"docs.example" = "{rule}"
+"unrelated.example" = "allow"
+
+[decision.shadow]
+revision = "domains"
+sample = "challenge"
+max_requests = 1
+concurrency = 1
+timeout_ms = 2000
+min_probability = 0.98
+min_confidence = 0.95
+
+[[decision.rules]]
+question = "."
+section = "Pre-action evidence"
+state = "docs.example"
+option = "deny"
+confidence = 1.0
+"#,
+            enabled()
+        ));
+        let server = provider(json!({"command":"touch ran", "egress":"docs.example"})).await;
+        let directory = f.0.join("project");
+        let output = f
+            .command(&server.uri())
+            .current_dir(&directory)
+            .args([
+                "--permission-mode",
+                "bypass",
+                "Test the domain.",
+                "-o",
+                "json",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let session: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let inspect = f
+            .subcommand(&server.uri(), "inspect")
+            .current_dir(&directory)
+            .args([
+                "approval-shadow",
+                "--session",
+                session["session"].as_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(inspect.status.success(), "{inspect:?}");
+        let groups: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+        let input = &groups[0]["evaluation"]["corpus"]["cases"][0]["input"];
+        assert_eq!(input["restriction"], restriction, "{input}");
+        assert!(revisions.insert(input["policy_revision"].as_str().unwrap().to_owned()));
+        let facts = input["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["source"] == "control" && v["kind"] == "context")
+            .unwrap();
+        let policy: Value = serde_json::from_str(facts["text"].as_str().unwrap()).unwrap();
+        assert_eq!(policy["network_rule"], rule);
+        assert!(!input.to_string().contains("unrelated.example"));
+        assert_eq!(directory.join("ran").exists(), rule == "allow");
+    }
+}

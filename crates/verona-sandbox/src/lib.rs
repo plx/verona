@@ -27,7 +27,7 @@ use verona_exec::{
 use verona_permissions::{approval::ApprovalOutcome, mode::Mode};
 
 /// A host rule for one exact domain on a single sandboxed command (#239).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkRule {
     /// Permit the proxy when ordinary shell permission also allows execution.
@@ -188,7 +188,11 @@ impl Sandbox {
             (NetworkRule::Allow, None) => true,
             (_, Some(answer)) => {
                 answer.id.as_str() == operation
-                    && answer.is_allowed()
+                    && matches!(
+                        answer.decision,
+                        verona_permissions::approval::ApprovalDecision::AllowOnce
+                    )
+                    && answer.remembered.is_none()
                     && !answer.source.is_fallback()
             }
         };

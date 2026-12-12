@@ -10,25 +10,13 @@ use crate::{
 use serde_json::{Value, json};
 use std::fs;
 
-#[tokio::test]
-#[ignore = "requires the isolated verona-nono worker"]
-async fn bypass_still_needs_a_separate_answer_for_each_requested_domain() {
-    let f = fixture(&format!(
-        "{}\n[sandbox.network]\n'docs.example'='ask'\n",
-        enabled()
-    ));
-    let directory = f.0.join("project");
-    fs::write(
-        directory.join("access"),
-        r#"test -n "$VERONA_PROXY" && printf x >> calls"#,
-    )
-    .unwrap();
+async fn repeated_calls() -> MockServer {
     let model = MockServer::start().await;
     Mock::given(method("POST")).respond_with(|request: &wiremock::Request| {
-        let body: Value = request.body_json().unwrap();
-        let round = body["messages"].as_array().unwrap().len();
+        let body: Value = request.body_json().expect("provider request");
+        let round = body["messages"].as_array().expect("messages").len();
         let event = if round <= 3 {
-            let args = json!({"command":"/bin/sh access", "egress":"docs.example"});
+            let args = json!({"command":"/bin/sh access # fixture-only-key", "egress":"docs.example"});
             response_with(
                 &json!({"type":"tool_use","id":format!("cmd-{round}"),"name":"shell","input":{}}),
                 &json!({"type":"input_json_delta","partial_json":args.to_string()}),
@@ -39,6 +27,34 @@ async fn bypass_still_needs_a_separate_answer_for_each_requested_domain() {
         };
         ResponseTemplate::new(200).set_body_raw(event, "text/event-stream")
     }).expect(3).mount(&model).await;
+    model
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated verona-nono worker"]
+async fn bypass_still_needs_a_separate_answer_for_each_requested_domain() {
+    let f = fixture(&format!(
+        "{}\n[sandbox.network]\n'docs.example'='ask'\n",
+        enabled()
+    ));
+    let directory = f.0.join("project");
+    let config = f.0.join("home/config/config.toml");
+    let settings = fs::read_to_string(&config).unwrap();
+    let retry_dir = f.0.join("sibling");
+    fs::write(
+        &config,
+        settings.replace(
+            "[sandbox]",
+            &format!("[sandbox]\nretry_write_root={}", json!(retry_dir)),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        directory.join("access"),
+        r#"test -n "$VERONA_PROXY" && printf x >> calls && printf forbidden > ../sibling/result"#,
+    )
+    .unwrap();
+    let model = repeated_calls().await;
     let mut command = f.subcommand(&model.uri(), "serve");
     command
         .current_dir(&directory)
@@ -55,6 +71,10 @@ async fn bypass_still_needs_a_separate_answer_for_each_requested_domain() {
         let summary = question["summary"].as_str().unwrap();
         assert!(
             summary.contains("docs.example") && summary.contains("/bin/sh access"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("[REDACTED]") && !summary.contains("fixture-only-key"),
             "{summary}"
         );
         assert!(question["suggested_rule"].is_null());
@@ -88,6 +108,8 @@ async fn bypass_still_needs_a_separate_answer_for_each_requested_domain() {
             .success()
     );
     assert_eq!(fs::read(directory.join("calls")).unwrap(), b"x");
+    assert!(!retry_dir.join("result").exists());
+    super::sandbox::journal(&f, false);
     let requests = model.received_requests().await.unwrap();
     let first: Value = requests[0].body_json().unwrap();
     let shell = first["tools"]
@@ -101,7 +123,12 @@ async fn bypass_still_needs_a_separate_answer_for_each_requested_domain() {
         "string"
     );
     let last: Value = requests[2].body_json().unwrap();
-    assert!(last["messages"].to_string().contains("access ended"));
+    let messages = last["messages"].to_string();
+    assert!(messages.contains("access ended"), "{messages}");
+    assert!(
+        messages.contains("Permission denied") || messages.contains("Operation not permitted"),
+        "{messages}"
+    );
 }
 
 #[tokio::test]

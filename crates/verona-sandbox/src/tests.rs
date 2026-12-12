@@ -129,6 +129,13 @@ fn only_an_explicit_answer_can_satisfy_ask() {
         assert!(!grant("review.example", None));
         assert!(!grant("review.example", Some(&denied)));
         assert!(!grant("review.example", Some(&fallback)));
+        let durable = ApprovalOutcome {
+            decision: ApprovalDecision::AllowAndRemember {
+                scope: verona_permissions::approval::RememberScope::Session,
+            },
+            ..answer.clone()
+        };
+        assert!(!grant("review.example", Some(&durable)));
         let wrong = ApprovalOutcome {
             id: "other".into(),
             ..answer.clone()

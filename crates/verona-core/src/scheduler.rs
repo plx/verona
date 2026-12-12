@@ -729,9 +729,17 @@ impl AgentLoop {
     ) -> Result<bool, LoopError> {
         self.steering.drain(&mut self.session, Some(invocation));
         let mode = self.permission_mode()?;
+        let state = self.session.state();
+        let revision = state.controls.revision.or(state.session.created_by);
         for op in pending {
             if op.decision.requested_mode != mode {
                 op.denied = Some("permission mode changed before dispatch".into());
+            } else if op.denied.is_none()
+                && op.call.name == verona_exec::shell_tool::SHELL_TOOL_NAME
+                && op.call.arguments.get("egress").is_some()
+                && op.control_revision != revision
+            {
+                op.denied = Some("Session controls changed before shell network dispatch.".into());
             } else if op.denied.is_none() && self.mcp_unavailable(&op.call.name) {
                 op.denied = Some("MCP catalogue changed before dispatch".into());
             }
@@ -1106,6 +1114,17 @@ impl AgentLoop {
         info: &ToolInfo,
         checked: &patch::Arguments,
     ) {
+        let network_rule = if self.approval_shadow.is_some()
+            && call.name == verona_exec::shell_tool::SHELL_TOOL_NAME
+        {
+            checked.args.get("egress").map(|domain| {
+                domain
+                    .as_str()
+                    .map_or(verona_sandbox::NetworkRule::Deny, |d| self.egress_rule(d))
+            })
+        } else {
+            None
+        };
         if let RequestSource::Tool(rules, _) = source
             && let Some(id) = attribution.operation_id
             && let Some(invocation) = attribution.invocation_id
@@ -1122,6 +1141,7 @@ impl AgentLoop {
                     rules,
                     decision: &checked.decision,
                     prohibited: checked.denied.is_some(),
+                    network_rule,
                     environment: self
                         .setup
                         .environment
