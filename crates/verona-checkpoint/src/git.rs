@@ -1,6 +1,6 @@
 //! Read-only Git checkout summaries for prompts and clients (#191).
 
-use std::{fmt, path::Path};
+use std::{env, fmt, path::Path, process::Command};
 
 use anyhow::{Context, Result, ensure};
 use gix::{
@@ -130,7 +130,7 @@ pub fn inspect(directory: &Path) -> Result<GitSummary> {
     Ok(result)
 }
 
-fn open_for_status(directory: &Path) -> Result<gix::Repository> {
+pub(crate) fn open_for_status(directory: &Path) -> Result<gix::Repository> {
     // Loading ignore rules requires the host's Git configuration and its HOME
     // and XDG paths. Only our explicit override can supply a sensitive setting
     // to the status engine, so checkout-controlled programs remain disabled.
@@ -154,4 +154,23 @@ fn open_for_status(directory: &Path) -> Result<gix::Repository> {
         config.commit()?;
     }
     Ok(repo)
+}
+
+/// Never inherit a caller's `GIT_DIR`, `GIT_OBJECT_DIRECTORY`,
+/// `GIT_INDEX_FILE`, alternate object databases or command-line config.
+pub(crate) fn command(cwd: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(cwd).env_clear();
+    for key in ["PATH", "HOME", "XDG_CONFIG_HOME", "SystemRoot"] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd.env("GIT_OPTIONAL_LOCKS", "0").args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.precomposeUnicode=false",
+    ]);
+    cmd
 }
