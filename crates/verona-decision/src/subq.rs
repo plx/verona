@@ -110,7 +110,7 @@ pub enum SubqFailure {
     /// Cancelled by the caller, including during backoff.
     #[error("cancelled")]
     Cancelled,
-    /// Unparseable, oversized, incomplete or inconsistent answer.
+    /// Malformed, oversized, incomplete or inconsistent answer.
     #[error("invalid Snap response")]
     InvalidResponse,
     /// Wrong model for the pinned request.
