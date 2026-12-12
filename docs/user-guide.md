@@ -178,6 +178,14 @@ Use the ordinary `read` tool with a path such as `skill://guide/references/check
 
 ## Work inside a scope
 
+Before the first epoch, the engine records a `policy.selected` event in
+each new session, including child sessions. It names the versioned policies
+for scope boundaries, approval, signal resolution, result projection,
+context pressure and capability loading. An after-edit check records a
+separate selection for its repair scope and headline projection. These
+records describe how Verona ran. They grant no permissions. Reopening a
+session preserves its recorded choices and leaves older history intact.
+
 Engine clients can call `LoopSetup::with_scope_tools` before creating a session to advertise scope operations to the model. Pass a setup with the same tools when reopening the session. Tool permission rules and the session's lifecycle approval mode both apply. Under manual approval the client must answer the lifecycle request.
 
 When the advertised `scope_enter` schema includes `skill`, a single call

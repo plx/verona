@@ -372,16 +372,18 @@ async fn manual_acceptance_records_the_user_and_exact_pressure_measurement() {
         .proposal_committed_at(result.base.defined_by)
         .unwrap();
     assert_eq!(proposal.informed_by.as_ref().unwrap().pressure, Some(at));
+    let verdict = s
+        .state()
+        .context
+        .proposal(proposal.id)
+        .unwrap()
+        .verdict
+        .as_ref()
+        .unwrap();
+    assert_eq!(verdict.decided_by, ActorRef::User);
     assert_eq!(
-        s.state()
-            .context
-            .proposal(proposal.id)
-            .unwrap()
-            .verdict
-            .as_ref()
-            .unwrap()
-            .decided_by,
-        ActorRef::User
+        verdict.policy_id,
+        s.state().policies.as_ref().unwrap().approval
     );
     assert_eq!(s.state().context.stack().unwrap().len(), 0);
 }
@@ -632,6 +634,11 @@ async fn raise_chooses_a_hinted_ancestor_and_escalates_at_root() {
     let state = agent.session().state();
     assert_eq!(state.context.stack().unwrap().attempt_ids(), [receiver]);
     assert_eq!(state.signals.len(), 1);
+    let signal = state.signals.iter().next().unwrap();
+    assert_eq!(
+        signal.resolution.as_ref().unwrap().policy_id,
+        state.policies.as_ref().unwrap().signal_resolution
+    );
     p.push(
         Turn::new()
             .expect(Matcher::tool_result("middle"))
