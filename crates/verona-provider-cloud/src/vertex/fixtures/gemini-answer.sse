@@ -1,0 +1,1 @@
+data: {"modelVersion":"gemini-2.5-flash","responseId":"answer-turn","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Hello!"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":70,"candidatesTokenCount":3,"totalTokenCount":73}}

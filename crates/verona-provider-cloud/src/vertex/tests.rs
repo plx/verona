@@ -1,0 +1,577 @@
+//! Offline Vertex exchanges through the normal provider boundary (#223).
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use google_cloud_auth::{
+    credentials::{CredentialsProvider, EntityTag},
+    errors::CredentialsError,
+};
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use tokio::process::Command;
+use verona_content::{
+    block::{ContentBlock, ToolResultBlock},
+    item::{Item, Role},
+};
+use verona_provider::{
+    adapter::{Change, Secret},
+    event::{DecodedResponse, ResponseAccumulator, StopReason},
+    http::ProxyConfig,
+    request::{Provenance, RequestItem, ToolDefinition},
+};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{header, method, path},
+};
+
+use super::*;
+
+const CLAUDE: &str = "claude-sonnet-4-6";
+const GEMINI: &str = "gemini-2.5-flash";
+const PROJECT: &str = "fixture-project";
+const CALL: &str = concat!(include_str!("fixtures/claude-call.sse"), "\n");
+const ANSWER: &str = concat!(include_str!("fixtures/claude-answer.sse"), "\n");
+const GOOGLE_CALL: &str = concat!(include_str!("fixtures/gemini-call.sse"), "\n");
+const GOOGLE_ANSWER: &str = concat!(include_str!("fixtures/gemini-answer.sse"), "\n");
+
+#[derive(Debug, Clone, Default)]
+struct Rotating(Arc<AtomicUsize>);
+
+impl CredentialsProvider for Rotating {
+    fn headers(
+        &self,
+        _: Extensions,
+    ) -> impl Future<Output = Result<CacheableResource<HeaderMap>, CredentialsError>> + Send {
+        let index = self.0.fetch_add(1, Ordering::SeqCst);
+        let mut data = HeaderMap::new();
+        data.insert(
+            AUTHORIZATION,
+            format!("Bearer synthetic-{index}").parse().expect("header"),
+        );
+        data.insert(
+            "x-goog-user-project",
+            "quota-project".parse().expect("project"),
+        );
+        data.insert("x-unrelated", "private".parse().expect("extra"));
+        std::future::ready(Ok(CacheableResource::New {
+            data,
+            entity_tag: EntityTag::new(),
+        }))
+    }
+
+    fn universe_domain(&self) -> impl Future<Output = Option<String>> + Send {
+        std::future::ready(Some("googleapis.com".into()))
+    }
+}
+
+fn local(server: &MockServer, credentials: impl Into<GoogleCredentials>) -> Vertex {
+    let mut vertex = Vertex::with_credentials(
+        PROJECT,
+        "us-central1",
+        credentials.into(),
+        HttpConfig {
+            proxy: ProxyConfig::Disabled,
+            ..HttpConfig::default()
+        },
+    )
+    .expect("test transport");
+    to_loopback(&mut vertex, &server.uri());
+    vertex
+}
+
+// Only this private test module can change the origin.
+fn to_loopback(client: &mut Vertex, origin: &str) {
+    let mut url = Url::parse(origin).expect("loopback");
+    assert_eq!(url.host_str(), Some("127.0.0.1"));
+    url.set_path(client.root.path());
+    client.root = url;
+}
+
+fn question(model: &str) -> CanonicalRequest {
+    let mut request = CanonicalRequest::new(model);
+    request.output.max_output_tokens = Some(1024);
+    request.preamble.tools.push(ToolDefinition::function(
+        "declaration",
+        "read",
+        "Read one file",
+        json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+    ));
+    request.items.push(RequestItem::new(
+        "question",
+        Item::text(Role::User, "Read file.txt."),
+    ));
+    request
+}
+
+fn prepare(client: &Vertex, request: &CanonicalRequest) -> (LoweredRequest, Value) {
+    let prepared = client.lower(request).expect("lower");
+    assert_eq!(prepared.unaccounted_sources(request).len(), 0);
+    let value: Value = serde_json::from_slice(&prepared.body).expect("wire JSON");
+    for mapping in prepared.source_map.mappings() {
+        assert!(
+            value.pointer(&mapping.pointer).is_some(),
+            "{}",
+            mapping.pointer
+        );
+    }
+    assert!(!format!("{prepared:?}").contains("synthetic-"));
+    (prepared, value)
+}
+
+async fn send(client: &Vertex, request: LoweredRequest) -> Result<DecodedResponse, ProviderError> {
+    let mut stream = client.stream(request, Credentials::None, CancelToken::new());
+    let mut response = ResponseAccumulator::new();
+    while let Some(event) = stream.try_next().await? {
+        response.apply(&event).expect("canonical events");
+    }
+    Ok(response.finish())
+}
+
+async fn exchange(model: &str, operation: &str, call: &str, answer: &str) {
+    let server = MockServer::start().await;
+    let credentials = Rotating::default();
+    let client = local(&server, credentials.clone());
+    let expected =
+        format!("/v1/projects/fixture-project/locations/us-central1/publishers/{operation}");
+    for (index, body) in [call, answer].into_iter().enumerate() {
+        Mock::given(method("POST"))
+            .and(path(&expected))
+            .and(header("authorization", format!("Bearer synthetic-{index}")))
+            .and(header("x-goog-user-project", "quota-project"))
+            .and(header("accept", "text/event-stream"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let mut request = question(model);
+    let (first, value) = prepare(&client, &request);
+    assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
+    assert!(value.get("model").is_none());
+    if model == CLAUDE {
+        assert_eq!(value["anthropic_version"], "2026-10-21");
+        assert_eq!(value["stream"], true);
+        assert_eq!(value["max_tokens"], 1024);
+        assert_eq!(value["tools"][0]["name"], "read");
+    } else {
+        assert_eq!(value["generationConfig"]["maxOutputTokens"], 1024);
+        assert_eq!(value["tools"][0]["functionDeclarations"][0]["name"], "read");
+    }
+    let reply = send(&client, first.clone()).await.expect("call response");
+    assert_eq!(reply.model.as_deref(), Some(model));
+    assert_eq!(reply.stop, Some(StopReason::ToolUse));
+    assert_eq!(reply.usage.input_tokens, Some(40));
+    assert_eq!(reply.usage.output_tokens, Some(10));
+    assert!(
+        reply
+            .blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolCall(c)
+        if c.id=="read-01" && c.name=="read" && c.arguments==json!({"path":"file.txt"})))
+    );
+
+    let stored = serde_json::to_vec(&reply.blocks).expect("store call");
+    request.items.push(RequestItem::new(
+        "assistant",
+        Item::assistant(serde_json::from_slice(&stored).expect("read back")),
+    ));
+    request.items.push(RequestItem::new(
+        "result",
+        Item::user(vec![
+            ToolResultBlock::new("read-01", vec![ContentBlock::text("Hello!")]).into(),
+        ]),
+    ));
+    let (second, value) = prepare(&client, &request);
+    if model == CLAUDE {
+        assert_eq!(value["messages"][2]["content"][0]["tool_use_id"], "read-01");
+    } else {
+        assert_eq!(
+            value["contents"][1]["parts"][0]["thoughtSignature"],
+            "c2lnbmF0dXJlLTE="
+        );
+        assert_eq!(
+            value["contents"][2]["parts"][0]["functionResponse"]["id"],
+            "read-01"
+        );
+        assert_signature_omitted(&client, &request);
+    }
+    let reply = send(&client, second.clone()).await.expect("answer");
+    assert!(reply.is_complete());
+    assert_eq!(reply.stop, Some(StopReason::EndTurn));
+    assert_eq!(reply.blocks, [ContentBlock::text("Hello!")]);
+    let sent = server.received_requests().await.expect("traffic");
+    assert_eq!(sent.len(), 2);
+    for (wire, prepared) in sent.iter().zip([first, second]) {
+        assert_eq!(wire.body, prepared.body);
+        assert_eq!(wire.url.query(), (model == GEMINI).then_some("alt=sse"));
+        for forbidden in [
+            "x-api-key",
+            "x-goog-api-key",
+            "anthropic-version",
+            "x-unrelated",
+        ] {
+            assert!(!wire.headers.contains_key(forbidden));
+        }
+    }
+}
+
+fn assert_signature_omitted(client: &Vertex, request: &CanonicalRequest) {
+    for copied in [true, false] {
+        let mut changed = request.clone();
+        if copied {
+            changed.items[1].provenance = Provenance::Copy;
+        } else {
+            changed.model = "gemini-2.5-pro".into();
+        }
+        let (filtered, value) = prepare(client, &changed);
+        assert!(!value.to_string().contains("thoughtSignature"));
+        assert!(
+            filtered
+                .transformations
+                .iter()
+                .any(|t| t.change == Change::OmittedBound)
+        );
+    }
+}
+
+#[tokio::test]
+async fn replay_claude_messages() {
+    exchange(
+        CLAUDE,
+        "anthropic/models/claude-sonnet-4-6:streamRawPredict",
+        CALL,
+        ANSWER,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn replay_gemini_content() {
+    exchange(
+        GEMINI,
+        "google/models/gemini-2.5-flash:streamGenerateContent",
+        GOOGLE_CALL,
+        GOOGLE_ANSWER,
+    )
+    .await;
+}
+
+fn credentials_file(origin: &str) -> String {
+    json!({
+        "type":"authorized_user",
+        "client_id":"fixture-client",
+        "client_secret":"synthetic-secret",
+        "refresh_token":"synthetic-refresh",
+        "token_uri":format!("{origin}/token"),
+        "quota_project_id":"quota-project"
+    })
+    .to_string()
+}
+
+// A fresh process isolates ADC discovery without modifying global environment
+// variables in the test runner. Both OAuth and the inference URL are loopback.
+#[tokio::test]
+async fn sdk_application_default_credentials() {
+    const CHILD: &str = "VERONA_VERTEX_TEST_PORT";
+    const FILE: &str = "GOOGLE_APPLICATION_CREDENTIALS";
+    if let Ok(port) = std::env::var(CHILD) {
+        let port = port.parse::<u16>().expect("test port");
+        let origin = format!("http://127.0.0.1:{port}");
+        let file = std::env::var_os(FILE).expect("fixture path");
+        assert!(std::fs::read_to_string(file).is_ok_and(|text| text == credentials_file(&origin)));
+        let mut vertex = Vertex::new(PROJECT, "global").expect("ADC");
+        to_loopback(&mut vertex, &origin);
+        let (prepared, _) = prepare(&vertex, &question(GEMINI));
+        let reply = send(&vertex, prepared).await.expect("authorized response");
+        assert_eq!(reply.blocks, [ContentBlock::text("Hello!")]);
+        return;
+    }
+    let server = MockServer::start().await;
+    let temp = tempfile::tempdir().expect("ADC home");
+    let file = temp.path().join("test.json");
+    std::fs::write(&file, credentials_file(&server.uri())).expect("write synthetic ADC");
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token":"synthetic-access","expires_in":3600,"token_type":"Bearer"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/projects/fixture-project/locations/global/publishers/google/models/gemini-2.5-flash:streamGenerateContent"))
+        .and(header("authorization","Bearer synthetic-access"))
+        .and(header("x-goog-user-project","quota-project"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(GOOGLE_ANSWER,"text/event-stream"))
+        .expect(1).mount(&server).await;
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        Command::new(std::env::current_exe().expect("test binary"))
+            .env_clear()
+            .env(FILE, &file)
+            .env(CHILD, server.address().port().to_string())
+            .env("HOME", temp.path())
+            .args([
+                "--exact",
+                "vertex::tests::sdk_application_default_credentials",
+            ])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .expect("bounded child")
+    .expect("run ADC child");
+    assert!(output.status.success(), "{output:?}");
+    server.verify().await;
+    let requests = server.received_requests().await.expect("recorded traffic");
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].url.path(), "/token");
+    let body = String::from_utf8_lossy(&requests[1].body);
+    assert!(!body.contains("synthetic-"));
+}
+
+#[test]
+fn locations_select_only_the_documented_google_hosts() {
+    for (location, host) in [
+        ("global", "aiplatform.googleapis.com"),
+        ("us", "aiplatform.us.rep.googleapis.com"),
+        ("eu", "aiplatform.eu.rep.googleapis.com"),
+        ("europe-west4", "europe-west4-aiplatform.googleapis.com"),
+    ] {
+        let root = endpoint::root("123456789012", location).expect("project number");
+        let model = ModelId::new("claude-haiku-4-5@20251001");
+        let url = Publisher::for_model(&model)
+            .expect("dated model")
+            .url(&root, &model)
+            .expect("URL");
+        assert_eq!(
+            url.as_str(),
+            format!(
+                "https://{host}/v1/projects/123456789012/locations/{location}/publishers/anthropic/models/claude-haiku-4-5@20251001:streamRawPredict"
+            )
+        );
+    }
+    for bad in [
+        "",
+        "a/../b",
+        "bad.example",
+        "quoted?x",
+        "test#key",
+        "首都",
+        "-leading",
+        "trailing-",
+    ] {
+        assert!(endpoint::root(bad, "global").is_err());
+        assert!(endpoint::root(PROJECT, bad).is_err());
+    }
+}
+
+proptest! {
+    #[test]
+    fn identifiers_cannot_change_the_origin_or_resource(
+        text in ".{0,60}", separator in prop::sample::select(vec!["/", "?", "#", ":", "%", "@@", "\\", "\n"]),
+    ) {
+        let input = format!("{text}{separator}");
+        prop_assert!(endpoint::root(&input, "global").is_err());
+        prop_assert!(endpoint::root(PROJECT, &input).is_err());
+        for model in [CLAUDE, GEMINI] {
+            let changed = ModelId::new(format!("{model}{input}"));
+            prop_assert!(Publisher::for_model(&changed).is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_a_frozen_vertex_request_with_google_authorization_can_send() {
+    let server = MockServer::start().await;
+    let credentials = Rotating::default();
+    let client = local(&server, credentials.clone());
+    assert!(client.lower(&question("unknown")).is_err());
+    let mut question = question(CLAUDE);
+    question.extras.insert(
+        "anthropic".into(),
+        json!({"betas":["fast-mode-2026-02-01"]})
+            .as_object()
+            .expect("map")
+            .clone(),
+    );
+    let (prepared, _) = prepare(&client, &question);
+    assert_eq!(
+        prepared.headers,
+        [("anthropic-beta".into(), "fast-mode-2026-02-01".into())]
+    );
+    let mut invalid = question.clone();
+    invalid
+        .extras
+        .get_mut("anthropic")
+        .expect("flags")
+        .insert("betas".into(), json!(["invalid\nflag"]));
+    assert!(client.lower(&invalid).is_err());
+    question
+        .extras
+        .get_mut("anthropic")
+        .expect("extras")
+        .insert("anthropic_version".into(), json!("overwrite"));
+    assert!(client.lower(&question).is_err());
+    let mut altered = prepared.clone();
+    altered
+        .headers
+        .push(("authorization".into(), "not-allowed".into()));
+    assert!(matches!(
+        send(&client, altered).await,
+        Err(ProviderError::InvalidRequest(_))
+    ));
+    let mut foreign = prepared.clone();
+    foreign.adapter.id = "anthropic".into();
+    assert!(matches!(
+        send(&client, foreign).await,
+        Err(ProviderError::InvalidRequest(_))
+    ));
+    let key = Credentials::ApiKey(Secret::new("not-a-google-credential"));
+    let mut stream = client.stream(prepared.clone(), key, CancelToken::new());
+    assert!(matches!(
+        stream.next().await,
+        Some(Err(ProviderError::Auth(_)))
+    ));
+    assert!(stream.next().await.is_none());
+    assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
+
+    let anonymous = google_cloud_auth::credentials::anonymous::Builder::new().build();
+    let absent = local(&server, anonymous);
+    assert!(matches!(
+        send(&absent, prepared).await,
+        Err(ProviderError::Auth(_))
+    ));
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("traffic")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn failures_preserve_retry_information_without_echoing_or_retrying() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    for (status, model) in [(429, CLAUDE), (307, GEMINI)] {
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("retry-after", "3")
+                    .insert_header("request-id", "req-001")
+                    .insert_header("location", format!("{}/elsewhere", server.uri()))
+                    .set_body_string("private echoed prompt"),
+            )
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (prepared, _) = prepare(&client, &question(model));
+        let err = send(&client, prepared)
+            .await
+            .expect_err("no retry or redirect");
+        assert!(!format!("{err:?}").contains("private echoed"));
+        match err {
+            ProviderError::RateLimited {
+                detail,
+                retry_after,
+            } if status == 429 => {
+                assert_eq!(detail.request_id.as_deref(), Some("req-001"));
+                assert_eq!(retry_after, Some(Duration::from_secs(3)));
+            }
+            ProviderError::InvalidRequest(detail) if status == 307 => {
+                assert_eq!(detail.status, Some(307));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(server.received_requests().await.expect("traffic").len(), 2);
+}
+
+#[derive(Debug)]
+struct Pending(Arc<tokio::sync::Notify>);
+
+impl CredentialsProvider for Pending {
+    async fn headers(
+        &self,
+        _: Extensions,
+    ) -> Result<CacheableResource<HeaderMap>, CredentialsError> {
+        self.0.notify_one();
+        std::future::pending().await
+    }
+    fn universe_domain(&self) -> impl Future<Output = Option<String>> + Send {
+        std::future::ready(None)
+    }
+}
+
+#[tokio::test]
+async fn cancellation_interrupts_sdk_lookup_before_inference() {
+    let server = MockServer::start().await;
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let client = local(&server, Pending(waiting.clone()));
+    let (prepared, _) = prepare(&client, &question(GEMINI));
+    let cancel = CancelToken::new();
+    let mut stream = client.stream(prepared, Credentials::None, cancel.clone());
+    let events = tokio::time::timeout(Duration::from_secs(5), async {
+        let cancel_pending = async {
+            waiting.notified().await;
+            cancel.cancel();
+        };
+        tokio::join!(stream.next(), cancel_pending).0
+    })
+    .await
+    .expect("cancelled without waiting on SDK timeout");
+    assert_eq!(events, Some(Err(ProviderError::Cancelled)));
+    assert!(stream.next().await.is_none());
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("traffic")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn truncated_messages_stream_preserves_received_text() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    let (partial, _) = ANSWER
+        .split_once("event: message_delta")
+        .expect("truncated fixture");
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(partial, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (prepared, _) = prepare(&client, &question(CLAUDE));
+    let err = send(&client, prepared).await.expect_err("interrupted");
+    let ProviderError::StreamInterrupted { decoded, .. } = err else {
+        panic!("expected partial output")
+    };
+    assert_eq!(decoded.blocks, [ContentBlock::text("Hello!")]);
+    assert!(!decoded.is_complete());
+}
+
+#[tokio::test]
+async fn transient_sdk_errors_remain_retryable_without_automatic_dispatch() {
+    let server = MockServer::start().await;
+    for transient in [false, true] {
+        let credentials = google_cloud_auth::credentials::testing::error_credentials(transient);
+        let client = local(&server, credentials);
+        let (prepared, _) = prepare(&client, &question(CLAUDE));
+        let error = send(&client, prepared)
+            .await
+            .expect_err("credential failure");
+        assert_eq!(error.is_retryable(), transient);
+        assert!(!format!("{error:?}").contains("test-only"));
+    }
+    assert_eq!(server.received_requests().await.expect("requests").len(), 0);
+}

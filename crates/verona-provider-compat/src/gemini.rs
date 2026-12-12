@@ -25,7 +25,7 @@ use verona_provider::{
         ProviderStream,
     },
     error::{LowerError, ProviderError},
-    http::{HttpClient, HttpConfig, HttpError},
+    http::{HttpClient, HttpConfig, HttpError, HttpResponse},
     ratelimit::TokenBudget,
     request::{CanonicalRequest, ModelId},
     sse::decoded_stream,
@@ -175,7 +175,48 @@ fn valid_model(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
-fn budget(request: &LoweredRequest) -> TokenBudget {
+/// Protocol revision shared with transports using the same Gemini wire format.
+pub const ADAPTER_VERSION: &str = "gemini-generate-content-v1";
+
+/// Capabilities of the native `GenerateContent` adapter for this model.
+#[must_use]
+pub fn capabilities_for(model: &ModelId) -> Capabilities {
+    Capabilities {
+        images: true,
+        documents: true,
+        reasoning: lower::reasoning_supported(model.as_str()),
+        parallel_tool_calls: true,
+        ..Capabilities::default()
+    }
+}
+
+/// Prepare a native `GenerateContent` body for a transport such as Vertex (#223).
+/// The transport owns the URL and authentication. Thought signatures retain
+/// their original Google provider and model bindings.
+///
+/// # Errors
+/// Rejects invalid histories, model identifiers and unsupported controls.
+pub fn lower_request(
+    adapter: AdapterInfo,
+    request: &CanonicalRequest,
+) -> Result<LoweredRequest, LowerError> {
+    lower::lower(adapter, request)
+}
+
+/// Decode a successful `GenerateContent` HTTP response over SSE.
+pub fn decode_response(
+    request: &LoweredRequest,
+    response: HttpResponse,
+    cancel: CancelToken,
+) -> ProviderStream {
+    let decoder = stream::Decoder::new(request, response.request_id().map(str::to_owned));
+    let chunks = response.into_byte_stream().map_err(error::http);
+    decoded_stream(decoder, chunks, cancel)
+}
+
+/// Extract the native output limit for admission to the shared rate limiter.
+#[must_use]
+pub fn budget(request: &LoweredRequest) -> TokenBudget {
     #[derive(Deserialize)]
     struct Body {
         #[serde(rename = "generationConfig")]
@@ -195,7 +236,7 @@ fn budget(request: &LoweredRequest) -> TokenBudget {
 
 impl ProviderAdapter for GeminiClient {
     fn info(&self) -> AdapterInfo {
-        AdapterInfo::new(PROVIDER, "gemini-generate-content-v1")
+        AdapterInfo::new(PROVIDER, ADAPTER_VERSION)
     }
 
     fn deployment_scope(&self) -> Option<Vec<&[u8]>> {
@@ -203,17 +244,11 @@ impl ProviderAdapter for GeminiClient {
     }
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
-        Capabilities {
-            images: true,
-            documents: true,
-            reasoning: lower::reasoning_supported(model.as_str()),
-            parallel_tool_calls: true,
-            ..Capabilities::default()
-        }
+        capabilities_for(model)
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        lower::lower(self.info(), request)
+        lower_request(self.info(), request)
     }
 
     fn stream(
@@ -236,9 +271,7 @@ impl ProviderAdapter for GeminiClient {
                     Either::Right((response, _)) => response.map_err(error::http)?,
                 }
             };
-            let decoder = stream::Decoder::new(&request, response.request_id().map(str::to_owned));
-            let chunks = response.into_byte_stream().map_err(error::http);
-            Ok(decoded_stream(decoder, chunks, cancel))
+            Ok(decode_response(&request, response, cancel))
         };
         futures::stream::once(open).try_flatten().boxed()
     }

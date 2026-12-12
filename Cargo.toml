@@ -40,6 +40,8 @@ monty-pool = "=1.7.0"
 monty-proto = "=1.7.0"
 monty-types = "=1.7.0"
 rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+# Application Default Credentials for Vertex AI (#223).
+google-cloud-auth = { version = "=1.19.0", default-features = false, features = ["default-rustls-provider"] }
 # Parsing and grammar bindings.
 ast-grep-core = "=0.51.3"
 tree-sitter = "0.27.2"
