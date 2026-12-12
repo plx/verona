@@ -223,7 +223,7 @@ fn removal_requires_an_idle_checkout_with_no_unpreserved_work() {
     let store = f.open();
     let id = SystemIdGen.next_id();
     let root = f.create(&store, id);
-    let lease = store.try_session_writer(id).unwrap();
+    let lease = store.reserve_session(id).unwrap();
     assert!(remove(&f.open(), id).is_err());
     drop(lease);
     for file in ["untracked", "ignored"] {
@@ -250,7 +250,7 @@ fn active_writer_prevents_allocation_before_any_checkout_is_created() {
     let store = f.open();
     let id = SystemIdGen.next_id();
     let before = f.worktrees();
-    let lease = store.try_session_writer(id).unwrap();
+    let lease = store.reserve_session(id).unwrap();
     assert!(create_session(&f.open(), &f.checkout, id, f.start()).is_err());
     assert_eq!(f.worktrees(), before);
     drop(lease);

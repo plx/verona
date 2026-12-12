@@ -56,7 +56,7 @@ pub fn create_session(
             .context("expected a UTF-8 worktree path")?
             .into(),
     );
-    let lease = store.try_session_writer(id)?;
+    let writer = store.reserve_session(id)?;
     ensure!(
         store.head(&id.to_string())? == Seq::ZERO,
         "session already exists"
@@ -85,17 +85,11 @@ pub fn create_session(
     serde_json::to_writer(&marker, &owner)?;
     marker.sync_all()?;
 
-    // The ordinary session entry point takes this lease itself and
-    // atomically checks the empty journal again at commit.
-    drop(lease);
-    match store.create_session(id, start) {
+    match writer.create(start) {
         Ok(state) => Ok(state),
         Err(error) => {
             // A failed commit can have an uncertain outcome. Never remove
             // a checkout already assigned in a session's journal.
-            let Ok(_lease) = store.try_session_writer(id) else {
-                return Err(error).context("writer active, session worktree retained");
-            };
             if store.head(&id.to_string())? != Seq::ZERO {
                 return Err(error).context("session journal changed, worktree retained");
             }
@@ -119,7 +113,7 @@ pub fn create_session(
 /// replaced checkout, a changed HEAD, or tracked, untracked or ignored
 /// changes. Git's own worktree checks apply as well.
 pub fn remove(store: &ProjectStore, id: SessionId) -> Result<()> {
-    let _lease = store.try_session_writer(id)?;
+    let _lease = store.reserve_session(id)?;
     let state = store.load_session(id)?;
     ensure!(
         state.operations.outstanding().next().is_none(),
