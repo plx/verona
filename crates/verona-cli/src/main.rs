@@ -23,6 +23,7 @@ mod commands;
 mod config;
 mod credentials;
 mod decision_eval;
+mod decision_import;
 mod doctor;
 mod inspect;
 mod models;
@@ -113,6 +114,9 @@ where
         }
         args::Command::Commands(args) => commands::run(args, &mut out).map(|()| Exit::Success),
         args::Command::DecisionEval(args) => decision_eval::run(args, &mut out),
+        args::Command::DecisionImport(args) => {
+            decision_import::run(args, &mut out).map(|()| Exit::Success)
+        }
         args::Command::Inspect(args) => inspect::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Usage(args) => usage::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Config(args) => config::run(args, &mut out),

@@ -55,6 +55,8 @@ pub(crate) enum Command {
     Commands(crate::commands::CommandsArgs),
     /// Freeze, run or replay a hypothetical decision evaluation.
     DecisionEval(crate::decision_eval::Args),
+    /// Capture or import local Claude Code tool observations for offline evaluation.
+    DecisionImport(crate::decision_import::ImportArgs),
     /// Inspect a session's journal, context, and scope tree.
     Inspect(crate::inspect::InspectArgs),
     /// List models and show how roles resolve to them.
@@ -80,6 +82,7 @@ impl Command {
             Self::Sessions(_) => "sessions",
             Self::Commands(_) => "commands",
             Self::DecisionEval(_) => "decision-eval",
+            Self::DecisionImport(_) => "decision-import",
             Self::Inspect(_) => "inspect",
             Self::Models(_) => "models",
             Self::Credentials(_) => "credentials",
@@ -644,6 +647,7 @@ mod tests {
             "sessions",
             "commands",
             "decision-eval",
+            "decision-import",
             "inspect",
             "models",
             "credentials",

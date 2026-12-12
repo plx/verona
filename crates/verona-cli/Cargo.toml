@@ -13,6 +13,7 @@ name = "verona"
 path = "src/main.rs"
 
 [dependencies]
+blake3 = { workspace = true }
 verona-acp = { workspace = true }
 async-trait = { workspace = true }
 verona-commands = { workspace = true }
@@ -62,6 +63,10 @@ proptest = { workspace = true }
 wiremock = { workspace = true }
 verona-testkit = { workspace = true }
 insta = { workspace = true }
+
+[[test]]
+name = "decision_import"
+path = "../verona-testkit/decision-import/cli.rs"
 
 [lints]
 workspace = true

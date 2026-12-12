@@ -299,6 +299,45 @@ chat_template_kwargs = { enable_thinking = false }
 
 Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)
 
+## Jev decisions through OpenRouter
+
+A host using the decision library can enable [Jev](https://openrouter.ai/docs/guides/community/jev)
+with the following host setting. Supply `OPENROUTER_API_KEY` through the host
+environment or configure a credential source for `openrouter`.
+
+```toml
+[decision.jev]
+timeout_ms = 15000
+```
+
+Call `JevBackend::from_config(&config, &resolver)` to construct the client.
+Project and checkout settings cannot enable it or change its destination.
+Only `DecisionBackend::answer` sends the rendered state and questions.
+The host remains responsible for selecting a decision point and its policy.
+
+Verona sends one batch to [OpenRouter's Decisions API](https://openrouter.ai/docs/guides/features/decisions)
+at `https://openrouter.ai/api/alpha/decisions` with model `typesafe/jev-1.14`.
+It sends each batch at most once. The timeout of 1–60,000 ms covers the whole
+call. Requests are limited to 32 MiB and responses to 4 MiB.
+
+A [choice](https://docs.typesafe.ai/primitives/choice) accepts up to 255
+options. For a [yes/no question](https://docs.typesafe.ai/primitives/noul),
+`noul` is the probability of yes. Each answer preserves the original option
+order. Verona keeps provider confidence when present and uses the top
+probability when the service omits confidence. The batch reports elapsed
+time and the [USD charge](https://openrouter.ai/support/) from `usage.cost`
+once for all questions.
+
+The [response schema](https://openrouter.ai/docs/guides/features/decisions-schema)
+allows providers to omit cost and choice probabilities. Verona requires
+both for a metered choice response. Missing cost, incomplete distributions,
+refusals, timeouts and malformed answers escalate the batch. No live calls
+are needed to test this backend.
+
+```sh
+cargo test --locked -p verona-decision --lib jev::
+```
+
 ## SubQ Snap decisions
 
 A host using the decision library can send a batch of typed questions about
