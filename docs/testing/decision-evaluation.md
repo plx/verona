@@ -415,6 +415,44 @@ sessions, incomplete and skipped proposals, and the sampling plan before
 interpreting rates. A sample of selected sessions cannot establish an
 operational error bound.
 
+### Count recorded proposals before review
+
+For the [proposed sample](decision-evaluation/final.md), obtain consent and
+record enrollment before looking at predictions. Keep one full session ID
+per line in a private UTF-8 file outside the checkout, in enrollment order.
+Use one project per file. Include sessions with no recorded proposals.
+Once the sessions have stopped changing, run this from the repository root
+with Python 3.10 or newer. Set `project` to the project directory and
+`selection` to that file. Use the same Verona storage roots as the runs.
+
+```sh
+umask 077
+out=$(mktemp -d) &&
+  python3 -B docs/testing/decision-evaluation/session_coverage.py \
+    target/debug/verona --project "$project" --sessions "$selection" \
+    > "$out/coverage.json" &&
+  jq '{selected, without_samples, by_sample}' "$out/coverage.json"
+```
+
+The helper reads each private export in memory through `inspect
+approval-shadow`. It passes only home and storage locations to the CLI.
+Duplicate IDs, missing sessions or inconsistent records stop the count
+without emitting a partial report. Keep the counts private too. Each entry
+in `sessions` corresponds to the same position in the selection. An empty
+object means no samples were recorded. Work that went unobserved cannot
+be counted.
+
+`by_sample` separates `representative` and `challenge` and pools settings
+within each. Every recorded proposal contributes one status. `submitted`
+counts proposals admitted for observation, even if no network request
+followed. A skip can also be `uncertain` if completion was interrupted.
+The budget can restart when a session reopens. The helper counts distinct
+operations across those runs. `by_action` groups tools outside `read`,
+`edit` and `shell` under `other`. Sensitive or invalid packets without
+inputs count under `unavailable`. These counts measure coverage only.
+Accuracy needs independent judgments. Counts alone cannot estimate
+provider cost, savings or the risk of granting permission.
+
 ### Replay a private observation
 
 Use the session ID returned by your run. The inspector reads the journal
