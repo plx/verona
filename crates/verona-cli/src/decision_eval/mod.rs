@@ -1,6 +1,7 @@
 //! Explicit offline and opt-in live decision experiments (#549).
 
 mod ledger;
+mod review;
 mod worker;
 
 use std::{
@@ -39,6 +40,8 @@ enum Mode {
     Live,
     /// Read saved responses and regenerate reports without provider access.
     Replay,
+    /// Print a blinded private worksheet for human review of a native shadow export.
+    Review,
 }
 
 #[derive(Debug, clap::Args)]
@@ -52,12 +55,15 @@ pub(crate) struct Args {
     /// Plan JSON with model, split, policies and optional case selections.
     #[arg(long)]
     plan: PathBuf,
-    /// Private append-only JSONL file. Required except for freeze or native shadow replay.
+    /// Private append-only JSONL file. Required except for freeze, review or native shadow replay.
     #[arg(long)]
     log: Option<PathBuf>,
     /// Saved observations from inspect approval-shadow. Offline development replay only.
     #[arg(long, conflicts_with = "log")]
     shadow_records: Option<PathBuf>,
+    /// Completed private worksheet for offline native shadow replay.
+    #[arg(long, requires = "shadow_records")]
+    reviews: Option<PathBuf>,
     /// Digest printed by freeze. Required for live runs and held-out scoring.
     #[arg(long)]
     confirm: Option<String>,
@@ -150,31 +156,38 @@ impl Limits {
 pub(crate) fn run(args: &Args, out: &mut impl Write) -> Result<Exit> {
     let corpus: Corpus = serde_json::from_reader(BufReader::new(File::open(&args.corpus)?))?;
     let plan: Plan = serde_json::from_reader(BufReader::new(File::open(&args.plan)?))?;
-    let freeze = plan.freeze(&corpus)?;
-    let jobs = plan.jobs(&corpus)?;
     let sweep = args.min_probability.zip(args.min_confidence);
     ensure!(
         sweep.is_none() || (args.mode == Mode::Replay && plan.split != Split::Holdout),
         "threshold sweeps require development or calibration replay"
     );
+    if args.mode == Mode::Review {
+        ensure!(
+            args.log.is_none() && args.shadow_records.is_none() && args.confirm.is_none(),
+            "review only needs --corpus and --plan"
+        );
+        review::native(&corpus, &plan)?;
+        plan.jobs(&corpus)?;
+        serde_json::to_writer_pretty(&mut *out, &review::Worksheet::blank(&corpus)?)?;
+        writeln!(out)?;
+        return Ok(Exit::Success);
+    }
+    if args.shadow_records.is_some() {
+        ensure!(
+            args.mode == Mode::Replay,
+            "shadow records require offline replay"
+        );
+        review::native(&corpus, &plan)?;
+    }
+    let corpus = match &args.reviews {
+        Some(path) => review::Worksheet::read(path, &corpus)?,
+        None => corpus,
+    };
+    let freeze = plan.freeze(&corpus)?;
+    let jobs = plan.jobs(&corpus)?;
     if let Some(path) = &args.shadow_records {
         use std::collections::BTreeMap;
-        use verona_core::decisions::shadow::SOURCE;
-        use verona_decision::eval::{Label, Provenance, policy::Strategy, run::Observation};
-        ensure!(
-            args.mode == Mode::Replay
-                && plan.split == Split::Development
-                && plan.cases.is_empty()
-                && matches!(plan.policies.as_slice(), [p] if p.strategy() == Strategy::Direct)
-                && corpus.manifest().corpus_version == SOURCE
-                && corpus
-                    .entries()
-                    .all(|(case, assignment)| assignment.split == Split::Development
-                        && case.family_id == case.input.session_id
-                        && !matches!(case.label, Label::Synthetic { .. })
-                        && matches!(&case.provenance, Provenance::Private { source } if source == SOURCE)),
-            "native shadow replay requires the full private development export"
-        );
+        use verona_decision::eval::{Label, run::Observation};
         ensure!(
             args.confirm
                 .as_ref()
