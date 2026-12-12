@@ -24,7 +24,7 @@ impl Language {
             reason = "disabled grammars return None in reduced feature builds"
         )
     )]
-    fn grammar(self) -> Option<tree_sitter::Language> {
+    pub(crate) fn grammar(self) -> Option<tree_sitter::Language> {
         match self {
             #[cfg(feature = "rust")]
             Self::Rust => Some(tree_sitter_rust::LANGUAGE.into()),
