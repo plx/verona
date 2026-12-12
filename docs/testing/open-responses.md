@@ -1,7 +1,7 @@
 # Open Responses
 
 The [compatibility adapter](../../crates/verona-provider-compat/src/responses.rs)
-is a library client for stateless [Open Responses](https://www.openresponses.org/specification).
+is a library client for [Open Responses](https://www.openresponses.org/specification).
 Use a unique provider name for each deployment and the server's API root,
 including its version prefix. The client appends `/responses`. The CLI's
 Chat Completions configuration uses a different wire format.
@@ -33,6 +33,67 @@ assistant history the client preserves the terminal event alongside the
 visible text. A host can replay the original messages as provider-bound
 opaque items in place of the corresponding text. See the
 [round-trip tests](../../crates/verona-provider-compat/tests/open_responses.rs).
+
+## Sequential calls from Rust
+
+The regular adapter still sends full-history HTTP requests. Enable
+`Feature::WebSocket` and `Feature::Compaction` independently for a model
+whose deployment supports the corresponding endpoint. Use a separate
+`Conversation` for each session, epoch and credential. It can send one
+turn at a time.
+
+```rust
+use futures::TryStreamExt;
+use verona_content::item::{Item, Role};
+use verona_provider::{
+    adapter::{CancelToken, Credentials},
+    event::ResponseAccumulator,
+    request::{CanonicalRequest, RequestItem},
+};
+use verona_provider_compat::responses::{Feature, OpenResponsesClient};
+
+let client = OpenResponsesClient::new("local", "http://127.0.0.1:8080/v1")?
+    .with_model("chat", [Feature::WebSocket, Feature::Compaction]);
+let mut conversation = client.conversation("chat", Credentials::None)?;
+let mut history = CanonicalRequest::new("chat");
+history.items.push(RequestItem::new("q1", Item::text(Role::User, "Count to two.")));
+
+let turn = conversation.turn(&history, "a1")?;
+// Inspect turn.lowered() here for the exact message and its source map.
+let mut events = turn.stream(CancelToken::new());
+let mut reply = ResponseAccumulator::new();
+while let Some(event) = events.try_next().await? {
+    reply.apply(&event)?;
+}
+drop(events);
+history.items.push(RequestItem::new("a1", Item::assistant(reply.finish().blocks)));
+history.items.push(RequestItem::new("q2", Item::text(Role::User, "Continue.")));
+let second = conversation.turn(&history, "a2")?;
+```
+
+Reserve a unique source for the answer, then keep its original blocks in
+the canonical history. Drain through the end of each stream. On the same
+connection a matching prefix lets the client send `previous_response_id`
+and only the new input. It validates the complete tool round before
+sending a result. The frozen message maps the replaced sources to the
+response ID and shifts new input pointers to their actual wire positions.
+
+For standalone compaction call
+`conversation.compact(&history)?.send(CancelToken::new()).await?`
+between turns. The request sends full input, the model, instructions and
+an optional `prompt_cache_key`. It clears the old connection. The client
+bounds the reply at 16 MiB, retains the opaque window in memory and sends
+it in the next matching turn without a previous response ID. The receipt
+provides the compaction ID, request ID, usage and returned items. Treat
+these items as private provider data. Keep the original history intact.
+
+A changed preamble or prefix, copied history or a new conversation uses
+full input. Cancelling, dropping an in-flight stream or a failed
+continuation discards the cached state. There is no automatic resend.
+After `previous_response_not_found` or `websocket_connection_limit_reached`,
+decide whether to retry from the original history. A partial stream
+may already contain output. Use `disconnect()` for an explicit reset.
+After restart a new process needs only canonical history and configuration.
 
 ## Endpoint differences
 
@@ -71,14 +132,36 @@ git clone https://github.com/openresponses/openresponses.git "$OPEN_RESPONSES_SO
 git -C "$OPEN_RESPONSES_SOURCE" checkout --detach dce9ddb91921427c2ba06901c7dfaf0cc7056799
 (cd "$OPEN_RESPONSES_SOURCE" && bun install --ignore-scripts --frozen-lockfile)
 cargo test --locked -p verona-provider-compat --test open_responses \
-  official_http_acceptance -- --ignored --nocapture
+  official_ -- --ignored --nocapture --test-threads=1
 ```
 
 At [the pinned revision](https://github.com/openresponses/openresponses/blob/dce9ddb91921427c2ba06901c7dfaf0cc7056799/src/lib/compliance-tests.ts)
 all eight stateless cases passed. Seven exercised the client for simple
 text, phase-tagged history, streaming, system input, a function call,
 an image and multiple turns. The eighth validates an upstream phase
-schema fixture locally. The seven WebSocket and two standalone compaction
-cases were outside this run and are tracked in
-[#586](https://github.com/plx/verona/issues/586). This run measures
-protocol handling. Vendor availability and model quality remain untested.
+schema fixture locally.
+
+The [stateful fixture](../../crates/verona-provider-compat/tests/open_responses/state/server.ts)
+runs the nine remaining server cases with the original validators. Each
+case then drives the public Rust client against the same loopback server
+and checks the actual requests. The server sends deterministic events and
+keeps at most one response per live socket. These results establish local
+protocol behavior. They give no evidence of vendor availability or model
+quality.
+
+| Upstream case | Local result | Verona behavior |
+| --- | --- | --- |
+| `websocket-response` | Passed | Parsed creation and completion on one upgraded connection. |
+| `websocket-sequential-responses` | Passed | Two independent requests shared a socket. |
+| `websocket-continuation` | Passed | The next message carried the previous ID and only new input. |
+| `websocket-previous-response-not-found` | Passed | The server rejected an invented ID. Verona received the same error on a previously valid ID, then sent full history on explicit retry. |
+| `websocket-failed-continuation-evicts-cache` | Passed | The server evicted the ID on a bad tool result. Verona rejected the unmatched result locally and discarded the chain on a server rejection of a valid request. |
+| `websocket-reconnect-store-false-recovery` | Passed | The upstream client probed the lost ID. Verona skipped that probe and sent full input on reconnect. |
+| `websocket-compact-new-chain` | Passed | The returned window preceded the new message, with no previous ID. |
+| `compact-response` | Passed | A standalone request included the prompt cache key and returned a compaction item. |
+| `compact-missing-model` | Passed | The fixture returned 422 to the upstream client. Verona refused the missing model before dispatch. |
+
+The regular [offline tests](../../crates/verona-provider-compat/tests/open_responses/state.rs)
+also run the client in a fresh process with only serialized canonical
+history and an empty server. Run them without Bun by omitting the test
+filter and the arguments after it.

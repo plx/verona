@@ -6978,6 +6978,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "verona-content",
  "verona-provider",
  "verona-provider-openai",

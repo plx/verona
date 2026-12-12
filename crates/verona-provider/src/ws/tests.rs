@@ -448,3 +448,64 @@ async fn decoder_keeps_partial_output_on_cancellation_or_early_close() {
         assert!(decoded.next().await.is_none());
     }
 }
+
+#[tokio::test]
+async fn only_a_successfully_drained_response_can_start_another_turn() {
+    let (response, mut peer, first) = pair().await;
+    let mut idle = None;
+    let events = response.decode_turn(Decoder::default(), |connection, decoded| {
+        assert_eq!(decoded.response_id.as_deref(), Some("call"));
+        idle = Some(connection);
+    });
+    peer.send(Message::text("start")).await.expect("start");
+    peer.send(Message::text("stop")).await.expect("stop");
+    assert_eq!(
+        events.try_collect::<Vec<_>>().await.expect("drain").len(),
+        2
+    );
+    first.cancel();
+    let response = idle
+        .take()
+        .expect("connection")
+        .send("next".into(), CancelToken::new())
+        .await
+        .expect("reuse");
+    assert_eq!(
+        peer.try_next().await.expect("turn"),
+        Some(Message::text("next"))
+    );
+    assert_eq!(response.request_id(), Some("fixture"));
+    peer.send(Message::text("start")).await.expect("start");
+    peer.send(Message::text("invalid"))
+        .await
+        .expect("bad frame");
+    let mut events = response.decode_turn(Decoder::default(), |_, _| panic!("failed turn reused"));
+    assert!(events.try_next().await.expect("start").is_some());
+    assert!(matches!(
+        events.next().await,
+        Some(Err(ProviderError::StreamInterrupted { .. }))
+    ));
+    assert!(events.next().await.is_none());
+}
+
+#[tokio::test]
+async fn cancelling_or_dropping_a_terminal_turn_discards_the_socket() {
+    for drain in [false, true] {
+        let (response, mut peer, cancel) = pair().await;
+        let mut events =
+            response.decode_turn(Decoder::default(), |_, _| panic!("abandoned turn reused"));
+        peer.send(Message::text("start")).await.expect("start");
+        peer.send(Message::text("stop")).await.expect("stop");
+        assert!(events.try_next().await.expect("start").is_some());
+        assert!(events.try_next().await.expect("stop").is_some());
+        if drain {
+            cancel.cancel();
+            assert!(events.next().await.is_none());
+        }
+        drop(events);
+        let closed = timeout(Duration::from_secs(5), peer.next())
+            .await
+            .expect("socket closed");
+        assert!(!matches!(closed, Some(Ok(Message::Text(_)))));
+    }
+}

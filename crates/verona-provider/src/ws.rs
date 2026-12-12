@@ -1,4 +1,4 @@
-//! One WebSocket request per provider invocation (#154).
+//! WebSocket transport for provider invocations (#154, #586).
 //!
 //! [`WsClient::send`] upgrades over HTTP/1.1 and sends the adapter's exact
 //! text message once. Each complete UTF-8 message becomes one [`SseEvent`]
@@ -10,7 +10,9 @@
 //! The first-byte budget covers the upgrade, write and first application
 //! message. Subsequent messages each get the idle budget. Ping and pong
 //! frames do not extend either deadline. No redirect, reconnect or replay
-//! happens here. Dropping the stream drops its socket.
+//! happens here. Dropping the stream drops its socket. Adapters that support
+//! sequential turns can recover the connection with [`WsResponse::decode_turn`]
+//! only after the entire successful response has been consumed.
 //!
 //! ```no_run
 //! use futures::TryStreamExt;
@@ -55,11 +57,15 @@ use tokio_tungstenite::{
 use crate::{
     adapter::{CancelToken, ProviderStream},
     error::{ErrorDetail, ProviderError},
+    event::{DecodedResponse, ProviderEvent},
     http::{
         HttpClient, HttpConfig, HttpError, find_request_id, is_retryable_status, parse_retry_after,
         parse_should_retry,
     },
-    sse::{DEFAULT_EVENT_TYPE, SseDecoder, SseEvent, decoded_events},
+    sse::{
+        DEFAULT_EVENT_TYPE, EventSource, SseDecoder, SseEvent, decode_with_completion,
+        decoded_events,
+    },
 };
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -78,17 +84,31 @@ impl fmt::Debug for WsClient {
 
 /// A request already sent, ready for the adapter to consume.
 pub struct WsResponse {
-    socket: WebSocketStream<reqwest::Upgraded>,
-    request_id: Option<String>,
+    connection: WsConnection,
     cancel: CancelToken,
     first: Option<Instant>,
+    received: bool,
+}
+
+/// An authenticated socket between completed sequential turns. The next
+/// payload must belong to the same deployment and credential scope.
+pub struct WsConnection {
+    socket: WebSocketStream<reqwest::Upgraded>,
+    request_id: Option<String>,
+    first_byte: Option<Duration>,
     idle: Option<Duration>,
+}
+
+impl fmt::Debug for WsConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WsConnection").finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for WsResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WsResponse")
-            .field("request_id", &self.request_id)
+            .field("request_id", &self.connection.request_id)
             .finish_non_exhaustive()
     }
 }
@@ -157,7 +177,7 @@ impl WsClient {
         cancel: CancelToken,
     ) -> Result<WsResponse> {
         let first = deadline(self.http.config().first_byte_timeout);
-        let (mut socket, request_id) = wait(
+        let (socket, request_id) = wait(
             &cancel,
             first,
             None,
@@ -165,21 +185,14 @@ impl WsClient {
             self.upgrade(url, headers),
         )
         .await?;
-        let id = request_id.as_deref();
-        wait(&cancel, first, id, "WebSocket write timed out", async {
-            socket
-                .send(Message::text(payload))
-                .await
-                .map_err(|_| network("WebSocket write failed", id))
-        })
-        .await?;
-        Ok(WsResponse {
+        WsConnection {
             socket,
             request_id,
-            cancel,
-            first,
+            first_byte: self.http.config().first_byte_timeout,
             idle: self.http.config().idle_timeout,
-        })
+        }
+        .send_until(payload, cancel, first)
+        .await
     }
 
     async fn upgrade(
@@ -297,11 +310,45 @@ fn rejected(status: StatusCode, headers: &HeaderMap, request_id: Option<String>)
     }
 }
 
+impl WsConnection {
+    /// Send one new payload without repeating the upgrade. This consumes the
+    /// idle connection, so two requests cannot be in flight at the same time.
+    ///
+    /// # Errors
+    /// Returns cancellation, timeout or a failed write. Never retries a turn.
+    pub async fn send(self, payload: String, cancel: CancelToken) -> Result<WsResponse> {
+        let first = deadline(self.first_byte);
+        self.send_until(payload, cancel, first).await
+    }
+
+    async fn send_until(
+        mut self,
+        payload: String,
+        cancel: CancelToken,
+        first: Option<Instant>,
+    ) -> Result<WsResponse> {
+        let id = self.request_id.as_deref();
+        wait(&cancel, first, id, "WebSocket write timed out", async {
+            self.socket
+                .send(Message::text(payload))
+                .await
+                .map_err(|_| network("WebSocket write failed", id))
+        })
+        .await?;
+        Ok(WsResponse {
+            connection: self,
+            cancel,
+            first,
+            received: false,
+        })
+    }
+}
+
 impl WsResponse {
     /// Provider request identifier from the upgrade, if present.
     #[must_use]
     pub fn request_id(&self) -> Option<&str> {
-        self.request_id.as_deref()
+        self.connection.request_id.as_deref()
     }
 
     /// Decode through the same provider-specific interface as SSE. A failure
@@ -311,21 +358,53 @@ impl WsResponse {
         decoded_events(decoder, self.into_events(), cancel)
     }
 
+    /// Decode one sequential turn. Only a fully drained, successful stream
+    /// returns the connection and the final response to `complete`. Cancelling,
+    /// abandoning the stream or a decoder error drops the socket.
+    pub fn decode_turn<'a>(
+        self,
+        decoder: impl SseDecoder + Send + 'a,
+        complete: impl FnOnce(WsConnection, DecodedResponse) + Send + 'a,
+    ) -> BoxStream<'a, Result<ProviderEvent>> {
+        let cancel = self.cancel.clone();
+        decode_with_completion(decoder, self, cancel, move |turn, response| {
+            complete(turn.connection, response);
+        })
+    }
+
     /// Yield one raw event per complete text or UTF-8 binary message, up to
     /// 16 MiB each. A normal close ends the stream. Errors are terminal.
     pub fn into_events(self) -> BoxStream<'static, Result<SseEvent>> {
-        stream::try_unfold((self, true), |(mut response, first)| async move {
-            let (until, timeout) = if first {
-                (response.first, "first WebSocket message timed out")
-            } else {
-                (deadline(response.idle), "WebSocket stream stalled")
-            };
-            let id = response.request_id.as_deref();
-            let socket = &mut response.socket;
-            let event = wait(&response.cancel, until, id, timeout, read(socket, id)).await?;
-            Ok(event.map(|event| (event, (response, false))))
+        stream::try_unfold(self, |mut response| async move {
+            let event = response.receive().await?;
+            Ok(event.map(|event| (event, response)))
         })
         .boxed()
+    }
+
+    async fn receive(&mut self) -> Result<Option<SseEvent>> {
+        let (until, timeout) = if self.received {
+            (deadline(self.connection.idle), "WebSocket stream stalled")
+        } else {
+            (self.first, "first WebSocket message timed out")
+        };
+        let id = self.connection.request_id.as_deref();
+        let event = wait(
+            &self.cancel,
+            until,
+            id,
+            timeout,
+            read(&mut self.connection.socket, id),
+        )
+        .await?;
+        self.received = true;
+        Ok(event)
+    }
+}
+
+impl EventSource for WsResponse {
+    async fn next_event(&mut self) -> Option<Result<SseEvent>> {
+        self.receive().await.transpose()
     }
 }
 
