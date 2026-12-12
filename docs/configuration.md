@@ -82,12 +82,14 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[editing]` | `verona-tools-patch` | Per-model selection of patch or exact-replace editing. |
 | `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 | `[prompt_cache]` | `verona-provider-anthropic` | Cache lifetime for Anthropic prompt breakpoints. |
+| `[chat_completions]` | `verona-provider-compat` | Host-only Chat Completions deployments, headers and model limits. |
 | `[web_search]` | `verona-tools-web` | Host permission for provider search and an optional SearXNG endpoint. |
 | `[mcp]` | `verona-mcp` | MCP server transports, enablement and tool filters. |
 
 <!-- END generated configuration sections -->
 
 For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
+For custom servers, see [Chat Completions providers](roles.md#chat-completions-providers).
 
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
 
