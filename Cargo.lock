@@ -5999,8 +5999,11 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "verona-credentials",
+ "verona-mcp",
  "verona-model",
  "verona-protocol",
+ "verona-tools",
 ]
 
 [[package]]
@@ -6212,6 +6215,7 @@ name = "verona-decision"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "futures",
  "minijinja",
  "proptest",
@@ -6293,6 +6297,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "verona-commands",
  "verona-config",
  "verona-credentials",
  "verona-tools",

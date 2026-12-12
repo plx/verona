@@ -17,7 +17,10 @@ futures = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true, features = ["io-std"] }
 verona-model = { workspace = true }
+verona-credentials = { workspace = true }
+verona-mcp = { workspace = true }
 verona-protocol = { workspace = true }
+verona-tools = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
