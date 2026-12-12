@@ -61,6 +61,7 @@ enum Phase {
 /// Decode the SSE frames of a single Responses request in arrival order.
 #[derive(Debug, Default)]
 pub struct StreamDecoder {
+    provider: Option<String>,
     request_id: Option<String>,
     response_id: Option<String>,
     terminal_failure: Option<ProviderError>,
@@ -101,6 +102,7 @@ enum Field {
 
 #[derive(Debug)]
 struct Block {
+    provider: String,
     index: usize,
     kind: BlockKind,
     fields: BTreeMap<Field, String>,
@@ -131,6 +133,18 @@ impl StreamDecoder {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Bind opaque items, reasoning, citations and raw events to this
+    /// endpoint's provider instead of the built-in OpenAI namespace (#221).
+    #[must_use]
+    pub fn with_provider(mut self, provider: &str) -> Self {
+        self.provider = Some(provider.to_owned());
+        self
+    }
+
+    fn provider(&self) -> &str {
+        self.provider.as_deref().unwrap_or(PROVIDER)
     }
 
     /// Attach the HTTP request identifier to transport and protocol errors.
@@ -215,7 +229,7 @@ impl StreamDecoder {
         let mut events = Vec::new();
         if kind == "error" || kind == "response.failed" {
             let error = if kind == "error" {
-                &data
+                data.get("error").filter(|v| v.is_object()).unwrap_or(&data)
             } else {
                 &data["response"]["error"]
             };
@@ -268,16 +282,32 @@ impl StreamDecoder {
                 ),
                 _ => false,
             };
-            if unmapped_start {
-                events.push(ProviderEvent::Passthrough(RawEvent {
-                    provider: PROVIDER.into(),
-                    event_type: Some(kind.to_owned()),
-                    data,
-                }));
+            // Text blocks have no phase field. Preserve a phased terminal
+            // frame for hosts that replay these original messages verbatim.
+            let phased = self.provider() != PROVIDER
+                && matches!(kind, "response.completed" | "response.incomplete")
+                && data["response"]["output"].as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item["type"] == "message" && item["phase"].is_string())
+                });
+            if phased || unmapped_start {
+                let before_stop = events
+                    .iter()
+                    .position(|e| matches!(e, ProviderEvent::Stop { .. }))
+                    .unwrap_or(events.len());
+                events.insert(
+                    before_stop,
+                    ProviderEvent::Passthrough(RawEvent {
+                        provider: self.provider().into(),
+                        event_type: Some(kind.to_owned()),
+                        data,
+                    }),
+                );
             }
         } else {
             events.push(ProviderEvent::Passthrough(RawEvent {
-                provider: PROVIDER.into(),
+                provider: self.provider().into(),
                 event_type: Some(kind.to_owned()),
                 data,
             }));
@@ -430,6 +460,7 @@ impl StreamDecoder {
             self.blocks.insert(
                 key,
                 Block {
+                    provider: self.provider().to_owned(),
                     index,
                     kind,
                     fields: BTreeMap::new(),
@@ -458,7 +489,9 @@ impl StreamDecoder {
     ) -> WireResult<()> {
         let kind = string(value, "type")?;
         let id = value["id"].as_str();
-        let client_search = kind == "tool_search_call" && value["execution"] == "client";
+        let client_search = self.provider() == PROVIDER
+            && kind == "tool_search_call"
+            && value["execution"] == "client";
         let function = if client_search {
             Some(ToolCallBlock::new(
                 string(value, "call_id")?,
@@ -534,7 +567,7 @@ impl StreamDecoder {
                     BlockKind::Reasoning,
                     ReasoningBlock {
                         provider_id: id.map(str::to_owned),
-                        binding: Some(ProviderBinding::provider(PROVIDER)),
+                        binding: Some(ProviderBinding::provider(self.provider())),
                         ..Default::default()
                     }
                     .into(),
@@ -542,7 +575,7 @@ impl StreamDecoder {
                 )?;
                 self.block(key)?.reasoning(value, done, out)?;
             }
-            _ if done => self.start(key, BlockKind::Opaque, opaque(value), out)?,
+            _ if done => self.start(key, BlockKind::Opaque, opaque(value, self.provider()), out)?,
             _ => {}
         }
         if done {
@@ -611,7 +644,7 @@ impl StreamDecoder {
                     }
                 }
             }
-            _ if done => self.start(key, BlockKind::Opaque, opaque(value), out)?,
+            _ if done => self.start(key, BlockKind::Opaque, opaque(value, self.provider()), out)?,
             _ => return Ok(()),
         }
         if done {
@@ -758,7 +791,7 @@ impl Block {
                 out.push(ProviderEvent::ReasoningMetadata {
                     index: self.index,
                     payload: NativePayload {
-                        provider: PROVIDER.into(),
+                        provider: self.provider.clone(),
                         value: value.clone(),
                     },
                 });
@@ -866,7 +899,7 @@ impl Block {
             cited_text: None,
             title: value["title"].as_str().map(str::to_owned),
             native: Some(NativePayload {
-                provider: PROVIDER.into(),
+                provider: self.provider.clone(),
                 value: value.clone(),
             }),
         };
@@ -893,11 +926,11 @@ fn function_block(value: &Value) -> WireResult<ToolCallBlock> {
     Ok(block)
 }
 
-fn opaque(value: &Value) -> ContentBlock {
+fn opaque(value: &Value, provider: &str) -> ContentBlock {
     OpaqueBlock {
-        provider: PROVIDER.into(),
+        provider: provider.into(),
         raw: value.clone(),
-        binding: Some(ProviderBinding::provider(PROVIDER)),
+        binding: Some(ProviderBinding::provider(provider)),
     }
     .into()
 }
