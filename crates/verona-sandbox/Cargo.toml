@@ -13,9 +13,19 @@ serde = { workspace = true }
 verona-exec = { workspace = true }
 verona-permissions = { workspace = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+reqwest = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["net"] }
+
 [dev-dependencies]
 proptest = { workspace = true }
-tempfile = { workspace = true }
+serde_json = { workspace = true }
+verona-tools = { workspace = true }
+wiremock = { workspace = true }
 
 [lints]
 workspace = true
