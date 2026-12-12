@@ -28,10 +28,9 @@
 //! stable. The search runs on a blocking thread and stops between files and
 //! between matches when the call is cancelled.
 //!
-//! The tool reads the local file system directly, so it needs an
-//! [`Environment`] of kind [`EnvironmentKind::Local`], passed in the tool
-//! context as an `Arc<dyn Environment>`. The search path is resolved and
-//! checked against the environment's roots first.
+//! The tool walks host files directly. Pass an `Arc<dyn Environment>`
+//! with [host files](Environment::has_host_files) in the tool context.
+//! The search path is resolved and checked against the environment's roots first.
 
 use std::fmt::{self, Write as _};
 use std::fs::File;
@@ -50,7 +49,7 @@ use ignore::overrides::{Override, OverrideBuilder};
 use ignore::types::{Types, TypesBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use verona_exec::env::{EnvError, Environment, EnvironmentKind, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind};
 use verona_syntax::structural::Query;
 use verona_tools::context::{CancellationToken, ToolContext};
 use verona_tools::meta::ToolMeta;
@@ -360,7 +359,7 @@ impl Tool for GrepTool {
         let args: GrepArgs = serde_json::from_value(args)
             .map_err(|error| ToolError::invalid_arguments(error.to_string()))?;
         let env = ctx.environment_as::<Arc<dyn Environment>>()?;
-        if !matches!(env.kind(), EnvironmentKind::Local) {
+        if !env.has_host_files() {
             return Err(ToolError::failed(format!(
                 "The grep tool searches the local file system, and this is a {} environment.",
                 env.kind()
