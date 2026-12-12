@@ -65,6 +65,19 @@ pub enum Availability {
 pub trait ProviderAvailability {
     /// Returns whether `provider` can be called.
     fn availability(&self, provider: &ProviderId) -> Availability;
+
+    /// Check an exact registration after the provider passes its general
+    /// availability check (#268). A provider with a single transport for
+    /// every model needs no extra restriction. A host with model-specific
+    /// backends can reject unavailable bindings without changing preferences.
+    fn model_availability(
+        &self,
+        _provider: &ProviderId,
+        _model: &ModelId,
+        _kind: RoleKind,
+    ) -> Availability {
+        Availability::Available
+    }
 }
 
 /// A set of providers with working credentials. Any other provider is
@@ -743,6 +756,11 @@ impl<'a> Resolver<'a> {
         kind: RoleKind,
         requirements: &RoleRequirements,
     ) -> Result<bool, SkipReason> {
+        if let Availability::Unavailable { reason } =
+            self.availability.model_availability(provider, model, kind)
+        {
+            return Err(SkipReason::Unavailable { detail: reason });
+        }
         match self.catalog.model_info(provider, model) {
             None if requirements.is_empty() => Ok(false),
             None => Err(SkipReason::UnknownModel {
