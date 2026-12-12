@@ -52,6 +52,53 @@ fn report(cmd: &mut Command, status: i32) -> Value {
 }
 
 #[test]
+fn approval_assessments_validate_offline_without_an_execution_or_self_review_mode() {
+    const HOST: &str = "home/config/config.toml";
+    let project = Project::new();
+    let point = r#"
+[decision.points.approval_assessment]
+policy_id = "pol_drawing.assessment@1"
+policy = { mode = "assist", threshold = 0.95 }
+backend = "rules"
+prompt_version = "review-v1"
+timeout_ms = 500
+shadow = true
+"#;
+    let custom = point.replace(
+        "points.approval_assessment]",
+        "points.drawing]\npurpose = \"approval_assessment\"",
+    );
+    let role = custom.replace("backend = \"rules\"", "role = \"observer\"")
+        + "\n[roles.observer]\nkind = \"decision\"\n";
+    for valid in [point, &custom, &role] {
+        project.write(HOST, valid);
+        assert_eq!(report(&mut project.run(&["validate"]), 0)["valid"], true);
+    }
+    for invalid in [
+        point.replace("shadow = true", "purpose = \"ordinary\""),
+        point.replace("shadow = true", "shadow = false"),
+        point.replace("assist", "guard"),
+        custom.replace("assist", "replace"),
+        custom.replace("shadow = true", "approve = true"),
+        custom.replace(
+            "threshold = 0.95",
+            "threshold = 0.95, fallback = \"proposer\"",
+        ),
+        role.replace("assist", "cascade"),
+        role + "fallback = \"proposer\"\n[roles.proposer]\nkind = \"llm\"\n",
+    ] {
+        project.write(HOST, &invalid);
+        let result = report(&mut project.run(&["validate"]), 1);
+        assert_eq!(result["valid"], false);
+        assert!(
+            result["error"]
+                .as_str()
+                .is_some_and(|error| !error.is_empty())
+        );
+    }
+}
+
+#[test]
 fn explain_a_key_or_subtree_across_files_env_and_flags() {
     let p = Project::new();
     p.write("home/config/config.toml", "[sample]\nvalue = 1\n");

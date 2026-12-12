@@ -438,12 +438,50 @@ or above the threshold. Truncation, unavailable evidence, failure or
 cancellation leaves the caller with no answer. This interface never grants
 permission, chooses an approver or executes a proposal.
 
+The engine checks the selected content and its recorded sources before
+rendering. When the context includes untrusted evidence, such as a tool
+result or a summary derived from one, the dataset records
+`context.untrusted = true`. Even a confident, complete ordinary answer is
+withheld (`untrusted`), including in `replace` mode. A shadow observation
+remains `shadow`. Quoting tool output labels in plain text has no effect.
+
 Inspect `verona_core::decisions::records` for preparations and their linked
 completions. A preparation without a completion remains incomplete on
 restart. Replay makes no provider calls. The session stores these private
 datasets as harness-authored `verona.decision.v1` exports. They stay outside
 attempt outcomes and archive search, but full session bundles contain
 their input and output. Keep those bundles private.
+
+### Approval assessments
+
+Use an assessment to measure what a model would suggest while the existing
+permission rules and human approval process continue to decide each call.
+The library reserves the key `approval_assessment`. Set
+`purpose = "approval_assessment"` on a custom point to apply the same
+restrictions. This example defines a point for an explicit host consultation.
+
+```toml
+[decision.points.drawing]
+purpose = "approval_assessment"
+policy_id = "pol_drawing.assessment@1"
+policy = { mode = "assist", threshold = 0.95 }
+backend = "rules"
+prompt_version = "review-v1"
+timeout_ms = 500
+shadow = true
+```
+
+`verona config validate` and registry loading require `shadow = true` and
+`policy.mode = "assist"` for these points. A role must keep its entire
+fallback chain within decision roles. The generic `guard` mode lets a
+proposer decide when a prediction is uncertain, so it cannot perform an
+assessment. An unavailable backend, disagreement, missing evidence, a
+changed proposal or changed controls never give the proposer permission.
+No result alters prompts, creates a remembered grant or overrides a deny.
+
+There is no model-based admission mode. A future policy would first need
+to specify independently which actions qualify, how to enforce those limits
+at dispatch and who decides when the evidence is incomplete or uncertain.
 
 ## Offline decision rules
 
