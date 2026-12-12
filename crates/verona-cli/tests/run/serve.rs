@@ -5,6 +5,8 @@ mod elicitation;
 mod mcp_provenance;
 #[path = "plan_handoff.rs"]
 mod plan_handoff;
+#[path = "scope_inspection.rs"]
+mod scope_inspection;
 #[cfg(unix)]
 #[path = "tool_progress.rs"]
 mod tool_progress;
