@@ -395,6 +395,19 @@ cancel just the current observations. After execution, a host may call
 `finish_approval_shadow().await` to collect the remaining workers and check
 for recording failures. The normal loop collects ready work without this wait.
 
+To check a library host's Snap observation path without sending data off
+the machine, run the scheduler tests with their local HTTP fixture.
+
+```sh
+cargo test --locked -p verona-core --lib shadow_capture::snap
+```
+
+The tests compare actual tool effects with the observer disabled, then
+reopen each session after closing the server. A synthetic prediction cannot
+overrule a deny. An unexpected model ID yields a failed observation while
+an allowed tool still runs. The fixture tests recording and replay only.
+Its invented probabilities and usage are excluded from the trial.
+
 ### Keep the evidence private
 
 The session's private decision exports contain the original prepared call,

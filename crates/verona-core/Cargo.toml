@@ -51,6 +51,7 @@ tracing = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+verona-decision = { workspace = true, features = ["replay"] }
 verona-script = { workspace = true, features = ["monty"] }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
