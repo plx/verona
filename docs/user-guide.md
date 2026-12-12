@@ -205,11 +205,20 @@ Use the other scope tools when the next step changes the direction of the work.
 | Tool | When to call it |
 | --- | --- |
 | `scope_raise` | Report a finding beyond the current goal. The resolver chooses the nearest ancestor with a matching signal hint, then the parent. You can suggest a receiver by its opening handle. A signal from the root attempt goes to the user. |
+| `scope_succeed` | Revise the current model-created goal while keeping the work already in view. Give the new `goal` with success criteria and any `brief`, `signal_hints` or `outcome_contract` that should apply. |
 | `scope_retry` | Make another attempt at the same goal, optionally carrying lessons. Retry the top attempt from its opening, replace a closed attempt's result, or start a fresh try at the head. |
 | `scope_rewind` | Call with no cut to request the offered positions. Call again with a returned handle and any lessons to keep. |
 | `scope_fold` | Request the offered positions, then give a cut, the retroactive goal and an optional outcome. To show a trace, select tool call IDs from the covered work and note IDs for stated facts. |
 | `scope_note` | Save a finding with optional metadata. Its ID remains available after a fold or unwind. |
 | `scope_export` | Register an artifact by kind and describe its contents, dependencies, and lifetime. The closing outcome links the attempt's own exports. |
+
+For example, an investigation might narrow from finding a failing test to
+reproducing a specific race. An approved `scope_succeed` supersedes the
+top attempt and returns a new handle. Its predecessor's grants expire.
+The new goal keeps the same parent and working history. A later finish
+answers the original `scope_enter` call. Command templates and automated
+repair checks keep their own completion criteria. Older sessions retain
+the tool list they started with.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
