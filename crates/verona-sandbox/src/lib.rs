@@ -5,6 +5,8 @@
 //! Keeping that dependency in its own Cargo workspace also keeps its JSON
 //! ordering feature out of provider requests and the client protocol.
 
+pub mod escalation;
+
 use std::{
     ffi::OsString,
     io,
@@ -29,6 +31,8 @@ pub struct Settings {
     pub enabled: bool,
     /// Absolute path to the separately installed verona-nono worker.
     pub worker: Option<PathBuf>,
+    /// Optional additional directory a person may approve for one retry.
+    pub retry_write_root: Option<PathBuf>,
 }
 
 /// Validated launcher bound to a single workspace, independent of tool arguments.
@@ -38,6 +42,7 @@ pub struct Sandbox {
     root: PathBuf,
     device: u64,
     inode: u64,
+    retry: Option<escalation::WriteGrant>,
 }
 
 impl Settings {
@@ -48,12 +53,21 @@ impl Settings {
     /// Returns an error for an unsupported OS, invalid root or missing worker.
     pub fn configured(&self, workspace: &Path) -> io::Result<Option<Sandbox>> {
         if !self.enabled {
+            if self.retry_write_root.is_some() {
+                return Err(io::Error::other(
+                    "sandbox.retry_write_root requires an enabled sandbox",
+                ));
+            }
             return Ok(None);
         }
         let worker = self.worker.as_deref().ok_or_else(|| {
             io::Error::other("sandbox.worker must name the absolute path to verona-nono")
         })?;
-        Sandbox::new(workspace, worker).map(Some)
+        let mut sandbox = Sandbox::new(workspace, worker)?;
+        if let Some(root) = &self.retry_write_root {
+            sandbox.configure_retry(root)?;
+        }
+        Ok(Some(sandbox))
     }
 
     /// Probe the configured worker in a clean child before opening a session.
@@ -111,6 +125,7 @@ impl Sandbox {
             root,
             device: meta.dev(),
             inode: meta.ino(),
+            retry: None,
         })
     }
 

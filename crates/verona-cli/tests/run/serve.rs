@@ -5,6 +5,9 @@ mod elicitation;
 mod mcp_provenance;
 #[path = "plan_handoff.rs"]
 mod plan_handoff;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "sandbox/retry.rs"]
+mod sandbox;
 #[cfg(unix)]
 #[path = "tool_progress.rs"]
 mod tool_progress;
