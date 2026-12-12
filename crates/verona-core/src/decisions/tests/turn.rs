@@ -240,6 +240,10 @@ fn only_host_shadow_settings_and_distinct_language_destinations_are_valid() {
     for invalid in [
         ROUTE.replace("shadow = true", "shadow = false"),
         STOP.replace("shadow = true", ""),
+        STOP.replace("guard", "assist").replace(
+            "shadow = true",
+            "shadow = true\npurpose = \"approval_assessment\"",
+        ),
         ROUTE.replace(
             "kind = \"decision\"",
             "kind = \"decision\"\nfallback = \"expert\"",
@@ -431,4 +435,119 @@ async fn stop_only_observes_the_final_accepted_output_after_correction() {
         }
     );
     assert_eq!(rows[0].1.disposition, Disposition::Shadow);
+}
+
+fn pressure_fixture() -> (AgentLoop, Arc<ScriptedProvider>, Arc<ScriptedProvider>) {
+    use verona_catalog::snapshot::from_models_dev_value;
+    use verona_provider::{
+        adapter::AdapterInfo,
+        error::{ErrorDetail, ProviderError},
+    };
+    let model =
+        |input| json!({"tool_call":true, "limit":{"context":240_000,"input":input,"output":4096}});
+    let catalog = from_models_dev_value(
+        json!({
+            "one":{"models":{"alpha":model(4096),"summary":model(200_000)}},
+            "two":{"models":{"beta":model(4096)}}
+        }),
+        None,
+    )
+    .unwrap();
+    let busy = || {
+        Turn::error(ProviderError::Overloaded {
+            detail: ErrorDetail::new("busy"),
+            retry_after: Some(Duration::from_millis(500)),
+        })
+    };
+    let first = Arc::new(ScriptedProvider::new(
+        Script::new()
+            .adapter_info(AdapterInfo::new("one", "test"))
+            .turn(Turn::new().text("LARGE_HISTORY ".repeat(12_000)))
+            .turn(Turn::new().text("REDUCED_HISTORY"))
+            .turns([busy(), busy(), busy()]),
+    ));
+    let next = Arc::new(ScriptedProvider::new(
+        Script::new()
+            .adapter_info(AdapterInfo::new("two", "test"))
+            .turn(Turn::new().text("Finished the revised task.")),
+    ));
+    let mut providers = RoleProviders::new(catalog);
+    providers.register("one", first.clone(), Credentials::None);
+    providers.register("two", next.clone(), Credentials::None);
+    let config = host(
+        r#"
+[roles.main]
+[roles.compaction]
+[providers.priority]
+global = ["one", "two"]
+[providers.one.roles.main]
+model = "alpha"
+[providers.one.roles.compaction]
+model = "summary"
+[providers.two.roles.main]
+model = "beta"
+"#,
+        "",
+    );
+    let session = Session::create(SessionEnv::new(
+        Arc::new(SqliteJournal::open_in_memory().unwrap()),
+        Arc::new(MemoryObjectStore::new()),
+    ))
+    .unwrap();
+    let loop_setup = LoopSetup {
+        adapter: first.clone(),
+        credentials: Credentials::None,
+        preamble: RequestPreamble::default(),
+        tools: Arc::new(ToolRegistry::new()),
+        environment: None,
+        config: LoopConfig::new(ModelConfig::new("legacy")),
+    };
+    let agent =
+        AgentLoop::start_with_providers(session, loop_setup, Some(&config), providers).unwrap();
+    (agent, first, next)
+}
+
+#[tokio::test(start_paused = true)]
+async fn routing_tracks_the_compacted_request_and_newly_queued_fallback_input() {
+    let (mut agent, first, next) = pressure_fixture();
+    agent
+        .submit(&Item::text(Role::User, "Collect evidence."))
+        .unwrap();
+    assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
+    agent
+        .submit(&Item::text(Role::User, "Summarize the work."))
+        .unwrap();
+    let settings = ROUTE.replace("Compare the two drawings", "REDUCED_HISTORY");
+    let mut observed = agent.with_turn_shadow(local(&settings, LIMITS));
+    let steering = observed.steering();
+    let revision = "Also include the timeline.";
+    let (run, sent) = tokio::join!(observed.run(), async {
+        for _ in 0..100 {
+            if first.requests().len() >= 3 {
+                return Some(steering.send(Item::text(Role::User, revision), None).await);
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        None
+    });
+    let outcome = run.unwrap();
+    sent.expect("primary dispatched").unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    assert_eq!(outcome.invocations.len(), 3);
+    assert_eq!(first.requests().len(), 5);
+    assert_eq!(first.requests()[1].model.as_str(), "summary");
+    let primary = String::from_utf8_lossy(&first.requests()[2].body).into_owned();
+    let fallback = String::from_utf8_lossy(&next.requests()[0].body).into_owned();
+    assert!(primary.contains("REDUCED_HISTORY") && !primary.contains(revision));
+    assert!(fallback.contains("REDUCED_HISTORY") && fallback.contains(revision));
+    assert_eq!(observed.finish_turn_shadow().await, Losses::default());
+    let rows = pairs(observed.session());
+    // No observation of a discarded, over-budget request, a compaction
+    // invocation, or a retransmission of the same frozen input.
+    assert_eq!(rows.len(), 2);
+    for (index, (request, _)) in rows.iter().enumerate() {
+        let evidence = request.context.state.render();
+        assert!(evidence.contains("REDUCED_HISTORY") && !evidence.contains("LARGE_HISTORY"));
+        assert_eq!(evidence.contains(revision), index == 1);
+    }
 }

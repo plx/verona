@@ -544,9 +544,12 @@ Only provide backends allowed to receive the private selected transcript.
 
 Pass explicit per-point limits, for example `Limits { concurrency: 1,
 max_requests: 20 }`. Install a returned configuration with
-`agent.with_turn_shadow(config)`. Before each model step the routing
-question offers `routine` and `hard`, with the candidate roles in the
-option descriptions. Only an accepted final end-turn response triggers
+`agent.with_turn_shadow(config)`. Before sending a normal model request,
+the routing question offers `routine` and `hard` with the candidate roles
+in the option descriptions. It observes the selected path after any
+compaction. A fallback gets a new observation with newly included messages.
+Retries of identical request bytes share the original observation.
+Only an accepted final end-turn response triggers
 the yes/no completion check. A pause, queued continuation or output
 correction does not count as completion.
 

@@ -705,9 +705,6 @@ impl AgentLoop {
             }
             self.queue_file_changes().await?;
             self.session.include_queued_messages()?;
-            if let Some(queue) = &mut self.turn_shadow {
-                queue.route(&mut self.session, &self.scheduler.secrets);
-            }
             let Some((input, output, attempt, policy)) = self
                 .invoke_with_retry(invocations, operations, limit)
                 .await?
@@ -935,6 +932,7 @@ impl AgentLoop {
         prepared: &PreparedInvocation,
         resolution: &Resolution,
         prior_failure: Option<EventRef>,
+        auxiliary: bool,
     ) -> Result<EventRef, LoopError> {
         let invocation_id = prepared.input.invocation_id;
         let attribution = self.attribution(invocation_id, None)?;
@@ -959,6 +957,12 @@ impl AgentLoop {
         self.events.durable(&rows[0], || {
             stream::started(prepared, attribution.attempt_id, resolution)
         });
+        // Observe only a frozen normal input. Pressure can replace the
+        // path and a fallback can include new messages. Retransmitting
+        // these same bytes is still one routing observation (#281).
+        if !auxiliary && let Some(queue) = &mut self.turn_shadow {
+            queue.route(&mut self.session, &self.scheduler.secrets);
+        }
         Ok(self.session.event_ref(intent_id))
     }
 
