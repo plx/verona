@@ -6353,6 +6353,7 @@ dependencies = [
  "verona-tools-fs",
  "verona-tools-patch",
  "verona-tools-session",
+ "verona-tools-web",
 ]
 
 [[package]]
@@ -6853,11 +6854,15 @@ name = "verona-tools-web"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "futures",
  "htmd",
  "http",
+ "proptest",
+ "serde",
  "serde_json",
  "tokio",
+ "url",
  "verona-permissions",
  "verona-provider",
  "verona-tools",

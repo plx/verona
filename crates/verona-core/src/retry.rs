@@ -12,7 +12,6 @@ use verona_model::apply::Payload;
 use verona_model::id::{InvocationId, ObjectRef, OperationId};
 use verona_model::invocation::{InvocationInput, InvocationProgress, InvocationProgressed};
 use verona_model::refs::{ActorRef, EventRef};
-use verona_permissions::provenance::Observations;
 use verona_provider::adapter::{AdapterInfo, LoweredRequest};
 use verona_provider::error::ProviderError;
 use verona_provider::event::DecodedResponse;
@@ -23,6 +22,7 @@ use verona_tokens::endpoint::{InputEstimate, Reconciliation};
 use verona_tokens::estimator::EstimatorRegistry;
 
 use crate::prepare::RequestCosts;
+use crate::scheduler::TurnPolicy;
 
 use crate::r#loop::{
     AgentLoop, FailureRecord, InvocationFailure, LoopError, LoopState, StreamFailure,
@@ -170,7 +170,7 @@ impl StreamFailure {
     }
 }
 
-pub(crate) type TurnOutput = (InvocationInput, ReceivedOutput, EventRef, Observations);
+pub(crate) type TurnOutput = (InvocationInput, ReceivedOutput, EventRef, TurnPolicy);
 
 enum AttemptResult {
     Output(Box<TurnOutput>),
@@ -196,13 +196,13 @@ impl AgentLoop {
                 .await?
             {
                 AttemptResult::Output(out) => {
-                    let (input, output, at, observations) = *out;
+                    let (input, output, at, policy) = *out;
                     if let Some(plan) = pending.take() {
                         self.finish_compaction(&plan, &input, &output, at)?;
                         self.family.permit = None;
                         rebuilt = true;
                     } else {
-                        return Ok(Some((input, output, at, observations)));
+                        return Ok(Some((input, output, at, policy)));
                     }
                 }
                 AttemptResult::Pressure(plan) if !rebuilt => {
@@ -290,7 +290,9 @@ impl AgentLoop {
                 .await?;
             let failure = match result {
                 Ok(response) => {
-                    let received = (prepared.input, response, observed, observations);
+                    let policy =
+                        TurnPolicy::new(&prepared.request, observations, &response.response);
+                    let received = (prepared.input, response, observed, policy);
                     return Ok(AttemptResult::Output(Box::new(received)));
                 }
                 Err(failure) => failure,

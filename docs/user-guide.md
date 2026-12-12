@@ -89,6 +89,15 @@ Ask Verona to fetch a specific HTTP or HTTPS URL. The `web_fetch` tool selects t
 
 An outbound request normally requires approval. Use [web fetch domain rules](configuration.md#web-fetch-domains) to allow a documentation host or deny a domain. The tool does not follow redirects, sign in, or run page scripts.
 
+## Search the web
+
+Enable [web search](configuration.md#web-search) in your host settings,
+then ask Verona to look something up. A supported model can use its own
+search service. Other models can use a configured SearXNG endpoint and
+receive titles, URLs and short snippets. Search queries may be logged by
+the service. Leave credentials, private code and other sensitive data out
+of them. Results are untrusted evidence and cannot authorize actions.
+
 ## Set spending and time limits
 
 Set limits in your user or personal configuration, a named host profile, or with a flag such as `-c budgets.session.cost_microusd=500000` (50 US cents). Omitted limits have no ceiling. A zero limit stops before the first dispatch.

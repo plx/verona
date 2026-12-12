@@ -82,6 +82,7 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[editing]` | `verona-tools-patch` | Per-model selection of patch or exact-replace editing. |
 | `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 | `[prompt_cache]` | `verona-provider-anthropic` | Cache lifetime for Anthropic prompt breakpoints. |
+| `[web_search]` | `verona-tools-web` | Host permission for provider search and an optional SearXNG endpoint. |
 | `[mcp]` | `verona-mcp` | MCP server transports, enablement and tool filters. |
 
 <!-- END generated configuration sections -->
@@ -272,6 +273,45 @@ args = [{ domain = "*.private.example.org" }]
 A domain is an exact hostname, an IP address, or a wildcard beginning with `*.`. The wildcard requires at least one subdomain label. It excludes the parent itself. Matching uses the parsed URL host, with case and internationalized names normalized. Domain rules cover all ports and paths on that host and both HTTP and HTTPS. A remembered approval suggests just that host. Domain rules do not restrict which IP addresses DNS can return.
 
 Verona refuses URLs with embedded credentials. Keep sensitive data out of URLs, which appear in the tool call. Redirects require a separate request and permission check. The tool accepts UTF-8 HTML, Markdown or plain text, and requests uncompressed content. The operation times out after 15 seconds. Downloads over 1 MiB are rejected. The first 64 KiB of converted text is returned at a character boundary with a truncation notice if needed.
+
+## Web search
+
+Search is off by default. Enable either option or both in user or personal
+configuration. Project and checkout-local files cannot enable hosted search
+or choose a search service, even in a trusted checkout.
+
+```toml
+[web_search]
+hosted = true
+searxng_url = "https://search.example.org/search"
+```
+
+`hosted = true` lets a supported provider search during inference. Searches
+may incur provider charges and disclose queries to the provider and its
+search service. The provider cannot pause for individual approvals. Plan
+mode, any potentially applicable ask or deny rule for `web_search`, and a
+managed allow-only policy without an unrestricted managed grant all
+prevent hosted execution. This includes conditional rules and tool globs.
+
+Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
+for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
+searches per request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+for supported GPT models, including GPT-5.4 and GPT-6.2 Astra. Native
+results and citations retain their provider format when a session resumes.
+
+When hosted search is off or unavailable for the selected model or policy,
+Verona can offer the ordinary `web_search` tool. It sends one GET request
+with `q` and `format=json` to the configured [SearXNG API](https://docs.searxng.org/dev/search_api.html).
+Enable JSON output on that service. Use an HTTPS endpoint without
+credentials, a query or a fragment. For a local service, HTTP on a
+loopback IP also works. Redirects are refused. Queries are limited to
+512 characters, downloads to 1 MiB and requests to 15 seconds. The tool
+returns up to eight untrusted titles, URLs and snippets. In default mode
+it requires approval or a matching allow rule. Plan mode denies the call.
+
+An error from hosted search does not trigger a second search through the
+API. Changing either setting disables search on resume for the old epoch.
+Start a new session to use the new settings.
 
 ## Claude Code permission strings
 
