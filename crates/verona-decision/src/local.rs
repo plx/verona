@@ -30,11 +30,12 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DecisionSection<L, S = serde::de::IgnoredAny> {
+pub(super) struct DecisionSection<L, S = serde::de::IgnoredAny, J = serde::de::IgnoredAny> {
     #[serde(default)]
     pub(super) rules: Vec<crate::rules::Rule>,
     local: Option<L>,
     pub(super) subq: Option<S>,
+    pub(super) jev: Option<J>,
 }
 
 /// Host settings for one served model or model family.
