@@ -1,0 +1,161 @@
+//! Dynamic catalogue observations through a real MCP source and registry (#232).
+
+use serde_json::json;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use verona_mcp::{
+    Endpoint, Lifecycle, McpSource,
+    catalog::{CacheScope, Snapshot, deferred_names},
+};
+use verona_tools::{
+    context::ToolContext,
+    registry::{ToolOrigin, ToolRegistry},
+    source::{SourceTrust, SourceUpdate, ToolSource},
+};
+
+const LIMIT: Duration = Duration::from_secs(10);
+
+async fn connect(dir: &Path, mode: &str) -> Arc<McpSource> {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/catalog.py");
+    let endpoint = Endpoint::Stdio {
+        program: "python3".into(),
+        args: vec![script.into(), mode.into()],
+        cwd: dir.to_owned(),
+        secrets: verona_credentials::environment::SecretEnvironment::default(),
+    };
+    Arc::new(
+        McpSource::connect(endpoint, Lifecycle::Auto, LIMIT)
+            .await
+            .expect("start inventory fixture"),
+    )
+}
+
+fn reads(dir: &Path) -> usize {
+    std::fs::read_to_string(dir.join("catalog-methods"))
+        .expect("MCP log")
+        .lines()
+        .filter(|line| *line == "tools/list")
+        .count()
+}
+
+#[tokio::test]
+async fn complete_catalogues_expire_at_the_shortest_ttl_and_never_cross_connections() {
+    for (mode, expected_ttl, scope) in [
+        ("public", 30000, CacheScope::Public),
+        ("private", 30000, CacheScope::Private),
+        ("mixed", 30000, CacheScope::Private),
+        ("expires", 5, CacheScope::Public),
+        ("stale", 0, CacheScope::Public),
+        ("legacy", 0, CacheScope::Private),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = connect(dir.path(), mode).await;
+        let listing = source.list_with_snapshot().await.unwrap();
+        let snapshot: Snapshot = serde_json::from_value(listing.snapshot.unwrap()).unwrap();
+        assert_eq!(snapshot.ttl_ms, expected_ttl);
+        assert_eq!(snapshot.cache_scope, scope);
+        assert_eq!(snapshot.offered, listing.tools);
+        assert_eq!(reads(dir.path()), 2);
+        std::fs::write(dir.path().join("catalog-changed"), "").unwrap();
+        if mode == "expires" {
+            tokio::time::sleep(Duration::from_millis(expected_ttl + 1)).await;
+        }
+        let fresh = source.list().await.unwrap();
+        if expected_ttl == 0 || mode == "expires" {
+            assert_eq!(reads(dir.path()), 4);
+            assert_eq!(fresh[0].name, "added");
+        } else {
+            assert_eq!(reads(dir.path()), 2);
+            assert_eq!(fresh, listing.tools);
+        }
+        let second = connect(dir.path(), mode).await;
+        assert_eq!(second.list().await.unwrap()[0].name, "added");
+        second.shutdown().await;
+        source.restart().await.unwrap();
+        assert_eq!(source.list().await.unwrap()[0].name, "added");
+        source.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn notification_invalidates_fresh_pages_and_failed_refresh_preserves_the_snapshot() {
+    for mode in ["public", "broken"] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = connect(dir.path(), mode).await;
+        let origin = ToolOrigin::mcp("notes");
+        let mut registry = ToolRegistry::new();
+        registry
+            .attach_source(origin.clone(), SourceTrust::Untrusted, source.clone())
+            .await
+            .unwrap();
+        let original = registry.clone();
+        let mut changed = source.subscribe().unwrap();
+        registry
+            .try_call("mcp__notes__change", &ToolContext::new("change"), json!({}))
+            .await
+            .unwrap();
+        tokio::time::timeout(LIMIT, changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(registry.pending_snapshots().next(), Some(&origin));
+        let refreshed = registry.refresh_source(&origin).await;
+        assert_eq!(reads(dir.path()), 4);
+        assert!(!original.contains("mcp__notes__added"));
+        if mode == "broken" {
+            assert!(refreshed.is_err());
+            assert_eq!(
+                registry.source_snapshot(&origin),
+                original.source_snapshot(&origin)
+            );
+            assert_eq!(registry.pending_snapshots().next(), Some(&origin));
+        } else {
+            assert_eq!(refreshed.unwrap(), SourceUpdate::Refreshed);
+            assert_ne!(
+                registry.source_snapshot(&origin),
+                original.source_snapshot(&origin)
+            );
+            assert!(registry.contains("mcp__notes__added"));
+            assert_eq!(registry.pending_snapshots().next(), None);
+        }
+        source.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn large_servers_each_keep_their_own_deterministic_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut registry = ToolRegistry::new();
+    for name in ["z", "a"] {
+        registry
+            .attach_source(
+                ToolOrigin::mcp(name),
+                SourceTrust::Untrusted,
+                connect(dir.path(), "large").await,
+            )
+            .await
+            .unwrap();
+    }
+    let deferred = deferred_names(&registry);
+    for name in ["z", "a"] {
+        let prefix = ToolOrigin::mcp(name).prefix();
+        let local: Vec<_> = registry
+            .iter()
+            .filter(|entry| entry.name().starts_with(&prefix))
+            .collect();
+        assert_eq!(local.len(), 73);
+        assert!(
+            local[..64]
+                .iter()
+                .all(|entry| !deferred.contains(entry.name()))
+        );
+        assert!(
+            local[64..]
+                .iter()
+                .all(|entry| deferred.contains(entry.name()))
+        );
+    }
+}

@@ -33,7 +33,7 @@
 //! [`crate::unwind`] (#102). Kinds whose records exist but whose state
 //! belongs to later work decode to a typed payload and are applied as no-ops
 //! here: notes and exports. Kinds whose records do not exist yet
-//! stay raw until their owning issue adds a variant: snapshots, artifacts,
+//! stay raw until their owning issue adds a variant: artifacts,
 //! rule candidates, relationships, and workspace references.
 //!
 //! # Session and operation lifecycles
@@ -67,7 +67,7 @@ use serde_json::Value;
 
 use crate::control::{CancellationRequested, ConfigApplied, ControlChange, Grant, GrantEnded};
 use crate::epoch::Epoch;
-use crate::event::{EventKind, EventPayload, JournalEvent, SessionEvent};
+use crate::event::{EventKind, EventPayload, JournalEvent, SessionEvent, SnapshotRecorded};
 use crate::id::{GrantId, InvocationId, MessageId, NoteId, OperationId, Seq, SessionId};
 use crate::invocation::{InvocationInput, InvocationProgressed, InvocationRecord};
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
@@ -214,6 +214,8 @@ payloads! {
     MessageDispositionRecorded(MessageHandled) = MessageDispositionRecorded,
     /// `epoch.started`: an epoch started (spec 4.3).
     EpochStarted(Epoch) = EpochStarted,
+    /// `snapshot.recorded`: an observed inventory and its predecessor (spec 3.5).
+    SnapshotRecorded(SnapshotRecorded) = SnapshotRecorded,
     /// `invocation.prepared`: a model input was frozen (spec 13.1).
     InvocationPrepared(InvocationInput) = InvocationPrepared,
     /// `invocation.dispatched`: dispatch progress (spec 13).
@@ -308,6 +310,9 @@ pub enum ApplyError {
     /// A second note used an existing immutable note identity.
     #[error("note {0} has already been recorded")]
     DuplicateNote(NoteId),
+    /// A snapshot failed to name the preceding observation for its source.
+    #[error("snapshot for {0} does not follow its recorded predecessor")]
+    SnapshotMismatch(String),
     /// A message with this id was already sent.
     #[error("message {0} was already sent")]
     DuplicateSentMessage(MessageId),
@@ -497,6 +502,19 @@ fn apply_config(state: &mut SessionState, config: &ConfigApplied, at: EventRef) 
     state.controls.revision = Some(at);
 }
 
+fn record_snapshot(
+    state: &mut SessionState,
+    snapshot: &SnapshotRecorded,
+) -> Result<(), ApplyError> {
+    if state.snapshots.get(&snapshot.source).copied() != snapshot.previous_ref {
+        return Err(ApplyError::SnapshotMismatch(snapshot.source.clone()));
+    }
+    state
+        .snapshots
+        .insert(snapshot.source.clone(), snapshot.snapshot_ref);
+    Ok(())
+}
+
 /// Applies a payload. Every check comes before the first change.
 fn apply_payload(
     state: &mut SessionState,
@@ -557,6 +575,7 @@ fn apply_payload(
             });
         }
         Payload::EpochStarted(epoch) => start_epoch(state, epoch)?,
+        Payload::SnapshotRecorded(snapshot) => record_snapshot(state, snapshot)?,
         Payload::PressureMeasured(measured) => state.record_pressure(*measured, at),
         Payload::InvocationPrepared(input) => prepare_invocation(state, input)?,
         Payload::InvocationDispatched(progressed)
@@ -1167,6 +1186,30 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_chains_replay_independently_and_refuse_an_obsolete_predecessor() {
+        let mut journal = Journal::default();
+        let snapshot = |source: &str, name: &str, previous_ref| {
+            Payload::SnapshotRecorded(SnapshotRecorded {
+                source: source.to_owned(),
+                snapshot_ref: obj(name),
+                previous_ref,
+            })
+        };
+        journal.push(snapshot("mcp:one", "a", None));
+        journal.push(snapshot("mcp:two", "b", None));
+        journal.push(snapshot("mcp:one", "c", Some(obj("a"))));
+        let mut state = journal.replay();
+        assert_eq!(state.snapshots["mcp:one"], obj("c"));
+        assert_eq!(state.snapshots["mcp:two"], obj("b"));
+        let obsolete = typed(4, snapshot("mcp:one", "d", Some(obj("a"))));
+        assert!(matches!(
+            state.apply(&obsolete),
+            Err(ApplyError::SnapshotMismatch(_))
+        ));
+        assert_eq!(state, journal.replay());
+    }
+
+    #[test]
     fn pressure_measured_keeps_the_latest_measurement() {
         use crate::pressure::{Measurement, PressureTier};
         let measured = |tokens: u64, tier: PressureTier| {
@@ -1225,6 +1268,11 @@ mod tests {
         let samples = [
             config(ConfigLayer::Project, "project"),
             Payload::PolicySelected(policies()),
+            Payload::SnapshotRecorded(SnapshotRecorded {
+                source: "mcp:notes".to_owned(),
+                snapshot_ref: obj("new"),
+                previous_ref: Some(obj("old")),
+            }),
             Payload::ControlChanged(ControlChange::BudgetSpent {
                 budget: "tokens".to_owned(),
                 amount: 5,

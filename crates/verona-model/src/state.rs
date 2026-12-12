@@ -31,8 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::control::{ConfigApplied, ConfigLayer, CurrentControlState, Grant, GrantEnded};
 use crate::id::{
-    AttemptId, EpochId, GrantId, InvocationId, MessageId, NoteId, OperationId, RevisionId, ScopeId,
-    Seq, SessionId,
+    AttemptId, EpochId, GrantId, InvocationId, MessageId, NoteId, ObjectRef, OperationId,
+    RevisionId, ScopeId, Seq, SessionId,
 };
 use crate::invocation::InvocationRecord;
 use crate::message::{MessageHandled, MessageReceived, MessageSent};
@@ -84,6 +84,9 @@ pub struct SessionState {
 
     /// The configuration layers applied so far (spec 3.1).
     pub config: EffectiveConfig,
+    /// Most recent observation per source. The epoch, not this map, fixes
+    /// which definitions are available to a model invocation.
+    pub snapshots: BTreeMap<String, ObjectRef>,
     /// Live controls: approval modes, cancellation, budgets (spec 12.1).
     pub controls: CurrentControlState,
     /// Grants in force, and grants that have ended (spec 12.1).

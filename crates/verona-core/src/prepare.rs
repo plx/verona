@@ -276,6 +276,33 @@ impl RequestPreamble {
         }
     }
 
+    // Editor sources arrive after the host assembled its preamble. Preserve
+    // its selection and keep the joint inventory in registry order (#232).
+    pub(crate) fn defer_client_tools(&mut self, tools: &ToolRegistry, mut names: BTreeSet<String>) {
+        // Crossing the inline limit must not change the system prefix.
+        if !self
+            .base
+            .system
+            .iter()
+            .any(|block| block.source.as_str() == "preamble:optional-tools")
+        {
+            self.base.system.push(SystemBlock::new(
+                "preamble:optional-tools",
+                DeferredTools::INDEX,
+            ));
+        }
+        if names.is_empty() {
+            return;
+        }
+        names.extend(
+            self.deferred_tools
+                .definitions()
+                .iter()
+                .map(|tool| tool.name.clone()),
+        );
+        (_, self.deferred_tools) = DeferredTools::select(tools, |tool| names.contains(tool.name()));
+    }
+
     /// Definitions available for later loading, including their variants.
     #[must_use]
     pub const fn deferred_tools(&self) -> &DeferredTools {

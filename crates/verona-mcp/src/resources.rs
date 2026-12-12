@@ -24,17 +24,6 @@ const LIST: &str = "verona_list_resources";
 const READ: &str = "verona_read_resource";
 const MAX_BYTES: usize = 256 * 1024;
 
-// rmcp caches entire replies before the host can check payload sizes.
-// Don't retain rejected reads or serve stale data after a failed refresh.
-pub(super) async fn configure_cache(peer: &Peer<RoleClient>) {
-    if peer.peer_info().is_some_and(|info| {
-        info.capabilities.resources.is_some() || info.capabilities.prompts.is_some()
-    }) {
-        peer.set_response_cache_config(rmcp::ClientCacheConfig::disabled())
-            .await;
-    }
-}
-
 pub(super) fn reserved(name: &str) -> bool {
     matches!(name, LIST | READ)
 }

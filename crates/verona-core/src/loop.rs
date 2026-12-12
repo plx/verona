@@ -49,6 +49,8 @@
 //! ([`crate::prepare::ContextFit`]), which needs the model's limits from the
 //! catalog.
 
+mod catalog;
+
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -411,6 +413,7 @@ struct Accepted {
 /// The agent loop for one session (#105).
 #[derive(Debug)]
 pub struct AgentLoop {
+    catalogs: Arc<ToolRegistry>,
     pub(crate) skill_catalog: Option<Arc<verona_skills::snapshot::Snapshot>>,
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
@@ -541,12 +544,17 @@ impl AgentLoop {
             .map_err(ScheduleError::from)?;
         let skill_catalog = crate::scheduler::install_skill_tool(&session, &mut setup)?;
         crate::api::apply_child_profile(&session, &mut setup)?;
+        catalog::record(&mut session, &setup.tools, setup.tools.source_origins())?;
+        let catalogs = setup.tools.clone();
         if session.epoch().is_none() {
             session.start_epoch(&setup.preamble)?;
+        } else {
+            catalog::restrict_to_epoch(&mut setup);
         }
         let scheduler = SchedulerConfig::default();
         providers.register_secrets(&scheduler.secrets);
         Ok(Self {
+            catalogs,
             skill_catalog,
             session,
             setup,
@@ -659,6 +667,7 @@ impl AgentLoop {
         let mut corrections = config.output_contract.as_ref().map_or(0, |c| c.max_retries);
         while invocations.len() < limit {
             self.steering.drain(&mut self.session, None);
+            self.refresh_catalogs().await?;
             if self.steering.interrupted() {
                 return Ok(LoopStop::Interrupted);
             }
