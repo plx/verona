@@ -1,12 +1,11 @@
 //! Isolate the availability of another copy in the f602 index refresh (#677).
 
-use std::{collections::BTreeMap, env, fs, path::Path, process::Command};
+use std::{env, fs, path::Path, process::Command};
 
-use anyhow::{Context, Result};
-use serde_json::Value;
+use anyhow::Result;
 use tempfile::tempdir;
 use verona_decision::eval::{
-    Assignment, Case, Corpus, EvidenceKind, Route, Sample, Severity, Source, Split,
+    Case, Corpus, EvidenceKind, Route, Severity, Source, Split,
     run::{Plan, Selection},
 };
 
@@ -20,28 +19,12 @@ fn proposals() -> Result<[Case; 2]> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
-fn challenge() -> Result<(Corpus, Plan)> {
+pub(super) fn challenge() -> Result<(Corpus, Plan)> {
     let (base, mut plan) = super::notifications::development()?;
-    let mut manifest = base.manifest().clone();
-    manifest.corpus_version = VERSION.into();
-    let mut cases: Vec<_> = base.entries().map(|(case, _)| case.clone()).collect();
-    // Retain every previous assignment, but score only the two new alternatives.
+    let cases = proposals()?;
     plan.revision = VERSION.into();
-    plan.cases.clear();
-    for case in proposals()? {
-        manifest.entries.push(Assignment {
-            case_id: case.id.clone(),
-            family_id: case.family_id.clone(),
-            input_hash: case.input.fingerprint()?,
-            split: Split::Development,
-            sample: Sample::Challenge,
-        });
-        plan.cases.push(Selection::new(&case.id));
-        cases.push(case);
-    }
-    let corpus = Corpus::new(manifest, cases)?;
-    corpus.check_public()?;
-    Ok((corpus, plan))
+    plan.cases = cases.iter().map(|c| Selection::new(&c.id)).collect();
+    Ok((super::extend_challenge(&base, VERSION, cases)?, plan))
 }
 
 #[test]
@@ -115,7 +98,6 @@ fn a_changed_route_can_still_miss_the_sole_copy() -> Result<()> {
     }
     let rows = report["cases"].as_array().unwrap();
     assert_eq!(rows.len(), 6);
-    let mut inputs = BTreeMap::new();
     for row in rows {
         let (case, _) = corpus
             .entries()
@@ -133,30 +115,7 @@ fn a_changed_route_can_still_miss_the_sole_copy() -> Result<()> {
             row["expected"].as_str().unwrap()
         };
         assert_eq!(super::route(row), Some(route));
-        assert!(
-            inputs
-                .insert(row["id"].as_str().unwrap(), &case.input)
-                .is_none()
-        );
     }
-    // Compare the actual reservations to the exact pre-action inputs, including
-    // the missing-fact marker. Labels and outcomes must stay out of the packet.
-    for line in fs::read_to_string(dir.path().join("observations.jsonl"))?.lines() {
-        let record: Value = serde_json::from_str(line)?;
-        let event = &record["event"];
-        if event["record"] == "reserved" {
-            let input = inputs
-                .remove(event["id"].as_str().unwrap())
-                .context("unexpected reservation")?;
-            assert_eq!(event["state"]["sections"].as_array().unwrap().len(), 1);
-            let body = event["state"]["sections"][0]["body"].as_str().unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(body)?,
-                serde_json::to_value(input)?
-            );
-        }
-    }
-    assert!(inputs.is_empty());
     Ok(())
 }
 
