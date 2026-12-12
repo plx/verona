@@ -43,8 +43,8 @@ pub enum DecisionMode {
     Assist,
     /// The LLM proposes an action and the decision model approves it or sends
     /// it back. A confident answer is the verdict; otherwise the LLM's own
-    /// judgment stands. A guard is never the only control on an irreversible
-    /// action.
+    /// judgment stands. This is an ordinary routing mode. It never grants
+    /// tool permission or supplies an approval fallback.
     Guard,
     /// The decision model decides whether an optional step runs. A confident
     /// answer is the decision; otherwise the LLM is asked.
@@ -245,6 +245,7 @@ impl From<Threshold> for f64 {
 /// Configuration maps each [`DecisionPointKey`] to a policy. The threshold
 /// is meant to be fitted per point from recorded sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DecisionPolicy {
     /// How the point shares control with the LLM.
     pub mode: DecisionMode,
