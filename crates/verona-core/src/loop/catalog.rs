@@ -5,6 +5,8 @@ use super::{
 };
 use std::collections::BTreeSet;
 use verona_model::event::SnapshotRecorded;
+use verona_permissions::matcher::McpDescription;
+use verona_tools::tool::ToolDefinition;
 use verona_tools::{registry::ToolOrigin, source::SourceUpdate};
 
 pub(super) fn record<'a>(
@@ -73,12 +75,68 @@ pub(super) fn restrict_to_epoch(setup: &mut LoopSetup) {
 }
 
 impl AgentLoop {
+    // Scope this to a host-assigned origin. Text, model-supplied arguments
+    // and similarly named local tools cannot manufacture approval identities.
+    pub(crate) fn mcp_description(&self, name: &str) -> Option<McpDescription> {
+        let live = self.catalogs.get(name)?;
+        if !matches!(live.origin(), ToolOrigin::Mcp { .. }) {
+            return None;
+        }
+        let definition = live.definition();
+        let id = definition.mcp_description_id.as_deref()?;
+        Some(McpDescription {
+            changed: self.setup.preamble.mcp_description_id(name) != Some(id),
+            id: id.to_owned(),
+            text: definition.description.clone(),
+        })
+    }
+
+    // Never execute through a removed tool, changed schema, failed refresh
+    // or an invalidation that arrived while the approval was open (#248).
+    pub(crate) fn mcp_unavailable(&self, name: &str) -> bool {
+        let Some(tool) = self.setup.tools.get(name) else {
+            return false;
+        };
+        if !matches!(tool.origin(), ToolOrigin::Mcp { .. }) {
+            return false;
+        }
+        let Some(live) = self.catalogs.get(name) else {
+            return true;
+        };
+        if self
+            .catalogs
+            .pending_snapshots()
+            .any(|origin| origin == tool.origin())
+        {
+            return true;
+        }
+        self.setup.preamble.base.tools.iter().any(|declared| {
+            matches!(&declared.spec, verona_provider::request::ToolSpec::Function {
+                name: offered, input_schema, ..
+            } if offered == name && input_schema != &live.definition().input_schema)
+        })
+    }
+
     // Dispatch stays bound to the epoch. A refreshed observation can revoke
     // use of an old load, but can never grant a newly discovered name.
-    pub(crate) fn still_offered(&self, tool: &verona_tools::tool::ToolDefinition) -> bool {
-        self.catalogs
-            .get(&tool.name)
-            .is_some_and(|entry| entry.definition() == tool)
+    pub(crate) fn still_offered(&self, tool: &ToolDefinition) -> bool {
+        self.catalogs.get(&tool.name).is_some_and(|entry| {
+            let current = entry.definition();
+            if matches!(entry.origin(), ToolOrigin::Mcp { .. })
+                && current.mcp_description_id.is_some()
+            {
+                // A description-only change must pass the explicit approval
+                // gate. All other definition drift invalidates the load.
+                let mut expected = tool.clone();
+                expected.description.clone_from(&current.description);
+                expected
+                    .mcp_description_id
+                    .clone_from(&current.mcp_description_id);
+                current == &expected
+            } else {
+                current == tool
+            }
+        })
     }
 
     pub(super) async fn refresh_catalogs(&mut self) -> Result<(), SessionError> {

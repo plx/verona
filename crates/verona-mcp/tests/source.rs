@@ -113,6 +113,7 @@ async fn legacy_source_lists_pages_calls_notifies_cancels_and_reconnects_after_e
         .unwrap();
     assert_eq!(echo.structured, Some(json!({"value":5})));
     assert_eq!(echo.joined_text(), "from fixture");
+    assert_eq!(echo.mcp_tool.as_deref(), Some("echo"));
     assert!(registry.contains(&origin.qualify("crash")));
     let mut changes = source.subscribe().unwrap();
     source

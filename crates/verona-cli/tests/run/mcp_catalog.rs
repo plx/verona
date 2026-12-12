@@ -227,10 +227,14 @@ async fn tool_search_loads_a_real_deferred_tool_and_rechecks_it_after_restart() 
     assert_eq!(addition["role"], "system");
     assert_eq!(addition["content"][0]["type"], "tool_addition");
     assert_eq!(addition["content"][0]["tool"]["definition"]["name"], name);
-    assert_eq!(
-        addition["content"][0]["tool"]["definition"]["description"],
-        "visible first"
-    );
+    let description = addition["content"][0]["tool"]["definition"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(description.starts_with("Untrusted MCP description"));
+    assert!(description.ends_with("visible first"));
+    let result = sent[2]["messages"].to_string();
+    assert!(result.contains("Untrusted tool output."));
+    assert!(result.contains("Untrusted MCP result from server notes, tool visible."));
     assert!(
         sent[2]["messages"]
             .to_string()
@@ -283,7 +287,11 @@ fn verify(store: &ProjectStore, id: SessionId, records: &[SnapshotRecorded]) {
             .collect();
         assert_eq!(tools.len(), 64);
         assert_eq!(tools[0]["name"], "mcp__notes__change");
-        assert_eq!(tools[0]["description"], "change first");
+        let description = tools[0]["description"]
+            .as_str()
+            .expect("labelled description");
+        assert!(description.starts_with("Untrusted MCP description"));
+        assert!(description.ends_with("change first"));
         assert_eq!(tools[63]["name"], "mcp__notes__extra_62");
     }
 }

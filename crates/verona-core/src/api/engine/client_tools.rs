@@ -66,6 +66,12 @@ impl Engine {
                     continue;
                 }
                 let tool = entry.definition();
+                if let Some(id) = &tool.mcp_description_id {
+                    setup
+                        .preamble
+                        .mcp_descriptions
+                        .insert(tool.name.clone(), id.clone());
+                }
                 setup.preamble.base.tools.push(ToolDefinition::function(
                     format!("{SOURCE}{}", tool.name),
                     tool.name.clone(),
@@ -109,6 +115,14 @@ pub(super) fn validate_epoch(
     // Every source with deferred tools has an inline prefix. Check the
     // remaining definitions under those same namespaces, including removals.
     if let Some(setup) = client {
+        if supplied.clone().any(|tool| {
+            let name = tool.spec.name();
+            recorded.mcp_description_id(name) != setup.preamble.mcp_description_id(name)
+        }) {
+            return Err(invalid(
+                "client MCP descriptions must match the saved session",
+            ));
+        }
         let origins: BTreeSet<_> = supplied
             .filter_map(|tool| setup.tools.get(tool.spec.name()))
             .map(|entry| entry.origin().prefix())
