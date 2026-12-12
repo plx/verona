@@ -40,7 +40,10 @@ pub(crate) fn user_message_content(inbox: &InboxProjection, body: &EntryBody) ->
         let SourceRef::Message { message_id } = source else {
             return None;
         };
-        (inbox.get(*message_id)?.received.from == ActorRef::User).then_some(*content_ref)
+        // A derived note can cite a receipt without carrying its original content.
+        let received = &inbox.get(*message_id)?.received;
+        (received.from == ActorRef::User && received.content_ref == *content_ref)
+            .then_some(*content_ref)
     })
 }
 

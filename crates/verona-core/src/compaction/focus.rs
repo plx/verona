@@ -177,6 +177,20 @@ async fn check_focus(first: Input, rest: &[Input]) {
             }
         }));
         assert_eq!(object, expected_object);
+        // The same receipt is still available at its new position after a carry.
+        let state = s.state();
+        let carried = state
+            .context
+            .head()
+            .unwrap()
+            .iter_rev()
+            .find(|entry| crate::inputs::user_message_content(&state.inbox, &entry.body).is_some())
+            .unwrap();
+        assert_ne!(carried.id(), entry_id);
+        assert_eq!(
+            crate::inputs::user_message_content(&state.inbox, &carried.body),
+            Some(expected_object)
+        );
     } else {
         assert_eq!(focus, Vec::<&RequestItem>::new());
         assert_eq!(
@@ -189,6 +203,34 @@ async fn check_focus(first: Input, rest: &[Input]) {
         assert!(message.presented_in.contains(resumed));
         assert!(continued.items.iter().any(|i| i.item == item));
     }
+}
+
+#[test]
+fn a_derived_note_citing_a_user_receipt_is_not_the_users_request() {
+    use crate::inputs::user_message_content;
+    use verona_model::entry::EntryBody;
+    let (mut agent, _) = fixture();
+    let s = agent.session_mut();
+    let (_, original, _) = queue(s, Input::User, 1).unwrap();
+    let note = s
+        .put_json(&Item::text(Role::User, "Remember the time limit."))
+        .unwrap();
+    let state = s.state();
+    let mut body = state
+        .context
+        .head()
+        .unwrap()
+        .iter_rev()
+        .next()
+        .unwrap()
+        .body
+        .clone();
+    assert_eq!(user_message_content(&state.inbox, &body), Some(original));
+    let EntryBody::Content { content_ref, .. } = &mut body else {
+        panic!("expected a message")
+    };
+    *content_ref = note;
+    assert_eq!(user_message_content(&state.inbox, &body), None);
 }
 
 #[tokio::test]
