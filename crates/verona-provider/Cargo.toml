@@ -15,6 +15,7 @@ blake3 = { workspace = true }
 governor = { workspace = true }
 jiff = { workspace = true }
 reqwest = { workspace = true }
+tokio-tungstenite = { workspace = true }
 http = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
@@ -28,7 +29,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["net", "test-util"] }
 proptest = { workspace = true }
 wiremock = { workspace = true }
 

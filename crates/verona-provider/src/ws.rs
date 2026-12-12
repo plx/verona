@@ -1,1 +1,366 @@
-//! Stub owned by #154: WebSocket transport.
+//! One WebSocket request per provider invocation (#154).
+//!
+//! [`WsClient::send`] upgrades over HTTP/1.1 and sends the adapter's exact
+//! text message once. Each complete UTF-8 message becomes one [`SseEvent`]
+//! with type `message` and an empty ID. Embedded newlines and SSE field
+//! names are ordinary data. Use [`WsResponse::decode`] to reuse a provider's
+//! [`SseDecoder`], sequence validation and partial-response handling.
+//!
+//! Connection, TLS, proxy and user agent settings come from [`HttpConfig`].
+//! The first-byte budget covers the upgrade, write and first application
+//! message. Subsequent messages each get the idle budget. Ping and pong
+//! frames do not extend either deadline. No redirect, reconnect or replay
+//! happens here. Dropping the stream drops its socket.
+//!
+//! ```no_run
+//! use futures::TryStreamExt;
+//! use verona_provider::{adapter::CancelToken, ws::WsClient};
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+//! let client = WsClient::new(Default::default())?;
+//! let response = client.send(
+//!     "wss://provider.example/events".parse()?,
+//!     http::HeaderMap::new(),
+//!     r#"{"type":"response.create"}"#.into(),
+//!     CancelToken::new(),
+//! ).await?;
+//! let mut frames = response.into_events();
+//! while let Some(frame) = frames.try_next().await? {
+//!     // The adapter interprets the provider's payload in frame.data.
+//!     # drop(frame);
+//! }
+//! # Ok(()) }
+//! ```
+
+use std::{
+    fmt,
+    time::{Duration, SystemTime},
+};
+
+use futures::{
+    SinkExt, StreamExt,
+    stream::{self, BoxStream},
+};
+use http::{HeaderMap, HeaderName, StatusCode, header};
+use reqwest::Url;
+use tokio::time::Instant;
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{
+        Message,
+        handshake::{client::generate_key, derive_accept_key},
+        protocol::{Role, WebSocketConfig, frame::coding::CloseCode},
+    },
+};
+
+use crate::{
+    adapter::{CancelToken, ProviderStream},
+    error::{ErrorDetail, ProviderError},
+    http::{
+        HttpClient, HttpConfig, HttpError, find_request_id, is_retryable_status, parse_retry_after,
+        parse_should_retry,
+    },
+    sse::{DEFAULT_EVENT_TYPE, SseDecoder, SseEvent, decoded_events},
+};
+
+const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// A reusable transport. Every response owns a separate upgraded connection.
+#[derive(Clone)]
+pub struct WsClient {
+    http: HttpClient,
+}
+
+impl fmt::Debug for WsClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WsClient").finish_non_exhaustive()
+    }
+}
+
+/// A request already sent, ready for the adapter to consume.
+pub struct WsResponse {
+    socket: WebSocketStream<reqwest::Upgraded>,
+    request_id: Option<String>,
+    cancel: CancelToken,
+    first: Option<Instant>,
+    idle: Option<Duration>,
+}
+
+impl fmt::Debug for WsResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WsResponse")
+            .field("request_id", &self.request_id)
+            .finish_non_exhaustive()
+    }
+}
+
+type Result<T> = std::result::Result<T, ProviderError>;
+
+fn network(message: &'static str, id: Option<&str>) -> ProviderError {
+    ProviderError::Network(ErrorDetail {
+        request_id: id.map(str::to_owned),
+        ..ErrorDetail::new(message)
+    })
+}
+
+fn invalid(message: &'static str) -> ProviderError {
+    ProviderError::InvalidRequest(ErrorDetail::new(message))
+}
+
+fn deadline(duration: Option<Duration>) -> Option<Instant> {
+    duration.and_then(|limit| Instant::now().checked_add(limit))
+}
+
+async fn wait<T>(
+    cancel: &CancelToken,
+    until: Option<Instant>,
+    id: Option<&str>,
+    timeout: &'static str,
+    task: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(ProviderError::Cancelled),
+        () = async {
+            match until {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        } => Err(network(timeout, id)),
+        result = task => result,
+    }
+}
+
+impl WsClient {
+    /// Use the shared HTTP configuration with a single HTTP/1.1 upgrade.
+    ///
+    /// # Errors
+    /// Fails if the HTTP client rejects the configuration.
+    pub fn new(config: HttpConfig) -> std::result::Result<Self, HttpError> {
+        let http =
+            HttpClient::single_request_with(config, reqwest::Client::builder().http1_only())?;
+        Ok(Self { http })
+    }
+
+    /// Send one adapter-prepared payload. Pass transport credentials only
+    /// in `headers`. The transport supplies the WebSocket handshake fields.
+    /// Model admission and retry decisions belong to the caller.
+    ///
+    /// # Errors
+    /// Rejects invalid endpoints and conflicting headers, cancellation,
+    /// expired deadlines, rejected upgrades and failed writes. Never includes
+    /// the URL, headers, peer-supplied body or payload in the error message.
+    pub async fn send(
+        &self,
+        url: Url,
+        headers: HeaderMap,
+        payload: String,
+        cancel: CancelToken,
+    ) -> Result<WsResponse> {
+        let first = deadline(self.http.config().first_byte_timeout);
+        let (mut socket, request_id) = wait(
+            &cancel,
+            first,
+            None,
+            "WebSocket upgrade timed out",
+            self.upgrade(url, headers),
+        )
+        .await?;
+        let id = request_id.as_deref();
+        wait(&cancel, first, id, "WebSocket write timed out", async {
+            socket
+                .send(Message::text(payload))
+                .await
+                .map_err(|_| network("WebSocket write failed", id))
+        })
+        .await?;
+        Ok(WsResponse {
+            socket,
+            request_id,
+            cancel,
+            first,
+            idle: self.http.config().idle_timeout,
+        })
+    }
+
+    async fn upgrade(
+        &self,
+        mut url: Url,
+        headers: HeaderMap,
+    ) -> Result<(WebSocketStream<reqwest::Upgraded>, Option<String>)> {
+        let scheme = match url.scheme() {
+            "wss" => "https",
+            "ws" => "http",
+            _ => return Err(invalid("expected a ws or wss URL")),
+        };
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || url.set_scheme(scheme).is_err()
+        {
+            return Err(invalid("invalid WebSocket endpoint"));
+        }
+        if headers.keys().any(reserved) {
+            return Err(invalid("reserved WebSocket handshake header"));
+        }
+
+        let key = generate_key();
+        let response = self
+            .http
+            .reqwest()
+            .get(url)
+            .headers(headers)
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(header::SEC_WEBSOCKET_KEY, &key)
+            .send()
+            .await
+            .map_err(|_| network("WebSocket connection failed", None))?;
+        let headers = response.headers();
+        let request_id = find_request_id(headers, &self.http.config().request_id_headers);
+        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+            return Err(rejected(response.status(), headers, request_id));
+        }
+
+        // A 101 alone does not bind this stream to the request. No extensions
+        // or subprotocols were offered. See RFC 6455 sections 4.1 and 11.3.3.
+        let mut values = headers.get_all(header::SEC_WEBSOCKET_ACCEPT).iter();
+        let expected = derive_accept_key(key.as_bytes());
+        if !has_token(headers, header::UPGRADE, "websocket")
+            || !has_token(headers, header::CONNECTION, "upgrade")
+            || values.next().is_none_or(|v| v != expected.as_str())
+            || values.next().is_some()
+            || headers.contains_key(header::SEC_WEBSOCKET_EXTENSIONS)
+            || headers.contains_key(header::SEC_WEBSOCKET_PROTOCOL)
+        {
+            return Err(network(
+                "invalid WebSocket handshake",
+                request_id.as_deref(),
+            ));
+        }
+
+        let upgraded = response
+            .upgrade()
+            .await
+            .map_err(|_| network("WebSocket upgrade failed", request_id.as_deref()))?;
+        let config = WebSocketConfig::default()
+            .max_frame_size(Some(MAX_MESSAGE_BYTES))
+            .max_message_size(Some(MAX_MESSAGE_BYTES));
+        let socket = WebSocketStream::from_raw_socket(upgraded, Role::Client, Some(config)).await;
+        Ok((socket, request_id))
+    }
+}
+
+fn reserved(name: &HeaderName) -> bool {
+    name.as_str().starts_with("sec-websocket-")
+        || matches!(
+            *name,
+            header::HOST
+                | header::CONNECTION
+                | header::UPGRADE
+                | header::CONTENT_LENGTH
+                | header::TRANSFER_ENCODING
+        )
+}
+
+fn has_token(headers: &HeaderMap, name: HeaderName, expected: &str) -> bool {
+    headers
+        .get_all(name)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .any(|s| s.trim().eq_ignore_ascii_case(expected))
+}
+
+fn rejected(status: StatusCode, headers: &HeaderMap, request_id: Option<String>) -> ProviderError {
+    let detail = ErrorDetail {
+        status: Some(status.as_u16()),
+        request_id,
+        ..ErrorDetail::new("WebSocket upgrade rejected")
+    };
+    let retry_after = parse_retry_after(headers, SystemTime::now());
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => ProviderError::Auth(detail),
+        StatusCode::TOO_MANY_REQUESTS if parse_should_retry(headers) != Some(false) => {
+            ProviderError::RateLimited {
+                detail,
+                retry_after,
+            }
+        }
+        _ if parse_should_retry(headers).unwrap_or_else(|| is_retryable_status(status)) => {
+            ProviderError::Overloaded {
+                detail,
+                retry_after,
+            }
+        }
+        _ => ProviderError::InvalidRequest(detail),
+    }
+}
+
+impl WsResponse {
+    /// Provider request identifier from the upgrade, if present.
+    #[must_use]
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
+    }
+
+    /// Decode through the same provider-specific interface as SSE. A failure
+    /// after output preserves that output in [`ProviderError::StreamInterrupted`].
+    pub fn decode(self, decoder: impl SseDecoder + Send + 'static) -> ProviderStream {
+        let cancel = self.cancel.clone();
+        decoded_events(decoder, self.into_events(), cancel)
+    }
+
+    /// Yield one raw event per complete text or UTF-8 binary message, up to
+    /// 16 MiB each. A normal close ends the stream. Errors are terminal.
+    pub fn into_events(self) -> BoxStream<'static, Result<SseEvent>> {
+        stream::try_unfold((self, true), |(mut response, first)| async move {
+            let (until, timeout) = if first {
+                (response.first, "first WebSocket message timed out")
+            } else {
+                (deadline(response.idle), "WebSocket stream stalled")
+            };
+            let id = response.request_id.as_deref();
+            let socket = &mut response.socket;
+            let event = wait(&response.cancel, until, id, timeout, read(socket, id)).await?;
+            Ok(event.map(|event| (event, (response, false))))
+        })
+        .boxed()
+    }
+}
+
+async fn read(
+    socket: &mut WebSocketStream<reqwest::Upgraded>,
+    id: Option<&str>,
+) -> Result<Option<SseEvent>> {
+    loop {
+        let Some(Ok(message)) = socket.next().await else {
+            return Err(network("WebSocket read failed", id));
+        };
+        match message {
+            Message::Ping(_) | Message::Pong(_) => {}
+            Message::Close(frame) => {
+                // Tungstenite queued the close reply while reading the frame.
+                let _ = socket.flush().await;
+                if frame.is_some_and(|f| f.code != CloseCode::Normal) {
+                    return Err(network("abnormal WebSocket close", id));
+                }
+                return Ok(None);
+            }
+            Message::Text(_) | Message::Binary(_) => {
+                let data = message
+                    .into_text()
+                    .map_err(|_| network("non-UTF-8 WebSocket message", id))?;
+                return Ok(Some(SseEvent {
+                    event: DEFAULT_EVENT_TYPE.into(),
+                    data: data.to_string(),
+                    id: String::new(),
+                }));
+            }
+            Message::Frame(_) => return Err(network("unexpected raw WebSocket frame", id)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
