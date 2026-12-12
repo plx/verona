@@ -116,25 +116,25 @@ impl AgentLoop {
             }),
         ])?;
         Pending::from_pressure(
-            &self.session,
+            self,
             prepared,
             estimate,
             measurement.budget_tokens,
             self.session.event_ref(measured),
-            self.setup.preamble.label_tool_results,
         )
     }
 }
 
 impl Pending {
     fn from_pressure(
-        s: &Session,
+        agent: &AgentLoop,
         prepared: &PreparedInvocation,
         main_estimate: &InputEstimate,
         budget: u64,
         pressure: EventRef,
-        label_tool_results: bool,
     ) -> Result<Self, LoopError> {
+        let s = &agent.session;
+        let label_tool_results = agent.setup.preamble.label_tool_results;
         let input = &prepared.input;
         let path = s.state().context.head().ok_or(LoopError::NoEpoch)?;
         let entries = path.entries();
@@ -200,7 +200,10 @@ impl Pending {
                 excerpts.push((e.id(), lines.join("\n")));
             }
         }
-        let retained = RequestCosts::count(&kept, estimator.as_ref()).total_tokens();
+        let retained = agent
+            .request_counts
+            .measure(&kept, estimator.as_ref())
+            .total_tokens();
         if main_estimate.at_baseline(retained) >= budget || excerpts.is_empty() {
             return Err(LoopError::Compaction("the immutable preamble and retained inputs leave no room for a handoff, or there are no working entries to summarize".into()));
         }

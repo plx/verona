@@ -15,7 +15,6 @@ use verona_protocol::command::Control;
 use verona_provider::error::{ErrorDetail, ProviderError};
 
 pub(super) fn fixture(script: Script, mode: ApprovalMode) -> (AgentLoop, Arc<ScriptedProvider>) {
-    let provider = Arc::new(ScriptedProvider::new(script));
     let model =
         |input| json!({"tool_call":true,"limit":{"input":input,"context":32000,"output":4096}});
     let catalog = from_models_dev_value(
@@ -35,6 +34,16 @@ pub(super) fn fixture(script: Script, mode: ApprovalMode) -> (AgentLoop, Arc<Scr
         })
         .load()
         .unwrap();
+    configured_agent(script, mode, catalog, &settings)
+}
+
+fn configured_agent(
+    script: Script,
+    mode: ApprovalMode,
+    catalog: verona_catalog::model::Catalog,
+    settings: &verona_config::load::Config,
+) -> (AgentLoop, Arc<ScriptedProvider>) {
+    let provider = Arc::new(ScriptedProvider::new(script));
     let mut session = Session::create(SessionEnv::new(
         Arc::new(SqliteJournal::open_in_memory().unwrap()),
         Arc::new(MemoryObjectStore::new()),
@@ -60,13 +69,10 @@ pub(super) fn fixture(script: Script, mode: ApprovalMode) -> (AgentLoop, Arc<Scr
     }
     .with_scope_tools()
     .unwrap();
-    let mut agent = AgentLoop::start_with_providers(
-        session,
-        setup,
-        Some(&settings),
-        RoleProviders::new(catalog),
-    )
-    .unwrap();
+    let mut providers = RoleProviders::new(catalog);
+    providers.register("scripted", provider.clone(), Credentials::None);
+    let mut agent =
+        AgentLoop::start_with_providers(session, setup, Some(settings), providers).unwrap();
     for name in ["scope_enter", "scope_finish"] {
         agent
             .scheduler
@@ -81,6 +87,92 @@ pub(super) fn fixture(script: Script, mode: ApprovalMode) -> (AgentLoop, Arc<Scr
 
 fn enter() -> Turn {
     Turn::new().tool_call("open", "scope_enter", json!({"goal":"test"}))
+}
+
+#[tokio::test]
+async fn staged_counts_follow_roles_and_replay_starts_cold() {
+    use crate::prepare::RequestCosts;
+    use verona_provider::adapter::AdapterInfo;
+    use verona_tokens::estimator::EstimatorRegistry;
+
+    // The transport stays scripted. Its identity selects real offline vocabularies.
+    let script = Script::new()
+        .adapter_info(AdapterInfo::new("openai", "test"))
+        .turn(enter())
+        .turn(Turn::new().text("review").tokens(3000, 1))
+        .turn(Turn::new().text("return").tokens(5000, 1))
+        .turn(Turn::new().text("done"));
+    let model =
+        |input| json!({"tool_call":true,"limit":{"input":input,"context":32000,"output":4096}});
+    let catalog = from_models_dev_value(
+        json!({"scripted":{"models":{
+            "gpt-4o":model(8000),"gpt-4":model(16000)
+        }}}),
+        None,
+    )
+    .unwrap();
+    let settings = Loader::new()
+        .defaults(toml::toml! {
+            [roles.main]
+            [roles.summary]
+            [providers.priority]
+            global = ["scripted"]
+            [providers.scripted.roles.main]
+            model = "gpt-4o"
+            [providers.scripted.roles.summary]
+            model = "gpt-4"
+        })
+        .load()
+        .unwrap();
+    let (mut agent, provider) =
+        configured_agent(script, ApprovalMode::AcceptAll, catalog, &settings);
+    let registry = EstimatorRegistry::default();
+    let cold = |index| {
+        let requests = provider.canonical_requests();
+        let request: &verona_provider::request::CanonicalRequest = &requests[index];
+        let estimator = registry.estimator_for("openai", request.model.as_str());
+        RequestCosts::count(request, estimator.as_ref()).total_tokens()
+    };
+
+    agent.run().await.unwrap();
+    let first = agent.request_counts.stats();
+    assert!(first.misses > 0);
+    agent.run().await.unwrap();
+    let staged = agent.request_counts.stats();
+    assert!(staged.hits > first.hits);
+    assert_eq!(
+        agent.session().state().pressure.unwrap().estimated_tokens,
+        cold(1)
+    );
+
+    for (role, budget) in [("summary", 16000), ("main", 8000)] {
+        agent
+            .session_mut()
+            .set_control(Control::Role { role: role.into() })
+            .unwrap();
+        agent
+            .submit(&Item::text(Role::User, "お誕生日おめでとう"))
+            .unwrap();
+        agent.run().await.unwrap();
+        let measured = agent.session().state().pressure.unwrap();
+        assert_eq!(measured.budget_tokens, budget);
+        if role == "summary" {
+            assert_eq!(measured.estimated_tokens, cold(2));
+            assert!(agent.request_counts.stats().misses >= staged.misses + first.misses);
+        } else {
+            assert_eq!(measured.estimated_tokens, cold(3) + 3000 - cold(1));
+        }
+    }
+    provider.assert_finished();
+    let replay = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+    assert_eq!(agent.session().state(), replay.state());
+    let fresh =
+        AgentLoop::start_with_providers(replay, agent.setup.clone(), None, agent.providers.clone())
+            .unwrap();
+    assert_eq!(
+        fresh.request_counts.stats(),
+        verona_tokens::cache::CacheStats::default()
+    );
 }
 
 #[tokio::test]
