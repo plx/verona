@@ -24,6 +24,8 @@ mod prompt_regressions;
 mod secret_output;
 #[path = "run/web_fetch.rs"]
 mod web_fetch;
+#[path = "run/web_search.rs"]
+mod web_search;
 
 use serde_json::{Value, json};
 use std::{

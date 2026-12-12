@@ -10,16 +10,20 @@ publish.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+blake3 = { workspace = true }
 futures = { workspace = true }
 htmd = { workspace = true }
 http = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+url = { workspace = true }
 verona-permissions = { workspace = true }
 verona-provider = { workspace = true }
 verona-tools = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 wiremock = { workspace = true }
 

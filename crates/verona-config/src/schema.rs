@@ -127,6 +127,11 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
         summary: "Host-only Chat Completions deployments, headers and model limits.",
     },
     SectionSpec {
+        name: "web_search",
+        owner: "verona-tools-web",
+        summary: "Host permission for provider search and an optional SearXNG endpoint.",
+    },
+    SectionSpec {
         name: "mcp",
         owner: "verona-mcp",
         summary: "MCP server transports, enablement and tool filters.",
@@ -249,6 +254,8 @@ pub struct TopLevel {
     pub instructions: Table,
     /// The `prompt_cache` section.
     pub prompt_cache: Table,
+    /// The `web_search` section.
+    pub web_search: Table,
 }
 
 #[cfg(test)]
