@@ -16,7 +16,72 @@ python3 -m venv "$HOME/.local/share/verona-monty"
 
 Pass the trusted absolute path to `MontyRuntime::new` along with a private random 32-byte snapshot key. The constructor checks for worker version 1.7.0. Keep the executable and key under the host's control. The host must supply the same key after a restart.
 
-## Handle a script
+## Enable scripts in an agent loop
+
+Ordinary tool calls remain the default. The CLI and the engine's normal
+dependency graph omit the interpreter. A Rust host using Monty depends on
+`verona-script` with its default `monty` feature. Within this workspace,
+request `features = ["monty"]` explicitly because workspace dependencies
+disable defaults for this crate.
+
+Select the ordinary tools and build the epoch preamble first. Then enable
+scripts before calling `AgentLoop::start`. The example limits apply to one
+execution.
+
+```rust
+use std::time::Duration;
+use verona_script::{Limits, monty::MontyRuntime};
+
+let runtime = MontyRuntime::new(worker_path, snapshot_key)?;
+let setup = setup.with_scripts(runtime, Limits {
+    memory_bytes: 32 * 1024 * 1024,
+    execution_time: Duration::from_secs(5),
+    recursion_depth: 64,
+    host_calls: 10,
+})?;
+let agent = verona_core::r#loop::AgentLoop::start(session, setup)?;
+```
+
+The setup adds two tools. Use `script_tools` with `{"kind":"origins"}`,
+then `{"kind":"names","origin":{"kind":"builtin"}}`. Ask for a declaration
+with `{"kind":"tool","origin":{"kind":"builtin"},"name":"read"}`.
+Descriptions are untrusted. Use the returned function names in the
+`source` string passed to `run_script`. With a read tool that returns text,
+a script can reduce two results to one count.
+
+```python
+import asyncio
+first, second = await asyncio.gather(tool_read(path="one.txt"), tool_read(path="two.txt"))
+{"total_characters": len(first) + len(second)}
+```
+
+Verona checks permission for `run_script` and checks every proposed tool
+operation separately. A host call returns its redacted structured value
+when present, otherwise its text. Tool failures and denials raise
+`RuntimeError`. Adjacent read-only requests can run in parallel. Writes
+run alone. The script sees replies in request order, including the full
+redacted content when a large journal result spills to storage.
+
+Each host call has its own journal record, anchored to the current attempt
+and linked to the script. The next model request receives the final value
+as JSON or the script failure. Intermediate records remain available to
+transcript readers. Scripts can use ordinary advertised functions. They
+cannot call another script, change scopes, activate tools or skills,
+manage the plan or ask the user a question directly. Fetch pages without
+a prompt. A prompted fetch starts a separate model invocation, so the
+script scheduler refuses it even if a hook supplied the prompt. When a
+summarizer is available, call `web_fetch` directly with an input such as
+`{"url":"https://example.org/news","prompt":"List the dates."}`.
+
+The script's execution clock pauses during host calls. Each child has
+the usual tool timeout, and session and scope wall clocks keep running
+throughout. Scripts use no additional model turns. Supply the same setup
+on reopen. A changed script tool selection disables both handles for
+the existing epoch. Replaying recorded results runs no tools. The agent
+loop currently uses live suspensions only. It cannot resume a paused
+interpreter across a process restart.
+
+## Handle a script directly
 
 Call `Runtime::start(source, limits)`. A script can request independent operations together.
 
@@ -98,7 +163,9 @@ restore. Plain scripts keep their existing behavior when the host omits
 
 ## Verify the backend
 
-`cargo test --locked -p verona-script` runs the offline invariants. CI also runs the following command. It installs a hash-checked wheel into a temporary environment and exercises real worker limits, concurrent calls and a second-process restore.
+`cargo test --locked -p verona-script` runs the offline invariants. CI also runs the following command. It installs a hash-checked wheel into a temporary environment and exercises real worker limits, concurrent calls, a second-process restore and ten authorized
+reads in a single agent-loop script. The engine test inspects the reopened
+journal and the next provider request.
 
 ```sh
 python3 crates/verona-script/tests/worker/check.py

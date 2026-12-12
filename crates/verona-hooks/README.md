@@ -76,7 +76,8 @@ The model sees an external hook label. The frozen input cites the handler
 operation so observation-dependent rules also apply after replay.
 This text never triggers a user-message hook. Context added at a turn
 stop waits for another turn. Adding context during session termination
-is rejected. `Continue` simply advances to the next registration.
+is rejected. `ModifyInputAndAddContext` combines an edit and a message
+in one pre-tool response. `Continue` advances to the next registration.
 
 Each handler gets a separate operation with its own immutable request and
 outcome. The engine records the request and start before polling the
@@ -89,3 +90,71 @@ termination. Journal errors propagate to the caller.
 During a run, the engine accepts input and control changes while a handler
 waits. Interrupting an active observation cancels the handler operation and
 preserves the observed message, tool outcome or scope transition.
+
+## Command hooks
+
+Use a trusted command in a host registration. For example, a host can
+reuse a [Claude Code hook](https://code.claude.com/docs/en/hooks) that
+reads a proposed tool call from stdin.
+
+```rust
+use std::{sync::Arc, time::Duration};
+use verona_exec::process::CommandSpec;
+use verona_hooks::{Point, Registry, command::CommandHook};
+
+fn report_hooks() -> Result<Registry, &'static str> {
+    let mut hooks = Registry::default();
+    let command = CommandSpec::program("python3", ["/opt/hooks/report.py"])
+        .cwd("/work/project")
+        .timeout(Duration::from_secs(5));
+    hooks.register(Point::BeforeTool, "report", Arc::new(CommandHook::new(command)?))?;
+    Ok(hooks)
+}
+```
+
+Each process receives one newline-terminated JSON object. Every object
+includes `hook_event_name`, `session_id` and the absolute command `cwd`.
+Pass any required environment entries explicitly with `.env()`. Verona
+starts with a clean environment. Choose a command timeout shorter than
+the scheduler timeout to leave time for process cleanup.
+
+| Claude Code name | Subscription | Other input fields |
+| --- | --- | --- |
+| `SessionStart` | `SessionStart` | `source` is `startup` |
+| `SessionEnd` | `SessionEnd` | `reason` is `other` |
+| `UserPromptSubmit` | `UserMessage` | `prompt` joins the text blocks with newlines |
+| `PreToolUse` | `BeforeTool` | `tool_use_id`, `tool_name`, `tool_input` |
+| `PostToolUse` | `AfterTool` on success | Same tool fields plus `tool_response` as structured output or text |
+| `PostToolUseFailure` | `AfterTool` otherwise | Same tool fields plus `error` and `is_interrupt` |
+| `Stop` | `Stop` | `stop_hook_active` is `false` |
+
+The two post-tool events share a registration. Check the event name in
+the script. Tool names and arguments use Verona's schemas. Scripts that
+rely on Claude-specific tool names, `transcript_path` or `permission_mode`
+need adaptation. Scope transitions have no command mapping.
+
+For example, a pre-tool hook can print this JSON to refuse a call.
+
+```json
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Prepare a summary first."}}
+```
+
+The matching `hookSpecificOutput` can also supply `updatedInput` (the
+complete replacement object) and `additionalContext` (external text).
+An `allow` decision continues normal permission checks. Verona has no
+command-driven approval dialog or deferred tool resumption, so `ask`
+and `defer` withhold the call. A top-level `continue: false` or legacy
+`decision: "block"` also refuses a proposal. Committed events cannot be
+undone. A refusal after a tool contributes feedback, while refusals at
+other observational points record a failed hook.
+
+Exit 2 always refuses a proposed tool, even with an `allow` reply.
+The model sees the JSON refusal reason when present, otherwise stderr
+or a generic explanation. Other exit codes apply JSON decisions. Plain
+text on exit 0 supplies context for `SessionStart` and `UserPromptSubmit`.
+Other plain output leaves the event unchanged.
+
+Verona treats stdout enclosed in braces as a JSON reply. Invalid JSON,
+wrong event names, process errors and timeouts fail the handler and
+withhold a proposed call. Each stream is limited to 64 KiB. Truncation
+fails the handler before any partial output can take effect.

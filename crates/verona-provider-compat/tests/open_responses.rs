@@ -299,6 +299,8 @@ async fn nested_wire_errors_cancellation_and_misrouted_requests_do_not_retry() {
 
 #[path = "open_responses/acceptance.rs"]
 mod acceptance;
+#[path = "open_responses/state.rs"]
+mod state;
 
 #[tokio::test]
 async fn phase_tagged_history_preserves_native_boundaries_without_duplicating_visible_text() {

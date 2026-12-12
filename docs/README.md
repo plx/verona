@@ -6,7 +6,7 @@
 | [Configuration](configuration.md) | Layer precedence, storage overrides and built-in sections | [Layered configuration](https://github.com/plx/verona/issues/38) |
 | [Protocol](protocol.md) | Command envelopes, event delivery and replay cursors | [Engine API and wire protocol](https://github.com/plx/verona/issues/39) |
 | [Model roles](roles.md) | Model selection, provider priority and fallback | [Roles and resolution](https://github.com/plx/verona/issues/14) |
-| [Open Responses](testing/open-responses.md) | Stateless library client, endpoint capabilities and acceptance tests | [Compatibility adapters](https://github.com/plx/verona/issues/11) |
+| [Open Responses](testing/open-responses.md) | HTTP streaming, optional WebSocket turns and compaction, endpoint capabilities and acceptance tests | [Compatibility adapters](https://github.com/plx/verona/issues/11) |
 | [OpenAI on Azure](testing/azure.md) | Deployment names, Entra ID, resource keys and offline replay | [Cloud transports](https://github.com/plx/verona/issues/12) |
 | [Claude on Bedrock](testing/bedrock.md) | Opt-in AWS transport, inference profiles and local replay | [Cloud transports](https://github.com/plx/verona/issues/12) |
 | [Language-server client](../crates/verona-lsp/README.md) | Headless stdio sessions, document synchronization and diagnostics | [Language servers](https://github.com/plx/verona/issues/32) |

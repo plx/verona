@@ -94,6 +94,11 @@ impl MontyRuntime {
 }
 
 impl Runtime for MontyRuntime {
+    fn bind_stubs(mut self, stubs: Arc<ToolStubs>) -> Self {
+        self.stubs = Some(stubs);
+        self
+    }
+
     fn start(&self, source: &str, limits: Limits) -> Result<Step> {
         let state = State {
             limits,

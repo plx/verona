@@ -8,6 +8,7 @@ mod file_changes;
 mod handoff;
 mod progress;
 mod redact;
+mod scripts;
 mod skills;
 mod spill_reader;
 mod tool_search;
@@ -141,7 +142,10 @@ pub enum ScheduleError {
     /// An execution root could not be protected.
     #[error(transparent)]
     Paths(#[from] PathPolicyError),
-    /// The built-in spill reader could not be registered.
+    /// An opt-in script declaration could not be compiled.
+    #[error(transparent)]
+    Script(#[from] verona_script::stubs::StubError),
+    /// A built-in tool could not be registered.
     #[error(transparent)]
     Registry(#[from] verona_tools::registry::RegistryError),
     /// Large output could not be spilled.
@@ -280,6 +284,69 @@ struct RecordedResult<'a> {
     plan_update: Option<verona_tools_session::plan::Plan>,
 }
 
+/// Compile the live grants for one set of calls from the same input.
+/// Remembered decisions may change those grants between sibling calls.
+struct Authorizer {
+    rules: RuleSet,
+    paths: Option<Arc<PathPolicy>>,
+    bases: PathBases,
+    observations: Observations,
+    matcher: Arc<Matcher>,
+}
+
+impl Authorizer {
+    fn new(agent: &AgentLoop, observations: Observations) -> Result<Self, LoopError> {
+        let paths = agent.tool_paths().map_err(ScheduleError::from)?;
+        let bases = agent.rule_path_bases(paths.as_deref());
+        let rules = agent.tool_rules()?;
+        let matcher = Self::compile(&rules, &bases, observations)?;
+        Ok(Self {
+            rules,
+            paths,
+            bases,
+            observations,
+            matcher,
+        })
+    }
+
+    fn compile(
+        rules: &RuleSet,
+        bases: &PathBases,
+        observations: Observations,
+    ) -> Result<Arc<Matcher>, ScheduleError> {
+        Ok(Arc::new(
+            Matcher::new(rules, bases.clone())?.with_observations(observations),
+        ))
+    }
+
+    async fn prepare<'a>(
+        &mut self,
+        agent: &mut AgentLoop,
+        call: &'a ToolCallBlock,
+        invocation: InvocationId,
+        cause: EventRef,
+        refusal: Option<&str>,
+        spiller: &Spiller,
+    ) -> Result<Pending<'a>, LoopError> {
+        let mut op = agent
+            .authorize(
+                call,
+                invocation,
+                cause,
+                &self.matcher,
+                self.paths.as_ref(),
+                RequestSource::Tool(&self.rules, refusal),
+            )
+            .await?;
+        if let Some(rule) = op.granted_rule() {
+            rule.apply(&mut self.rules);
+            self.matcher = Self::compile(&self.rules, &self.bases, self.observations)?;
+        }
+        agent.prepare_spill_reader(&mut op, spiller)?;
+        Ok(op)
+    }
+}
+
 /// Facts bound to the exact provider request that produced the calls.
 pub(crate) struct TurnPolicy {
     observations: Observations,
@@ -402,17 +469,7 @@ impl AgentLoop {
     ) -> Result<Vec<OperationId>, LoopError> {
         let initial_top = self.top_attempt()?;
         let mut edited = false;
-        let paths = self.tool_paths().map_err(ScheduleError::from)?;
-        let bases = self.rule_path_bases(paths.as_deref());
-        let mut rules = self.tool_rules()?;
-        // All calls in this response saw the same frozen input, even after
-        // an approval changes the effective grants partway through the turn.
-        let compile = |rules: &RuleSet| {
-            Matcher::new(rules, bases.clone())
-                .map(|m| Arc::new(m.with_observations(policy.observations)))
-                .map_err(ScheduleError::from)
-        };
-        let mut matcher = compile(&rules)?;
+        let mut auth = Authorizer::new(self, policy.observations)?;
         let spiller = self.result_spiller();
         let mut resolved = std::borrow::Cow::Borrowed(calls);
         let refusals = policy
@@ -423,41 +480,38 @@ impl AgentLoop {
         let activation_first = lifecycle.is_some_and(|i| self.activation(&calls[i]));
         let ordered = self.settlement_order(calls, lifecycle, activation_first);
         let mut remaining = ordered.as_slice();
-        let mut operations = vec![None; calls.len()];
+        let mut operations = vec![Vec::new(); calls.len()];
         while !remaining.is_empty() {
             let reads = self.ready_batch(remaining);
             let (batch, rest) = remaining.split_at(reads.max(1));
             remaining = rest;
             let mut pending = Vec::with_capacity(batch.len());
             for &(index, call) in batch {
-                let mut op = self
-                    .authorize(
-                        call,
-                        invocation,
-                        cause,
-                        &matcher,
-                        paths.as_ref(),
-                        RequestSource::Tool(
-                            &rules,
-                            refusals.get(&index).map(String::as_str).or_else(|| {
-                                (!activation_first && self.activation(call)).then_some(
-                                    "Load the capability after the scope transition completes.",
-                                )
-                            }),
-                        ),
-                    )
+                let refusal = refusals.get(&index).map(String::as_str).or_else(|| {
+                    (!activation_first && self.activation(call))
+                        .then_some("Load the capability after the scope transition completes.")
+                });
+                let op = auth
+                    .prepare(self, call, invocation, cause, refusal, &spiller)
                     .await?;
-                if let Some(rule) = op.granted_rule() {
-                    rule.apply(&mut rules);
-                    matcher = compile(&rules)?;
-                }
-                self.prepare_spill_reader(&mut op, &spiller)?;
-                operations[index] = Some(op.id);
+                operations[index].push(op.id);
                 pending.push(op);
             }
             let interrupted = self.check_before_dispatch(&mut pending, invocation)?;
             if !interrupted {
                 self.start_operations(&mut pending)?;
+                if let [op] = pending.as_mut_slice()
+                    && self.is_script(op)
+                {
+                    let (result, effects) =
+                        self.run_script(op, invocation, &policy, &spiller).await?;
+                    operations[batch[0].0].extend(effects.operations);
+                    edited |= effects.edited;
+                    (cause, _) = self.settle_dispatched(op, result, group, &spiller)?;
+                    // A script's approvals can establish new session grants.
+                    auth = Authorizer::new(self, policy.observations)?;
+                    continue;
+                }
                 if let [(index, call)] = batch
                     && let Some(command) = scope_tools::command(&self.setup, &call.name)
                 {
@@ -483,17 +537,21 @@ impl AgentLoop {
                 edited |= change;
             }
         }
-        let mut operations: Vec<_> = operations
-            .into_iter()
-            .map(|op| op.expect("scheduled operation"))
-            .collect();
+        let mut operations: Vec<_> = operations.into_iter().flatten().collect();
         if !self.steering.interrupted()
             && let Some(check) =
                 crate::checks::Check::after_round(&self.session, edited, initial_top)?
         {
             operations.push(
-                self.run_check(check, invocation, cause, &matcher, paths.as_ref(), &spiller)
-                    .await?,
+                self.run_check(
+                    check,
+                    invocation,
+                    cause,
+                    &auth.matcher,
+                    auth.paths.as_ref(),
+                    &spiller,
+                )
+                .await?,
             );
         }
         Ok(operations)
@@ -629,7 +687,19 @@ impl AgentLoop {
         name: &str,
         result: ToolResult,
     ) -> Result<SpilledResult, ScheduleError> {
-        let result = redact::result(&self.scheduler.secrets, result);
+        self.spill_redacted(
+            spiller,
+            name,
+            redact::result(&self.scheduler.secrets, result),
+        )
+    }
+
+    fn spill_redacted(
+        &self,
+        spiller: &Spiller,
+        name: &str,
+        result: ToolResult,
+    ) -> Result<SpilledResult, ScheduleError> {
         if spill_reader::advertised(&self.setup) && name != spill_reader::NAME {
             Ok(spill_output(spiller, name, result)?)
         } else {
@@ -848,12 +918,23 @@ impl AgentLoop {
                 Some(update) = updates.recv() => self.events.preview(&self.session, update),
             }
         }
+        Self::cancel_running(&mut self.session, pending)?;
+        Ok(self
+            .steering
+            .cleanup(&mut self.session, invocation, running)
+            .await)
+    }
+
+    fn cancel_running(
+        session: &mut crate::session::Session,
+        pending: &[Pending<'_>],
+    ) -> Result<(), LoopError> {
         let requests = pending
             .iter()
             .filter(|op| op.denied.is_none())
             .map(|op| {
                 EventDraft::new(
-                    self.session.next_id(),
+                    session.next_id(),
                     ActorRef::Harness,
                     Payload::OperationCancellationRequested(OperationCancellationRequested {
                         operation_id: op.id,
@@ -864,14 +945,11 @@ impl AgentLoop {
             })
             .collect();
         // Signal cleanup even if appending the per-operation requests fails.
-        for op in pending.iter() {
+        for op in pending {
             op.context.cancellation().cancel();
         }
-        self.session.commit(requests)?;
-        Ok(self
-            .steering
-            .cleanup(&mut self.session, invocation, running)
-            .await)
+        session.commit(requests)?;
+        Ok(())
     }
 
     fn rule_path_bases(&self, paths: Option<&PathPolicy>) -> PathBases {

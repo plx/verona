@@ -134,6 +134,14 @@ impl ToolStubs {
         })
     }
 
+    /// Content identity of this registry selection, including original
+    /// schemas and generated declarations. Hosts can freeze it in the
+    /// epoch to detect drift when reopening an existing session.
+    #[must_use]
+    pub fn fingerprint(&self) -> String {
+        self.binding.to_hex().to_string()
+    }
+
     /// Return one JSON page for a model, or `None` for an unknown path.
     /// A listing omits descriptions, signatures and schemas. The selected
     /// leaf contains its declaration and separate untrusted description.
@@ -207,6 +215,14 @@ impl ToolStubs {
             .validate(arguments)
             .map_err(|error| RuntimeError::Script(format!("{function}: {error}")))?;
         Ok(&stub.tool)
+    }
+
+    /// Verify the final, qualified host request after any argument rewrites.
+    ///
+    /// # Errors
+    /// Rejects names outside this selection and invalid arguments.
+    pub fn check_call(&self, name: &str, arguments: &Value) -> Result<(), RuntimeError> {
+        self.checked_name(&identifier(name), arguments).map(|_| ())
     }
 }
 

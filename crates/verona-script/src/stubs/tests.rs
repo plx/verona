@@ -414,6 +414,7 @@ fn a_model_can_navigate_one_page_at_a_time_without_loading_unrelated_definitions
     assert!(serde_json::from_value::<Query>(json!({"kind":"tool","name":"read"})).is_err());
 }
 
+#[cfg(feature = "monty")]
 mod worker {
     use super::*;
     use crate::{HostReply, Limits, Runtime, Step, monty::MontyRuntime};
