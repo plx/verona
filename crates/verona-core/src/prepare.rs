@@ -1259,10 +1259,16 @@ pub(crate) fn selected_observations(
         !load_item(session.store(), reference)
             .is_ok_and(|item| Observations::in_items([&item]) == Observations::Absent)
     };
+    // Drift notices can carry workspace-controlled path names. Follow the
+    // recorded observation even after an excerpt or summary is selected.
+    let evidence = |source: &SourceRef| {
+        matches!(source, SourceRef::Operation { .. })
+            || matches!(source, SourceRef::Event { event } if state.workspace.observed_at(*event))
+    };
     let mut pending = Vec::new();
     for source in sources {
         match source {
-            SourceRef::Operation { .. } => return Observations::Present,
+            source if evidence(source) => return Observations::Present,
             SourceRef::Entry { entry } => pending.push((*entry, materialized.is_none())),
             _ => {}
         }
@@ -1298,12 +1304,7 @@ pub(crate) fn selected_observations(
                 source_refs,
                 content_ref,
                 ..
-            } => {
-                source_refs
-                    .iter()
-                    .any(|r| matches!(r, SourceRef::Operation { .. }))
-                    || (inspect && observed_content(content_ref))
-            }
+            } => source_refs.iter().any(evidence) || (inspect && observed_content(content_ref)),
             EntryBody::ScopeResult {
                 outcome_id,
                 projection_id,
