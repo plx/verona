@@ -16,6 +16,15 @@ The epoch's stored preamble includes `skill_catalog_ref` and the selected metada
 
 The engine registers `load_skill` when the frozen catalog has available packages. Calling it with `{"name":"guide"}` loads the winning manifest as a region-scoped capability. A known name omitted by the listing budget can also be loaded. Each startup records the physical directory that owns the package. After activation, use `read` with a `skill://guide/references/file.md` path, or use `shell` to run a bundled script from the recorded directory. These operations use the normal execution environment, approvals and path protections. The environment must make the package directory accessible for file or script operations.
 
+## Requested permissions
+
+`allowed-tools` lists the rules a skill requests. The optional host
+[skill allowance policy](../../docs/configuration.md#skill-allowances)
+preapproves exact rules for a particular manifest. The scheduler records
+the intersection with the frozen request as a scoped grant. It checks the
+active entry, winning package and current host approvals before applying
+each grant. Default policy grants nothing.
+
 ## Validator conformance
 
 Run `just skill-conformance` with Python 3.11 or newer to compare Verona and the upstream `skills-ref validate` CLI on each fixture. The job installs the pinned validator in a temporary virtual environment and removes it after testing. A validator execution error also fails the check. `just ci` checks the same corpus against the expected results offline.
