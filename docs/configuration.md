@@ -20,6 +20,11 @@ Each Verona home selects its store when you first add a credential. macOS uses K
 
 ## OAuth sign-in
 
+Leave the browser sign-in command running while you follow its link.
+Verona waits up to five minutes for the browser to return to the local
+callback. On macOS and Linux, it waits up to one second at a time for
+the next part of the browser's request within that deadline.
+
 Register Verona as a public client with your service. For browser sign-in, use a registration that accepts a loopback redirect on a dynamic port and the path `/oauth/callback`. Supply the endpoints published by your service and any requested scopes.
 
 ```sh
