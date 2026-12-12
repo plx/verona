@@ -89,7 +89,7 @@ verona-provider-compat = { path = "crates/verona-provider-compat" }
 verona-provider-openai = { path = "crates/verona-provider-openai" }
 verona-roles = { path = "crates/verona-roles" }
 verona-sandbox = { path = "crates/verona-sandbox" }
-verona-script = { path = "crates/verona-script" }
+verona-script = { path = "crates/verona-script", default-features = false }
 verona-skills = { path = "crates/verona-skills" }
 verona-store = { path = "crates/verona-store" }
 verona-syntax = { path = "crates/verona-syntax", default-features = false }

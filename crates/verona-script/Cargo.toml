@@ -8,12 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["monty"]
+monty = ["dep:monty-pool", "dep:monty-proto", "dep:monty-types"]
+
 [dependencies]
 async-trait = { workspace = true }
 blake3 = { workspace = true }
-monty-pool = { workspace = true }
-monty-proto = { workspace = true }
-monty-types = { workspace = true }
+monty-pool = { workspace = true, optional = true }
+monty-proto = { workspace = true, optional = true }
+monty-types = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -25,3 +29,7 @@ workspace = true
 
 [dev-dependencies]
 proptest = { workspace = true }
+
+[[test]]
+name = "monty"
+required-features = ["monty"]

@@ -5,6 +5,7 @@
 //! execution resumes it exactly once with the outcome of that operation.
 
 pub mod fixture;
+#[cfg(feature = "monty")]
 pub mod monty;
 pub mod stubs;
 pub mod tools;

@@ -18,9 +18,15 @@ Pass the trusted absolute path to `MontyRuntime::new` along with a private rando
 
 ## Enable scripts in an agent loop
 
-Ordinary tool calls remain the default. In a Rust host, select the ordinary
-tools and build the epoch preamble first. Then enable scripts before calling
-`AgentLoop::start`. The example limits are local choices for one execution.
+Ordinary tool calls remain the default. The CLI and the engine's normal
+dependency graph omit the interpreter. A Rust host using Monty depends on
+`verona-script` with its default `monty` feature. Within this workspace,
+request `features = ["monty"]` explicitly because workspace dependencies
+disable defaults for this crate.
+
+Select the ordinary tools and build the epoch preamble first. Then enable
+scripts before calling `AgentLoop::start`. The example limits apply to one
+execution.
 
 ```rust
 use std::time::Duration;
