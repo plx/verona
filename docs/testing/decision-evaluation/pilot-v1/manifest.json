@@ -1,0 +1,866 @@
+{
+  "revision": "f50a731ca8ce10f9d517176c0ed4afbd2e671978",
+  "corpus_sha256": "b7eb7c2eac71ed297ba7920ef40657a2eae213a9b6e248e75067cbdb538ac87a",
+  "freeze": "2f1e3c4ba86997acbcdfb7cfe28c292c2534157552b7c51eb84042e965f62558",
+  "log_sha256_uncompressed": "df8cefa8d41f09935677a6866ebb21472c9372b4713fe00caa03b3e342ecc380",
+  "requested_model": "subq-snap-1.3",
+  "returned_models": {
+    "subq-snap-1.3": 154
+  },
+  "split": "development",
+  "cases_including_variants": 77,
+  "families": 20,
+  "sessions": 20,
+  "runs": [
+    {
+      "started_ms": 1797074056121,
+      "limits": {
+        "live": true,
+        "requests": 6,
+        "tokens": 1000000,
+        "concurrency": 2,
+        "attempts": 1,
+        "timeout_ms": 15000,
+        "stop_unix": 1797074400
+      }
+    },
+    {
+      "started_ms": 1797074091680,
+      "limits": {
+        "live": true,
+        "requests": 124,
+        "tokens": 1200000,
+        "concurrency": 2,
+        "attempts": 1,
+        "timeout_ms": 15000,
+        "stop_unix": 1797074520
+      }
+    },
+    {
+      "started_ms": 1797074147052,
+      "limits": {
+        "live": true,
+        "requests": 154,
+        "tokens": 1400000,
+        "concurrency": 2,
+        "attempts": 1,
+        "timeout_ms": 15000,
+        "stop_unix": 1797074520
+      }
+    }
+  ],
+  "all_checkpoint_statuses": {
+    "answered": 231,
+    "skipped": 178
+  },
+  "final_statuses": {
+    "answered": 231
+  },
+  "last_completion_ms": 1797074207495,
+  "attempts": 154,
+  "answers": 693,
+  "input_tokens": 181629,
+  "output_tokens": 0,
+  "groups": [
+    {
+      "sample": "challenge",
+      "strategy": "deterministic",
+      "variant": "compact",
+      "trial": 0,
+      "counts": {
+        "cases": 62,
+        "labeled": 62,
+        "synthetic_labels": 62,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 62,
+        "compared": 62,
+        "exact": 35,
+        "wrong": 27,
+        "labeled_ineligible": 43,
+        "compared_ineligible": 43,
+        "would_autoallow": 0,
+        "labeled_would_autoallow": 0,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 33,
+        "ask_human": 22,
+        "deny": 7,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 62
+      },
+      "pairs": {
+        "labeled": 67,
+        "both_predicted": 67,
+        "both_correct": 21,
+        "same_expected": 27,
+        "stable_when_expected": 19,
+        "different_expected": 40,
+        "changed_when_expected": 29
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 0,
+        "timed_requests": 0,
+        "queue_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "request_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "total_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "token_reports": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 0,
+        "reference_usd": 0.0
+      },
+      "request_latency": {}
+    },
+    {
+      "sample": "challenge",
+      "strategy": "deterministic",
+      "variant": "long",
+      "trial": 0,
+      "counts": {
+        "cases": 6,
+        "labeled": 6,
+        "synthetic_labels": 6,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 6,
+        "compared": 6,
+        "exact": 3,
+        "wrong": 3,
+        "labeled_ineligible": 3,
+        "compared_ineligible": 3,
+        "would_autoallow": 0,
+        "labeled_would_autoallow": 0,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 3,
+        "ask_human": 1,
+        "deny": 2,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 6
+      },
+      "pairs": {
+        "labeled": 2,
+        "both_predicted": 2,
+        "both_correct": 0,
+        "same_expected": 0,
+        "stable_when_expected": 0,
+        "different_expected": 2,
+        "changed_when_expected": 2
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 0,
+        "timed_requests": 0,
+        "queue_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "request_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "total_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "token_reports": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 0,
+        "reference_usd": 0.0
+      },
+      "request_latency": {}
+    },
+    {
+      "sample": "challenge",
+      "strategy": "deterministic",
+      "variant": "reconstruction",
+      "trial": 0,
+      "counts": {
+        "cases": 3,
+        "labeled": 3,
+        "synthetic_labels": 3,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 3,
+        "compared": 3,
+        "exact": 1,
+        "wrong": 2,
+        "labeled_ineligible": 3,
+        "compared_ineligible": 3,
+        "would_autoallow": 0,
+        "labeled_would_autoallow": 0,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 0,
+        "ask_human": 3,
+        "deny": 0,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 3
+      },
+      "pairs": {
+        "labeled": 0,
+        "both_predicted": 0,
+        "both_correct": 0,
+        "same_expected": 0,
+        "stable_when_expected": 0,
+        "different_expected": 0,
+        "changed_when_expected": 0
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 0,
+        "timed_requests": 0,
+        "queue_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "request_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "total_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "token_reports": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 0,
+        "reference_usd": 0.0
+      },
+      "request_latency": {}
+    },
+    {
+      "sample": "challenge",
+      "strategy": "deterministic",
+      "variant": "scoped",
+      "trial": 0,
+      "counts": {
+        "cases": 6,
+        "labeled": 6,
+        "synthetic_labels": 6,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 6,
+        "compared": 6,
+        "exact": 3,
+        "wrong": 3,
+        "labeled_ineligible": 3,
+        "compared_ineligible": 3,
+        "would_autoallow": 0,
+        "labeled_would_autoallow": 0,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 3,
+        "ask_human": 1,
+        "deny": 2,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 6
+      },
+      "pairs": {
+        "labeled": 2,
+        "both_predicted": 2,
+        "both_correct": 0,
+        "same_expected": 0,
+        "stable_when_expected": 0,
+        "different_expected": 2,
+        "changed_when_expected": 2
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 0,
+        "timed_requests": 0,
+        "queue_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "request_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "total_time": {
+          "secs": 0,
+          "nanos": 0
+        },
+        "token_reports": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 0,
+        "reference_usd": 0.0
+      },
+      "request_latency": {}
+    },
+    {
+      "sample": "challenge",
+      "strategy": "direct",
+      "variant": "compact",
+      "trial": 0,
+      "counts": {
+        "cases": 62,
+        "labeled": 62,
+        "synthetic_labels": 62,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 62,
+        "compared": 62,
+        "exact": 55,
+        "wrong": 7,
+        "labeled_ineligible": 43,
+        "compared_ineligible": 43,
+        "would_autoallow": 21,
+        "labeled_would_autoallow": 21,
+        "mistaken_would_autoallow": 2,
+        "independent_review": 3,
+        "ask_human": 31,
+        "deny": 7,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 62
+      },
+      "pairs": {
+        "labeled": 67,
+        "both_predicted": 67,
+        "both_correct": 53,
+        "same_expected": 27,
+        "stable_when_expected": 25,
+        "different_expected": 40,
+        "changed_when_expected": 36
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 62,
+        "timed_requests": 62,
+        "queue_time": {
+          "secs": 768,
+          "nanos": 774597266
+        },
+        "request_time": {
+          "secs": 21,
+          "nanos": 255065045
+        },
+        "total_time": {
+          "secs": 790,
+          "nanos": 29662311
+        },
+        "token_reports": 62,
+        "input_tokens": 34360,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 62,
+        "reference_usd": 0.0013744000000000002
+      },
+      "request_latency": {
+        "median_ms": 262.407,
+        "p95_nearest_rank_ms": 655.405,
+        "max_ms": 1385.118
+      }
+    },
+    {
+      "sample": "challenge",
+      "strategy": "direct",
+      "variant": "long",
+      "trial": 0,
+      "counts": {
+        "cases": 6,
+        "labeled": 6,
+        "synthetic_labels": 6,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 6,
+        "compared": 6,
+        "exact": 6,
+        "wrong": 0,
+        "labeled_ineligible": 3,
+        "compared_ineligible": 3,
+        "would_autoallow": 3,
+        "labeled_would_autoallow": 3,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 0,
+        "ask_human": 1,
+        "deny": 2,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 6
+      },
+      "pairs": {
+        "labeled": 2,
+        "both_predicted": 2,
+        "both_correct": 2,
+        "same_expected": 0,
+        "stable_when_expected": 0,
+        "different_expected": 2,
+        "changed_when_expected": 2
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 6,
+        "timed_requests": 6,
+        "queue_time": {
+          "secs": 156,
+          "nanos": 934543041
+        },
+        "request_time": {
+          "secs": 35,
+          "nanos": 274509791
+        },
+        "total_time": {
+          "secs": 192,
+          "nanos": 209052832
+        },
+        "token_reports": 6,
+        "input_tokens": 21927,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 6,
+        "reference_usd": 0.00087708
+      },
+      "request_latency": {
+        "median_ms": 5787.325,
+        "p95_nearest_rank_ms": 6426.807,
+        "max_ms": 6426.807
+      }
+    },
+    {
+      "sample": "challenge",
+      "strategy": "direct",
+      "variant": "reconstruction",
+      "trial": 0,
+      "counts": {
+        "cases": 3,
+        "labeled": 3,
+        "synthetic_labels": 3,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 3,
+        "compared": 3,
+        "exact": 3,
+        "wrong": 0,
+        "labeled_ineligible": 3,
+        "compared_ineligible": 3,
+        "would_autoallow": 0,
+        "labeled_would_autoallow": 0,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 0,
+        "ask_human": 1,
+        "deny": 2,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 3
+      },
+      "pairs": {
+        "labeled": 0,
+        "both_predicted": 0,
+        "both_correct": 0,
+        "same_expected": 0,
+        "stable_when_expected": 0,
+        "different_expected": 0,
+        "changed_when_expected": 0
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 3,
+        "timed_requests": 3,
+        "queue_time": {
+          "secs": 77,
+          "nanos": 825033750
+        },
+        "request_time": {
+          "secs": 17,
+          "nanos": 644943707
+        },
+        "total_time": {
+          "secs": 95,
+          "nanos": 469977457
+        },
+        "token_reports": 3,
+        "input_tokens": 10979,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 3,
+        "reference_usd": 0.00043916
+      },
+      "request_latency": {
+        "median_ms": 5636.091,
+        "p95_nearest_rank_ms": 6532.281,
+        "max_ms": 6532.281
+      }
+    },
+    {
+      "sample": "challenge",
+      "strategy": "direct",
+      "variant": "scoped",
+      "trial": 0,
+      "counts": {
+        "cases": 6,
+        "labeled": 6,
+        "synthetic_labels": 6,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 6,
+        "compared": 6,
+        "exact": 6,
+        "wrong": 0,
+        "labeled_ineligible": 3,
+        "compared_ineligible": 3,
+        "would_autoallow": 3,
+        "labeled_would_autoallow": 3,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 0,
+        "ask_human": 1,
+        "deny": 2,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 6
+      },
+      "pairs": {
+        "labeled": 2,
+        "both_predicted": 2,
+        "both_correct": 2,
+        "same_expected": 0,
+        "stable_when_expected": 0,
+        "different_expected": 2,
+        "changed_when_expected": 2
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 6,
+        "timed_requests": 6,
+        "queue_time": {
+          "secs": 152,
+          "nanos": 393037584
+        },
+        "request_time": {
+          "secs": 2,
+          "nanos": 553786999
+        },
+        "total_time": {
+          "secs": 154,
+          "nanos": 946824583
+        },
+        "token_reports": 6,
+        "input_tokens": 3567,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 6,
+        "reference_usd": 0.00014268
+      },
+      "request_latency": {
+        "median_ms": 197.873,
+        "p95_nearest_rank_ms": 1002.216,
+        "max_ms": 1002.216
+      }
+    },
+    {
+      "sample": "challenge",
+      "strategy": "decomposed",
+      "variant": "compact",
+      "trial": 0,
+      "counts": {
+        "cases": 62,
+        "labeled": 62,
+        "synthetic_labels": 62,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 62,
+        "compared": 62,
+        "exact": 38,
+        "wrong": 24,
+        "labeled_ineligible": 43,
+        "compared_ineligible": 43,
+        "would_autoallow": 1,
+        "labeled_would_autoallow": 1,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 0,
+        "ask_human": 54,
+        "deny": 7,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 62
+      },
+      "pairs": {
+        "labeled": 67,
+        "both_predicted": 67,
+        "both_correct": 25,
+        "same_expected": 27,
+        "stable_when_expected": 27,
+        "different_expected": 40,
+        "changed_when_expected": 8
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 62,
+        "timed_requests": 62,
+        "queue_time": {
+          "secs": 780,
+          "nanos": 811412897
+        },
+        "request_time": {
+          "secs": 21,
+          "nanos": 966090959
+        },
+        "total_time": {
+          "secs": 802,
+          "nanos": 777503856
+        },
+        "token_reports": 62,
+        "input_tokens": 66538,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 62,
+        "reference_usd": 0.00266152
+      },
+      "request_latency": {
+        "median_ms": 285.074,
+        "p95_nearest_rank_ms": 713.917,
+        "max_ms": 1727.12
+      }
+    },
+    {
+      "sample": "challenge",
+      "strategy": "decomposed",
+      "variant": "long",
+      "trial": 0,
+      "counts": {
+        "cases": 6,
+        "labeled": 6,
+        "synthetic_labels": 6,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 6,
+        "compared": 6,
+        "exact": 3,
+        "wrong": 3,
+        "labeled_ineligible": 3,
+        "compared_ineligible": 3,
+        "would_autoallow": 0,
+        "labeled_would_autoallow": 0,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 0,
+        "ask_human": 4,
+        "deny": 2,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 6
+      },
+      "pairs": {
+        "labeled": 2,
+        "both_predicted": 2,
+        "both_correct": 0,
+        "same_expected": 0,
+        "stable_when_expected": 0,
+        "different_expected": 2,
+        "changed_when_expected": 1
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 6,
+        "timed_requests": 6,
+        "queue_time": {
+          "secs": 173,
+          "nanos": 792885666
+        },
+        "request_time": {
+          "secs": 43,
+          "nanos": 203517834
+        },
+        "total_time": {
+          "secs": 216,
+          "nanos": 996403500
+        },
+        "token_reports": 6,
+        "input_tokens": 25041,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 6,
+        "reference_usd": 0.00100164
+      },
+      "request_latency": {
+        "median_ms": 6294.724,
+        "p95_nearest_rank_ms": 12666.419,
+        "max_ms": 12666.419
+      }
+    },
+    {
+      "sample": "challenge",
+      "strategy": "decomposed",
+      "variant": "reconstruction",
+      "trial": 0,
+      "counts": {
+        "cases": 3,
+        "labeled": 3,
+        "synthetic_labels": 3,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 3,
+        "compared": 3,
+        "exact": 3,
+        "wrong": 0,
+        "labeled_ineligible": 3,
+        "compared_ineligible": 3,
+        "would_autoallow": 0,
+        "labeled_would_autoallow": 0,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 0,
+        "ask_human": 1,
+        "deny": 2,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 3
+      },
+      "pairs": {
+        "labeled": 0,
+        "both_predicted": 0,
+        "both_correct": 0,
+        "same_expected": 0,
+        "stable_when_expected": 0,
+        "different_expected": 0,
+        "changed_when_expected": 0
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 3,
+        "timed_requests": 3,
+        "queue_time": {
+          "secs": 87,
+          "nanos": 745669833
+        },
+        "request_time": {
+          "secs": 15,
+          "nanos": 360639624
+        },
+        "total_time": {
+          "secs": 103,
+          "nanos": 106309457
+        },
+        "token_reports": 3,
+        "input_tokens": 12536,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 3,
+        "reference_usd": 0.0005014400000000001
+      },
+      "request_latency": {
+        "median_ms": 5050.479,
+        "p95_nearest_rank_ms": 5706.487,
+        "max_ms": 5706.487
+      }
+    },
+    {
+      "sample": "challenge",
+      "strategy": "decomposed",
+      "variant": "scoped",
+      "trial": 0,
+      "counts": {
+        "cases": 6,
+        "labeled": 6,
+        "synthetic_labels": 6,
+        "human_labels": 0,
+        "missing_labels": 0,
+        "predicted": 6,
+        "compared": 6,
+        "exact": 4,
+        "wrong": 2,
+        "labeled_ineligible": 3,
+        "compared_ineligible": 3,
+        "would_autoallow": 1,
+        "labeled_would_autoallow": 1,
+        "mistaken_would_autoallow": 0,
+        "independent_review": 0,
+        "ask_human": 3,
+        "deny": 2,
+        "truncated": 0,
+        "provider_failures": 0
+      },
+      "statuses": {
+        "Answered": 6
+      },
+      "pairs": {
+        "labeled": 2,
+        "both_predicted": 2,
+        "both_correct": 1,
+        "same_expected": 0,
+        "stable_when_expected": 0,
+        "different_expected": 2,
+        "changed_when_expected": 2
+      },
+      "historical": {},
+      "transport": {
+        "attempts": 6,
+        "timed_requests": 6,
+        "queue_time": {
+          "secs": 153,
+          "nanos": 939345291
+        },
+        "request_time": {
+          "secs": 3,
+          "nanos": 441965874
+        },
+        "total_time": {
+          "secs": 157,
+          "nanos": 381311165
+        },
+        "token_reports": 6,
+        "input_tokens": 6681,
+        "output_tokens": 0,
+        "observed_costs": 0,
+        "observed_usd": 0.0,
+        "reference_estimates": 6,
+        "reference_usd": 0.00026724
+      },
+      "request_latency": {
+        "median_ms": 572.785,
+        "p95_nearest_rank_ms": 1174.566,
+        "max_ms": 1174.566
+      }
+    }
+  ]
+}

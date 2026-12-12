@@ -13,4 +13,5 @@
 | [Platforms](platforms.md) | Supported hosts, CI coverage and native Windows gaps | [Workspace foundation](https://github.com/plx/verona/issues/4) |
 | [Dependency audit](dependency-audit.md) | License allowlist, RustSec advisories, and checks for release dependencies | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Decision evaluation](testing/decision-evaluation.md) | Approval rubric, frozen evidence and grouped evaluation cases | [Decision evaluation](https://github.com/plx/verona/issues/546) |
+| [Prompt regressions](testing/prompt-regressions.md) | Score headless tasks and compare decision contexts offline | [Test kit](https://github.com/plx/verona/issues/44) |
 | [Data model specification](spec/data-model.md) | Journal facts, context, scopes, invocations and immutable objects | [Session data model](https://github.com/plx/verona/issues/5) |
