@@ -111,7 +111,7 @@ async fn builder(
             &cwd,
             &layout,
             &tools,
-            selection.provider.as_str(),
+            PromptModel::new(&selection, &chat),
             instructions,
             &store,
         )?;
@@ -439,19 +439,64 @@ fn language_tools(
     Ok(diagnostics)
 }
 
+#[derive(Clone, Copy)]
+struct PromptModel {
+    family: &'static str,
+    small_window: bool,
+}
+
+impl PromptModel {
+    fn new(
+        selection: &verona_roles::resolve::Resolution,
+        chat: &settings::providers::chat::Clients,
+    ) -> Self {
+        let family = match selection.provider.as_str() {
+            "openai" => "gpt",
+            "anthropic" => "claude",
+            _ => "generic",
+        };
+        Self {
+            family,
+            small_window: chat.small_window(selection),
+        }
+    }
+}
+
 fn preamble(
     cwd: &Path,
     layout: &StorageLayout,
     tools: &ToolRegistry,
-    provider: &str,
+    model: PromptModel,
     instructions: verona_instructions::imports::InstructionSettings,
     store: &ProjectStore,
 ) -> Result<RequestPreamble> {
-    let family = match provider {
-        "openai" => "gpt",
-        "anthropic" => "claude",
-        _ => "generic",
-    };
+    let PromptModel {
+        family,
+        small_window,
+    } = model;
+    // For small local windows, reuse the frozen catalogue and ordinary
+    // authorization path. Keep lifecycle and edit-policy tools inline.
+    let mut deferred = verona_mcp::catalog::deferred_names(tools);
+    if small_window {
+        deferred.extend(
+            tools
+                .iter()
+                .filter(|entry| {
+                    matches!(entry.origin(), ToolOrigin::Mcp { .. })
+                        || matches!(
+                            entry.name(),
+                            "glob"
+                                | "grep"
+                                | "list"
+                                | "shell"
+                                | "view_image"
+                                | "web_fetch"
+                                | "write"
+                        )
+                })
+                .map(|entry| entry.name().to_owned()),
+        );
+    }
     let prompt = system::assemble(
         &system::system_registry()?,
         &SystemPromptInput {
@@ -460,6 +505,7 @@ fn preamble(
             tools: tools
                 .iter()
                 .filter(|entry| entry.trust() == verona_tools::source::SourceTrust::Trusted)
+                .filter(|entry| !small_window || !deferred.contains(entry.name()))
                 .map(verona_tools::registry::RegisteredTool::definition)
                 // Family-specific guidance lives in the selected tool declaration.
                 .filter(|d| {
@@ -482,11 +528,11 @@ fn preamble(
             },
         },
     )?;
-    let mut preamble = if tools
-        .source_origins()
-        .any(|origin| matches!(origin, ToolOrigin::Mcp { .. }))
+    let mut preamble = if small_window
+        || tools
+            .source_origins()
+            .any(|origin| matches!(origin, ToolOrigin::Mcp { .. }))
     {
-        let deferred = verona_mcp::catalog::deferred_names(tools);
         RequestPreamble::assemble_with_deferred(&prompt, tools, |tool| {
             deferred.contains(tool.name())
         })

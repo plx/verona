@@ -1,5 +1,6 @@
 //! Map one streamed Chat Completions choice to Verona's block events (#157).
 
+use super::local::LocalServer;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use verona_content::block::{ContentBlock, ToolCallBlock};
@@ -36,7 +37,7 @@ struct Update {
 
 #[derive(Deserialize)]
 struct Call {
-    index: usize,
+    index: Option<usize>,
     id: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
@@ -84,24 +85,29 @@ struct Slot {
     id: String,
     name: String,
     block: usize,
+    // Only dialects accepting a plain stop need to verify completeness.
+    implicit_stop: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Decoder {
+    local: Option<LocalServer>,
     request_id: Option<String>,
     response_id: Option<String>,
     started: bool,
     next: usize,
     text: Option<usize>,
     calls: Vec<Slot>,
+    unindexed: bool,
     refusal: Option<String>,
     finish: Option<StopReason>,
     done: bool,
 }
 
 impl Decoder {
-    pub(super) fn new(request_id: Option<String>) -> Self {
+    pub(super) fn new(request_id: Option<String>, local: Option<LocalServer>) -> Self {
         Self {
+            local,
             request_id,
             ..Self::default()
         }
@@ -121,41 +127,110 @@ impl Decoder {
         index
     }
 
-    fn call(&mut self, call: Call, events: &mut Vec<Event>) -> Result<(), ProviderError> {
+    fn call(
+        &mut self,
+        call: Call,
+        single: bool,
+        events: &mut Vec<Event>,
+    ) -> Result<(), ProviderError> {
         let invalid = || self.invalid("invalid Chat Completions function call");
-        if call.kind.is_some_and(|kind| kind != "function") {
+        // Accept only an isolated Ollama call without a slot. Never join
+        // two unindexed calls, even if their function names are identical.
+        let slot_index = match call.index {
+            Some(index) if !self.unindexed => index,
+            None if self.local == Some(LocalServer::Ollama) && single && self.calls.is_empty() => {
+                if !call
+                    .function
+                    .arguments
+                    .as_deref()
+                    .is_some_and(|s| serde_json::from_str::<Value>(s).is_ok_and(|v| v.is_object()))
+                {
+                    return Err(invalid());
+                }
+                0
+            }
+            _ => return Err(invalid()),
+        };
+        let continuation = slot_index < self.calls.len();
+        if call.kind.is_some_and(|kind| {
+            kind != "function"
+                && !(kind.is_empty() && continuation && self.local == Some(LocalServer::Vllm))
+        }) {
             return Err(invalid());
         }
+        let id = call.id.filter(|id| self.local.is_none() || !id.is_empty());
         let Function { name, arguments } = call.function;
-        let index = if let Some(slot) = self.calls.get(call.index) {
-            if call.id.is_some_and(|id| id != slot.id) || name.is_some_and(|n| n != slot.name) {
+        let index = if let Some(slot) = self.calls.get(slot_index) {
+            if id.is_some_and(|id| id != slot.id) || name.is_some_and(|n| n != slot.name) {
                 return Err(invalid());
             }
             slot.block
         } else {
             // Allocate only in the order of first appearance. A sparse index
             // cannot cause a proportional allocation or silently reorder tools.
-            let id = call
-                .id
+            let id = id
+                .or_else(|| self.fallback_id(slot_index))
                 .filter(|id| !id.trim().is_empty())
                 .ok_or_else(invalid)?;
             let name = name.filter(|n| !n.trim().is_empty()).ok_or_else(invalid)?;
-            if call.index != self.calls.len() || self.calls.iter().any(|s| s.id == id) {
+            if slot_index != self.calls.len() || self.calls.iter().any(|s| s.id == id) {
                 return Err(invalid());
             }
             let block = self.block(events, ToolCallBlock::new(&id, &name, json!({})).into());
-            self.calls.push(Slot { id, name, block });
+            let implicit_stop =
+                matches!(self.local, Some(LocalServer::LmStudio | LocalServer::Vllm))
+                    .then(String::new);
+            self.unindexed = call.index.is_none();
+            self.calls.push(Slot {
+                id,
+                name,
+                block,
+                implicit_stop,
+            });
             block
         };
         // ResponseAccumulator joins these fragments, preserving malformed JSON
         // as text for the scheduler's ordinary invalid-arguments response.
         if let Some(json) = arguments {
+            let pending = &mut self.calls[slot_index].implicit_stop;
+            if let Some(args) = pending {
+                if args.len().saturating_add(json.len()) <= 256 * 1024 {
+                    args.push_str(&json);
+                } else {
+                    *pending = None;
+                }
+            }
             events.push(Event::BlockDelta {
                 index,
                 delta: Delta::ToolArguments { json },
             });
         }
         Ok(())
+    }
+
+    // Older local servers may omit a call ID. Bind it to this response
+    // and the explicit slot. Never silently remap a subsequent conflicting ID.
+    fn fallback_id(&self, index: usize) -> Option<String> {
+        self.local?;
+        let source = self.response_id.as_ref()?;
+        if source.is_empty()
+            || source.len() > 128
+            || !source
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return None;
+        }
+        Some(format!("local-{source}-{index}"))
+    }
+
+    fn complete_local_calls(&self) -> bool {
+        !self.calls.is_empty()
+            && self.calls.iter().all(|slot| {
+                slot.implicit_stop.as_ref().is_some_and(|args| {
+                    serde_json::from_str::<Value>(args).is_ok_and(|value| value.is_object())
+                })
+            })
     }
 
     fn choice(&mut self, choice: Choice, events: &mut Vec<Event>) -> Result<(), ProviderError> {
@@ -191,8 +266,10 @@ impl Decoder {
                 delta: Delta::Text { text },
             });
         }
-        for call in delta.tool_calls.unwrap_or_default() {
-            self.call(call, events)?;
+        let calls = delta.tool_calls.unwrap_or_default();
+        let single = calls.len() == 1;
+        for call in calls {
+            self.call(call, single, events)?;
         }
         if let Some(end) = choice.finish_reason {
             let reason = match end.as_str() {
@@ -205,6 +282,9 @@ impl Decoder {
                         })
                 }
                 "tool_calls" if !self.calls.is_empty() && self.refusal.is_none() => {
+                    StopReason::ToolUse
+                }
+                "stop" if self.refusal.is_none() && self.complete_local_calls() => {
                     StopReason::ToolUse
                 }
                 "length" if self.calls.is_empty() => StopReason::MaxOutputTokens,

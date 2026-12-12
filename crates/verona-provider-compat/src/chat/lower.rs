@@ -240,6 +240,7 @@ fn tools(
 pub(super) fn request(
     input: &CanonicalRequest,
     adapter: AdapterInfo,
+    local: Option<super::local::LocalServer>,
 ) -> Result<LoweredRequest, LowerError> {
     input.validate()?;
     if input.model.as_str().trim().is_empty() || input.output.max_output_tokens == Some(0) {
@@ -253,7 +254,11 @@ pub(super) fn request(
     let mut body =
         json!({"model":input.model.as_str(),"stream":true,"stream_options":{"include_usage":true}});
     if let Some(limit) = input.output.max_output_tokens {
-        body["max_completion_tokens"] = json!(limit);
+        let field = match local {
+            None | Some(super::local::LocalServer::Vllm) => "max_completion_tokens",
+            Some(_) => "max_tokens",
+        };
+        body[field] = json!(limit);
     }
     if !input.output.stop_sequences.is_empty() {
         body["stop"] = json!(input.output.stop_sequences);
