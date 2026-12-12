@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 /// Default maximum size for a single untracked file, in bytes (10 MB).
 pub const DEFAULT_UNTRACKED_LIMIT: u64 = 10_000_000;
 
-/// The durable reference returned to the caller. Keep both fields with
+/// The durable reference returned to the caller. Keep all fields with
 /// the checkpoint so a later restore knows which files were not covered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -27,6 +27,9 @@ pub struct Snapshot {
     pub tree: String,
     /// Workspace-relative paths omitted for exceeding the untracked file limit.
     pub skipped: Vec<PathBuf>,
+    /// Private blob ID naming the paths excluded when this snapshot was taken.
+    /// Different captures can have identical trees but different coverage.
+    pub exclusions: String,
 }
 
 /// File operations independent of context transitions and approval policy.
@@ -114,11 +117,12 @@ type Files = BTreeMap<PathBuf, Entry>;
 
 impl CheckpointStore for GitCheckpoints {
     fn snapshot(&self) -> Result<Snapshot> {
-        let selected = self.select()?;
+        let selected = self.select(true)?;
         let tree = self.write_tree(&selected.files)?;
         Ok(Snapshot {
             tree,
             skipped: selected.skipped,
+            exclusions: self.write_exclusions(&selected.excluded)?,
         })
     }
 

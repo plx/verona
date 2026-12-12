@@ -14,15 +14,16 @@ use super::{GitCheckpoints, Snapshot, metadata, select::Selection, tree};
 impl GitCheckpoints {
     pub(super) fn restore_files(&self, target: &Snapshot) -> Result<()> {
         let files = self.read_tree(target)?;
-        let current = self.select()?;
+        let mut excluded = self.read_exclusions(target)?;
+        excluded.extend(target.skipped.iter().cloned());
+        let current = self.select(false)?;
         let repo = tree::open(&self.database)?;
-        let mut remove: BTreeSet<_> = current
+        let remove: BTreeSet<_> = current
             .files
             .keys()
-            .filter(|p| !files.contains_key(*p) && !target.skipped.iter().any(|s| p.starts_with(s)))
+            .filter(|p| !files.contains_key(*p) && !p.ancestors().any(|a| excluded.contains(a)))
             .cloned()
             .collect();
-        self.protect_excluded(&files, &current, &mut remove)?;
         let mut write = Vec::new();
         let mut directories = BTreeSet::new();
         // Check every object and obstruction before deleting any files.
@@ -55,20 +56,8 @@ impl GitCheckpoints {
             if entry.mode == tree::SYMLINK {
                 replace_link(parent, &path, &data.data)?;
             } else {
-                let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+                let mut temp = replacement(parent, &path, entry.mode)?;
                 temp.write_all(&data.data)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let mut mode = metadata(&path)?
-                        .filter(fs::Metadata::is_file)
-                        .map_or(0o600, |m| m.permissions().mode() & 0o666);
-                    if entry.mode == tree::EXECUTABLE {
-                        mode |= 0o100;
-                    }
-                    temp.as_file()
-                        .set_permissions(fs::Permissions::from_mode(mode))?;
-                }
                 temp.persist(&path)?;
             }
         }
@@ -136,6 +125,39 @@ impl GitCheckpoints {
         directories.insert(full);
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn replacement(parent: &Path, path: &Path, saved: u32) -> Result<tempfile::NamedTempFile> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = saved == tree::EXECUTABLE;
+    if let Some(file) = metadata(path)?.filter(fs::Metadata::is_file) {
+        // Git records just the owner execute bit. Preserve the other ordinary
+        // permissions when that bit already agrees with the saved tree.
+        let mut mode = file.permissions().mode() & 0o777;
+        if executable {
+            mode |= 0o100;
+        } else if mode & 0o100 != 0 {
+            mode &= 0o666;
+        }
+        let temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(mode))?;
+        Ok(temp)
+    } else {
+        // For a recreated script, let the process umask narrow a standard
+        // executable mode. There's no existing mode to preserve.
+        let mut builder = tempfile::Builder::new();
+        if executable {
+            builder.permissions(fs::Permissions::from_mode(0o755));
+        }
+        Ok(builder.tempfile_in(parent)?)
+    }
+}
+
+#[cfg(not(unix))]
+fn replacement(parent: &Path, _: &Path, _: u32) -> Result<tempfile::NamedTempFile> {
+    Ok(tempfile::NamedTempFile::new_in(parent)?)
 }
 
 fn matches_file(path: &Path, mode: u32, data: &[u8]) -> Result<bool> {

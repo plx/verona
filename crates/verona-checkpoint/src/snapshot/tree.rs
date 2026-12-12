@@ -1,7 +1,7 @@
 //! Raw blobs and temporary Git index plumbing (#190).
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{Seek, Write},
     path::{Component, Path, PathBuf},
@@ -97,6 +97,36 @@ pub(super) fn relative(bytes: &[u8]) -> Result<PathBuf> {
 }
 
 impl GitCheckpoints {
+    // Save effective exclusions, not copies of rule files. A rule may come
+    // from outside the workspace or exclude itself. A later index can also
+    // start tracking an ignored file. Only the covered tree counts for drift.
+    pub(super) fn write_exclusions(&self, excluded: &BTreeSet<PathBuf>) -> Result<String> {
+        let repo = open(&self.database)?;
+        let mut bytes = Vec::new();
+        for path in excluded {
+            bytes.extend_from_slice(&gix::path::into_bstr(path.as_path())?);
+            bytes.push(0);
+        }
+        Ok(repo.write_blob(bytes)?.to_string())
+    }
+
+    pub(super) fn read_exclusions(&self, snapshot: &Snapshot) -> Result<BTreeSet<PathBuf>> {
+        let repo = open(&self.database)?;
+        let id = ObjectId::from_hex(snapshot.exclusions.as_bytes())?;
+        let blob = repo.find_blob(id)?;
+        let mut paths = BTreeSet::new();
+        if !blob.data.is_empty() {
+            let bytes = blob
+                .data
+                .strip_suffix(&[0])
+                .context("incomplete exclusion list")?;
+            for name in bytes.split(|&b| b == 0) {
+                paths.insert(relative(name)?);
+            }
+        }
+        Ok(paths)
+    }
+
     pub(super) fn write_tree(&self, files: &BTreeMap<PathBuf, u32>) -> Result<String> {
         let repo = open(&self.database)?;
         let temp = tempfile::tempdir_in(&self.database)?;

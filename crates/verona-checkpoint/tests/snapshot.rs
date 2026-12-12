@@ -207,6 +207,84 @@ fn changing_ignore_rules_does_not_delete_previously_excluded_files() {
 }
 
 #[test]
+fn staging_a_previously_ignored_file_does_not_make_it_a_covered_addition() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    p.write(".gitignore", "*.tmp\n");
+    p.write("cache.tmp", "already here");
+    p.write("tracked.tmp", "tracked deletion");
+    git(&p.root, &["add", "-f", "tracked.tmp"]);
+    fs::remove_file(p.root.join("tracked.tmp")).unwrap();
+    let saved = p.store().snapshot().unwrap();
+    git(&p.root, &["add", "-f", "cache.tmp"]);
+    p.write("cache.tmp", "new working copy");
+    p.write("tracked.tmp", "covered addition");
+    let index = p.read(".git/index");
+    p.store().restore(&saved).unwrap();
+    assert_eq!(p.read("cache.tmp"), b"new working copy");
+    assert!(!p.root.join("tracked.tmp").exists());
+    assert_eq!(p.read(".git/index"), index);
+}
+
+#[test]
+fn exclusions_survive_missing_rules_and_identical_covered_trees() {
+    let p = Project::new();
+    git(&p.root, &["init", "-b", "main"]);
+    let empty = p.store().snapshot().unwrap();
+    p.write(".veronaignore", ".veronaignore\nprivate\n");
+    p.write(".git/info/exclude", "scratch/\n");
+    p.write("private", "local");
+    p.write("scratch/old", "local");
+    let saved = p.store().snapshot().unwrap();
+    assert_eq!(empty.tree, saved.tree);
+    assert_ne!(empty.exclusions, saved.exclusions);
+    assert_eq!(
+        p.store().changed_paths(&empty, &saved).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    fs::remove_file(p.root.join(".veronaignore")).unwrap();
+    fs::remove_file(p.root.join(".git/info/exclude")).unwrap();
+    p.write("added", "later");
+    let mut missing = saved.clone();
+    missing.exclusions = "a".repeat(40);
+    assert!(p.store().restore(&missing).is_err());
+    assert_eq!(p.read("added"), b"later");
+    p.store().restore(&saved).unwrap();
+    assert_eq!(p.read("private"), b"local");
+    assert_eq!(p.read("scratch/old"), b"local");
+    assert!(!p.root.join("added").exists());
+    // The same tree captured before those files existed still has its own coverage.
+    p.store().restore(&empty).unwrap();
+    assert!(!p.root.join("private").exists());
+    assert!(!p.root.join("scratch/old").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn rewriting_an_executable_preserves_its_existing_execute_bits() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Project::new();
+    let path = p.root.join("script");
+    p.write("script", "original");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let saved = p.store().snapshot().unwrap();
+    for mode in [0o755, 0o751, 0o740, 0o700] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        p.write("script", "changed");
+        p.store().restore(&saved).unwrap();
+        assert_eq!(p.read("script"), b"original");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            mode
+        );
+    }
+    fs::remove_file(&path).unwrap();
+    p.store().restore(&saved).unwrap();
+    assert_eq!(p.read("script"), b"original");
+    assert_ne!(fs::metadata(&path).unwrap().permissions().mode() & 0o100, 0);
+}
+
+#[test]
 fn failures_leave_additions_and_excluded_files_in_place() {
     let p = Project::new();
     assert!(GitCheckpoints::open(&p.root, &p.root).is_err());
