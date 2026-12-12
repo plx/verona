@@ -421,6 +421,31 @@ The inspector reads an existing store using the same project identity and storag
 
 Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
 
+### Preview a request from Rust
+
+Use `SessionReader::preview` to see how an adapter would render the current
+working context with a prospective model configuration. Get the reader
+from `handle.reader()` or reopen the recorded session with
+`SessionReader::open`.
+
+```rust
+let view = reader.preview(&model_config, &adapter)?;
+let revision = view.head_revision_id;
+let through = view.as_of_seq;
+let sources = &view.lowered.source_map;
+```
+
+The revision, journal position and epoch preamble come from one snapshot.
+A future turn may include queued input or a fresh scope status and use
+a different revision. An empty context or incomplete
+tool round can prevent rendering. The read uses fresh cache placement and
+leaves hosted search delegation off. It does not run tools, check a live
+budget, send a request or store a new invocation.
+
+Treat the body and its source map as private session data. For a past
+invocation, use `verona inspect invocation` to read the frozen bytes and
+dispatch status.
+
 ### Retrieve archived work in a session
 
 In a headless session, ask the model to find a note or outcome from earlier work. The model can call `archive_search` with a literal phrase such as `{"query":"migration plan"}`. Each hit includes a short excerpt and a handle. Passing the handle to `archive_load` brings the indexed text into the current conversation as a fresh tool result. The result entry and the next invocation record the source event. A closed scope stays closed.

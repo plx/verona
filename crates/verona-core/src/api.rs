@@ -22,8 +22,10 @@ use verona_store::{
 
 use crate::session::{Session, SessionEnv};
 
+mod preview;
 mod transcript;
 mod usage;
+pub use preview::{ContextPreview, PreviewError};
 pub(crate) use usage::invocation_usage;
 
 /// A durable frontier or a preview belonging to that frontier. Both pass
