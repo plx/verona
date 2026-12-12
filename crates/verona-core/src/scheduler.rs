@@ -740,12 +740,7 @@ impl AgentLoop {
         let state = self.session.state();
         let control_revision = state.controls.revision.or(state.session.created_by);
         let refusal = source.refusal();
-        let patch::Arguments {
-            args,
-            decision,
-            mut denied,
-            access,
-        } = self.checked_arguments(
+        let mut checked = self.checked_arguments(
             &info,
             call,
             matcher,
@@ -754,16 +749,22 @@ impl AgentLoop {
             mode,
         );
         let diagnostic_paths =
-            self.diagnostic_targets(call, access.as_ref(), env, paths, matcher, mode);
-        denied = self.tool_denial(
+            self.diagnostic_targets(call, checked.access.as_ref(), env, paths, matcher, mode);
+        checked.denied = self.tool_denial(
             invocation,
             &call.name,
-            refusal.map(str::to_owned).or(denied),
+            refusal.map(str::to_owned).or(checked.denied),
             diagnostic_paths
                 .first()
                 .is_some_and(|target| target.readable),
         );
-        self.observe_tool(source, &attribution, call, &info, &args, &decision);
+        self.observe_tool(source, &attribution, call, &info, &checked);
+        let patch::Arguments {
+            args,
+            decision,
+            mut denied,
+            access,
+        } = checked;
         let mut approval = None;
         if denied.is_none() && !self.steering.interrupted() {
             (approval, denied) = self
@@ -827,8 +828,7 @@ impl AgentLoop {
         attribution: &Attribution,
         call: &ToolCallBlock,
         info: &ToolInfo,
-        args: &Value,
-        decision: &Decision,
+        checked: &patch::Arguments,
     ) {
         if let RequestSource::Tool(rules, _) = source
             && let Some(id) = attribution.operation_id
@@ -841,10 +841,11 @@ impl AgentLoop {
                     id,
                     invocation,
                     call,
-                    checked: args,
+                    checked: &checked.args,
                     info,
                     rules,
-                    decision,
+                    decision: &checked.decision,
+                    prohibited: checked.denied.is_some(),
                     environment: self
                         .setup
                         .environment

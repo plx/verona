@@ -14,7 +14,7 @@ use verona_model::{
     refs::ActorRef,
 };
 use verona_permissions::{
-    matcher::{Decision, ToolInfo},
+    matcher::{Decision, Reason, ToolInfo},
     rule::{Effect, RuleSet},
 };
 use verona_protocol::command::InputPart;
@@ -33,6 +33,7 @@ pub(crate) struct Proposal<'a> {
     pub info: &'a ToolInfo,
     pub rules: &'a RuleSet,
     pub decision: &'a Decision,
+    pub prohibited: bool,
     pub environment: Option<&'a SharedEnvironment>,
     pub secrets: &'a SecretList,
 }
@@ -96,12 +97,14 @@ impl Proposal<'_> {
             None => ("session".into(), "session".into()),
         };
         let matched = self.decision.matched_rule();
-        // A plan-mode prohibition can override an explicit allow without
-        // selecting a rule. Default review of unmatched writes is different
-        // from a policy requiring a person to review the proposal.
-        let restriction = match self.decision.effect {
-            Effect::Deny => Restriction::Deny,
-            Effect::Ask if matched.is_some() => Restriction::Human,
+        // Path and tool guards can prohibit a proposal independently of
+        // the matcher. Freeze that fact before any approver or fallback
+        // runs. An ordinary unmatched write has no explicit restriction.
+        let restriction = match (self.prohibited, self.decision.effect) {
+            (true, _) | (_, Effect::Deny) => Restriction::Deny,
+            (_, Effect::Ask) if !matches!(self.decision.reason, Reason::NotReadOnly) => {
+                Restriction::Human
+            }
             _ => Restriction::None,
         };
         let mut input = Input {
@@ -135,6 +138,7 @@ impl Proposal<'_> {
             "requested_mode":self.decision.requested_mode,
             "ceiling":self.rules.ceiling(), "applicable_rule":matched,
             "policies":state.policies,
+            "mcp_description_id": self.info.mcp_description.as_ref().map(|d| &d.id),
             "call_id":self.call.id, "caller":self.call.caller, "toolset":self.call.toolset,
             "checked_arguments":self.checked, "read_only":self.info.read_only,
             "edits_files":self.info.edits_files, "opaque_shell":self.info.opaque_shell,

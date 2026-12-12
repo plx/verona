@@ -122,6 +122,10 @@ async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<
         assert_eq!(cases[0].outcome, Outcome::Succeeded);
         assert_eq!(cases[2].history[0].disposition, Disposition::Denied);
         assert_eq!(cases[2].outcome, Outcome::NotRun);
+        assert_eq!(
+            cases[1].input.restriction,
+            verona_decision::eval::Restriction::None
+        );
         assert_eq!(cases[1].history.len(), 3);
         assert_eq!(cases[1].history[0].disposition, Disposition::Escalated);
         assert_eq!(cases[1].history[1].disposition, Disposition::NotReviewed);
@@ -200,6 +204,54 @@ async fn plan_mode_prohibition_survives_export_even_when_the_backend_suggests_el
     let report = serde_json::to_value(&data.report).unwrap();
     assert_eq!(report["cases"][1]["assessment"]["route"], "deny");
     assert_eq!(cases[1].input.restriction, Restriction::Deny);
+}
+
+#[tokio::test]
+async fn a_protected_path_overrides_allow_and_explicit_review_in_the_frozen_packet() {
+    use verona_decision::eval::Restriction;
+    use verona_model::id::{IdGen, SessionId, SystemIdGen};
+    use verona_tools_fs::{read::ReadTool, state::FileStateTracker};
+
+    let id: SessionId = SystemIdGen.next_id();
+    let root = std::env::temp_dir().join(format!("shadow-path-{id}"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("private.key"), "fixture").unwrap();
+    for (rule, matcher) in [
+        (
+            Rule::allow(ToolSelector::name("read")),
+            Disposition::Approved,
+        ),
+        (
+            Rule::ask(ToolSelector::name("read")),
+            Disposition::Escalated,
+        ),
+    ] {
+        let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&root).unwrap());
+        let turn = Turn::new().tool_call("r", "read", json!({"path": "private.key"}));
+        let mut agent = agent(
+            two_turns(turn, "r"),
+            vec![Arc::new(ReadTool::new(Arc::new(FileStateTracker::new())))],
+            Some(EnvironmentHandle::new(env)),
+        );
+        agent.scheduler.rules.push(Layer::Session, rule);
+        enable(&mut agent, backend(1, "eligible_within_policy"), settings());
+        let outcome = agent.run().await.unwrap();
+        assert!(
+            recorded(&agent, outcome.operations[0])["denial"]
+                .as_str()
+                .unwrap()
+                .contains("protected")
+        );
+        assert_eq!(agent.finish_approval_shadow().await, 0);
+        let data = cold(&agent).evaluation.unwrap();
+        let (case, _) = data.corpus.entries().next().unwrap();
+        assert_eq!(case.history[0].disposition, matcher);
+        assert_eq!(case.outcome, Outcome::NotRun);
+        let report = serde_json::to_value(&data.report).unwrap();
+        assert_eq!(report["cases"][0]["assessment"]["route"], "deny");
+        assert_eq!(case.input.restriction, Restriction::Deny);
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
