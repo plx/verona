@@ -219,6 +219,8 @@ During a live session, Verona reuses up to 4,096 token counts for unchanged text
 
 Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. Attempt-scoped grants expire at their original boundary.
 
+The focus comes from the latest retained message sent by the user. A later reminder or message from another session travels with the rebuilt context without changing that focus. If no user input is present, Verona records a neutral instruction to continue the task and omits the user excerpt.
+
 The journal records the pressure measurement, policy version, estimated rebill and entry IDs behind each summary. Use `verona inspect --session <id> diff revisions <before> <after>` to see which entries an authored summary replaced. An input too large to carry, or a compaction role that cannot produce a fitting text handoff, stops the turn and leaves the previous working context available.
 
 ### Find and load deferred tools

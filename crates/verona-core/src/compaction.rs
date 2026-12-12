@@ -187,9 +187,14 @@ impl Pending {
                         source_refs,
                         ..
                     } = &e.body
-                        && source_refs
-                            .iter()
-                            .any(|r| matches!(r, SourceRef::Message { .. }))
+                        && source_refs.iter().any(|source| match source {
+                            SourceRef::Message { message_id } => s
+                                .state()
+                                .inbox
+                                .get(*message_id)
+                                .is_some_and(|message| message.received.from == ActorRef::User),
+                            _ => false,
+                        })
                     {
                         focus = Some((*content_ref, e.id(), visible(&item.request.item.content)));
                     }
@@ -582,6 +587,9 @@ fn fit_excerpts(
     inputs.reverse();
     inputs
 }
+
+#[cfg(test)]
+mod focus;
 
 #[cfg(test)]
 mod tests {
