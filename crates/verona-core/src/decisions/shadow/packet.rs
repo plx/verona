@@ -96,9 +96,12 @@ impl Proposal<'_> {
             None => ("session".into(), "session".into()),
         };
         let matched = self.decision.matched_rule();
-        let restriction = match matched.map(|m| m.rule.effect) {
-            Some(Effect::Deny) => Restriction::Deny,
-            Some(Effect::Ask) => Restriction::Human,
+        // A plan-mode prohibition can override an explicit allow without
+        // selecting a rule. Default review of unmatched writes is different
+        // from a policy requiring a person to review the proposal.
+        let restriction = match self.decision.effect {
+            Effect::Deny => Restriction::Deny,
+            Effect::Ask if matched.is_some() => Restriction::Human,
             _ => Restriction::None,
         };
         let mut input = Input {

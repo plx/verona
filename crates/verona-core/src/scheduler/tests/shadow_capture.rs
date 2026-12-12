@@ -165,6 +165,44 @@ async fn rules_asks_and_configured_fallback_have_identical_effects_with_or_witho
 }
 
 #[tokio::test]
+async fn plan_mode_prohibition_survives_export_even_when_the_backend_suggests_eligibility() {
+    use verona_decision::eval::Restriction;
+    use verona_protocol::command::{Control, PermissionMode};
+
+    let trace = Arc::new(Timeline::default());
+    let turn = Turn::new()
+        .tool_call("r", "probe", json!({"label":"read"}))
+        .tool_call("w", "change", json!({}));
+    let mut agent = agent(two_turns(turn, "w"), probes(&trace), None);
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::allow(ToolSelector::name("change")));
+    agent
+        .session
+        .set_control(Control::PermissionMode {
+            mode: PermissionMode::Plan,
+        })
+        .unwrap();
+    enable(&mut agent, backend(2, "eligible_within_policy"), settings());
+    agent.run().await.unwrap();
+    assert_eq!(agent.finish_approval_shadow().await, 0);
+    let data = cold(&agent).evaluation.unwrap();
+    let cases = data
+        .corpus
+        .entries()
+        .map(|(case, _)| case)
+        .collect::<Vec<_>>();
+    assert_eq!(cases[0].input.restriction, Restriction::None);
+    assert_eq!(cases[0].outcome, Outcome::Succeeded);
+    assert_eq!(cases[1].history[0].disposition, Disposition::Denied);
+    assert_eq!(cases[1].outcome, Outcome::NotRun);
+    let report = serde_json::to_value(&data.report).unwrap();
+    assert_eq!(report["cases"][1]["assessment"]["route"], "deny");
+    assert_eq!(cases[1].input.restriction, Restriction::Deny);
+}
+
+#[tokio::test]
 async fn a_frozen_denial_never_overrides_the_user_or_creates_a_grant() {
     let trace = Arc::new(Timeline::default());
     let turn = Turn::new()
