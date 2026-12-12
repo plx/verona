@@ -5,3 +5,6 @@
 
 #[cfg(feature = "bedrock")]
 pub mod bedrock;
+
+#[cfg(feature = "vertex")]
+pub mod vertex;

@@ -394,6 +394,19 @@ pub fn lower(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
     lower_with(request, ModelRules::for_model(request.model.as_str()))
 }
 
+/// Lower for a deployment without inline tool definitions (#223). Keep
+/// loaded tools in their portable manual form without disabling ordinary
+/// mid-conversation system messages on models that support them.
+///
+/// # Errors
+/// As for [`lower`].
+pub fn lower_with_manual_tools(request: &CanonicalRequest) -> Result<LoweredRequest, Rejection> {
+    request.validate().map_err(Rejection::Protocol)?;
+    let mut lowering = Lowering::new(request, ModelRules::for_model(request.model.as_str()));
+    lowering.inline_tools = false;
+    lowering.run()
+}
+
 /// Lower `request` with the given model rules. See [`lower`].
 ///
 /// # Errors
@@ -438,6 +451,7 @@ struct Draft {
 struct Lowering<'a> {
     request: &'a CanonicalRequest,
     rules: ModelRules,
+    inline_tools: bool,
     source_map: SourceMap,
     transformations: Vec<Transformation>,
     protocol: Vec<ProtocolError>,
@@ -454,6 +468,7 @@ impl<'a> Lowering<'a> {
         Self {
             request,
             rules,
+            inline_tools: true,
             source_map: SourceMap::new(),
             transformations: Vec::new(),
             protocol: Vec::new(),
@@ -763,7 +778,8 @@ impl<'a> Lowering<'a> {
     // send this beta to cloud routes with no inline-tool support. The item
     // already contains its manual if the model or placement needs a fallback.
     fn intended_role(&self, item: &RequestItem) -> ItemRole {
-        if self.rules.system_messages
+        if self.inline_tools
+            && self.rules.system_messages
             && self.model().starts_with("claude-")
             && item
                 .tool_load
@@ -911,7 +927,8 @@ impl<'a> Lowering<'a> {
         role: Role,
     ) -> Option<ContentBlockParam> {
         let source = &item.source;
-        if role == Role::System
+        if self.inline_tools
+            && role == Role::System
             && let Some(load) = &item.tool_load
         {
             return Some(ContentBlockParam::Raw(serde_json::json!({

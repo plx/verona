@@ -1,0 +1,290 @@
+//! Claude Messages and Gemini `GenerateContent` over Vertex AI (#223).
+//!
+//! Enable the `vertex` feature, configure a project and location, and use
+//! [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials).
+//! The Google SDK supplies fresh authorization at dispatch. Pass
+//! [`Credentials::None`]. The transport sends one inference request at most.
+//!
+//! ```no_run
+//! use futures::TryStreamExt;
+//! use verona_content::item::{Item, Role};
+//! use verona_provider::{
+//!     adapter::{CancelToken, Credentials, ProviderAdapter},
+//!     request::{CanonicalRequest, RequestItem},
+//! };
+//! use verona_provider_cloud::vertex::Vertex;
+//!
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! let vertex = Vertex::new("example-project", "global")?;
+//! let mut request = CanonicalRequest::new("gemini-2.5-flash");
+//! request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
+//! let prepared = vertex.lower(&request)?;
+//! let mut events = vertex.stream(prepared, Credentials::None, CancelToken::new());
+//! while let Some(event) = events.try_next().await? {
+//!     // Forward the canonical event.
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
+mod endpoint;
+mod protocol;
+#[cfg(test)]
+mod tests;
+
+use std::{fmt, time::Duration};
+
+use endpoint::Publisher;
+use futures::{StreamExt, TryStreamExt, stream};
+use google_cloud_auth::credentials::{
+    Builder, CacheableResource, Credentials as GoogleCredentials,
+};
+use http::{Extensions, HeaderMap, header::AUTHORIZATION};
+use url::Url;
+use verona_provider::{
+    adapter::{
+        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
+        ProviderStream,
+    },
+    error::{ErrorDetail, LowerError, ProviderError},
+    http::{HttpClient, HttpConfig},
+    ratelimit::TokenBudget,
+    request::{CanonicalRequest, ModelId},
+};
+use verona_provider_anthropic::{client::AnthropicClient, lower, stream::StreamDecoder};
+use verona_provider_compat::gemini;
+
+/// Configuration errors never include credential material or input URLs.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub enum ClientError {
+    /// The project or location is not a supported identifier.
+    #[error("expected a Google Cloud project ID or number and a Vertex location")]
+    Endpoint,
+    /// The SDK could not load Application Default Credentials.
+    #[error("failed to load Google Application Default Credentials")]
+    Credentials,
+    /// Initialization of the shared HTTP transport failed.
+    #[error("failed to configure Vertex HTTP transport")]
+    Transport,
+}
+
+/// A project and location on the public Google Cloud service.
+///
+/// Select Claude or Gemini with a publisher model ID, without a URL prefix.
+/// Credential refresh belongs to the Google SDK. Account identity can change,
+/// so cooldowns stay local to the live registration.
+#[derive(Clone)]
+pub struct Vertex {
+    root: Url,
+    credentials: GoogleCredentials,
+    http: HttpClient,
+    quota: String,
+}
+
+impl fmt::Debug for Vertex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Vertex").finish_non_exhaustive()
+    }
+}
+
+fn auth() -> ProviderError {
+    ProviderError::Auth(ErrorDetail::new("Vertex requires Google Cloud credentials"))
+}
+
+impl Vertex {
+    /// Load Application Default Credentials for a Google Cloud project.
+    ///
+    /// # Errors
+    /// Rejects invalid endpoints, SDK configuration or HTTP initialization.
+    pub fn new(project: &str, location: &str) -> Result<Self, ClientError> {
+        let root = endpoint::root(project, location)?;
+        let credentials = Builder::default()
+            .with_scopes(["https://www.googleapis.com/auth/cloud-platform"])
+            .build()
+            .map_err(|_| ClientError::Credentials)?;
+        Self::build(project, root, credentials, HttpConfig::default())
+    }
+
+    /// Use an existing Google SDK credential provider and HTTP settings.
+    /// The provider must supply bearer authorization for googleapis.com.
+    ///
+    /// # Errors
+    /// Rejects invalid endpoints or HTTP configuration.
+    pub fn with_credentials(
+        project: &str,
+        location: &str,
+        credentials: GoogleCredentials,
+        config: HttpConfig,
+    ) -> Result<Self, ClientError> {
+        Self::build(
+            project,
+            endpoint::root(project, location)?,
+            credentials,
+            config,
+        )
+    }
+
+    fn build(
+        project: &str,
+        root: Url,
+        credentials: GoogleCredentials,
+        config: HttpConfig,
+    ) -> Result<Self, ClientError> {
+        let http = HttpClient::single_request(config).map_err(|_| ClientError::Transport)?;
+        Ok(Self {
+            root,
+            credentials,
+            http,
+            quota: format!("vertex/{project}"),
+        })
+    }
+
+    async fn authorize(&self) -> Result<HeaderMap, ProviderError> {
+        if self
+            .credentials
+            .universe_domain()
+            .await
+            .is_some_and(|domain| domain != "googleapis.com")
+        {
+            return Err(auth());
+        }
+        let CacheableResource::New { data, .. } = self
+            .credentials
+            .headers(Extensions::new())
+            .await
+            .map_err(|e| {
+                if e.is_transient() {
+                    ProviderError::Network(ErrorDetail::new(
+                        "Vertex credential service unavailable",
+                    ))
+                } else {
+                    auth()
+                }
+            })?
+        else {
+            // We supplied no cache tag and have no previous header to reuse.
+            return Err(auth());
+        };
+        let mut headers = HeaderMap::new();
+        let mut bearer = data.get(AUTHORIZATION).cloned().ok_or_else(auth)?;
+        if bearer
+            .to_str()
+            .ok()
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(auth());
+        }
+        bearer.set_sensitive(true);
+        headers.insert(AUTHORIZATION, bearer);
+        if let Some(project) = data.get("x-goog-user-project") {
+            headers.insert("x-goog-user-project", project.clone());
+        }
+        Ok(headers)
+    }
+
+    async fn open(
+        &self,
+        request: &LoweredRequest,
+        credentials: Credentials,
+        cancel: &CancelToken,
+    ) -> Result<ProviderStream, ProviderError> {
+        if !matches!(credentials, Credentials::None) {
+            return Err(auth());
+        }
+        if request.adapter != self.info() {
+            return Err(protocol::invalid());
+        }
+        let publisher = Publisher::for_model(&request.model).ok_or_else(protocol::invalid)?;
+        let url = publisher
+            .url(&self.root, &request.model)
+            .map_err(|_| protocol::invalid())?;
+        let mut post = self
+            .http
+            .post(url)
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream");
+        match request.headers.as_slice() {
+            [] => {}
+            [(name, value)] if publisher == Publisher::Claude && name == "anthropic-beta" => {
+                post = post.header("anthropic-beta", value);
+            }
+            _ => return Err(protocol::invalid()),
+        }
+        let mut post = post
+            .body(request.body.clone())
+            .build()
+            .map_err(|_| protocol::invalid())?;
+        let headers = tokio::time::timeout(Duration::from_secs(30), self.authorize())
+            .await
+            .map_err(|_| {
+                ProviderError::Network(ErrorDetail::new("Vertex authentication timed out"))
+            })??;
+        post.headers_mut().extend(headers);
+        let budget = match publisher {
+            Publisher::Claude => TokenBudget::for_request(request),
+            Publisher::Gemini => gemini::budget(request),
+        };
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        let response = self
+            .http
+            .execute_model(post, &self.quota, Credentials::None, budget)
+            .await
+            .map_err(protocol::http)?;
+        Ok(match publisher {
+            Publisher::Claude => StreamDecoder::new()
+                .with_request_id(response.request_id().map(str::to_owned))
+                .into_stream(
+                    response.into_byte_stream().map_err(protocol::http),
+                    cancel.clone(),
+                ),
+            Publisher::Gemini => gemini::decode_response(request, response, cancel.clone()),
+        })
+    }
+}
+
+impl ProviderAdapter for Vertex {
+    fn info(&self) -> AdapterInfo {
+        AdapterInfo::new(
+            "vertex",
+            format!(
+                "v1-messages-{}-{}",
+                lower::ADAPTER_VERSION,
+                gemini::ADAPTER_VERSION
+            ),
+        )
+    }
+
+    fn capabilities(&self, model: &ModelId) -> Capabilities {
+        match Publisher::for_model(model) {
+            Some(Publisher::Claude) => {
+                AnthropicClient::with_http(self.http.clone()).capabilities(model)
+            }
+            Some(Publisher::Gemini) => gemini::capabilities_for(model),
+            None => Capabilities::default(),
+        }
+    }
+
+    fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
+        protocol::prepare(self.info(), request)
+    }
+
+    fn stream(
+        &self,
+        request: LoweredRequest,
+        credentials: Credentials,
+        cancel: CancelToken,
+    ) -> ProviderStream {
+        let client = self.clone();
+        let open = async move {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err(ProviderError::Cancelled),
+                opened = client.open(&request, credentials, &cancel) => opened,
+            }
+        };
+        stream::once(open).try_flatten().boxed()
+    }
+}

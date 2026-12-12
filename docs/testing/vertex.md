@@ -1,0 +1,59 @@
+# Claude and Gemini on Vertex AI
+
+Enable the `vertex` feature on `verona-provider-cloud`. The
+[Vertex client](../../crates/verona-provider-cloud/src/vertex.rs) implements
+`ProviderAdapter` for library hosts. It leaves CLI defaults unchanged.
+
+## Configure the host
+
+1. Pick a Google Cloud project and [location](https://cloud.google.com/vertex-ai/generative-ai/docs/learn/locations)
+   where the desired publisher model is available. Verify model access,
+   permissions and account terms before sending inference requests.
+2. Configure [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)
+   on the trusted host. Keep credential files outside project workspaces.
+3. Create `Vertex::new("example-project", "us-central1")` with the project
+   ID or numeric project number and location. For an existing
+   [Google SDK credential provider](https://docs.rs/google-cloud-auth/1.19.0/google_cloud_auth/credentials/struct.Credentials.html)
+   and custom HTTP settings use `Vertex::with_credentials`. Only the public
+   Google Cloud service is supported. A regional location stays regional.
+   Choose `global` explicitly for the global service. The `us` and `eu`
+   multi-regions select their respective Google endpoints.
+4. Prepare a canonical request with a bare publisher model ID. Store the
+   lowered request together with the selected project, location and model
+   configuration. At dispatch pass `Credentials::None`. The SDK supplies
+   bearer authorization and any quota project outside the recorded body.
+   Per-request API keys and bearer tokens are rejected.
+
+| Model family | Streaming operation | Request and history |
+| --- | --- | --- |
+| `claude-…`, including dated `@YYYYMMDD` IDs | [Messages on Vertex](https://platform.claude.com/docs/en/build-with-claude/claude-on-vertex-ai) via `streamRawPredict` | The URL names the model. The body carries `anthropic_version` and `stream: true`. Use the usual `anthropic` extras for supported beta flags. |
+| `gemini-…` | [GenerateContent](https://cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/projects.locations.publishers.models/streamGenerateContent) via `streamGenerateContent?alt=sse` | Google native parts carry calls, results and thought signatures. Replaying a copied answer or switching models omits bound signatures. |
+
+On [Google-managed Claude](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed),
+send inline media. Preparation rejects remote image and document URLs and
+Files API references, including inside tool results. Loaded tools use the
+portable `call_tool` manual. Ordinary mid-conversation system messages
+remain available on supported models. Do not request the
+[`inline-tools` beta](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages)
+on this route.
+
+The adapter selects a protocol from the ID. This does not establish model
+availability in any region. Keep canonical history, including original
+bindings, across turns. The transport limits credential lookup to 30
+seconds and sends at most one inference request without following redirects.
+A cancelled or interrupted stream can contain partial output. Decide how to
+handle it before any retry.
+
+## Reproduce the offline checks
+
+```sh
+cargo test --locked -p verona-provider-cloud --features vertex
+```
+
+The [synthetic event fixtures](../../crates/verona-provider-cloud/src/vertex/fixtures)
+replay a tool request followed by a final answer for each publisher. The
+tests compare HTTP body bytes to the frozen input, check source pointers
+and usage and exercise interrupted responses, cancellation and errors.
+A separate process discovers a synthetic ADC file through the real SDK.
+Both its token endpoint and inference server are on loopback. These checks
+require no Google account and do not measure live model behavior.

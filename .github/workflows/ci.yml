@@ -76,6 +76,9 @@ jobs:
           fi
       - name: Exercise the LSP client against clangd
         run: cargo test --locked -p verona-lsp --test client -- --ignored
+      - name: Exercise optional cloud transports against local fixtures
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p verona-provider-cloud --all-features
 
   skill-conformance:
     name: Agent Skills conformance
