@@ -50,6 +50,8 @@
 //! catalog.
 
 mod catalog;
+#[cfg(unix)]
+mod login;
 
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -682,6 +684,8 @@ impl AgentLoop {
         let config = settings.loop_config()?;
         let limit = config.max_iterations.get();
         let mut corrections = config.output_contract.as_ref().map_or(0, |c| c.max_retries);
+        #[cfg(unix)]
+        self.bind_login().await?;
         while invocations.len() < limit {
             self.steering.drain(&mut self.session, None);
             self.refresh_catalogs().await?;

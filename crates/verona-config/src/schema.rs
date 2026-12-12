@@ -108,6 +108,11 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     ROLES,
     PROVIDERS,
     PERMISSIONS,
+    SectionSpec {
+        name: "login_environment",
+        owner: "verona-exec",
+        summary: "Host-approved login shell and toolchain paths for trusted Unix sessions.",
+    },
     ASK_USER,
     CHECKS,
     DECISION,
@@ -221,6 +226,8 @@ pub struct TopLevel {
     pub providers: Table,
     /// The `permissions` section.
     pub permissions: Table,
+    /// The `login_environment` section.
+    pub login_environment: Table,
     /// The `ask_user` section.
     pub ask_user: Table,
     /// The `budgets` section.
