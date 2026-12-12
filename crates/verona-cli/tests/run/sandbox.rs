@@ -154,7 +154,7 @@ async fn disabled_keeps_the_existing_shell_and_invalid_configuration_never_falls
     assert!(f.0.join("sibling/control").is_file());
 
     for settings in [
-        "enabeld=true",
+        "unknown_setting=true",
         "enabled=true",
         "enabled=true\nworker='relative'",
         "enabled=true\nworker='/bin/echo'",
