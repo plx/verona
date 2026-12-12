@@ -496,6 +496,7 @@ pub struct AgentLoop {
     pub(crate) steering: RunInput,
     pub(crate) questions: Arc<crate::questions::Broker>,
     pub(crate) budgets: crate::budgets::Meter,
+    pub(crate) request_counts: crate::prepare::RequestCounter,
     pub(crate) family: crate::budgets::family::Family,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
@@ -662,6 +663,7 @@ impl AgentLoop {
             steering: RunInput::default(),
             questions: Arc::default(),
             budgets: crate::budgets::Meter::default(),
+            request_counts: crate::prepare::RequestCounter::default(),
             family: crate::budgets::family::Family::default(),
         })
     }

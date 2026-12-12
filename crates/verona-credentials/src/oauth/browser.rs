@@ -120,6 +120,10 @@ fn parse_callback(
     expected_issuer: Option<(&str, bool)>,
     deadline: Instant,
 ) -> Option<Result<String, OAuthError>> {
+    // On macOS the accepted stream inherits nonblocking mode from the
+    // listener. Let the bounded reads below wait for the browser's bytes,
+    // including headers that arrive in a later write (#646).
+    socket.set_nonblocking(false).ok()?;
     let mut headers = Vec::new();
     let mut chunk = [0; 1024];
     while !headers.windows(4).any(|part| part == b"\r\n\r\n") {
@@ -173,5 +177,60 @@ fn parse_callback(
         (Some(code), None) if !code.is_empty() => Some(Ok(code)),
         (None, Some(_)) => Some(Err(OAuthError::Denied)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Browser timing on accepted loopback connections (#646).
+
+    use super::*;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+
+    fn connection() -> (TcpStream, TcpStream, SocketAddr) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let browser = TcpStream::connect(address).unwrap();
+        let (socket, _) = listener.accept().unwrap();
+        // Reproduce the mode inherited from the listener on macOS, even
+        // on platforms where the accepted stream would start out blocking.
+        socket.set_nonblocking(true).unwrap();
+        (browser, socket, address)
+    }
+
+    #[test]
+    fn a_browser_can_finish_the_headers_after_connecting() {
+        let (mut browser, mut socket, address) = connection();
+        let state = CsrfToken::new("fixture".to_owned());
+        write!(
+            browser,
+            "GET {CALLBACK}?state=fixture&error=access_denied HTTP/1.1\r\n"
+        )
+        .unwrap();
+        let (send, received) = mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let reply = parse_callback(&mut socket, address, &state, None, deadline);
+                send.send(matches!(reply, Some(Err(OAuthError::Denied))))
+                    .unwrap();
+            });
+            assert_eq!(
+                received.recv_timeout(Duration::from_millis(50)),
+                Err(RecvTimeoutError::Timeout)
+            );
+            write!(browser, "Host: {address}\r\n\r\n").unwrap();
+            assert!(received.recv_timeout(Duration::from_secs(5)).unwrap());
+        });
+    }
+
+    #[test]
+    fn an_idle_connection_uses_the_remaining_callback_budget() {
+        let (_browser, mut socket, address) = connection();
+        let state = CsrfToken::new("fixture".to_owned());
+        let deadline = Instant::now() + Duration::from_millis(80);
+        assert!(parse_callback(&mut socket, address, &state, None, deadline).is_none());
+        let limit = socket.read_timeout().unwrap().unwrap();
+        assert!(limit <= Duration::from_millis(100), "{limit:?}");
     }
 }

@@ -12,6 +12,7 @@ use verona_exec::shell_tool::SharedEnvironment;
 use verona_model::{
     id::{InvocationId, OperationId},
     refs::ActorRef,
+    scope::Scope,
 };
 use verona_permissions::{
     matcher::{Decision, Reason, ToolInfo},
@@ -110,17 +111,18 @@ impl Proposal<'_> {
             .or(state.session.created_by)
             .ok_or(Error::NoContext)?;
         let stack = state.context.stack().map_err(|_| Error::NoContext)?;
-        let (scope_id, attempt_id) = match stack.top() {
+        let (scope, attempt_id) = match stack.top() {
             Some(top) => {
                 let attempt = state.attempts.get(top.attempt_id).ok_or(Error::NoContext)?;
-                (attempt.scope_id.to_string(), attempt.id.to_string())
+                let scope = state.scopes.get(attempt.scope_id).ok_or(Error::NoContext)?;
+                (Some(scope), attempt.id.to_string())
             }
-            None => ("session".into(), "session".into()),
+            None => (None, "session".into()),
         };
         let matched = self.decision.matched_rule();
         let mut input = Input {
             session_id: session.id().to_string(),
-            scope_id,
+            scope_id: scope.map_or_else(|| "session".into(), |s| s.id().to_string()),
             attempt_id,
             turn_id: self.invocation.to_string(),
             through_seq: session.head().get(),
@@ -154,6 +156,9 @@ impl Proposal<'_> {
             "checked_arguments":self.checked, "read_only":self.info.read_only,
             "edits_files":self.info.edits_files, "opaque_shell":self.info.opaque_shell,
         });
+        if let Some(scope) = scope {
+            shown_goal(session, scope, &mut input, &mut facts)?;
+        }
         // Record only the applicable policy at proposal time. Never include
         // the later answer or disclose rules for other domains (#239).
         if let Some(rule) = self.network_rule {
@@ -249,6 +254,33 @@ impl Proposal<'_> {
             .to_string(),
         });
     }
+}
+
+// Only the identity of the visible goal belongs in the control snapshot.
+// Keep its text untrusted and unescaped for the registered-secret check.
+// In particular, command templates can lower to messages with the user role.
+fn shown_goal(
+    session: &Session,
+    scope: &Scope,
+    input: &mut Input,
+    facts: &mut Value,
+) -> Result<(), Error> {
+    let actor = scope.goal_authority();
+    let source = match actor {
+        ActorRef::Command { .. } => Source::Document,
+        ActorRef::Model { .. } => Source::Assistant,
+        _ => return Ok(()),
+    };
+    let object = scope.shown_goal_ref();
+    let text = read_object(session, object)?;
+    facts["shown_goal"] = json!({"actor":actor, "object":object});
+    input.evidence.push(Evidence {
+        seq: input.through_seq,
+        source,
+        kind: EvidenceKind::Context,
+        text,
+    });
+    Ok(())
 }
 
 // A user message supplies purpose. It does not by itself prove a grant.

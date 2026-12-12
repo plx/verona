@@ -1,0 +1,127 @@
+//! Runtime-only counts for repeated request measurements (#639).
+
+use super::{CanonicalRequest, RequestCosts, TokenEstimator};
+use std::num::NonZeroUsize;
+use verona_tokens::{
+    cache::CountCache,
+    estimator::{TokenEstimate, TokenizerFamily},
+};
+
+/// One bounded cache per live agent or fit checker. Never save this in a
+/// session snapshot. Only the family and actual bytes of each text fragment
+/// determine its tokenization, even if a projection keeps the same entry id.
+#[derive(Debug)]
+pub(crate) struct RequestCounter(CountCache);
+
+impl Default for RequestCounter {
+    fn default() -> Self {
+        Self(CountCache::new(
+            NonZeroUsize::new(4096).expect("nonzero capacity"),
+        ))
+    }
+}
+
+impl RequestCounter {
+    pub(crate) fn measure(
+        &self,
+        request: &CanonicalRequest,
+        estimator: &dyn TokenEstimator,
+    ) -> RequestCosts {
+        // The fallback uses just the byte length. Hashing that text would
+        // replace constant-time arithmetic with a scan of every byte.
+        if estimator.family() == &TokenizerFamily::HEURISTIC {
+            return RequestCosts::count(request, estimator);
+        }
+        // Always account for the current framing, projections and sources.
+        // Limits and calibration are applied by the caller on every pass.
+        RequestCosts::count(
+            request,
+            &CachedText {
+                cache: &self.0,
+                estimator,
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> verona_tokens::cache::CacheStats {
+        self.0.stats()
+    }
+}
+
+/// Private to synchronous text accounting. Whole-request and provider
+/// counts must still go through the selected estimator directly.
+#[derive(Debug)]
+struct CachedText<'a> {
+    cache: &'a CountCache,
+    estimator: &'a dyn TokenEstimator,
+}
+
+impl TokenEstimator for CachedText<'_> {
+    fn family(&self) -> &TokenizerFamily {
+        self.estimator.family()
+    }
+
+    fn count_text(&self, text: &str) -> TokenEstimate {
+        self.cache.count_text(self.estimator, text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prepare::entry_source;
+    use proptest::prelude::*;
+    use verona_content::item::{Item, Role};
+    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_provider::request::{RequestItem, SystemBlock};
+    use verona_tokens::{estimator::EstimatorRegistry, heuristic::HeuristicEstimator};
+
+    #[test]
+    fn heuristic_is_direct_and_the_least_recent_tokenization_is_evicted() {
+        let counter = RequestCounter(CountCache::new(NonZeroUsize::MIN));
+        let estimator = EstimatorRegistry::default().estimator_for("openai", "gpt-4o");
+        let mut request = CanonicalRequest::new("gpt-4o");
+        request
+            .preamble
+            .system
+            .push(SystemBlock::new("instructions", "one"));
+        counter.measure(&request, &HeuristicEstimator::default());
+        assert_eq!(counter.stats(), verona_tokens::cache::CacheStats::default());
+        for text in ["one", "one", "two", "one"] {
+            text.clone_into(&mut request.preamble.system[0].text);
+            let cold = RequestCosts::count(&request, estimator.as_ref());
+            assert_eq!(counter.measure(&request, estimator.as_ref()), cold);
+        }
+        let stats = counter.stats();
+        assert_eq!((stats.hits, stats.misses, stats.evictions), (1, 3, 2));
+    }
+
+    proptest! {
+        #[test]
+        fn cached_costs_follow_the_current_sources_framing_and_tokenizer(
+            edits in prop::collection::vec((".{0,12}", any::<bool>(), 0..3usize), 1..10),
+        ) {
+            let ids = SequentialIdGen::new();
+            let entries = [entry_source(ids.next_id()), entry_source(ids.next_id())];
+            let registry = EstimatorRegistry::default();
+            let counter = RequestCounter(CountCache::new(NonZeroUsize::new(4).unwrap()));
+            let mut request = CanonicalRequest::new("gpt-4");
+            request.preamble.system.push(SystemBlock::new("system", "お誕生日おめでとう"));
+            for (text, modern, source) in edits {
+                request.model = if modern { "gpt-4o" } else { "gpt-4" }.into();
+                let estimator = registry.estimator_for("openai", request.model.as_str());
+                if let Some(entry) = entries.get(source) {
+                    request.items.push(RequestItem::new(entry.clone(), Item::text(Role::User, text)));
+                } else {
+                    request.items.pop();
+                    request.preamble.system[0].text = text;
+                }
+                prop_assert_eq!(
+                    counter.measure(&request, estimator.as_ref()),
+                    RequestCosts::count(&request, estimator.as_ref())
+                );
+            }
+        }
+    }
+}
