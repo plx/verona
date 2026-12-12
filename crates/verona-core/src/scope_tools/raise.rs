@@ -83,7 +83,7 @@ impl ScopeCall<'_> {
         let rules = StoreMaterializer::for_invocation(s.store(), &state, Some(self.invocation))
             .cut_rules()
             .with_outcome(&outcome, ClosureDisposition::Unwound);
-        let tx = unwind(
+        let mut tx = unwind(
             &state,
             Unwind {
                 expected_head: state.head_revision_id,
@@ -100,6 +100,7 @@ impl ScopeCall<'_> {
             &rules,
             &s.env().ids.as_ref(),
         )?;
+        super::cost::record(s, &state, &mut tx).map_err(|e| DraftError::Engine(Box::new(e)))?;
         events.push(EventDraft::new(
             at.event_id,
             ActorRef::Harness,

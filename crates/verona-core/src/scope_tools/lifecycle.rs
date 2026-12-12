@@ -142,6 +142,7 @@ impl ScopeCall<'_> {
             };
             match self.build(session, at, &author, top, decision) {
                 Ok((mut transition, result)) => {
+                    super::cost::record(session, session.state(), &mut transition)?;
                     let mut events = Vec::new();
                     if mode == ApprovalMode::Manual {
                         let Some(LifecycleDecision::Embedded { proposal, verdict }) =

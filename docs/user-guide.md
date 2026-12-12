@@ -213,6 +213,15 @@ Use the other scope tools when the next step changes the direction of the work.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
+When a scope tool cuts the live context, the journal records an estimate in
+`context.transition_committed`. The `cost.tokens_billed_again` field counts
+previously sent items that lose cache coverage, move with a carried
+correction or reappear in a selected native trace. The optional
+`cost.bound_content_dropped` list identifies original entries whose
+provider-bound content leaves the live path. A zero estimate is explicit.
+Older events can lack an estimate entirely. Use `verona usage` for
+provider-reported token counts.
+
 ### Continue under hard context pressure
 
 Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. Attempt-scoped grants expire at their original boundary.

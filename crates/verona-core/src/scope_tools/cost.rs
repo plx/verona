@@ -1,0 +1,175 @@
+//! Estimated cost of an accepted scope cut (spec 4.5, 17, #117 and #654).
+
+use super::materialize::StoreMaterializer;
+use crate::controls::read_object;
+use crate::r#loop::LoopError;
+use crate::prepare::{
+    FrozenModelConfig, PrepareError, PrepareInput, RequestCosts, build_request, entry_of, sequence,
+};
+use crate::session::Session;
+use std::collections::BTreeSet;
+use verona_content::block::ContentBlock;
+use verona_content::item::Item;
+use verona_model::entry::EntryBody;
+use verona_model::id::EntryId;
+use verona_model::policy::TransitionCost;
+use verona_model::refs::EntryRef;
+use verona_model::state::SessionState;
+use verona_model::transition::{ContextTransition, TransitionClass};
+use verona_model::tree::Path;
+use verona_provider::request::Provenance;
+use verona_tokens::heuristic::HeuristicEstimator;
+
+/// Run after validation, while the old path and its frozen requests are
+/// still in view. Replaying the event never needs to run the estimator.
+pub(crate) fn record(
+    s: &Session,
+    state: &SessionState,
+    tx: &mut ContextTransition,
+) -> Result<(), LoopError> {
+    if tx.class == TransitionClass::CutAndExtend && tx.cost.is_none() {
+        tx.cost = Some(estimate(s, state, tx)?);
+    }
+    Ok(())
+}
+
+fn estimate(
+    s: &Session,
+    state: &SessionState,
+    tx: &ContextTransition,
+) -> Result<TransitionCost, LoopError> {
+    let mut cost = TransitionCost::default();
+    let live = state.context.head().ok_or(LoopError::EmptyContext)?;
+    let prefix = live
+        .prefix_through(tx.revision.basis)
+        .expect("validated cut");
+    for entry in live.after(&prefix).expect("prefix of live path") {
+        if let EntryBody::Content { content_ref, .. } = entry.body
+            && !entry.base.is_copy()
+        {
+            let item: Item = read_object(s, content_ref)?;
+            if item.content.iter().any(ContentBlock::is_provider_bound) {
+                cost.bound_content_dropped.push(EntryRef {
+                    session_id: s.id(),
+                    entry_id: entry.id(),
+                });
+            }
+        }
+    }
+
+    let latest = state
+        .invocations
+        .records()
+        .filter(|r| r.model_received() && r.input.epoch_id == live.epoch_id())
+        .max_by_key(|r| r.input.observed_through_seq);
+    let Some(input) = latest.map(|r| &r.input) else {
+        return Ok(cost);
+    };
+
+    // A carried entry changes position. A retained entry only loses its
+    // cached prefix if a later mark was removed and no surviving mark
+    // still covers it. Marks are recorded in request order.
+    let materializer = StoreMaterializer::new(s.store())
+        .with_state(state)
+        .with_adapter(&input.adapter_id);
+    let copies = copied_entries(s, &prefix, tx, materializer)?;
+    let marks = input.cache_marks.as_deref().unwrap_or_default();
+    let mut retained = BTreeSet::new();
+    if marks
+        .last()
+        .is_some_and(|mark| !prefix.contains(mark.entry_id))
+    {
+        let marked: BTreeSet<_> = marks.iter().map(|mark| mark.entry_id).collect();
+        for entry in prefix.iter_rev().take_while(|e| !marked.contains(&e.id())) {
+            retained.insert(entry.id());
+        }
+    }
+    if copies.is_empty() && retained.is_empty() {
+        return Ok(cost);
+    }
+
+    // Only count materialized items from the last request. Newly added
+    // results, unsent corrections and structural markers cost nothing again.
+    let context = &state.context;
+    let original = context
+        .revision(input.context_revision_id)
+        .and_then(|revision| context.tree()?.path_to(revision.head))
+        .ok_or(LoopError::EmptyContext)?;
+    let frozen: FrozenModelConfig = read_object(s, input.model_config_ref)?;
+    let preamble = read_object(s, input.preamble_ref)?;
+    let built = build_request(
+        &PrepareInput {
+            session_id: s.id(),
+            invocation_id: input.invocation_id,
+            context_revision_id: input.context_revision_id,
+            observed_through_seq: input.observed_through_seq,
+            control_revision_ref: &input.control_revision_ref,
+            epoch: s.epoch().ok_or(LoopError::NoEpoch)?,
+            preamble: &preamble,
+            path: &original,
+            config: &frozen.config,
+        },
+        &materializer,
+    )?;
+    let estimator = HeuristicEstimator::default();
+    for (id, mut item) in built.item_entries.into_iter().zip(built.request.items) {
+        let carried = copies.contains(&id);
+        if !carried && !retained.contains(&id) {
+            continue;
+        }
+        if carried || item.provenance == Provenance::Copy {
+            item.item.content.retain(|block| !block.is_provider_bound());
+        }
+        cost.tokens_billed_again = cost
+            .tokens_billed_again
+            .saturating_add(RequestCosts::item_tokens(&item.item, &estimator));
+    }
+    Ok(cost)
+}
+
+// An anchored copy names its source directly. A trace can also replay
+// archived items, but only if that rung was selected and the native rounds
+// fit. Ask the ordinary placement code so a cached rendering counts as new.
+fn copied_entries(
+    s: &Session,
+    prefix: &Path,
+    tx: &ContextTransition,
+    materializer: StoreMaterializer<'_>,
+) -> Result<BTreeSet<EntryId>, LoopError> {
+    let mut copies: BTreeSet<_> = tx
+        .entries
+        .iter()
+        .flat_map(|entry| &entry.base.derived_from)
+        .filter(|source| source.session_id == s.id())
+        .map(|source| source.entry_id)
+        .collect();
+    let Some(outcome) = tx.outcomes.iter().find(|outcome| {
+        outcome
+            .projections
+            .iter()
+            .any(|p| !p.selected_entries.is_empty())
+    }) else {
+        return Ok(copies);
+    };
+    let closure = tx
+        .closed
+        .iter()
+        .find(|c| c.outcome_id == Some(outcome.id))
+        .expect("validated result has a closure");
+    let rules = materializer
+        .cut_rules()
+        .with_outcome(outcome, closure.disposition);
+    let mut entries = prefix.entries();
+    let retained = entries.len();
+    entries.extend(&tx.entries);
+    let placed = sequence::materialize(&entries, prefix.epoch_id(), &rules)
+        .map_err(|(entry, error)| PrepareError::Materialize { entry, error })?;
+    for item in placed.into_iter().skip(retained).flatten() {
+        if item.request.provenance == Provenance::Copy
+            && let Some(source) = entry_of(&item.request.source)
+        {
+            copies.insert(source);
+        }
+    }
+    Ok(copies)
+}
