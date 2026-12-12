@@ -16,6 +16,26 @@ pub(super) fn auth() -> ProviderError {
     ProviderError::Auth(ErrorDetail::new("Gemini requires an API key"))
 }
 
+// Some failed requests return HTTP 200 and a terminal candidate. Keep
+// the documented reason, never the free-form finishMessage or input.
+pub(super) fn terminal(reason: &str, request_id: Option<&str>) -> Option<ProviderError> {
+    let detail = |message| ErrorDetail {
+        request_id: request_id.map(str::to_owned),
+        code: Some(reason.to_owned()),
+        ..ErrorDetail::new(message)
+    };
+    Some(match reason {
+        "MISSING_THOUGHT_SIGNATURE" => ProviderError::InvalidRequest(detail(
+            "Gemini requires the original thought signature for this tool round",
+        )),
+        "PUP_LIMITED_DISABLED" => ProviderError::Auth(detail("Gemini account restricted")),
+        "MALFORMED_RESPONSE" | "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL" => {
+            ProviderError::Server(detail("Gemini returned an invalid candidate"))
+        }
+        _ => return None,
+    })
+}
+
 pub(super) fn http(error: HttpError) -> ProviderError {
     match error {
         HttpError::Status(status) => {

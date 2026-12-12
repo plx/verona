@@ -48,9 +48,17 @@ fn function_call(call: &ToolCallBlock) -> Value {
 
 // A signature is inseparable from the native part it signed. Check the
 // entire part, including arguments, without duplicating private content.
-fn signed_part(part: &Value) -> Value {
+fn signed_part(mut part: Value) -> Value {
+    // A journal round trip or a different feature set for serde_json can
+    // reorder object fields. Array order and every field value still count.
+    part.sort_all_objects();
+    let kind = if part["thought"] == true {
+        "thought"
+    } else {
+        "signed"
+    };
     let digest = blake3::hash(part.to_string().as_bytes());
-    json!({"kind":"signed","digest":digest.to_string()})
+    json!({"kind":kind,"digest":digest.to_string()})
 }
 
 /// API root including the native service version.

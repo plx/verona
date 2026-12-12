@@ -257,3 +257,101 @@ async fn cancellation_between_native_frames_retains_the_partial_answer() {
     assert_eq!(decoded.blocks, [ContentBlock::text("partial")]);
     assert!(stream.next().await.is_none());
 }
+
+#[tokio::test]
+async fn nonterminal_defaults_preserve_text_and_failures_are_not_empty_successes() {
+    let frames = [
+        json!({"promptFeedback":{"blockReason":"BLOCK_REASON_UNSPECIFIED"}}),
+        json!({"candidates":[{"content":{"parts":[{"text":"the "}]},"finishReason":""}]}),
+        json!({"candidates":[{"content":{"parts":[{"text":"next "}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]}),
+        json!({"candidates":[{"content":{"parts":[{"text":"part"}]},"finishReason":"STOP"}]}),
+    ];
+    let response = decode(
+        frames
+            .map(|value| format!("data: {value}\n\n").into_bytes())
+            .into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.stop, Some(StopReason::EndTurn));
+    assert_eq!(response.blocks, [ContentBlock::text("the next part")]);
+
+    let candidate = |reason: &str| {
+        json!({"candidates":[{
+            "finishReason":reason,"finishMessage":"private response details"
+        }]})
+    };
+    for reason in [
+        "MISSING_THOUGHT_SIGNATURE",
+        "MALFORMED_FUNCTION_CALL",
+        "UNEXPECTED_TOOL_CALL",
+        "PUP_LIMITED_DISABLED",
+    ] {
+        let error = one_frame(candidate(reason)).await.unwrap_err();
+        assert_eq!(error.detail().unwrap().code.as_deref(), Some(reason));
+        assert!(!format!("{error:?}").contains("private response details"));
+        if reason == "MISSING_THOUGHT_SIGNATURE" {
+            assert!(matches!(error, ProviderError::InvalidRequest(_)));
+            assert!(!error.is_retryable());
+        }
+    }
+    for (reason, stop) in [
+        ("CONTINUATION", StopReason::MaxOutputTokens),
+        ("ESCALATION", StopReason::ContentFilter),
+    ] {
+        assert_eq!(one_frame(candidate(reason)).await.unwrap().stop, Some(stop));
+    }
+}
+
+#[tokio::test]
+async fn exhausting_the_output_budget_while_thinking_still_counts_billed_tokens() {
+    let response = one_frame(json!({
+        "candidates":[{"finishReason":"MAX_TOKENS"}],
+        "usageMetadata":{"promptTokenCount":20,"thoughtsTokenCount":42,"totalTokenCount":62}
+    }))
+    .await
+    .unwrap();
+    assert_eq!(response.stop, Some(StopReason::MaxOutputTokens));
+    assert_eq!(response.blocks, []);
+    assert_eq!(response.usage.output_tokens, Some(42));
+    assert_eq!(response.usage.reasoning_tokens, Some(42));
+}
+
+#[tokio::test]
+async fn signed_thoughts_survive_replay_but_reject_edits() {
+    let signed = json!({"thought":true,"text":"summary","thoughtSignature":"c2ln"});
+    let response = one_frame(json!({"candidates":[{
+        "content":{"parts":[signed,{"text":"done"}]}, "finishReason":"STOP"
+    }]}))
+    .await
+    .unwrap();
+    let mut request = CanonicalRequest::new("gemini-4-carbon");
+    request
+        .items
+        .push(RequestItem::new("start", Item::text(Role::User, "Begin.")));
+    request
+        .items
+        .push(RequestItem::new("answer", Item::assistant(response.blocks)));
+    request
+        .items
+        .push(RequestItem::new("next", Item::text(Role::User, "Next.")));
+    let adapter = GeminiClient::new().unwrap();
+    let body: Value = serde_json::from_slice(&adapter.lower(&request).unwrap().body).unwrap();
+    assert_eq!(body["contents"][1]["parts"][0], signed);
+    if let ContentBlock::Reasoning(block) = &mut request.items[1].item.content[0] {
+        block.text = "edited".into();
+    }
+    assert!(adapter.lower(&request).is_err());
+}
+
+#[test]
+fn signatures_ignore_json_key_order_but_keep_array_order() {
+    let first =
+        signed_part(json!({"functionCall":{"name":"read","args":{"files":["a","b"],"start":1}}}));
+    let other =
+        signed_part(json!({"functionCall":{"args":{"start":1,"files":["a","b"]},"name":"read"}}));
+    assert_eq!(first, other);
+    let reordered =
+        signed_part(json!({"functionCall":{"name":"read","args":{"files":["b","a"],"start":1}}}));
+    assert_ne!(first, reordered);
+}

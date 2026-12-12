@@ -95,9 +95,12 @@ impl Tokens {
                 .prompt
                 .map(|n| n.saturating_sub(self.cached.unwrap_or_default())),
             cache_read_tokens: self.cached,
+            // A hard token cap can end generation while thinking, before
+            // Google reports any candidate tokens. These are still billed.
             output_tokens: self
                 .candidates
-                .map(|n| n.saturating_add(self.thoughts.unwrap_or_default())),
+                .map(|n| n.saturating_add(self.thoughts.unwrap_or_default()))
+                .or(self.thoughts),
             reasoning_tokens: self.thoughts,
             ..Usage::default()
         }
@@ -201,7 +204,7 @@ impl Decoder {
         let call = ToolCallBlock::new(id, call.name, call.args);
         let metadata = signature
             .as_ref()
-            .map(|_| super::signed_part(&super::function_call(&call)));
+            .map(|_| super::signed_part(super::function_call(&call)));
         let index = self.start(call.into(), events);
         events.push(ProviderEvent::BlockStop { index });
         if let Some(metadata) = metadata {
@@ -226,7 +229,12 @@ impl Decoder {
             (None, Some(call), false) => self.call(call, signature, events),
             (Some(text), None, true) => {
                 self.close_text(events);
-                self.thought(text, signature, json!({"kind":"thought"}), events);
+                let metadata = if signature.is_some() {
+                    super::signed_part(json!({"thought":true,"text":text}))
+                } else {
+                    json!({"kind":"thought"})
+                };
+                self.thought(text, signature, metadata, events);
                 Ok(())
             }
             (Some(text), None, false) => {
@@ -240,7 +248,7 @@ impl Decoder {
                     if empty {
                         json!({"kind":"empty"})
                     } else {
-                        super::signed_part(&json!({"text":text}))
+                        super::signed_part(json!({"text":text}))
                     }
                 });
                 if !empty {
@@ -265,16 +273,28 @@ impl Decoder {
     }
 
     fn stop(&mut self, reason: &str, events: &mut Vec<ProviderEvent>) -> Result<(), ProviderError> {
+        if let Some(error) = error::terminal(reason, self.request_id.as_deref()) {
+            return Err(error);
+        }
         self.close_text(events);
         let reason = match reason {
             "STOP" if !self.calls.is_empty() => StopReason::ToolUse,
             "STOP" if self.visible => StopReason::EndTurn,
             "STOP" => return Err(self.broken("Gemini candidate has no visible answer")),
             _ if !self.calls.is_empty() => return Err(self.broken("incomplete Gemini tool round")),
-            "MAX_TOKENS" => StopReason::MaxOutputTokens,
-            "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" => {
-                StopReason::ContentFilter
-            }
+            // A native continuation token cannot be resumed merely by
+            // replaying history, so stop at the limit without another call.
+            "MAX_TOKENS" | "CONTINUATION" => StopReason::MaxOutputTokens,
+            "SAFETY"
+            | "RECITATION"
+            | "BLOCKLIST"
+            | "PROHIBITED_CONTENT"
+            | "SPII"
+            | "LANGUAGE"
+            | "IMAGE_SAFETY"
+            | "IMAGE_PROHIBITED_CONTENT"
+            | "IMAGE_RECITATION"
+            | "ESCALATION" => StopReason::ContentFilter,
             other => StopReason::Other(other.to_owned()),
         };
         self.done = true;
@@ -319,11 +339,14 @@ impl SseDecoder for Decoder {
                     self.part(part, &mut events)?;
                 }
             }
-            finish = candidate.finish_reason;
+            finish = candidate
+                .finish_reason
+                .filter(|reason| !matches!(reason.as_str(), "" | "FINISH_REASON_UNSPECIFIED"));
         } else if chunk
             .prompt_feedback
             .as_ref()
-            .is_some_and(|feedback| feedback["blockReason"].is_string())
+            .and_then(|feedback| feedback["blockReason"].as_str())
+            .is_some_and(|reason| !matches!(reason, "" | "BLOCK_REASON_UNSPECIFIED"))
         {
             finish = Some("SAFETY".into());
         } else if chunk.usage_metadata.is_none() {

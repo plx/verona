@@ -150,6 +150,10 @@ impl History {
         if kind == "thought" {
             let mut part = json!({"thought":true,"text":block.text});
             if let Some(signature) = &block.signature {
+                if signature.is_empty() || native.value != crate::gemini::signed_part(part.clone())
+                {
+                    return Err(unsupported("mismatched Gemini thought signature"));
+                }
                 part["thoughtSignature"] = signature.clone().into();
             }
             return Ok(self.push(Role::Assistant, part));
@@ -169,7 +173,7 @@ impl History {
         let Some(part) = self.rows.last_mut().and_then(|row| row.parts.last_mut()) else {
             return Err(unsupported("missing signed Gemini part"));
         };
-        if native.value != crate::gemini::signed_part(part)
+        if native.value != crate::gemini::signed_part(part.clone())
             || part.get("thoughtSignature").is_some()
         {
             return Err(unsupported("mismatched Gemini signature"));

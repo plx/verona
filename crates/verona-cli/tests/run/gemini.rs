@@ -11,6 +11,23 @@ const ANSWER: &str = concat!(
     "\n"
 );
 
+fn google(project: &Fixture, server: &MockServer, subcommand: &str) -> Command {
+    let mut cmd = project.subcommand(&server.uri(), subcommand);
+    cmd.env_remove("ANTHROPIC_API_KEY")
+        .env("GEMINI_API_KEY", "local-gemini-only")
+        .env("GEMINI_BASE_URL", format!("{}/v1beta", server.uri()));
+    cmd
+}
+
+fn parts(body: &Value) -> Vec<&Value> {
+    body["contents"]
+        .as_array()
+        .expect("Gemini history")
+        .iter()
+        .flat_map(|item| item["parts"].as_array().expect("Gemini parts"))
+        .collect()
+}
+
 #[tokio::test]
 async fn google_role_returns_the_file_and_original_signature_to_gemini() {
     let server = MockServer::start().await;
@@ -26,16 +43,12 @@ async fn google_role_returns_the_file_and_original_signature_to_gemini() {
             };
             ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
         })
-        .expect(2)
+        .expect(3)
         .mount(&server)
         .await;
     let project = Fixture::new();
     std::fs::write(project.0.join("greeting.txt"), "a local greeting").unwrap();
-    let result = project
-        .command(&server.uri())
-        .env_remove("ANTHROPIC_API_KEY")
-        .env("GEMINI_API_KEY", "local-gemini-only")
-        .env("GEMINI_BASE_URL", format!("{}/v1beta", server.uri()))
+    let result = google(&project, &server, "run")
         .args(["Read greeting.txt.", "--output-format", "text"])
         .output()
         .await
@@ -45,8 +58,30 @@ async fn google_role_returns_the_file_and_original_signature_to_gemini() {
     assert!(result.status.success(), "{diagnostics}");
     assert!(out.contains("Hello, Vérona!"), "{out}");
     assert!(!out.contains("local-gemini-only") && !diagnostics.contains("local-gemini-only"));
+
+    // Reopen the journal in a new process. Both the signed function and
+    // the signature on the final empty text part must stay in place.
+    let next = google(&project, &server, "sessions")
+        .args([
+            "resume",
+            "--latest",
+            "--prompt",
+            "Repeat the greeting.",
+            "--json",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        next.status.success(),
+        "{}",
+        String::from_utf8_lossy(&next.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&next.stdout).unwrap();
+    assert_eq!(summary["text"], "Hello, Vérona!");
     let sent = server.received_requests().await.unwrap();
     let second: Value = sent[1].body_json().unwrap();
+    let resumed: Value = sent[2].body_json().unwrap();
     assert_eq!(
         second["generationConfig"]["thinkingConfig"]["thinkingLevel"],
         "high"
@@ -58,19 +93,14 @@ async fn google_role_returns_the_file_and_original_signature_to_gemini() {
             .iter()
             .any(|f| f["name"] == "read")
     );
-    let parts: Vec<_> = second["contents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|item| item["parts"].as_array().unwrap())
-        .collect();
-    let call = parts
+    let history = parts(&second);
+    let call = history
         .iter()
         .find(|part| part["functionCall"]["name"] == "read")
         .unwrap();
     assert_eq!(call["functionCall"]["id"], "read-01");
     assert_eq!(call["thoughtSignature"], "c2lnbmF0dXJlLTE=");
-    let reply = parts
+    let reply = history
         .iter()
         .find(|part| part["functionResponse"]["id"] == "read-01")
         .unwrap();
@@ -79,6 +109,9 @@ async fn google_role_returns_the_file_and_original_signature_to_gemini() {
             .to_string()
             .contains("a local greeting")
     );
+    let reopened = parts(&resumed);
+    assert!(reopened.contains(call) && reopened.contains(reply));
+    assert!(reopened.contains(&&json!({"text":"","thoughtSignature":"c2lnbmF0dXJlLTI="})));
 }
 
 #[tokio::test]
