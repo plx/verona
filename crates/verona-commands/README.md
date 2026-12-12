@@ -47,6 +47,8 @@ The command registry is available from `verona commands list`. Use `--json` to l
 
 Applications can add a connected MCP server’s advertised prompts with `Registry::register_mcp`. Its prompts appear as `/mcp__SERVER__PROMPT`. Invocation passes named arguments to the supplied `PromptClient` and returns the server's messages in order, preserving their roles and content blocks. Refreshing one server replaces only its previous entries. The standalone CLI currently discovers local files. [MCP prompt listing and invocation](https://ts.sdk.modelcontextprotocol.io/v2/clients/calling#get-a-prompt)
 
+With a connected `Arc<verona_mcp::McpSource>` named `source`, call `registry.register_mcp("notes", source.list_prompts().await?, source.clone())?` to load or refresh its prompts. The same connection handles invocation. Discovery reads up to 64 pages with a 256 KiB budget across all prompt arrays and cursors. Each invocation allows 256 KiB of messages. Treat these user-selected messages as server-provided content. Verona reports a request for extra input as an error and leaves the prompt unfulfilled.
+
 ## Claude Code compatibility
 
 Use `claude::discover_commands` and `claude::discover_agents` to import project definitions under `.claude/commands` and `.claude/agents`. Pass the personal Claude configuration directory to include its definitions. Reports retain each file's path, origin and compatibility diagnostics. For example, `.claude/commands/maintenance/describe.md` defines `/maintenance:describe`. The filename selects a command and the YAML `name` selects a subagent. [Claude command file layouts](https://code.claude.com/docs/en/skills#how-a-skill-gets-its-command-name)
