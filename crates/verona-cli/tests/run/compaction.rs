@@ -108,7 +108,66 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
     let continued = bodies[2]["messages"].to_string();
     assert!(continued.contains("The historical checks passed"));
     assert!(!continued.contains("observed test output"));
+    assert!(!continued.contains(verona_permissions::provenance::HANDOFF_NOTICE));
     assert_history(&f, &server.uri(), id).await;
+}
+
+#[tokio::test]
+async fn a_handoff_carries_the_authority_of_the_tool_evidence_it_uses() {
+    use verona_permissions::provenance::{HANDOFF_NOTICE, TOOL_NOTICE};
+
+    let f = fixture(200_000);
+    let config = f.0.join("home/config");
+    std::fs::create_dir_all(&config).expect("create fixture configuration");
+    std::fs::write(
+        config.join("config.toml"),
+        "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nwhen_untrusted=true\n",
+    )
+    .expect("conditional read rule");
+    std::fs::write(f.0.join("sample.txt"), "synthetic measurement").expect("read fixture");
+    let server = MockServer::start().await;
+    let turn = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let n = turn.fetch_add(1, Ordering::SeqCst);
+            let output = match n {
+                0 | 3 => response_with(
+                    &json!({"type":"tool_use","id":format!("read-{n}"),"name":"read","input":{}}),
+                    &json!({"type":"input_json_delta","partial_json":json!({"path":"sample.txt"}).to_string()}),
+                    "tool_use",
+                ),
+                1 | 2 => scripted_turn(n - 1),
+                _ => response(),
+            };
+            ResponseTemplate::new(200).set_body_raw(output, "text/event-stream")
+        })
+        .mount(&server)
+        .await;
+
+    let id = open_scope(&f, &server.uri()).await;
+    assert!(resume(&f, &server.uri(), id).await.status.success());
+    let sent = server.received_requests().await.expect("scripted requests");
+    let bodies: Vec<Value> = sent
+        .iter()
+        .map(|r| r.body_json().expect("Messages"))
+        .collect();
+    assert_eq!(bodies.len(), 5);
+    let excerpts = bodies[2]["messages"].to_string();
+    assert!(excerpts.contains("synthetic measurement"));
+    assert!(excerpts.contains(TOOL_NOTICE));
+    let continued = bodies[3]["messages"].to_string();
+    assert!(continued.contains("The historical checks passed"));
+    assert!(continued.contains(HANDOFF_NOTICE));
+    assert!(!continued.contains("synthetic measurement"));
+    let last = bodies[4]["messages"]
+        .as_array()
+        .expect("messages")
+        .last()
+        .expect("read answer");
+    let result = &last["content"][0];
+    assert_eq!(result["tool_use_id"], "read-3");
+    assert_eq!(result["is_error"], true);
+    assert!(!result.to_string().contains("synthetic measurement"));
 }
 
 async fn open_scope(f: &Fixture, url: &str) -> SessionId {

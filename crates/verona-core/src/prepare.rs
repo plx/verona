@@ -1116,12 +1116,7 @@ pub fn build_request(
     let items = sequence::materialize(&entries, epoch_id, materializer)
         .map_err(|(entry, error)| PrepareError::Materialize { entry, error })?;
     for (entry, items) in entries.into_iter().zip(items) {
-        for mut item in items {
-            // Annotate only the selected copy. This also covers nested and
-            // copied traces without multiplying labels during expansion.
-            if input.preamble.label_tool_results {
-                verona_permissions::provenance::mark_tool_results(&mut item.request.item);
-            }
+        for item in items {
             included.push(SourceRef::Entry {
                 entry: EntryRef {
                     session_id: input.session_id,
@@ -1132,7 +1127,13 @@ pub fn build_request(
                 included.push(source);
             }
             item_entries.push(entry_of(&item.request.source).unwrap_or(entry.id()));
-            request.items.push(item.request);
+            // Annotate only the final selected copy, including nested and
+            // copied traces, without multiplying labels during expansion.
+            let mut selected = item.request;
+            if input.preamble.label_tool_results {
+                verona_permissions::provenance::mark_tool_results(&mut selected.item);
+            }
+            request.items.push(selected);
         }
         items_through.insert(entry.id(), request.items.len());
     }
@@ -1180,46 +1181,74 @@ pub struct PreparedInvocation {
     pub lowered: LoweredRequest,
 }
 
+/// Text-only traces and pressure handoffs can lose the original result
+/// block. Follow only the selected entries and their declared derivations.
+/// Never scan an omitted branch or infer provenance from rendered strings.
+pub(crate) fn includes_tool_evidence(
+    state: &verona_model::state::SessionState,
+    sources: &[SourceRef],
+) -> bool {
+    use verona_model::entry::EntryBody;
+
+    let mut pending = Vec::new();
+    for source in sources {
+        match source {
+            SourceRef::Operation { .. } => return true,
+            SourceRef::Entry { entry } => pending.push(*entry),
+            _ => {}
+        }
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(source) = pending.pop() {
+        if Some(source.session_id) != state.session_id || !seen.insert(source.entry_id) {
+            continue;
+        }
+        let Some(entry) = state
+            .context
+            .tree_containing(source.entry_id)
+            .and_then(|tree| tree.get(source.entry_id))
+        else {
+            continue;
+        };
+        let observed = match &entry.body {
+            EntryBody::Content { source_refs, .. } => source_refs
+                .iter()
+                .any(|r| matches!(r, SourceRef::Operation { .. })),
+            EntryBody::ScopeResult {
+                outcome_id,
+                projection_id,
+                ..
+            } => state.context.outcome(*outcome_id).is_some_and(|outcome| {
+                outcome
+                    .projections
+                    .iter()
+                    .any(|p| p.id == *projection_id && !p.selected_entries.is_empty())
+            }),
+            _ => false,
+        };
+        if observed {
+            return true;
+        }
+        pending.extend_from_slice(&entry.base.derived_from);
+    }
+    false
+}
+
 impl PreparedInvocation {
-    /// A trace may have fallen back to its cached text, with no remaining
-    /// tool-result block. Consult the frozen selection's journal sources
-    /// before dispatch. Never infer provenance from strings in that text.
+    /// Consult the frozen request and its journal sources before dispatch.
     pub(crate) fn observations(
         &self,
         state: &verona_model::state::SessionState,
     ) -> verona_permissions::provenance::Observations {
-        use verona_model::entry::EntryBody;
         use verona_permissions::provenance::Observations;
 
-        let trace = |source: &SourceRef| {
-            let SourceRef::Entry { entry } = source else {
-                return matches!(source, SourceRef::Operation { .. });
-            };
-            if Some(entry.session_id) != state.session_id {
-                return false;
-            }
-            let Some(EntryBody::ScopeResult {
-                outcome_id,
-                projection_id,
-                ..
-            }) = state
-                .context
-                .tree()
-                .and_then(|tree| tree.get(entry.entry_id))
-                .map(|entry| &entry.body)
-            else {
-                return false;
-            };
-            state.context.outcome(*outcome_id).is_some_and(|outcome| {
-                outcome.projections.iter().any(|projection| {
-                    projection.id == *projection_id && !projection.selected_entries.is_empty()
-                })
-            })
-        };
-        if self.input.included_source_refs.iter().any(trace) {
+        let direct = Observations::in_items(self.request.items.iter().map(|item| &item.item));
+        if direct == Observations::Present
+            || includes_tool_evidence(state, &self.input.included_source_refs)
+        {
             Observations::Present
         } else {
-            Observations::in_items(self.request.items.iter().map(|item| &item.item))
+            Observations::Absent
         }
     }
 

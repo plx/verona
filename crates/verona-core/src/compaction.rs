@@ -427,7 +427,7 @@ impl AgentLoop {
                 "the compaction role must return a completed text handoff".into(),
             ));
         }
-        let item = Item::text(Role::User, format!("Conversation handoff:\n{summary}"));
+        let item = summary_item(&self.session, input, &summary);
         let baseline = plan
             .retained
             .saturating_add(RequestCosts::item_tokens(&item, plan.estimator.as_ref()));
@@ -500,6 +500,16 @@ impl AgentLoop {
             .cut_rules();
         Ok(facts.transition(s.state(), s.env().ids.as_ref(), &rules)?)
     }
+}
+
+fn summary_item(session: &Session, input: &InvocationInput, summary: &str) -> Item {
+    let mut text = String::from("Conversation handoff:\n");
+    if crate::prepare::includes_tool_evidence(session.state(), &input.included_source_refs) {
+        text.push_str(verona_permissions::provenance::HANDOFF_NOTICE);
+        text.push('\n');
+    }
+    text.push_str(summary);
+    Item::text(Role::User, text)
 }
 
 fn cap_summary_output(model: &mut crate::prepare::ModelConfig, max_tokens: u32) {

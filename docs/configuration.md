@@ -193,6 +193,11 @@ to every call proposed together. A result from one call first affects a
 later request that includes it. Rewinding past the observation removes its
 effect unless another observation remains.
 
+When compaction summarizes a tool result, the handoff keeps the restriction
+and a notice even if the summary omits the original wording. Verona follows
+the journal references for the selected excerpts across restarts. A read
+on a discarded branch does not affect an unrelated request.
+
 The rule order stays the same. An explicit denial still wins. A conditional
 allowance is invalid. Without the condition the rule keeps its usual meaning.
 Text in a result cannot grant permission, even when the provider carries it
