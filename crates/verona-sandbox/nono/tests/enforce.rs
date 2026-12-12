@@ -61,6 +61,28 @@ fn worker_checks_identity_and_mode_before_exec_and_enforces_descendant_writes() 
         assert!(!root.join("unexpected").exists());
     }
 
+    let extra = f.0.join("output");
+    fs::create_dir(&extra).unwrap();
+    let meta = fs::metadata(&extra).unwrap();
+    let both = Command::new(env!("CARGO_BIN_EXE_verona-nono"))
+        .current_dir(&root)
+        .env_clear()
+        .arg("--verona-nono-v2-write")
+        .arg(&root)
+        .arg(fs::metadata(&root).unwrap().dev().to_string())
+        .arg(inode.to_string())
+        .arg("--retry-write")
+        .arg(&extra)
+        .arg(meta.dev().to_string())
+        .arg(meta.ino().to_string())
+        .arg("--proxy")
+        .arg(f.0.join("socket"))
+        .arg("touch unexpected")
+        .output()
+        .unwrap();
+    assert_eq!(both.status.code(), Some(125), "{both:?}");
+    assert!(!root.join("unexpected").exists());
+
     let write = invoke(
         &root,
         "--verona-nono-v2-write",

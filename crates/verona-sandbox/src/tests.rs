@@ -79,6 +79,7 @@ fn only_exact_dns_names_can_be_configured() {
             enabled: true,
             worker: Some("/bin/sh".into()),
             network: BTreeMap::from([(domain.into(), NetworkRule::Allow)]),
+            ..Settings::default()
         };
         assert!(settings.configured(workspace.path()).is_err(), "{domain}");
     }
@@ -96,6 +97,7 @@ fn only_an_explicit_answer_can_satisfy_ask() {
             ("offline.example".into(), NetworkRule::Deny),
             ("reader.example".into(), NetworkRule::Allow),
         ]),
+        ..Settings::default()
     };
     let sandbox = settings.configured(workspace.path()).unwrap().unwrap();
     let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
@@ -153,4 +155,25 @@ proptest! {
             prop_assert_eq!(sandbox.network_rule(&other), NetworkRule::Deny);
         }
     }
+}
+
+#[test]
+fn write_retries_require_an_offline_original() {
+    let workspace = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let sandbox = Settings {
+        enabled: true,
+        worker: Some("/bin/sh".into()),
+        retry_write_root: Some(scratch.path().into()),
+        network: BTreeMap::from([("docs.example".into(), NetworkRule::Allow)]),
+    }
+    .configured(workspace.path())
+    .unwrap()
+    .unwrap();
+    let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
+    let ordinary = sandbox.bind(env.clone(), Mode::Default);
+    assert!(sandbox.write_offer(&ordinary, Mode::Default).is_some());
+    let online = sandbox.bind_egress(env, Mode::Default, "docs.example", "op", None);
+    assert!(online.egress.is_some());
+    assert!(sandbox.write_offer(&online, Mode::Default).is_none());
 }

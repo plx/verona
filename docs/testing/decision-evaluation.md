@@ -342,7 +342,8 @@ The scheduler can record model-proposed actions before asking a human or
 launching a tool. This includes actions allowed and denied by local rules.
 The observer never supplies permission, adds a grant or changes a prompt.
 The [frozen trial](decision-evaluation/final.md) explains why assessments
-must remain observational.
+must remain observational. The [offline calibration check](decision-evaluation/calibration.md)
+compares raw Snap eligibility probabilities with the independent labels.
 
 ### Enable a bounded sample
 

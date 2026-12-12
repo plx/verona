@@ -1,0 +1,86 @@
+{
+  "request": {
+    "model": "team-chat",
+    "stream": true,
+    "store": false,
+    "include": [
+      "reasoning.encrypted_content"
+    ],
+    "input": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "What is six times seven?"
+          }
+        ]
+      }
+    ]
+  },
+  "events": [
+    {
+      "type": "response.created",
+      "sequence_number": 0,
+      "response": {
+        "id": "resp_azure_fixture",
+        "object": "response",
+        "model": "gpt-fixture-snapshot",
+        "status": "in_progress",
+        "output": []
+      }
+    },
+    {
+      "type": "response.completed",
+      "sequence_number": 1,
+      "response": {
+        "id": "resp_azure_fixture",
+        "object": "response",
+        "model": "gpt-fixture-snapshot",
+        "status": "completed",
+        "output": [
+          {
+            "type": "reasoning",
+            "id": "rs_azure_fixture",
+            "status": "completed",
+            "summary": [
+              {
+                "type": "summary_text",
+                "text": "Used multiplication."
+              }
+            ],
+            "encrypted_content": "synthetic-reasoning",
+            "azure_extension": {
+              "revision": 2
+            }
+          },
+          {
+            "type": "message",
+            "id": "msg_azure_fixture",
+            "role": "assistant",
+            "status": "completed",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "42",
+                "annotations": []
+              }
+            ]
+          }
+        ],
+        "usage": {
+          "input_tokens": 12,
+          "input_tokens_details": {
+            "cached_tokens": 4
+          },
+          "output_tokens": 5,
+          "output_tokens_details": {
+            "reasoning_tokens": 3
+          },
+          "total_tokens": 17
+        }
+      }
+    }
+  ]
+}

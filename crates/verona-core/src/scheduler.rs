@@ -5,6 +5,7 @@
 //! Results are appended in model call order even if reads finish out of order.
 
 mod egress;
+mod escalation;
 mod file_changes;
 mod handoff;
 mod progress;
@@ -238,6 +239,7 @@ struct Pending<'a> {
     denied: Option<String>,
     context: ToolContext,
     diagnostic_paths: Vec<DiagnosticTarget>,
+    retry: Option<escalation::Retry>,
 }
 
 impl Pending<'_> {
@@ -528,9 +530,15 @@ impl AgentLoop {
                     continue;
                 }
             }
-            let results = self
+            let mut results = self
                 .execute_tools(&mut pending, invocation, interrupted, invocations)
                 .await?;
+            if let Some(retry) = self
+                .retry_shell(&mut pending, &mut results, invocation, &spiller)
+                .await?
+            {
+                operations[batch[0].0].push(retry);
+            }
             if self.activation(batch[0].1) {
                 cause = self.settle_capabilities(&pending, results, group, &spiller)?;
                 continue;
@@ -1086,6 +1094,7 @@ impl AgentLoop {
             denied,
             context,
             diagnostic_paths,
+            retry: None,
         })
     }
 
@@ -1618,6 +1627,12 @@ impl AgentLoop {
         let mut source_refs = vec![SourceRef::Operation {
             operation_id: op.id,
         }];
+        if let Some(retry) = &op.retry {
+            drafts.push(retry.release(&self.session, op, cause));
+            source_refs.push(SourceRef::Operation {
+                operation_id: retry.original,
+            });
+        }
         if let ResultContext::Tool(Some(event)) = &context
             && matches!(end, End::Known)
             && !result.is_error

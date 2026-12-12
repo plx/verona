@@ -400,6 +400,40 @@ loopback origin fixture.
 The [comparison](../crates/verona-sandbox/tests/comparison/README.md)
 records the platform tests and the rationale for building nono separately.
 
+### Review one denied write
+
+To allow a person to approve one retry, install the current worker and set
+`retry_write_root` in the host's `[sandbox]` section. Use the absolute path
+of an existing, dedicated output directory outside the workspace. It cannot
+contain the workspace or the worker. Leave this setting out to disable
+retries.
+
+```toml
+[sandbox]
+enabled = true
+worker = "/home/me/.local/bin/verona-nono"
+retry_write_root = "/home/me/reviewed-outputs"
+```
+
+An unsuccessful shell command that reports “Permission denied” or
+“Operation not permitted” can trigger a question in an interactive session,
+such as a client connected to `verona serve --stdio`. These diagnostics are
+only hints. The command cannot choose or change the proposed directory.
+A command that requested `egress` never receives a write retry.
+
+Read the command, working directory and proposed grant before answering.
+**The entire command runs again.** The first attempt may already have made
+changes. Approval gives the command and its children read and write access
+to the whole named directory for that retry. Keep credentials, private data
+and unrelated files out of it.
+
+Only a live answer authorizes the retry. A shell allow rule or bypass mode
+still requires that answer. Headless runs keep the original failure. A
+changed directory or a change to session controls invalidates the pending
+request. The journal records the original failure, a distinct retry
+operation and the grant that expires when the retry settles. A later
+command needs its own review.
+
 ## Run shell tools in a container or micro-VM from Rust
 
 On Unix, a host application can pass a `verona_exec::mounted::MountedEnvironment` to the usual tools. Select a trusted, preloaded Linux image with `/bin/sh` and `/usr/bin/env`. Install the local runtime separately. The standard CLI still uses the local environment.

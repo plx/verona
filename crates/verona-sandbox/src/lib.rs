@@ -5,6 +5,7 @@
 //! Keeping that dependency in its own Cargo workspace also keeps its JSON
 //! ordering feature out of provider requests and the client protocol.
 
+pub mod escalation;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod proxy;
 
@@ -47,6 +48,8 @@ pub struct Settings {
     pub worker: Option<PathBuf>,
     /// Exact lowercase DNS names. No patterns, subdomain inheritance or ambient access.
     pub network: BTreeMap<String, NetworkRule>,
+    /// Optional additional directory a person may approve for one retry.
+    pub retry_write_root: Option<PathBuf>,
 }
 
 /// Validated launcher bound to a single workspace, independent of tool arguments.
@@ -57,6 +60,7 @@ pub struct Sandbox {
     device: u64,
     inode: u64,
     network: BTreeMap<String, NetworkRule>,
+    retry: Option<escalation::WriteGrant>,
 }
 
 impl Settings {
@@ -70,6 +74,11 @@ impl Settings {
             return Err(io::Error::other("sandbox.network requires sandbox.enabled"));
         }
         if !self.enabled {
+            if self.retry_write_root.is_some() {
+                return Err(io::Error::other(
+                    "sandbox.retry_write_root requires an enabled sandbox",
+                ));
+            }
             return Ok(None);
         }
         let worker = self.worker.as_deref().ok_or_else(|| {
@@ -89,6 +98,9 @@ impl Settings {
             ));
         }
         sandbox.network.clone_from(&self.network);
+        if let Some(root) = &self.retry_write_root {
+            sandbox.configure_retry(root)?;
+        }
         Ok(Some(sandbox))
     }
 
@@ -148,6 +160,7 @@ impl Sandbox {
             device: meta.dev(),
             inode: meta.ino(),
             network: BTreeMap::new(),
+            retry: None,
         })
     }
 
