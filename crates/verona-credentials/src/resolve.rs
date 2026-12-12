@@ -744,6 +744,7 @@ mod tests {
             env(&[
                 ("ANTHROPIC_API_KEY", "a"),
                 ("OPENAI_API_KEY", "o"),
+                ("GEMINI_API_KEY", "g"),
                 ("OPENROUTER_API_KEY", "r"),
                 ("SUBQUADRATIC_API_TOKEN", "q"),
                 ("SUBQ_API_KEY", "fallback"),
@@ -752,6 +753,7 @@ mod tests {
         for (provider, value, var) in [
             ("anthropic", "a", "ANTHROPIC_API_KEY"),
             ("openai", "o", "OPENAI_API_KEY"),
+            ("google", "g", "GEMINI_API_KEY"),
             ("openrouter", "r", "OPENROUTER_API_KEY"),
             ("subq", "q", "SUBQUADRATIC_API_TOKEN"),
         ] {

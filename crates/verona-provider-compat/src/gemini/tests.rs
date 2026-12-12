@@ -72,7 +72,10 @@ async fn incomplete_or_ambiguous_tool_calls_are_never_a_complete_turn() {
         json!({"name":"read","partialArgs":[]}),
         json!({"name":"","args":{}}),
     ] {
-        let response=one_frame(json!({"candidates":[{"content":{"parts":[{"functionCall":call}]},"finishReason":"STOP"}]})).await;
+        let response = one_frame(json!({
+            "candidates":[{"content":{"parts":[{"functionCall":call}]},"finishReason":"STOP"}]
+        }))
+        .await;
         assert!(response.is_err());
     }
     let call = json!({"functionCall":{"name":"read","args":{},"id":"same"}});
@@ -229,4 +232,28 @@ fn google_rpc_errors_classify_keys_context_and_retry_without_echoing_untrusted_d
         classify(json!({"status":"DEADLINE_EXCEEDED"})),
         ProviderError::Network(_)
     ));
+}
+
+#[tokio::test]
+async fn cancellation_between_native_frames_retains_the_partial_answer() {
+    let part = json!({"candidates":[{"content":{"parts":[{"text":"partial"}]}}]});
+    let chunks =
+        iter([Ok(format!("data: {part}\n\n").into_bytes())]).chain(futures::stream::pending());
+    let cancel = CancelToken::new();
+    let mut stream = decoded_stream(decoder(), chunks, cancel.clone());
+    while let Some(Ok(event)) = stream.next().await {
+        if matches!(
+            event,
+            verona_provider::event::ProviderEvent::BlockDelta { .. }
+        ) {
+            cancel.cancel();
+            break;
+        }
+    }
+    let Some(Err(ProviderError::StreamInterrupted { cause, decoded })) = stream.next().await else {
+        panic!("expected an interrupted response")
+    };
+    assert_eq!(*cause, ProviderError::Cancelled);
+    assert_eq!(decoded.blocks, [ContentBlock::text("partial")]);
+    assert!(stream.next().await.is_none());
 }

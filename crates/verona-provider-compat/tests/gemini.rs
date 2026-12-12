@@ -305,3 +305,86 @@ async fn invalid_requests_and_cancellation_never_reach_the_server() {
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[test]
+fn lowering_maps_native_controls_media_and_cache_evidence() {
+    use verona_content::block::{DocumentBlock, ImageBlock, MediaSource};
+    use verona_provider::request::CacheBreakpoint;
+    let adapter = GeminiClient::new().unwrap();
+    let mut request = question();
+    request.preamble.system[0].cache_breakpoint = Some(CacheBreakpoint::default());
+    request.output.stop_sequences = vec!["<done>".into()];
+    request.output_schema = Some(json!({"type":"object","properties":{"value":{"type":"string"}}}));
+    request.tool_choice = ToolChoice::None;
+    let inline = |mime: &str| MediaSource::Base64 {
+        media_type: mime.to_owned(),
+        data: "YQ==".into(),
+    };
+    request.items[0].item.content.push(
+        ImageBlock {
+            source: inline("image/png"),
+        }
+        .into(),
+    );
+    request.items[0].item.content.push(
+        DocumentBlock {
+            source: inline("application/pdf"),
+            title: None,
+            context: None,
+            enable_citations: false,
+        }
+        .into(),
+    );
+    let (prepared, body) = lower(&adapter, &request);
+    assert!(matches!(
+        prepared.transformations[0].change,
+        Change::CacheBreakpointDropped { .. }
+    ));
+    assert_eq!(
+        body["contents"][0]["parts"][1]["inlineData"]["mimeType"],
+        "image/png"
+    );
+    assert_eq!(
+        body["contents"][0]["parts"][2]["inlineData"]["mimeType"],
+        "application/pdf"
+    );
+    assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"], "NONE");
+    let generation = &body["generationConfig"];
+    assert_eq!(generation["stopSequences"], json!(["<done>"]));
+    assert_eq!(generation["responseMimeType"], "application/json");
+    assert_eq!(
+        generation["responseJsonSchema"],
+        request.output_schema.clone().unwrap()
+    );
+    request.model = "gemini-2.5-flash-lite".into();
+    assert!(adapter.lower(&request).is_err());
+    request.reasoning = Some(ReasoningControls {
+        budget_tokens: Some(512),
+        ..Default::default()
+    });
+    let (_, body) = lower(&adapter, &request);
+    assert_eq!(
+        body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+        512
+    );
+    request.parallel_tool_calls = Some(false);
+    request.tool_choice = ToolChoice::Required;
+    assert!(adapter.lower(&request).is_err());
+}
+
+#[tokio::test]
+async fn redirects_never_receive_the_google_key() {
+    let original = MockServer::start().await;
+    let destination = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", destination.uri()))
+        .expect(1)
+        .mount(&original)
+        .await;
+    let adapter = client(&original);
+    let error = answer(&adapter, adapter.lower(&question()).unwrap())
+        .await
+        .unwrap_err();
+    assert!(!error.is_retryable());
+    assert!(destination.received_requests().await.unwrap().is_empty());
+}

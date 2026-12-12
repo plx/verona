@@ -90,7 +90,7 @@ pub(super) fn response(
             ProviderError::ContextTooLong(detail)
         }
         (Some(408 | 504), _) | (_, Some("DEADLINE_EXCEEDED")) => ProviderError::Network(detail),
-        (Some(400..=499), _)
+        (Some(300..=499), _)
         | (_, Some("INVALID_ARGUMENT" | "NOT_FOUND" | "FAILED_PRECONDITION")) => {
             ProviderError::InvalidRequest(detail)
         }

@@ -28,7 +28,6 @@ fn media(source: &MediaSource) -> Result<Value, LowerError> {
         MediaSource::Base64 { media_type, data } => {
             Ok(json!({"inlineData":{"mimeType":media_type,"data":data}}))
         }
-        MediaSource::Text { text, .. } => Ok(json!({"text":text})),
         _ => Err(unsupported("non-inline Gemini media")),
     }
 }
@@ -40,7 +39,10 @@ fn ordinary(block: &ContentBlock) -> Result<Value, LowerError> {
         ContentBlock::Document(doc)
             if doc.title.is_none() && doc.context.is_none() && !doc.enable_citations =>
         {
-            media(&doc.source)
+            match &doc.source {
+                MediaSource::Text { text, .. } => Ok(json!({"text":text})),
+                source => media(source),
+            }
         }
         _ => Err(unsupported(
             "unsupported Gemini content block or annotation",
@@ -86,6 +88,7 @@ impl History {
         match block {
             ContentBlock::ToolCall(call) => {
                 if !valid_function(&call.name)
+                    || call.id.trim().is_empty()
                     || !call.arguments.is_object()
                     || call.caller.is_some()
                     || call.toolset.is_some()

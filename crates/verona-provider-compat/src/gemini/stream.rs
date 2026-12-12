@@ -269,7 +269,7 @@ impl Decoder {
         let reason = match reason {
             "STOP" if !self.calls.is_empty() => StopReason::ToolUse,
             "STOP" if self.visible => StopReason::EndTurn,
-            "STOP" => return Err(self.broken("empty Gemini candidate")),
+            "STOP" => return Err(self.broken("Gemini candidate has no visible answer")),
             _ if !self.calls.is_empty() => return Err(self.broken("incomplete Gemini tool round")),
             "MAX_TOKENS" => StopReason::MaxOutputTokens,
             "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" => {
