@@ -181,6 +181,21 @@ fn only_the_requested_body_and_recorded_map_are_required() {
 }
 
 #[test]
+fn a_malformed_map_cannot_print_its_contents_in_a_diagnostic() {
+    let (_, writer, id) = prepared_input(b"request", Some(br#""private-map-sentinel""#));
+    let error = writer
+        .reader()
+        .invocation_at(id, writer.head())
+        .unwrap_err();
+    assert!(matches!(error, ApiError::Json(_)));
+    for message in [error.to_string(), format!("{error:?}")] {
+        assert!(!message.contains("private-map-sentinel"));
+        assert!(message.contains("source map"));
+        assert!(message.contains(&id.to_string()));
+    }
+}
+
+#[test]
 fn unknown_dispatch_preserves_opaque_input_without_claiming_receipt() {
     let (_, mut writer, id) = prepared_input(b"\xff\x00\x80", None);
     let reader = writer.reader();

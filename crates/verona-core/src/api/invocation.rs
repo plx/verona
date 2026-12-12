@@ -7,7 +7,7 @@ use verona_model::{
 };
 use verona_provider::adapter::SourceMap;
 
-use super::{ApiError, SessionReader, transcript::read_object};
+use super::{ApiError, SessionReader};
 
 /// An invocation as recorded through a particular event (spec 13.3).
 /// Both the request and its source map can contain private session data.
@@ -59,7 +59,18 @@ impl SessionReader {
         let source_map = record
             .input
             .source_map_ref
-            .map(|reference| read_object(self.objects.as_ref(), reference))
+            .map(|reference| {
+                let object = self.object(reference)?;
+                // A type error can quote the offending value. Keep its location
+                // for diagnosis, but never put private map bytes into the error.
+                serde_json::from_slice(&object.bytes).map_err(|error| {
+                    ApiError::Json(serde::de::Error::custom(format_args!(
+                        "invalid source map for invocation {id} at line {} column {}",
+                        error.line(),
+                        error.column()
+                    )))
+                })
+            })
             .transpose()?;
         Ok(Some(FrozenInvocation {
             as_of_seq: through,
