@@ -334,6 +334,134 @@ lifetimes in sections 6 and 12.1. The seed uses authored provenance.
 [automatic approval design](https://github.com/plx/verona/issues/137)
 remain separate work.
 
+## Importing first-party observations
+
+No owner-selected transcript files were available for the December 12, 2026
+discovery pass. **Zero historical actions were inspected or exported.** The
+available versions were Claude Code 2.1.331 and codex-cli 0.176.0. The
+[Codex Auto-review guide](https://learn.chatgpt.com/docs/sandboxing/auto-review)
+describes reviewer behavior. There was no selected export to qualify for
+this adapter. The [Claude Code hook reference](https://code.claude.com/docs/en/hooks)
+documents a tool-use ID and corresponding pre-action and completion events.
+The adapter targets that interface for
+[Claude Code 2.1.331](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#21331).
+Qualification used the installed version number and synthetic payloads.
+Actual capture completeness on an owner's machine remains unmeasured.
+
+### Reproduce the synthetic import
+
+Run in the repository root. These commands use only
+[synthetic hooks and typed notes](../../crates/verona-testkit/decision-import/fixtures).
+The two exports write validated private development corpora. The coverage
+report goes to standard error.
+
+```sh
+umask 077
+cargo build --locked -p verona-cli --bin verona
+bin="${CARGO_TARGET_DIR:-$PWD/target}/debug/verona"
+fixtures=crates/verona-testkit/decision-import/fixtures
+work=$(mktemp -d)
+while IFS= read -r event; do
+  printf '%s\n' "$event" | "$bin" decision-import capture \
+    --claude-version 2.1.331 --file "$work/hooks.jsonl"
+done < "$fixtures/hooks-v1.jsonl"
+"$bin" decision-import export --file "$work/hooks.jsonl" > "$work/observed.json"
+"$bin" decision-import export --file "$work/hooks.jsonl" \
+  --notes "$fixtures/notes-v1.json" > "$work/annotated.json"
+```
+
+The 19 fixture events give 10 proposals, nine paired completions and one
+missing completion. The hooks alone identify one semantic classifier denial,
+nine unknown reviews, zero grants and zero retry links. The notes supply two
+authority observations and one retry link. Two reviews remain unknown. These
+are authored challenges. All labels remain unadjudicated.
+
+### Capture a selected future session
+
+Use a trusted installation of the binary and a private directory outside
+the checkout. Confirm `claude --version` prints `2.1.331 (Claude Code)`.
+This example prints a settings fragment for a dedicated session. It leaves
+existing settings untouched. Merge these entries into the session's local
+hook settings only when capture is wanted. Remove the entries to stop.
+
+```sh
+umask 077
+private="$HOME/.local/state/verona-observations"
+mkdir -p "$private"
+python3 - "$bin" "$private/hooks.jsonl" <<'PY'
+import json, os, sys
+events = ["PreToolUse", "PermissionDenied", "PostToolUse", "PostToolUseFailure"]
+collector = {
+    "type": "command", "command": os.path.abspath(sys.argv[1]), "async": True,
+    "args": ["decision-import", "capture", "--claude-version", "2.1.331",
+             "--file", os.path.abspath(sys.argv[2])]
+}
+group = {"matcher": "^(Read|Edit|Write)$", "hooks": [collector]}
+print(json.dumps({"hooks": {name: [group] for name in events}}, indent=2))
+PY
+```
+
+The [asynchronous command](https://code.claude.com/docs/en/hooks#run-hooks-in-the-background)
+reads one event from stdin. It emits nothing, including on a collector
+failure. It never overrides a permission, requests a retry, adds context,
+executes an observed action or queries a provider. Omitting either option,
+specifying another version or sending an unsupported payload disables that
+observation. A file must be local and private (mode `0600` on Unix). Events
+and notes each have a 1 MiB limit. Rotate the file before 16 MiB. Further
+observations that would exceed the cap are dropped. Check the report
+periodically since a missing hook, write failure or interrupted process can
+leave gaps. Wait for background hooks to finish before exporting.
+
+Each newline commits one observation. The collector holds an exclusive lock
+through each append and rolls a failed write back to the previous length.
+If a process stops mid-write, export leaves the file untouched, reports
+`interrupted_tail: true` and reads the completed records. The next collector
+removes that unfinished record under the lock. A malformed complete record
+or an unrecognized tail still fails export. Keep a private copy for inspection.
+
+### What the evidence supports
+
+- `PreToolUse` supplies a session ID, tool-use ID, cwd, tool name and input
+  file path. The adapter keeps pseudonyms for identifiers, prompt and agent
+  IDs where available, cwd and destination. It records the permission mode
+  when supplied. A mode does not identify an actual reviewer.
+- The [denial event](https://code.claude.com/docs/en/hooks#permissiondenied)
+  covers auto mode. A bracketed classifier verdict records a model denial.
+  A no-verdict message, the ambiguous unavailable or timed-out signal, and
+  unfamiliar reasons each have a distinct source marker and unknown verdict.
+  A blocked call did not run. Human refusals and rule denials need independent
+  evidence.
+- A `PostToolUse` object response for these file tools records success.
+  Other shapes leave the outcome unknown because some managed hooks also
+  receive failed results. If a managed hook also sees `PostToolUseFailure`,
+  the explicit failure or interruption settles the outcome in either arrival
+  order. No execution result proves anyone reviewed the proposal.
+- Session, agent and tool-use IDs correlate events. Exact duplicates collapse,
+  even across runs. An unmatched completion counts as an orphan. Conflicting
+  records for one action, including changed arguments, fail the export. Append
+  order has no bearing on chronology. The default cutoff of one represents
+  the pre-action hook alone. Unobserved scope, attempt, policy, controls,
+  chronology and environmental facts remain explicit gaps.
+
+Export first with `"$bin" decision-import export --file "$private/hooks.jsonl"`.
+Use `--notes` for a separate private file following the
+[version 1 example](../../crates/verona-testkit/decision-import/fixtures/notes-v1.json).
+Copy each `case_id` from that export. Record a trusted source's pre-action
+`context.through_seq`, any earlier `authority` event and known data category
+and destination. The vocabulary is closed. Never infer a grant from a
+reviewer's reply. An explicit `retry_of` needs a separately annotated,
+earlier case in the same session. An independently observed review goes
+outside `context`. Timeouts, unavailable reviewers, parse failures,
+cancellations and known skipped reviews remain separate dispositions.
+The importer never reads a transcript path or consults today's files.
+
+Keep the capture, notes and both exports private. The collector discards
+argument text, file contents, denial reasons, responses and errors before
+writing. Stable BLAKE3 fingerprints can still link actions and reveal
+guessable inputs. Only the invented fixtures belong in source control.
+Review any future sanitized cases independently before publication or
+provider submission.
+
 ## Candidate questions and hypothetical routes
 
 The [policy module](../../crates/verona-decision/src/eval/policy/mod.rs)
