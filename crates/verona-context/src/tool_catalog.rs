@@ -79,8 +79,8 @@ pub struct ToolReceipt {
     pub available: BTreeSet<String>,
     /// Ordered tools included in the epoch's preamble before model selection.
     pub included: Vec<String>,
-    /// Ordered definitions that have locations in the lowered request. Unknown
-    /// for older invocations with no source map.
+    /// Ordered definitions that have locations in the lowered request, including
+    /// scoped tool loads. Unknown for older invocations with no source map.
     pub prepared: Option<Vec<String>>,
     /// Prepared definitions confirmed by provider acknowledgement or response.
     /// Unknown until receipt is established, including after a transport error.
@@ -148,12 +148,22 @@ impl ToolReceipt {
                 .iter()
                 .map(|mapping| &mapping.source)
                 .collect();
-            snapshot
+            let mut names: Vec<_> = snapshot
                 .tools
                 .iter()
                 .filter(|tool| sources.contains(&tool.source))
                 .map(|tool| tool.spec.name().to_owned())
-                .collect()
+                .collect();
+            for name in map
+                .mappings()
+                .iter()
+                .filter_map(|mapping| mapping.loaded_tool.as_ref())
+            {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+            names
         });
         let sent = if invocation.model_received() {
             prepared.clone()

@@ -342,6 +342,7 @@ impl SourceMap {
             pointer: pointer.into(),
             source,
             block,
+            loaded_tool: None,
         });
     }
 
@@ -349,6 +350,22 @@ impl SourceMap {
     #[must_use]
     pub fn mappings(&self) -> &[SourceMapping] {
         &self.mappings
+    }
+
+    /// Link mapped capability sources to their logical tool names in sequence
+    /// order. This works for inline declarations and fallback manuals alike.
+    pub fn record_tool_loads(&mut self, request: &CanonicalRequest) {
+        let loads: std::collections::BTreeMap<_, _> = request
+            .items
+            .iter()
+            .filter_map(|item| {
+                let load = item.tool_load.as_ref()?;
+                Some((&item.source, &load.name))
+            })
+            .collect();
+        for mapping in &mut self.mappings {
+            mapping.loaded_tool = loads.get(&mapping.source).copied().cloned();
+        }
     }
 
     /// The mapping for exactly `pointer`, if any.
@@ -377,6 +394,9 @@ pub struct SourceMapping {
     /// The block within that element's item, when the part is one block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<usize>,
+    /// Qualified name for a tool capability delivered at this location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded_tool: Option<String>,
 }
 
 /// A material change an adapter made while lowering (spec section 13.2).

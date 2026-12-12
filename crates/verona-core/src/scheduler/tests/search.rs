@@ -74,6 +74,21 @@ async fn manual_and_native_dispatch_share_one_scoped_load_and_the_real_operation
     assert_eq!(loads.len(), 1);
     assert_eq!(loads[0].base.retention, Retention::Region);
     let epoch = agent.session.epoch().unwrap();
+    for invocation in state.invocations.records() {
+        let receipt =
+            verona_context::tool_catalog::ToolReceipt::read(agent.session.store(), invocation)
+                .unwrap();
+        assert!(!receipt.included.iter().any(|name| name == "probe"));
+        assert_eq!(
+            receipt
+                .sent
+                .unwrap()
+                .iter()
+                .filter(|name| name.as_str() == "probe")
+                .count(),
+            usize::from(invocation.input.invocation_id != outcome.invocations[0])
+        );
+    }
     assert!(
         state
             .invocations

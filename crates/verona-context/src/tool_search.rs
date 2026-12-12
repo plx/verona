@@ -115,23 +115,21 @@ impl Search {
                 "expected a nonblank query of at most 256 bytes",
             ));
         }
+        let exact = self.0.get(query.trim());
         let query = query.trim().to_lowercase();
         let words: Vec<_> = query.split_whitespace().collect();
         // Exact names win even when a common term fills the first page.
-        let exact = self.0.get(query.as_str());
-        let candidates = exact
-            .into_iter()
-            .chain(self.0.definitions().iter().filter(|tool| {
-                if tool.name == query {
-                    return false;
-                }
-                let text = format!("{} {}", tool.name, tool.description).to_lowercase();
-                words.iter().all(|word| text.contains(word))
-            }));
+        let candidates = exact.map_or_else(|| self.0.definitions(), std::slice::from_ref);
         let mut remaining = DEFINITION_BYTES;
         let mut names = Vec::new();
         let mut oversized = false;
         for tool in candidates {
+            if exact.is_none() {
+                let text = format!("{} {}", tool.name, tool.description).to_lowercase();
+                if !words.iter().all(|word| text.contains(word)) {
+                    continue;
+                }
+            }
             let size = serde_json::to_vec(tool)
                 .map_err(|e| ToolError::failed(e.to_string()))?
                 .len();
@@ -204,5 +202,74 @@ impl Tool for Dispatch {
         Err(ToolError::failed(
             "call_tool needs an active tool load in the current session",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog(names: &[(&str, usize)]) -> Search {
+        let definitions: Vec<_> = names
+            .iter()
+            .map(|(name, bytes)| {
+                verona_tools::tool::ToolDefinition::new(
+                    *name,
+                    "x".repeat(*bytes),
+                    json!({"type":"object"}),
+                )
+            })
+            .collect();
+        Search(serde_json::from_value(json!(definitions)).unwrap())
+    }
+
+    #[test]
+    fn byte_limits_apply_to_query_and_whole_definitions_without_partial_schemas() {
+        let search = catalog(&[
+            ("tool_1", 40_000),
+            ("tool_2", 40_000),
+            ("tool_3", 100),
+            ("tool_large", DEFINITION_BYTES),
+        ]);
+        assert_eq!(search.matches("tool").unwrap(), ["tool_1", "tool_3"]);
+        assert!(search.matches("tool_large").is_err());
+        assert!(search.matches(&"é".repeat(129)).is_err());
+        assert_eq!(search.matches(&"é".repeat(128)).unwrap(), [] as [&str; 0]);
+        assert!(search.matches(" \n ").is_err());
+    }
+
+    #[test]
+    fn exact_qualified_names_load_only_that_definition_even_when_beyond_the_match_limit() {
+        let search = catalog(&[("tool_1", 1), ("tool_2", 1), ("tool_3", 1), ("Tool", 1)]);
+        assert_eq!(search.matches("Tool").unwrap(), ["Tool"]);
+        assert_eq!(
+            search.matches("tool").unwrap(),
+            ["tool_1", "tool_2", "tool_3"]
+        );
+    }
+
+    #[tokio::test]
+    async fn raw_registry_dispatch_cannot_delegate_and_there_is_no_automatic_binding_on_resume() {
+        let mut tools = Arc::new(ToolRegistry::new());
+        let mut preamble = Preamble::default();
+        preamble
+            .system
+            .push(verona_provider::request::SystemBlock::new(
+                "preamble:optional-tools",
+                DeferredTools::INDEX,
+            ));
+        install(&preamble, &DeferredTools::default(), &mut tools).unwrap();
+        assert!(tools.is_empty());
+        declare(&mut preamble, &tools);
+        install(&preamble, &DeferredTools::default(), &mut tools).unwrap();
+        let result = tools
+            .call(
+                DISPATCH,
+                &ToolContext::new("call"),
+                json!({"name":"tool_search","arguments":{}}),
+            )
+            .await;
+        assert!(result.is_error);
+        assert!(install(&preamble, &DeferredTools::default(), &mut tools).is_err());
     }
 }

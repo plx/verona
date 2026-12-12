@@ -142,13 +142,21 @@ Before dispatch, Verona compares the estimated request size with the resolved mo
 
 The journal records the pressure measurement, policy version, estimated rebill and entry IDs behind each summary. Use `verona inspect --session <id> diff revisions <before> <after>` to see which entries an authored summary replaced. An input too large to carry, or a compaction role that cannot produce a fitting text handoff, stops the turn and leaves the previous working context available.
 
+### Find and load deferred tools
+
+In a new session with a deferred catalogue, the model can call `tool_search` with `{"query":"calendar meeting"}`. Verona matches every word against the qualified name and description, ignoring case. An exact qualified name selects only that tool. A query can be up to 256 bytes. Each search loads at most three complete definitions in catalogue order, with a combined limit of 64 KiB of serialized definitions. Narrow the query to find a specific tool.
+
+Wait for the search result before using a match. Supported Claude models receive an [inline tool definition](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages) at a legal system turn. OpenAI Responses uses [client-executed tool search](https://developers.openai.com/api/docs/guides/tools-tool-search) on GPT-5.4 and later GPT models. When a native definition cannot be placed, Verona supplies a manual. Follow it with `call_tool`, for example `{"name":"mcp__notes__archive","arguments":{"id":"meeting-7"}}`.
+
+Both routes use the target’s ordinary permission checks. A load belongs to the current region. It survives a restart on that path and expires when the region leaves context. If the live implementation’s recorded definition has changed, open a new session to use it. Sessions created before tool search keep their original tools.
+
 ### Defer tool definitions in an embedding
 
-Use `RequestPreamble::assemble_with_deferred(&prompt, &registry, |tool| matches!(tool.origin(), ToolOrigin::Mcp { .. }))` to keep MCP schemas out of an epoch's requests. The predicate receives each registered tool, so you can also select individual qualified names. Ordinary `RequestPreamble::assemble` still declares the entire registry.
+Use `RequestPreamble::assemble_with_deferred(&prompt, &registry, |tool| matches!(tool.origin(), ToolOrigin::Mcp { .. }))` to keep MCP schemas out of the epoch’s preamble. The predicate receives each registered tool, so you can also select individual qualified names. Ordinary `RequestPreamble::assemble` still declares the entire registry.
 
-With deferral enabled, one fixed index line covers the group. Adding a deferred tool leaves the other definitions and the provider's cached prefix unchanged. The stored epoch retains the complete deferred definitions and model variants through `deferred_tools()`. A model cannot call a deferred tool directly. This selection alone does not install a search or loading tool.
+With deferral enabled, one fixed index line covers the group. Adding a deferred tool leaves the other definitions and the provider's cached prefix unchanged. The stored epoch retains the complete deferred definitions and model variants through `deferred_tools()`. When starting the agent loop, leave the names `tool_search` and `call_tool` free for the host. The loop installs both functions before freezing the epoch, including when the deferred catalogue is empty. Child tool restrictions apply to the functions and the searchable inventory.
 
-For a recorded invocation, `verona_context::tool_catalog::ToolReceipt::read(store, record)` lists the available names, epoch declarations, and definitions mapped to the prepared request. The sent list stays unknown until the provider acknowledges or answers the request. A missing source map also leaves it unknown. [Invocation inputs and delivery evidence](spec/data-model.md#131-working-context-is-not-a-complete-api-request)
+For a recorded invocation, `verona_context::tool_catalog::ToolReceipt::read(store, record)` lists the available names, epoch declarations, and definitions mapped to the prepared request. The prepared list includes mapped loads in the sequence, whether delivered as native definitions or manuals. The sent list stays unknown until the provider acknowledges or answers the request. A missing source map also leaves it unknown. [Invocation inputs and delivery evidence](spec/data-model.md#131-working-context-is-not-a-complete-api-request)
 
 For MCP, follow the `snapshot.recorded` events for `mcp:<server>` to inspect changes independently of the frozen request. Read each `snapshot_ref` as a `verona_mcp::catalog::Snapshot` to see the definitions offered before filters, Verona’s resource adapters, the enabled local names and cache hints. Use `ToolOrigin::mcp(server).qualify(name)` to compare a local name with the invocation receipt. Session exports retain these snapshots for offline inspection.
 

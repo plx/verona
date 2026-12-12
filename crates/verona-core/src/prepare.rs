@@ -1277,6 +1277,7 @@ pub(crate) fn freeze_selection(
     hooks.check_fit(input.path, &request, &capabilities)?;
 
     let mut lowered = adapter.lower(&request)?;
+    lowered.source_map.record_tool_loads(&request);
     lowered.transformations.splice(..0, conversions);
 
     let entry_ref = |entry_id| EntryRef {
