@@ -5,6 +5,7 @@
 //! execution resumes it exactly once with the outcome of that operation.
 
 pub mod fixture;
+pub mod monty;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -58,7 +59,7 @@ pub struct HostCall<'a> {
 }
 
 /// The host's response to a suspended call, including a denial or tool error.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostReply {
     /// Script-visible value returned by the tool.
     Value(Value),
@@ -86,11 +87,17 @@ impl std::fmt::Debug for Step {
     }
 }
 
-/// Ownership of a live interpreter while one host call is outstanding.
+/// Ownership of a live interpreter while one or more host calls are outstanding.
 pub trait Suspension: Send {
-    /// Inspect the pending request. Repeated inspection has no external effect.
+    /// Inspect the first pending request. Repeated inspection has no external effect.
     fn call(&self) -> HostCall<'_>;
-    /// Resume with the result of this call.
+    /// Inspect all calls ready together. The host may execute permitted
+    /// calls concurrently, then submit their results in this order using
+    /// [`Self::resume`]. Inspecting a call never dispatches it.
+    fn calls(&self) -> Vec<HostCall<'_>> {
+        vec![self.call()]
+    }
+    /// Resume with the result of the first pending call.
     ///
     /// # Errors
     /// Returns a script or resource failure if execution cannot continue.

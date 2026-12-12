@@ -1,5 +1,7 @@
 //! Scripted scheduling scenarios for #111.
 
+mod assessments;
+mod handoff;
 mod progress;
 mod search;
 mod shadow_capture;

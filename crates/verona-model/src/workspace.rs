@@ -4,6 +4,10 @@
 //! sourced content entry and delegates the cut to the normal rewind validator.
 //! There is deliberately no file restoration method on [`Workspace`].
 
+mod record;
+
+pub use record::{WorkspaceHistory, WorkspaceRefRecorded};
+
 use serde::{Deserialize, Serialize};
 use verona_content::item::{Item, Role};
 
@@ -51,7 +55,7 @@ pub trait Workspace {
 
 /// A live per-session cache for a single workspace. Discard it on restart
 /// unless the host can account for intervening filesystem changes.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Tracker {
     latest: Option<WorkspaceRef>,
 }
@@ -124,7 +128,8 @@ impl WorkspaceCheckpoint {
     /// Rewind to this cut, retaining ordinary lessons and the carry set.
     /// Supply the host's current observation or `None` if it is unavailable.
     /// Only the new context changes. Replay uses the recorded content without
-    /// consulting the backend.
+    /// consulting the backend. If the protocol rules load content objects
+    /// during validation, use [`Self::prepare_rewind`] first.
     ///
     /// # Errors
     /// Rejects a foreign or mismatched checkpoint, an encoding failure, or
@@ -132,12 +137,34 @@ impl WorkspaceCheckpoint {
     pub fn rewind<R: ProtocolRules + ?Sized, G: IdGen>(
         &self,
         state: &SessionState,
-        mut command: Rewind,
+        command: Rewind,
         current: Option<&WorkspaceRef>,
         workspace: &dyn Workspace,
         rules: &R,
         ids: &G,
     ) -> Result<WorkspaceRewind, TransitionError> {
+        let (command, notice) = self.prepare_rewind(state, command, current, workspace, ids)?;
+        Ok(WorkspaceRewind {
+            transition: rewind::rewind(state, command, rules, ids)?,
+            notice,
+        })
+    }
+
+    /// Add any sourced notice to a proposed rewind. A host whose protocol
+    /// rules materialize entries must store the returned JSON bytes before
+    /// passing the command to [`rewind::rewind`] for normal validation.
+    ///
+    /// # Errors
+    /// Rejects a foreign or mismatched checkpoint, invalid basis or an
+    /// encoding failure.
+    pub fn prepare_rewind<G: IdGen>(
+        &self,
+        state: &SessionState,
+        mut command: Rewind,
+        current: Option<&WorkspaceRef>,
+        workspace: &dyn Workspace,
+        ids: &G,
+    ) -> Result<(Rewind, Option<Vec<u8>>), TransitionError> {
         let cut = &self.checkpoint;
         if Some(cut.defined_by.session_id) != state.session_id
             || Some(cut.epoch_id) != state.epoch_id
@@ -168,10 +195,7 @@ impl WorkspaceCheckpoint {
                 },
             ));
         }
-        Ok(WorkspaceRewind {
-            transition: rewind::rewind(state, command, rules, ids)?,
-            notice: notice.map(|(bytes, _)| bytes),
-        })
+        Ok((command, notice.map(|(bytes, _)| bytes)))
     }
 
     fn notice(

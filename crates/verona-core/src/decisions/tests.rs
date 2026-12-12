@@ -1,5 +1,6 @@
 //! Ordinary library consultations, independent writers and durable evidence (#255).
 
+mod authority;
 mod roles;
 
 use super::*;

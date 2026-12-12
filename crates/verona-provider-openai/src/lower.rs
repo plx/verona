@@ -68,6 +68,7 @@ impl From<Rejection> for LowerError {
 
 #[derive(Default)]
 struct Sources {
+    provider: String,
     map: SourceMap,
     changes: Vec<Transformation>,
 }
@@ -142,7 +143,25 @@ pub fn lower_with_catalog(
     request: &CanonicalRequest,
     catalog: &Catalog,
 ) -> Result<LoweredRequest, Rejection> {
-    let supports_reasoning = supports_reasoning(catalog, request.model.as_str());
+    lower_for(
+        request,
+        adapter_info(),
+        supports_reasoning(catalog, request.model.as_str()),
+    )
+}
+
+/// Lower a stateless, streaming Responses request for a named provider (#221).
+/// The adapter ID is the namespace for native data, model options and files.
+/// Only the built-in OpenAI adapter can negotiate its native search protocol.
+///
+/// # Errors
+/// Rejects incompatible history, unsupported settings and invalid wire data.
+pub fn lower_for(
+    request: &CanonicalRequest,
+    adapter: AdapterInfo,
+    supports_reasoning: bool,
+) -> Result<LoweredRequest, Rejection> {
+    let native = adapter.id == PROVIDER;
     request.validate().map_err(Rejection::Protocol)?;
     if request.model.as_str().is_empty() {
         return Err(Rejection::Setting("empty model".into()));
@@ -153,7 +172,10 @@ pub fn lower_with_catalog(
     if request.output.max_output_tokens == Some(0) {
         return Err(Rejection::Setting("zero max_output_tokens".into()));
     }
-    let mut sources = Sources::default();
+    let mut sources = Sources {
+        provider: adapter.id.clone(),
+        ..Sources::default()
+    };
     let mut body = Body {
         model: request.model.as_str(),
         stream: true,
@@ -169,7 +191,7 @@ pub fn lower_with_catalog(
         parallel_tool_calls: request.parallel_tool_calls,
         max_output_tokens: request.output.max_output_tokens,
         reasoning: reasoning_controls(request, supports_reasoning)?,
-        extras: extras(request)?,
+        extras: extras(request, &adapter.id)?,
         tool_choice: tool_choice(request)?,
     };
     if let Some(schema) = request.output_schema.as_ref().and_then(|schema| {
@@ -209,7 +231,11 @@ pub fn lower_with_catalog(
         sources.map.push(pointer, system.source.clone(), None);
         sources.cache(&system.source, system.cache_breakpoint.is_some());
     }
-    let search = search::ClientSearch::plan(request);
+    let search = if native {
+        search::ClientSearch::plan(request)
+    } else {
+        search::ClientSearch::default()
+    };
     lower_tools(
         &request.preamble.tools,
         &mut body.tools,
@@ -230,7 +256,7 @@ pub fn lower_with_catalog(
         sources.cache(&item.source, item.cache_breakpoint.is_some());
     }
     let mut lowered = LoweredRequest::new(
-        adapter_info(),
+        adapter,
         request.model.clone(),
         serde_json::to_vec(&body)?,
         sources.map,
@@ -351,12 +377,14 @@ fn lower_tools(
                 provider,
                 definition,
                 ..
-            } if provider == PROVIDER && definition["type"].is_string() => definition.clone(),
+            } if provider == &sources.provider && definition["type"].is_string() => {
+                definition.clone()
+            }
             ToolSpec::Native { .. } => {
                 return Err(invalid(
                     &tool.source,
                     None,
-                    "not an OpenAI native tool definition",
+                    "not a native tool definition for this provider",
                 ));
             }
         };
@@ -369,8 +397,8 @@ fn lower_tools(
     Ok(())
 }
 
-fn extras(request: &CanonicalRequest) -> Result<Map<String, Value>, Rejection> {
-    let Some(fields) = request.extras.get(PROVIDER) else {
+fn extras(request: &CanonicalRequest, provider: &str) -> Result<Map<String, Value>, Rejection> {
+    let Some(fields) = request.extras.get(provider) else {
         return Ok(Map::new());
     };
     for key in fields.keys() {
@@ -437,14 +465,25 @@ fn lower_item(
         let original = item.provenance == Provenance::Original;
         if block
             .binding()
-            .is_some_and(|b| !original || !b.readable_by(PROVIDER, model))
+            .is_some_and(|b| !original || !b.readable_by(&sources.provider, model))
         {
             sources.changed(at, Some(n), Change::OmittedBound);
             continue;
         }
         let wire = match block {
             ContentBlock::Text(_) | ContentBlock::Image(_) | ContentBlock::Document(_) => {
-                parts.push((n, content_part(block, item, n, sources)?));
+                let mut part = content_part(block, item, n, sources)?;
+                if sources.provider != PROVIDER
+                    && item.item.role == verona_content::item::Role::Assistant
+                {
+                    // Open Responses distinguishes prior model output from
+                    // user input even in stateless message histories.
+                    if part["type"] != "input_text" {
+                        return Err(invalid(at, Some(n), "assistant history must be text"));
+                    }
+                    part["type"] = json!("output_text");
+                }
+                parts.push((n, part));
                 continue;
             }
             ContentBlock::ToolCall(call) if search.searched(&call.id) => {
@@ -484,14 +523,14 @@ fn lower_item(
                     sources.omitted(
                         at,
                         n,
-                        "stateless replay requires original, OpenAI-bound encrypted reasoning",
+                        "stateless replay requires original, provider-bound encrypted reasoning",
                     );
                     continue;
                 }
-                reasoning_item(reasoning, at, n)?
+                reasoning_item(reasoning, at, n, &sources.provider)?
             }
             ContentBlock::Opaque(opaque) => {
-                if opaque.provider != PROVIDER {
+                if opaque.provider != sources.provider {
                     sources.omitted(at, n, "native item belongs to a different provider");
                     continue;
                 }
@@ -522,10 +561,11 @@ fn reasoning_item(
     reasoning: &ReasoningBlock,
     at: &SourceRef,
     block: usize,
+    provider: &str,
 ) -> Result<Value, Rejection> {
     if let Some(payload) = &reasoning.native {
         let value = &payload.value;
-        if payload.provider != PROVIDER
+        if payload.provider != provider
             || value["type"] != "reasoning"
             || value["encrypted_content"].as_str() != reasoning.encrypted.as_deref()
             || value["id"].as_str() != reasoning.provider_id.as_deref()
@@ -602,7 +642,7 @@ fn content_part(
             let mut part = json!({"type":"input_image","detail":"auto"});
             match &image.source {
                 MediaSource::Url { url } => part["image_url"] = json!(url),
-                MediaSource::File { provider, file_id } if provider == PROVIDER => {
+                MediaSource::File { provider, file_id } if provider == &sources.provider => {
                     part["file_id"] = json!(file_id);
                 }
                 MediaSource::Base64 { media_type, data } if media_type.starts_with("image/") => {
@@ -637,7 +677,7 @@ fn document(
     let mut part = json!({"type":"input_file"});
     match &doc.source {
         MediaSource::Url { url } => part["file_url"] = json!(url),
-        MediaSource::File { provider, file_id } if provider == PROVIDER => {
+        MediaSource::File { provider, file_id } if provider == &sources.provider => {
             part["file_id"] = json!(file_id);
         }
         MediaSource::Base64 { media_type, data } => {

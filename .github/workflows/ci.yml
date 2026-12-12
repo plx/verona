@@ -54,6 +54,8 @@ jobs:
       - run: cargo test --workspace --locked
       - name: Exercise the ACP launcher with the official SDK client
         run: python3 crates/verona-acp/tests/sdk-client/check.py
+      - name: Exercise script suspension with the pinned Monty worker
+        run: python3 crates/verona-script/tests/worker/check.py
       - name: Install clangd when unavailable on Linux
         if: runner.os == 'Linux'
         run: |

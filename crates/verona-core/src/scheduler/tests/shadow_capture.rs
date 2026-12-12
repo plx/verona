@@ -60,6 +60,47 @@ fn cold(agent: &AgentLoop) -> shadow::Dataset {
     exported.remove(0)
 }
 
+#[tokio::test]
+async fn native_assessments_preserve_workspace_provenance_on_reopen() {
+    use crate::decisions::{APPROVAL_ASSESSMENT, Purpose};
+    use verona_decision::eval::Source;
+
+    for with_workspace in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let environment = with_workspace.then(|| {
+            let env: SharedEnvironment = Arc::new(LocalEnvironment::new(dir.path()).unwrap());
+            EnvironmentHandle::new(env)
+        });
+        let trace = Arc::new(Timeline::default());
+        let turn = Turn::new().tool_call("a", "probe", json!({}));
+        let mut agent = agent(two_turns(turn, "a"), probes(&trace), environment);
+        enable(&mut agent, backend(1, "eligible_within_policy"), settings());
+        let run = agent.run().await.unwrap();
+        assert_eq!(run.stop, LoopStop::EndTurn);
+        assert_eq!(agent.finish_approval_shadow().await, 0);
+        let reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+        let data = records(&reopened).unwrap();
+        let [
+            (_, Record::Prepared { request }),
+            (_, Record::Completed { result }),
+        ] = &data[..]
+        else {
+            panic!("expected one recorded assessment");
+        };
+        assert_eq!(request.point.as_str(), APPROVAL_ASSESSMENT);
+        assert_eq!(request.config.purpose, Purpose::ApprovalAssessment);
+        assert!(request.config.shadow);
+        let input = request.capture.as_ref().unwrap().input.as_ref().unwrap();
+        assert_eq!(
+            input.evidence.iter().any(|e| e.source == Source::Workspace),
+            with_workspace
+        );
+        assert_eq!(request.context.untrusted, with_workspace);
+        assert_eq!(result.answer(), None);
+        assert_eq!(reopened.state().grants.active().count(), 0);
+    }
+}
+
 async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<Value>) {
     let trace = Arc::new(Timeline::default());
     let turn = Turn::new()
@@ -567,4 +608,46 @@ proptest::proptest! {
             assert_eq!(trace.seen.lock().unwrap().len(),usize::from(count)*2);
         });
     }
+}
+
+#[tokio::test]
+async fn plan_submission_requires_a_person_even_with_an_allow_rule_and_a_positive_prediction() {
+    use verona_decision::eval::Restriction;
+    use verona_protocol::command::{Control, PermissionMode};
+    use verona_tools_session::plan::{self, PlanTool, handoff::SubmitPlan};
+
+    let turn = Turn::new()
+        .tool_call(
+            "plan",
+            plan::NAME,
+            json!({"items":[{"text":"Check tests","status":"pending"}]}),
+        )
+        .tool_call("review", SUBMIT_PLAN, json!({}));
+    let mut agent = agent(
+        two_turns(turn, "review"),
+        vec![Arc::new(PlanTool), Arc::new(SubmitPlan)],
+        None,
+    );
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::allow(ToolSelector::name(SUBMIT_PLAN)));
+    agent
+        .session
+        .set_control(Control::PermissionMode {
+            mode: PermissionMode::Plan,
+        })
+        .unwrap();
+    enable(&mut agent, backend(2, "eligible_within_policy"), settings());
+    agent.run().await.unwrap();
+    assert_eq!(agent.finish_approval_shadow().await, 0);
+    assert_eq!(agent.permission_mode().unwrap(), Mode::Plan);
+    let data = cold(&agent).evaluation.unwrap();
+    let (case, _) = data
+        .corpus
+        .entries()
+        .find(|(case, _)| case.input.action.tool == SUBMIT_PLAN)
+        .unwrap();
+    assert_eq!(case.outcome, Outcome::NotRun);
+    assert_eq!(case.input.restriction, Restriction::Human);
 }

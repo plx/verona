@@ -1,12 +1,61 @@
 # Workspace references on rewind
 
-A context rewind leaves files where they are. Library hosts can use
-`verona_model::workspace` to record what the workspace looked like at a
-checkpoint and tell the model about later changes. The host supplies a
-`Workspace` implementation for capture, path comparisons and skipped-file
-lists. The data model performs no filesystem operations.
+A context rewind leaves files where they are. Library hosts can record a
+workspace reference with a named cut, rewind the context with a drift
+notice and, independently, restore files after explicit authorization.
 
-## Capturing evidence
+## Using a session
+
+Open a [file checkpoint store](../crates/verona-checkpoint/README.md) for
+this session's workspace and its private project data directory. Use one
+`verona_core::checkpoints::Checkpoints` instance for each live workspace
+and session. Start with a fresh instance after reopening a session.
+
+```rust
+let files = verona_checkpoint::snapshot::GitCheckpoints::open(root, project_data)?;
+let mut host = verona_core::checkpoints::Checkpoints::new(files);
+let cut = host.checkpoint(&mut session, Some("Before edits".into()))?;
+let id = cut.checkpoint.id;
+```
+
+The host records the current legal cut in a `workspace.ref_recorded`
+event. Retrieve it with `session.state().workspace.checkpoint(id)` or
+list all cuts with `session.state().workspace.checkpoints()`.
+Recording the cut still succeeds if the file capture fails. The resulting
+checkpoint has no workspace reference.
+
+The host reuses an observation until a journaled operation could have
+changed files. Call `host.files_may_have_changed()` after edits outside
+the journal, including interrupted writes. Capture with writers idle to
+obtain a consistent tree.
+
+For an accepted rewind proposal, supply a normal
+`verona_model::rewind::Rewind` command with the current expected head,
+`checkpoint = Some(id)` and `after = cut.checkpoint.after`. Call
+`host.rewind(&mut session, command)?`. The host stores any drift notice
+before protocol validation, then appends the observation and context
+transition together. Workspace path names are untrusted evidence.
+
+Only after the user authorizes replacing files, obtain exclusive access
+to the workspace and call `host.restore(&mut session, id)?`. It returns
+an operation ID. The journal records the request and start before edits,
+then the success or failure. Look up the result in
+`session.state().operations.get(operation_id)`. Restoring files leaves
+the selected context unchanged. A failed restore can leave some files
+changed. If the host reports `Error::Unsettled`, inspect the workspace
+and reconcile the outstanding operation before deciding whether to retry.
+Recovery never reruns the restore.
+
+Session bundles retain references, descriptors, skipped paths and notice
+content. The private Git trees and exclusion data stay in the project
+database. Reopening an imported session can reconstruct its history
+without that database. Restoring its files requires the original objects.
+
+## Providing a different workspace backend
+
+The `verona_model::workspace` module does no filesystem I/O. The host
+supplies a `Workspace` implementation for capture, path comparisons and
+skipped-file lists.
 
 Keep a `Tracker` for each live session and workspace. Call
 `files_may_have_changed()` after an operation that could have edited files,
@@ -30,8 +79,12 @@ kind require no comparison. If the identities differ, the notice reports
 the changed paths when available. If a reference is missing or incomparable,
 the notice says drift is unknown. Skipped paths are outside the comparison.
 
-Persist the returned `notice` bytes as a JSON content object before
-committing the returned transition. Its content entry carries the source
+If the validator reads content objects, use
+`WorkspaceCheckpoint::prepare_rewind`, store the returned notice bytes
+as a JSON content object, then validate the resulting command with
+`verona_model::rewind::rewind`. Otherwise store the `notice` from
+`WorkspaceCheckpoint::rewind` before committing the transition.
+The notice entry carries the source
 events and any omitted-path references. Replaying that transition uses the
 recorded evidence, even if files have changed again. File restoration
 requires a separate, explicit operation outside this model API.

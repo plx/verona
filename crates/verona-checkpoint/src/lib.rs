@@ -4,4 +4,5 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod git;
+pub mod journal;
 pub mod snapshot;

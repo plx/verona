@@ -176,10 +176,8 @@ pub(crate) fn finished(
     Durable::InvocationFinished {
         invocation,
         outcome,
-        output: response
-            .map(|r| r.blocks.iter().map(output_part).collect())
-            .unwrap_or_default(),
-        usage: response.map(|r| usage(&r.usage)).unwrap_or_default(),
+        output: response.map_or_default(|r| r.blocks.iter().map(output_part).collect()),
+        usage: response.map_or_default(|r| usage(&r.usage)),
     }
 }
 
