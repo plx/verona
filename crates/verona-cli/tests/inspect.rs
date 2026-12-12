@@ -2,6 +2,8 @@
 
 #[path = "inspect/diffs.rs"]
 mod diffs;
+#[path = "inspect/transitions.rs"]
+mod transitions;
 
 use std::{fs, path::PathBuf, process::Command, sync::Arc};
 

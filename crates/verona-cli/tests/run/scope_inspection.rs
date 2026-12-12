@@ -242,6 +242,21 @@ async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input()
     assert!(draft["content"].to_string().contains(REJECTION));
     check_closed(&messages[4]);
 
+    let history = inspect(&fixture, &session, &["transitions"]).await;
+    let changes = history["transitions"].as_array().unwrap();
+    let finishes: Vec<_> = changes
+        .iter()
+        .filter(|r| r["operation"] == "scope.finish")
+        .collect();
+    // The rejected draft must not create another committed finish.
+    assert_eq!(finishes.len(), 1);
+    let decision = &finishes[0]["decision"];
+    assert_eq!(decision["type"], "recorded");
+    assert_eq!(decision["policy_id"], "pol_scope.approval@1");
+    assert!(decision["proposal_id"].is_string());
+    assert!(!history.to_string().contains(EVIDENCE));
+    assert!(!history.to_string().contains(REJECTION));
+
     let archived = ["invocation", &calls[3]];
     let input = inspect(&fixture, &session, &archived).await;
     assert_eq!(input["request"]["encoding"], "utf-8");

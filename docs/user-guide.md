@@ -492,6 +492,15 @@ verona inspect invocation "$INVOCATION_ID" --json
 verona inspect context --session "$SESSION_ID" --revision "$REVISION_ID"
 ```
 
+To find the revisions around a scope change, list the committed transitions in journal order. Each row identifies the operation, epoch and attempts that opened or closed. The previous revision is the one the change replaced. The basis is the last **entry** the new path kept. A fold can keep an entry from much earlier in the session.
+
+```sh
+verona inspect transitions --session "$SESSION_ID"
+verona inspect transitions --session "$SESSION_ID" --json
+```
+
+Find the operation of interest, such as `scope.finish`. Use `revision.previous_head` from its JSON row for `BEFORE_REVISION` and `revision.id` for `AFTER_REVISION` below. The first change can have no previous revision. The report links each decision to its proposal or signal and distinguishes the transition policy from the decision policy. A recorded cost estimates tokens billed again and identifies provider-bound entries dropped from replay. A missing cost appears as `null`, distinct from an estimate of zero. This view needs only the journal and does not read the content objects.
+
 Compare two recorded context revisions in either order. The report lists entries removed from the first path and added to the second. It links folds and scope results to the changed entries they cover, and copied entries to their recorded sources. For a fold in the middle of a path, this shows which entries the result summarizes and which later entries were copied.
 
 ```sh
