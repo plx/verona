@@ -8,6 +8,62 @@ use verona_model::invocation::InvocationProgress;
 
 use super::*;
 
+#[test]
+fn a_single_declared_editing_interface_survives_model_selection() {
+    use verona_tools_fs::{
+        edit::{EditTool, MultiEditTool},
+        state::FileStateTracker,
+    };
+    use verona_tools_patch::tool::PatchTool;
+
+    let files = Arc::new(FileStateTracker::default());
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(ToolOrigin::Builtin, Arc::new(EditTool::new(files.clone())))
+        .unwrap();
+    tools
+        .register(
+            ToolOrigin::Builtin,
+            Arc::new(MultiEditTool::new(files.clone())),
+        )
+        .unwrap();
+    tools
+        .register(ToolOrigin::Builtin, Arc::new(PatchTool::new(files)))
+        .unwrap();
+    let prompt = SystemPrompt { blocks: Vec::new() };
+    for (model, expected) in [
+        ("gpt-5", vec!["edit", "multi_edit"]),
+        ("claude-sonnet-4-6", vec!["apply_patch"]),
+    ] {
+        let selected = RequestPreamble::assemble_with_deferred(&prompt, &tools, |tool| {
+            !expected.contains(&tool.name())
+        });
+        let mut child = RequestPreamble::assemble(&prompt, &tools);
+        assert!(child.editing.is_some());
+        child.retain_tools(|name| expected.contains(&name));
+        for preamble in [selected, child] {
+            let mut fixture = Fixture::new();
+            fixture.add(&Item::text(Role::User, "Edit."));
+            fixture.epoch.preamble_ref = preamble.store(&fixture.store).unwrap();
+            fixture.preamble = preamble;
+            let call = fixture.prepare_for(model, &NoHooks, &scripted()).unwrap();
+            let received: Vec<_> = call
+                .request
+                .preamble
+                .tools
+                .iter()
+                .map(|t| t.spec.name())
+                .collect();
+            assert_eq!(received, expected);
+            let config: FrozenModelConfig =
+                serde_json::from_slice(&load_object(&fixture.store, &call.input.model_config_ref))
+                    .unwrap();
+            assert!(config.edit_style.is_none());
+            assert!(fixture.preamble.editing.is_none());
+        }
+    }
+}
+
 fn catalog(servers: impl IntoIterator<Item = u8>) -> RequestPreamble {
     let mut tools = ToolRegistry::new();
     let tool = Arc::new(variants::Echo::default());

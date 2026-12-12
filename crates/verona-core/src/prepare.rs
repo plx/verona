@@ -192,14 +192,6 @@ impl RequestPreamble {
                 SystemBlock::new(format!("preamble:system:{index}"), block.text.clone())
             })
             .collect();
-        let editing = ["edit", "apply_patch"]
-            .iter()
-            .all(|name| {
-                tools
-                    .get(name)
-                    .is_some_and(|t| t.origin() == &ToolOrigin::Builtin)
-            })
-            .then(EditPolicy::default);
         let mut variants = BTreeMap::new();
         let (definitions, deferred_tools) = if let Some(defer) = defer {
             system.push(SystemBlock::new(
@@ -210,6 +202,15 @@ impl RequestPreamble {
         } else {
             (tools.definitions(), DeferredTools::default())
         };
+        let editing = ["edit", "apply_patch"]
+            .iter()
+            .all(|name| {
+                definitions.iter().any(|tool| tool.name == *name)
+                    && tools
+                        .get(name)
+                        .is_some_and(|t| t.origin() == &ToolOrigin::Builtin)
+            })
+            .then(EditPolicy::default);
         let tools = definitions
             .into_iter()
             .map(|tool| {
@@ -267,6 +268,12 @@ impl RequestPreamble {
         self.base.tools.retain(|tool| allows(tool.spec.name()));
         self.variants.retain(|name, _| allows(name));
         self.deferred_tools.retain(allows);
+        if !["edit", "apply_patch"]
+            .iter()
+            .all(|name| self.tool_names().any(|n| n == *name))
+        {
+            self.editing = None;
+        }
     }
 
     /// Definitions available for later loading, including their variants.
