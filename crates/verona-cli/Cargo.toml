@@ -42,6 +42,7 @@ verona-instructions = { workspace = true }
 verona-skills = { workspace = true }
 verona-prompt = { workspace = true }
 verona-permissions = { workspace = true }
+verona-sandbox = { workspace = true }
 verona-exec = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-fs = { workspace = true }

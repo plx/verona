@@ -70,6 +70,8 @@ use crate::session::{EventDraft, SessionError};
 /// a headless approver that denies requests requiring a person.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
+    /// Host confinement applied to the built-in shell after ordinary authorization.
+    pub shell_sandbox: Option<verona_sandbox::Sandbox>,
     /// Optional private, observational approval sampling for this agent.
     pub approval_shadow: Option<shadow::Config>,
     /// Shared read tracker for external file-change notices in local sessions.
@@ -105,6 +107,7 @@ pub struct SchedulerConfig {
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
+            shell_sandbox: None,
             approval_shadow: None,
             file_tracker: None,
             diagnostics: None,
@@ -1201,6 +1204,23 @@ impl AgentLoop {
         {
             return context
                 .with_environment(feedback.access(self.session.id(), target.path.clone()));
+        }
+        if name == verona_exec::shell_tool::SHELL_TOOL_NAME
+            && let Some(sandbox) = &self.scheduler.shell_sandbox
+        {
+            // A missing host environment fails the call. Never hand out the
+            // unconfined environment when the host requested confinement.
+            if let Some(environment) = self
+                .setup
+                .environment
+                .as_ref()
+                .and_then(|e| e.downcast_ref::<SharedEnvironment>())
+            {
+                return context.with_environment(verona_tools::context::EnvironmentHandle::new(
+                    sandbox.bind(environment.clone(), mode),
+                ));
+            }
+            return context;
         }
         match &self.setup.environment {
             Some(env) => context.with_environment(env.clone()),

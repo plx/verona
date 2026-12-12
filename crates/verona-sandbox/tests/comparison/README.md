@@ -6,8 +6,8 @@ of Verona's process manager. It passed on both machines and in the
 unprivileged Linux container. It has a published Rust API and needs no second
 CLI installation. Keep the policy, child lifetime, cancellation, and user
 approval in Verona. A missing backend or a failure to apply the policy must
-stop the launch. The production choice remains open. This comparison changes
-no shell behavior.
+stop the launch. [The optional shell worker](../../../../docs/user-guide.md#confine-the-local-shell)
+uses this route. The comparison remains a separate, manual example.
 
 ## What ran
 
@@ -73,19 +73,20 @@ of the native executable, including when a Node launcher is on `PATH`.
 
 ```sh
 "$CODEX_BIN" --version
-cargo build --locked --target-dir target
-python3 check.py target/debug/verona-sandbox-comparison --codex "$CODEX_BIN"
+cargo build --manifest-path ../../nono/Cargo.toml --example comparison --locked --target-dir target
+python3 check.py target/debug/examples/comparison --codex "$CODEX_BIN"
+cd ../../nono
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo deny --config ../../../../deny.toml --locked check advisories bans licenses
+cargo deny --config ../../../deny.toml --locked check advisories bans licenses
 ```
 
 The separate workspace keeps nono's `serde_json/preserve_order` out of the
 harness. Its schema generator uses
 [`version-ranges` 0.1.3](https://crates.io/crates/version-ranges/0.1.3)
 through `typify`, `typespace` and `codespace` at build time. Only this
-test workspace grants that exact package a
-[license exception](deny.exceptions.toml) for
+worker workspace grants that exact package a
+[license exception](../../nono/deny.exceptions.toml) for
 [MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0/FAQ/). No fixture binary
 or third-party sources ship with Verona. CI audits this lockfile alongside
 the main and ACP workspaces. Running the OS comparison is a manual check

@@ -1,13 +1,13 @@
 [package]
-name = "verona-sandbox-comparison"
+name = "verona-nono"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.98"
 license = "MIT OR Apache-2.0"
 publish = false
 
-# Like the ACP reference client, keep the spike's serde_json/preserve_order
-# out of the harness. No sandbox implementation is selected by this test.
+# Keep nono's serde_json/preserve_order out of Verona's protocol and provider
+# crates. The host deploys this worker separately from the Verona CLI.
 [workspace]
 resolver = "3"
 
@@ -16,6 +16,10 @@ nono = { version = "=0.83.0", default-features = false }
 
 [dependencies]
 nono.workspace = true
+
+[[example]]
+name = "comparison"
+path = "../tests/comparison/src/main.rs"
 
 [lints.rust]
 unsafe_code = "forbid"

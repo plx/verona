@@ -7159,6 +7159,7 @@ dependencies = [
  "verona-provider-compat",
  "verona-provider-openai",
  "verona-roles",
+ "verona-sandbox",
  "verona-skills",
  "verona-store",
  "verona-telemetry",
@@ -7265,6 +7266,7 @@ dependencies = [
  "verona-provider-anthropic",
  "verona-provider-openai",
  "verona-roles",
+ "verona-sandbox",
  "verona-skills",
  "verona-store",
  "verona-telemetry",
@@ -7620,6 +7622,13 @@ dependencies = [
 [[package]]
 name = "verona-sandbox"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "tempfile",
+ "verona-exec",
+ "verona-permissions",
+]
 
 [[package]]
 name = "verona-script"

@@ -119,14 +119,8 @@ async fn builder(
         preamble
     };
     preamble.web_search = registration;
-    let environment = LocalEnvironment::new(&cwd)?.with_secret_environment(providers.secret_env);
-    #[cfg(unix)]
-    let environment = environment.with_login_environment(
-        host.section("login_environment")?.unwrap_or_default(),
-        config.workspace_trusted(),
-        paths.dir(),
-    );
-    let environment: Arc<dyn Environment> = Arc::new(environment);
+    let (environment, shell_sandbox) =
+        shell_environment(&cwd, &host, &config, &paths, providers.secret_env).await?;
     let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
     loop_config.output_contract = output_contract;
     let setup = LoopSetup {
@@ -142,6 +136,7 @@ async fn builder(
     let assignment = assignment(&paths, &cwd)?;
     let (opening, structured) = opening(recorded, args, selection.provider.as_str());
     let scheduler = SchedulerConfig {
+        shell_sandbox,
         file_tracker: Some(files),
         diagnostics,
         secrets,
@@ -161,6 +156,37 @@ async fn builder(
         opening,
         structured,
     ))
+}
+
+async fn shell_environment(
+    cwd: &Path,
+    host: &verona_config::load::Config,
+    config: &verona_config::load::Config,
+    paths: &ProjectDataPaths,
+    secrets: verona_credentials::environment::SecretEnvironment,
+) -> Result<(Arc<dyn Environment>, Option<verona_sandbox::Sandbox>)> {
+    let local = LocalEnvironment::new(cwd)?.with_secret_environment(secrets);
+    let sandbox = host
+        .section::<verona_sandbox::Settings>("sandbox")?
+        .unwrap_or_default()
+        .open(cwd)
+        .await
+        .context("opening the shell sandbox")?;
+    if sandbox.is_some() {
+        // Permission matching sees the actual interpreter. Do not launch a
+        // login shell outside this boundary or import a previous snapshot.
+        let local = local.with_shell(verona_exec::process::Shell::system());
+        return Ok((Arc::new(local), sandbox));
+    }
+    #[cfg(unix)]
+    let local = local.with_login_environment(
+        host.section("login_environment")?.unwrap_or_default(),
+        config.workspace_trusted(),
+        paths.dir(),
+    );
+    #[cfg(not(unix))]
+    let _ = (config, paths);
+    Ok((Arc::new(local), None))
 }
 
 fn permission_settings(
