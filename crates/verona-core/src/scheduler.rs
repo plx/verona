@@ -5,6 +5,7 @@
 //! Results are appended in model call order even if reads finish out of order.
 
 mod file_changes;
+mod handoff;
 mod redact;
 mod skills;
 mod spill_reader;
@@ -55,6 +56,7 @@ use verona_tools::context::{ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
+use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
@@ -178,6 +180,7 @@ struct Pending<'a> {
     at: EventRef,
     attribution: Attribution,
     decision: Decision,
+    control_revision: Option<EventRef>,
     approval: Option<ApprovalOutcome>,
     denied: Option<String>,
     context: ToolContext,
@@ -269,6 +272,17 @@ impl TurnPolicy {
     ) -> Result<std::collections::BTreeMap<usize, String>, LoopError> {
         let mut refusals = agent.resolve_dispatch(calls)?;
         refusals.extend(agent.resolve_skill_reads(calls));
+        // No sibling proposed under read-only authority may run using
+        // the new mode. Context transitions can reorder the final call.
+        for (index, call) in calls.iter().enumerate() {
+            if call.name == SUBMIT_PLAN
+                && (index + 1 != calls.len() || agent.first_context_change(calls).is_some())
+            {
+                refusals.entry(index).or_insert_with(|| {
+                    "Submit the plan last, separately from context changes.".into()
+                });
+            }
+        }
         if agent.setup.preamble.web_search.is_some() && !self.local_search {
             for (index, call) in calls.iter().enumerate() {
                 if call.name == WEB_SEARCH {
@@ -443,7 +457,7 @@ impl AgentLoop {
         group: Option<ProtocolGroupId>,
         spiller: &Spiller,
     ) -> Result<(EventRef, bool), LoopError> {
-        let (result, end, reports) = outcome;
+        let (mut result, end, reports) = outcome;
         if matches!(end, End::Known) {
             self.observe_local_file(op.call, &result);
         }
@@ -451,15 +465,14 @@ impl AgentLoop {
         let source = self.session.archive.as_ref().and_then(|archive| {
             archive.loaded_source(&self.setup.preamble.base, &op.call.name, &result)
         });
+        let context =
+            if op.call.name == SUBMIT_PLAN && matches!(end, End::Known) && !result.is_error {
+                self.plan_result(op, &mut result)?
+            } else {
+                ResultContext::Tool(source)
+            };
         let spill = self.visible_result(spiller, &op.call.name, result)?;
-        let cause = self.settle(
-            op,
-            group,
-            &spill.result,
-            spill.record,
-            end,
-            ResultContext::Tool(source),
-        )?;
+        let cause = self.settle(op, group, &spill.result, spill.record, end, context)?;
         self.queue_diagnostics(reports)?;
         Ok((cause, edited))
     }
@@ -672,7 +685,7 @@ impl AgentLoop {
             &redact::result(&self.scheduler.secrets, action.result),
             None,
             End::Known,
-            ResultContext::Scope(action.events, action.replaces_result),
+            ResultContext::Action(action.events, action.replaces_result),
         )
     }
 
@@ -894,6 +907,7 @@ impl AgentLoop {
             at,
             attribution,
             decision,
+            control_revision,
             approval,
             denied,
             context,
@@ -943,6 +957,9 @@ impl AgentLoop {
         initial: Option<String>,
         readable: bool,
     ) -> Option<String> {
+        if name == SUBMIT_PLAN && !self.has_frozen_builtin(name) {
+            return Some("plan submission is unavailable in this epoch".into());
+        }
         if name == verona_tools_session::plan::NAME && !self.has_plan(name) {
             return Some("the session plan tool is unavailable in this epoch".into());
         }
@@ -970,7 +987,7 @@ impl AgentLoop {
         allowed: bool,
     ) -> Result<Option<verona_tools::context::EnvironmentHandle>, SessionError> {
         if allowed
-            && self.has_plan(&call.name)
+            && (self.has_plan(&call.name) || call.name == SUBMIT_PLAN)
             && call
                 .arguments
                 .as_object()
@@ -1155,6 +1172,9 @@ impl AgentLoop {
     ) -> Result<(Option<ApprovalOutcome>, Option<String>), LoopError> {
         match decision.effect {
             Effect::Deny => return Ok((None, Some(decision.explanation()))),
+            _ if info.name == SUBMIT_PLAN => {
+                return self.review_plan(invocation, id, args, decision).await;
+            }
             Effect::Allow => return Ok((None, None)),
             Effect::Ask => {}
         }
@@ -1375,7 +1395,7 @@ impl AgentLoop {
         }
         let (events, replaces_result) = match context {
             ResultContext::Tool(_) => (Vec::new(), false),
-            ResultContext::Scope(events, replaces) => (events, replaces),
+            ResultContext::Action(events, replaces) => (events, replaces),
             ResultContext::Check(check, status) => {
                 let state = self.session.preview(&drafts)?;
                 let events =
@@ -1454,7 +1474,7 @@ fn spill_output(
 
 enum ResultContext {
     Tool(Option<EventRef>),
-    Scope(Vec<EventDraft>, bool),
+    Action(Vec<EventDraft>, bool),
     Check(crate::checks::Check, crate::checks::CheckStatus),
 }
 
