@@ -22,6 +22,7 @@ A dependency must offer a license expression satisfied by the allowlist or a nam
 | `xxhash-rust` 0.8.21 | The watcher depends on this implementation under the Boost Software License. The exception covers this exact package version. [Boost Software License](https://www.boost.org/LICENSE_1_0.txt) |
 | ICU data, `unicode-ident` and related crates | Unicode-3.0 covers Unicode data and software. Some crates combine it with additional licenses. [Unicode license](https://spdx.org/licenses/Unicode-3.0.html) |
 | `aws-lc-sys`, `ring` and `encoding_rs` | The package metadata lists multiple required licenses. Check the package notices for the native or generated material when preparing a distribution. |
-| Proposed Monty integration | The roadmap records `MIT AND Python-2.0.1`. Review both terms before adding Monty to the graph. [Project license decision](https://github.com/plx/verona/issues/121) |
+| `winx` 0.36.5 | The Windows dependency of `cap-primitives` via `monty-fs` carries Apache-2.0 with the LLVM exception. The exception covers this locked version only. [LLVM exception](https://spdx.org/licenses/LLVM-exception.html) |
+| Monty 1.7.0 | Verona links the MIT-licensed pool and types. The [separate worker wheel](https://pypi.org/project/pydantic-monty-runtime/1.7.0/) supplies its own notices for MIT, [Python-2.0.1](https://spdx.org/licenses/Python-2.0.1.html) and Apache-2.0, including the changes to bundled CPython modules. Keep the full wheel notices with any redistributed worker. Verona's tests install it temporarily. [Project license decision](https://github.com/plx/verona/issues/121) |
 
 Run `cargo deny --locked list` to inspect the current inventory. Keep each new license exception scoped to the package that needs it.
