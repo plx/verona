@@ -16,6 +16,39 @@ fn search(id: &str, query: &str) -> Turn {
 }
 
 #[tokio::test]
+async fn a_manual_with_extra_tool_fields_is_still_only_guidance() {
+    let trace = Arc::new(Timeline::default());
+    let script = Script::new()
+        .turn(
+            Turn::new()
+                .expect(RequestMatcher::contains_text("Guidance only"))
+                .tool_call("manual", "probe", json!({})),
+        )
+        .turn(Turn::new().text("done"));
+    let mut agent = deferred(script, &trace);
+    let reference = agent
+        .session
+        .put_json(&json!({
+            "name":"probe", "description":"Record a scheduled call.", "body":"Guidance only",
+            "call_id":"unrelated", "input_schema":{"type":"object"}
+        }))
+        .expect("manual with metadata");
+    agent
+        .session
+        .change_capability(
+            reference,
+            verona_model::entry::CapabilityAction::Add,
+            Retention::Region,
+            verona_model::refs::ActorRef::User,
+        )
+        .expect("valid manual");
+    assert!(agent.active_tools().expect("active tools").is_empty());
+    let outcome = agent.run().await.expect("manual dispatch attempt");
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    assert!(trace.seen.lock().expect("probe log").is_empty());
+}
+
+#[tokio::test]
 async fn manual_and_native_dispatch_share_one_scoped_load_and_the_real_operation() {
     let trace = Arc::new(Timeline::default());
     let script = Script::new()

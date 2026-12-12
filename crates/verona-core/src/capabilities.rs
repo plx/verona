@@ -192,8 +192,10 @@ impl Session {
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Document {
-    Tool(ToolLoad),
+    // Session::change_capability accepts a manual with SDK-specific fields.
+    // A valid manual always wins, even when those fields resemble a load.
     Manual(Manual),
+    Tool(ToolLoad),
 }
 
 pub(crate) fn materialize(
