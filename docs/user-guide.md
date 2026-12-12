@@ -633,6 +633,30 @@ event. Equal bounds return an empty list. A state needs a committed
 position starting at 1. Reversed ranges and positions beyond the current
 head return errors. These reads do not restart work or change the session.
 
+### Inspect recorded settings from Rust
+
+Pass the same committed position to both reads to see which settings
+applied and where they came from.
+
+```rust
+let at = view.as_of_seq;
+let settings = reader.settings_at(at)?;
+let state = reader.state_at(at)?;
+let sources = state.config.applied().map(|layer| {
+    (layer.applied_by, &layer.config.source)
+});
+let approval = &state.controls.approval;
+```
+
+`settings` includes the selected role, model overrides, effective
+permission mode and recorded configuration. The layers in `sources`
+appear in journal order. A refresh can replace earlier ambient values
+while an explicit user choice remains in force. A child’s permission
+mode is capped by its original parent task once that task is recorded.
+The reader uses stored objects without opening a writer or consulting
+today’s settings files. Before loop initialization, `settings.loop_config()`
+reports that the starting configuration is missing.
+
 ### Retrieve archived work in a session
 
 In a headless session, ask the model to find a note or outcome from earlier work. The model can call `archive_search` with a literal phrase such as `{"query":"migration plan"}`. Each hit includes a short excerpt and a handle. Passing the handle to `archive_load` brings the indexed text into the current conversation as a fresh tool result. The result entry and the next invocation record the source event. A closed scope stays closed.
