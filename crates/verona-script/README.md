@@ -34,7 +34,7 @@ The host sets memory, execution time, recursion and cumulative host-call limits.
 
 ## Save a suspension
 
-`Suspension::snapshot()` saves the Monty dump, remaining calls and any replies already supplied. Protect these bytes like private session data. The keyed authentication tag detects changes but leaves the contents readable. `Runtime::restore` verifies the tag and runtime version and enforces the tighter of saved limits and current ceilings. Reopening a saved call does not tell the host whether another process already dispatched it. Verify the operation's recorded status before issuing any side effect.
+`Suspension::snapshot()` saves the Monty dump, remaining calls and any replies already supplied. Protect these bytes like private session data. The keyed authentication tag detects changes but leaves the contents readable. `Runtime::restore` verifies the tag and runtime version and enforces the tighter of saved limits and current ceilings. A stricter time ceiling starts an isolated worker to read Monty’s [saved execution clock](https://docs.rs/monty-proto/1.7.0/monty_proto/pb/struct.WorkerEvent.html#structfield.feed_execution_micros). An exhausted execution fails before any pending call is exposed. Reopening a saved call does not tell the host whether another process already dispatched it. Verify the operation's recorded status before issuing any side effect.
 
 ## Verify the backend
 

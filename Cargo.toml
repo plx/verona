@@ -37,6 +37,7 @@ unused_workspace_dependencies = "allow"
 [workspace.dependencies]
 # Host-side bindings to the isolated Monty worker (#210).
 monty-pool = "=1.7.0"
+monty-proto = "=1.7.0"
 monty-types = "=1.7.0"
 rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 # Parsing and grammar bindings.

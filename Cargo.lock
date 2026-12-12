@@ -7017,6 +7017,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "monty-pool",
+ "monty-proto",
  "monty-types",
  "proptest",
  "serde",

@@ -74,7 +74,8 @@ proptest! {
             recursion_depth: depth,
         };
         let first = snapshot::seal(&paused).unwrap();
-        let resumed = runtime.restore(&first, ceiling).unwrap();
+        let mut resumed = snapshot::open(runtime, &first).unwrap();
+        prop_assert_eq!(resumed.tighten(ceiling).unwrap(), millis < 1000);
         let second = resumed.snapshot().unwrap().unwrap();
         let state = snapshot::open(runtime, &second).unwrap().state;
         prop_assert_eq!(state.limits, paused.state.limits.limited_by(ceiling));

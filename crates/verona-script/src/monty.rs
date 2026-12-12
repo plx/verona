@@ -94,8 +94,9 @@ impl Runtime for MontyRuntime {
 
     fn restore(&self, snapshot: &Snapshot, ceiling: Limits) -> Result<Box<dyn Suspension>> {
         let mut paused = snapshot::open(self, snapshot)?;
-        paused.state.limits = paused.state.limits.limited_by(ceiling);
-        paused.state.check(paused.dump.len())?;
+        if paused.tighten(ceiling)? {
+            paused.dump = worker::check_time(self, &paused.state, paused.dump)?;
+        }
         Ok(Box::new(paused))
     }
 }
@@ -148,6 +149,17 @@ struct Paused {
     runtime: MontyRuntime,
     state: State,
     dump: Vec<u8>,
+}
+
+impl Paused {
+    // Check host-visible limits first. Only a stricter time budget needs
+    // the interpreter's execution clock from inside the authenticated dump.
+    fn tighten(&mut self, ceiling: Limits) -> Result<bool> {
+        let saved = self.state.limits;
+        self.state.limits = saved.limited_by(ceiling);
+        self.state.check(self.dump.len())?;
+        Ok(ceiling.execution_time < saved.execution_time)
+    }
 }
 
 impl Suspension for Paused {

@@ -3,11 +3,12 @@
 use monty_pool::{
     Checkout, Pool, PoolConfig, PoolError, ReplConfig, ResumeValue, TurnEvent, on_print_sync,
 };
+use monty_proto::pb;
 use monty_types::{ExcType, MontyObject, ResourceLimits};
 use std::{thread, time::Duration};
 
 use super::{
-    Call, MontyRuntime, Paused, Resource, Result, RuntimeError, State, Step, values::Budget,
+    Call, Limits, MontyRuntime, Paused, Resource, Result, RuntimeError, State, Step, values::Budget,
 };
 
 pub(super) enum Input<'a> {
@@ -39,7 +40,7 @@ fn error(err: PoolError) -> RuntimeError {
 
 // The Runtime trait is synchronous, including in callers already inside a
 // Tokio runtime. Keep all process I/O and teardown on a separate runtime.
-pub(super) fn run(runtime: &MontyRuntime, state: State, input: Input<'_>) -> Result<Step> {
+fn isolated<T: Send>(task: impl Future<Output = Result<T>> + Send) -> Result<T> {
     thread::scope(|scope| {
         thread::Builder::new()
             .spawn_scoped(scope, move || {
@@ -48,7 +49,7 @@ pub(super) fn run(runtime: &MontyRuntime, state: State, input: Input<'_>) -> Res
                     .enable_all()
                     .build()
                     .map_err(failed)?;
-                executor.block_on(advance(runtime, state, input))
+                executor.block_on(task)
             })
             .map_err(failed)?
             .join()
@@ -56,8 +57,7 @@ pub(super) fn run(runtime: &MontyRuntime, state: State, input: Input<'_>) -> Res
     })
 }
 
-async fn advance(runtime: &MontyRuntime, state: State, input: Input<'_>) -> Result<Step> {
-    let limits = state.limits;
+async fn open(runtime: &MontyRuntime, limits: Limits) -> Result<(Pool, Checkout)> {
     let mut config = PoolConfig::subprocess(&runtime.executable);
     config.min_processes = 0;
     config.max_processes = 1;
@@ -80,11 +80,58 @@ async fn advance(runtime: &MontyRuntime, state: State, input: Input<'_>) -> Resu
         }),
         ..ReplConfig::default()
     };
-    let mut session = pool.checkout(&repl).await.map_err(error)?;
-    let result = drive(runtime, &mut session, state, input).await;
-    session.terminate().await;
-    pool.close().await;
-    result
+    let session = pool.checkout(&repl).await.map_err(error)?;
+    Ok((pool, session))
+}
+
+pub(super) fn run(runtime: &MontyRuntime, state: State, input: Input<'_>) -> Result<Step> {
+    isolated(async {
+        let (pool, mut session) = open(runtime, state.limits).await?;
+        let result = drive(runtime, &mut session, state, input).await;
+        session.terminate().await;
+        pool.close().await;
+        result
+    })
+}
+
+// A typed Checkout::restore hides the execution clock in the worker's reply.
+// A dedicated, load-only checkout exposes it without answering a host call.
+// Only authenticated dumps reach this boundary. Keep it separate from all
+// typed operations as required by Checkout::turn_raw.
+pub(super) fn check_time(runtime: &MontyRuntime, state: &State, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    isolated(async {
+        let (pool, mut session) = open(runtime, state.limits).await?;
+        let request = pb::ClientRequest {
+            kind: Some(pb::client_request::Kind::Load(pb::Load {
+                state: bytes.into(),
+            })),
+            ..pb::ClientRequest::default()
+        };
+        let mut discard =
+            |_: &pb::WorkerEvent| Box::pin(std::future::ready(())) as monty_pool::PrintFuture;
+        let event = session.turn_raw(&request, &mut discard).await;
+        session.terminate().await;
+        pool.close().await;
+        let event = event.map_err(error)?;
+        if u128::from(event.feed_execution_micros) >= state.limits.execution_time.as_micros() {
+            return Err(RuntimeError::Limit(Resource::Time));
+        }
+        let Some(pb::worker_event::Kind::ResolveFutures(waiting)) = event.kind else {
+            return Err(RuntimeError::InvalidSnapshot);
+        };
+        verify(
+            &mut waiting.pending_call_ids.into_inner(),
+            state
+                .pending
+                .iter()
+                .map(|call| call.id)
+                .chain(state.answers.iter().map(|(id, _)| *id)),
+        )?;
+        let Some(pb::client_request::Kind::Load(load)) = request.kind else {
+            return Err(RuntimeError::InvalidSnapshot);
+        };
+        Ok(load.state.into_inner())
+    })
 }
 
 fn verify(ids: &mut [u32], expected: impl Iterator<Item = u32>) -> Result<()> {

@@ -36,7 +36,11 @@ fn pending(step: Step) -> Box<dyn Suspension> {
 fn concurrent_calls_survive_partial_reply_and_cold_restore() {
     if env::var_os("VERONA_RESTORE_CHILD").is_some() {
         let snapshot: Snapshot = serde_json::from_reader(io::stdin().lock()).unwrap();
-        let paused = runtime().restore(&snapshot, LIMITS).unwrap();
+        let ceiling = Limits {
+            execution_time: Duration::from_secs(4),
+            ..LIMITS
+        };
+        let paused = runtime().restore(&snapshot, ceiling).unwrap();
         assert_eq!(paused.calls().len(), 1);
         assert_eq!(paused.call().name, "second");
         assert_eq!(paused.call().arguments, &json!({"key":"b"}));
@@ -280,4 +284,36 @@ fn suspended_time_is_free_and_partial_replies_are_bounded() {
         batch.resume(large),
         Err(RuntimeError::Limit(Resource::Memory))
     ));
+}
+
+#[test]
+#[ignore = "requires the pinned Monty worker"]
+fn restore_checks_consumed_time_before_exposing_pending_calls() {
+    use verona_script::{Resource, RuntimeError};
+    let rt = runtime();
+    let source = "x = 0\nfor n in range(20000):\n    x += n\nawait write(value=x)";
+    let saved = pending(rt.start(source, LIMITS).unwrap())
+        .snapshot()
+        .unwrap()
+        .unwrap();
+    let tight = Limits {
+        execution_time: Duration::from_micros(1),
+        ..LIMITS
+    };
+    assert!(matches!(
+        rt.restore(&saved, tight),
+        Err(RuntimeError::Limit(Resource::Time))
+    ));
+
+    // A tighter limit with time remaining can still be restored. Only the
+    // host may answer the suspended call, even after the budget check.
+    let enough = Limits {
+        execution_time: Duration::from_secs(4),
+        ..LIMITS
+    };
+    let pending = rt.restore(&saved, enough).unwrap();
+    assert_eq!(pending.call().name, "write");
+    assert_eq!(pending.call().arguments, &json!({"value":199_990_000}));
+    let result = pending.resume(HostReply::Value(json!(42))).unwrap();
+    assert!(matches!(result, Step::Complete(v) if v == json!(42)));
 }
