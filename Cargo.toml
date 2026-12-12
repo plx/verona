@@ -35,6 +35,10 @@ unused_workspace_dependencies = "allow"
 # 2026). Heavy dependencies (cloud SDKs, tree-sitter grammars, rmcp, Monty)
 # are added by the issues that need them, not here.
 [workspace.dependencies]
+# Azure Identity and its matching token credential interface (#224).
+azure_core = { version = "=1.2.0-beta.2", default-features = false }
+azure_identity = { version = "=1.1.0-beta.2", default-features = false, features = ["reqwest_rustls", "tokio"] }
+
 # Optional Bedrock transport and matching SDK event stream codec (#222).
 aws-config = "=1.14.0"
 aws-sdk-bedrockruntime = "=1.159.0"
