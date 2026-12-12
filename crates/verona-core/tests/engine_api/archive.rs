@@ -36,9 +36,10 @@ fn tool_result(provider: &ScriptedProvider, call: &str) -> ToolResultBlock {
 fn result(provider: &ScriptedProvider, call: &str) -> Value {
     let result = tool_result(provider, call);
     assert!(!result.is_error, "{result:?}");
-    let [ContentBlock::Text(text)] = result.content.as_slice() else {
-        panic!("expected a text result")
+    let [ContentBlock::Text(notice), ContentBlock::Text(text)] = result.content.as_slice() else {
+        panic!("expected a labelled text result")
     };
+    assert_eq!(notice.text, verona_permissions::provenance::TOOL_NOTICE);
     serde_json::from_str(&text.text).expect("tool produced JSON")
 }
 

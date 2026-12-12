@@ -26,9 +26,13 @@ fn ask_for_task(tx: tokio::sync::oneshot::Sender<MessageId>) -> Matcher {
         else {
             return false;
         };
-        let Some(ContentBlock::Text(text)) = answer.content.first() else {
+        let [ContentBlock::Text(notice), ContentBlock::Text(text)] = answer.content.as_slice()
+        else {
             return false;
         };
+        if notice.text != verona_permissions::provenance::TOOL_NOTICE {
+            return false;
+        }
         let Ok(value) = serde_json::from_str::<Value>(&text.text) else {
             return false;
         };
