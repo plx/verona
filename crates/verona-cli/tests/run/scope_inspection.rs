@@ -195,7 +195,17 @@ fn check_transitions(history: &Value) {
         .collect();
     // The rejected draft must not create another committed finish.
     assert_eq!(finishes.len(), 1);
-    let decision = &finishes[0]["decision"];
+    let finish = finishes[0];
+    assert_eq!(finish["class"], "cut_and_extend");
+    assert!(finish["cost"]["tokens_billed_again"].is_u64());
+    let enter = changes
+        .iter()
+        .find(|row| row["operation"] == "scope.enter")
+        .expect("model opened an attempt");
+    assert_eq!(enter.get("cost"), Some(&Value::Null));
+    assert!(enter["opened"][0].is_string());
+    assert_eq!(enter["opened"], finish["closed"]);
+    let decision = &finish["decision"];
     assert_eq!(decision["type"], "recorded");
     assert_eq!(decision["policy_id"], "pol_scope.approval@1");
     assert!(decision["proposal_id"].is_string());
