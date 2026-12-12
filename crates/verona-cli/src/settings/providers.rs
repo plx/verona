@@ -11,6 +11,7 @@ use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_provider::adapter::ProviderAdapter;
 use verona_provider_anthropic::client::AnthropicClient;
+use verona_provider_compat::gemini::{self, GeminiClient};
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
     prefs::{ProviderId, SessionOverride},
@@ -18,9 +19,10 @@ use verona_roles::{
     role::RoleId,
 };
 
-pub(crate) const SUPPORTED: [&str; 2] = [
+pub(crate) const SUPPORTED: [&str; 3] = [
     verona_provider_anthropic::lower::PROVIDER,
     verona_provider_openai::lower::PROVIDER,
+    gemini::PROVIDER,
 ];
 
 pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
@@ -38,6 +40,14 @@ pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
             if let Some(base) = std::env::var_os("OPENAI_BASE_URL") {
                 client = client
                     .with_base_url(base.to_str().context("OPENAI_BASE_URL must be UTF-8")?)?;
+            }
+            Ok(Arc::new(client))
+        }
+        gemini::PROVIDER => {
+            let mut client = GeminiClient::new()?;
+            if let Some(base) = std::env::var_os("GEMINI_BASE_URL") {
+                client = client
+                    .with_base_url(base.to_str().context("GEMINI_BASE_URL must be UTF-8")?)?;
             }
             Ok(Arc::new(client))
         }

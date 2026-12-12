@@ -1,0 +1,5 @@
+data: {"modelVersion":"gemini-4-carbon","responseId":"turn-two","candidates":[{"content":{"role":"model","parts":[{"text":"Hello, "}]}}]}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Vérona!"}]}}]}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thoughtSignature":"c2lnbmF0dXJlLTI="}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":149,"candidatesTokenCount":4,"totalTokenCount":153}}

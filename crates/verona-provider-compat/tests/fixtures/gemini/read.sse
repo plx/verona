@@ -1,0 +1,3 @@
+data: {"modelVersion":"gemini-4-carbon","responseId":"turn-one","candidates":[{"index":0,"content":{"role":"model","parts":[{"thought":true,"text":"Read the requested file."}]}}]}
+
+data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"read-01","name":"read","args":{"path":"greeting.txt"}},"thoughtSignature":"c2lnbmF0dXJlLTE="}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":105,"cachedContentTokenCount":24,"candidatesTokenCount":19,"thoughtsTokenCount":6,"totalTokenCount":130}}
