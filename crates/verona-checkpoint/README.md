@@ -7,6 +7,10 @@ outside the workspace. Keep this directory private because it contains
 the full contents of captured files, including uncommitted edits, and
 the names of excluded paths.
 
+For a Verona session, [record the checkpoint in the journal](../../docs/workspace-references.md#using-a-session)
+so a later rewind can explain drift and an explicit restore has a durable
+outcome. The lower-level API below manages file trees alone.
+
 ```rust
 use std::path::Path;
 use verona_checkpoint::snapshot::{CheckpointStore, GitCheckpoints};
