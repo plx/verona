@@ -2,5 +2,6 @@
 
 pub mod discover;
 pub mod load;
+pub mod scope;
 pub mod skill;
 pub mod snapshot;

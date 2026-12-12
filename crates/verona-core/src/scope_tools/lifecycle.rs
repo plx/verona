@@ -18,6 +18,7 @@ use verona_model::transition::{
 };
 use verona_permissions::approval::{ApprovalOutcome, ApprovalRequest};
 use verona_permissions::matcher::Reason;
+use verona_skills::scope::{ScopedSkill, extend_schema};
 use verona_tools::result::ToolResult;
 use verona_tools::tool::Tool;
 use verona_tools::validate::CompiledSchema;
@@ -29,6 +30,7 @@ use crate::session::{EventDraft, Session};
 
 pub(crate) struct ScopeCall<'a> {
     pub(crate) command: Command,
+    pub(crate) skill: Option<ScopedSkill>,
     pub(crate) call: &'a ToolCallBlock,
     pub(crate) invocation: InvocationId,
     pub(crate) operation: OperationId,
@@ -206,8 +208,12 @@ impl ScopeCall<'_> {
         if let Some(message) = refusal {
             return Some(message.to_owned());
         }
-        let checked = CompiledSchema::compile(&self.command.input_schema())
-            .expect("built-in scope tool schema is valid");
+        let mut schema = self.command.input_schema();
+        if self.skill.is_some() {
+            extend_schema(&mut schema);
+        }
+        let checked =
+            CompiledSchema::compile(&schema).expect("built-in scope tool schema is valid");
         if let Err(error) = checked.validate(&self.call.arguments) {
             return Some(error.to_string());
         }
@@ -283,7 +289,17 @@ impl ScopeCall<'_> {
         }
         let attempt_id = s.next_id();
         let handle = format!("a{}", s.state().context.revisions().count() + 1);
-        let result = ToolResult::text(format!("Opened {handle}. {}", brief.unwrap_or(goal)));
+        let mut opening = format!("Opened {handle}. {}", brief.unwrap_or(goal));
+        if let Some(skill) = &self.skill {
+            use std::fmt::Write as _;
+            write!(
+                opening,
+                " Loaded skill {} for this attempt.",
+                skill.skill.name
+            )
+            .expect("write opening acknowledgment");
+        }
+        let result = ToolResult::text(opening);
         let ack = Item::user(vec![
             ToolResultBlock::new(
                 self.call.id.clone(),
@@ -315,6 +331,18 @@ impl ScopeCall<'_> {
             template_ref: None,
             defined_by: at,
         });
+        let mut initial = vec![NewEntry::new(
+            s.next_id(),
+            EntryBody::Content {
+                content_ref: s.put_json(&ack)?,
+                source_refs: vec![SourceRef::Operation {
+                    operation_id: self.operation,
+                }],
+                origin_attempt_id: Some(attempt_id),
+                protocol_group_id: self.group,
+            },
+        )];
+        initial.extend(self.skill.as_ref().map(ScopedSkill::entry));
         let transition = enter(
             s.state(),
             Enter {
@@ -323,17 +351,7 @@ impl ScopeCall<'_> {
                 scope,
                 attempt_id,
                 marker_id: s.next_id(),
-                initial: vec![NewEntry::new(
-                    s.next_id(),
-                    EntryBody::Content {
-                        content_ref: s.put_json(&ack)?,
-                        source_refs: vec![SourceRef::Operation {
-                            operation_id: self.operation,
-                        }],
-                        origin_attempt_id: Some(attempt_id),
-                        protocol_group_id: self.group,
-                    },
-                )],
+                initial,
                 decision,
                 trigger: None,
                 defined_by: at,

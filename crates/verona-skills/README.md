@@ -16,6 +16,22 @@ The epoch's stored preamble includes `skill_catalog_ref` and the selected metada
 
 The engine registers `load_skill` when the frozen catalog has available packages. Calling it with `{"name":"guide"}` loads the winning manifest as a region-scoped capability. A known name omitted by the listing budget can also be loaded. Each startup records the physical directory that owns the package. After activation, use `read` with a `skill://guide/references/file.md` path, or use `shell` to run a bundled script from the recorded directory. These operations use the normal execution environment, approvals and path protections. The environment must make the package directory accessible for file or script operations.
 
+## Scoped activation experiment
+
+New epochs with the native loader and both scope tools can advertise an
+optional `skill` argument on `scope_enter`. The engine appends its manual
+to the entered region in the same transition as the opening acknowledgment.
+Closing replaces the region with the result for the original call.
+The proposal still needs normal lifecycle and tool permission checks.
+
+Run `cargo test -p verona-core --test engine_api scoped_skill_body_leaves_context -- --nocapture`
+to compare compact JSON bytes of the final request's conversation items.
+The fixture repeats a 30-byte instruction 256 times. On macOS, a plain
+load grew from 777 to 8,457 bytes. After a scoped finish, both requests
+used 428 bytes. The test checks that all 7,680 added bytes disappear.
+Paths can affect the baseline. This measures retained conversation only,
+excluding the preamble and the cost of opening and closing a scope.
+
 ## Validator conformance
 
 Run `just skill-conformance` with Python 3.11 or newer to compare Verona and the upstream `skills-ref validate` CLI on each fixture. The job installs the pinned validator in a temporary virtual environment and removes it after testing. A validator execution error also fails the check. `just ci` checks the same corpus against the expected results offline.

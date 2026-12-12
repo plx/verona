@@ -1,0 +1,275 @@
+//! Compare plain activation with a skill loaded by an enter proposal (#275).
+use super::{commands::approve_lifecycle, *};
+use verona_core::scheduler::SchedulerConfig;
+use verona_model::capability;
+use verona_permissions::rule::{Layer, Rule, ToolSelector};
+use verona_provider::request::{CanonicalRequest, ToolSpec};
+use verona_skills::discover::{Discovery, Root, discover};
+use verona_testkit::scripted::Matcher;
+
+const MARKER: &str = "Private guide instructions.";
+const EXTRA: &str = "Check each fixture carefully. ";
+
+fn install(f: &Fixture, extra: usize) -> Discovery {
+    let directory = f.0.join("skills");
+    std::fs::create_dir_all(directory.join("guide")).expect("create package");
+    let source = format!(
+        "---\nname: guide\ndescription: Test package\n---\n{MARKER}\n{}",
+        EXTRA.repeat(extra)
+    );
+    std::fs::write(directory.join("guide/SKILL.md"), source).expect("write guide");
+    discover(&[Root {
+        directory,
+        boundary: f.0.clone(),
+    }])
+}
+
+fn permissions() -> SchedulerConfig {
+    let mut config = SchedulerConfig::default();
+    for name in ["scope_enter", "scope_finish"] {
+        config
+            .rules
+            .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
+    }
+    config
+}
+
+fn enter(name: &str) -> Turn {
+    Turn::new().tool_call(
+        "open",
+        "scope_enter",
+        json!({"goal":"Inspect the fixture.", "skill":name}),
+    )
+}
+
+fn finish() -> Turn {
+    Turn::new().tool_call("finish", "scope_finish", json!({"narrative":"Verified."}))
+}
+
+fn load() -> Turn {
+    Turn::new().tool_call("open", "load_skill", json!({"name":"guide"}))
+}
+
+fn offered(request: &CanonicalRequest) -> bool {
+    request.preamble.tools.iter().any(|tool| {
+        matches!(&tool.spec,ToolSpec::Function{name,input_schema,..}
+            if name=="scope_enter" && input_schema["properties"].get("skill").is_some())
+    })
+}
+
+fn results(request: &CanonicalRequest, id: &str) -> Vec<bool> {
+    request
+        .items
+        .iter()
+        .flat_map(|item| item.item.tool_results())
+        .filter(|result| result.call_id == id)
+        .map(|result| result.is_error)
+        .collect()
+}
+
+async fn final_bytes(scoped: bool, extra: usize) -> usize {
+    let fixture = Fixture::new();
+    let skills = install(&fixture, extra);
+    let mut script = Script::new().turn(if scoped { enter("guide") } else { load() });
+    if scoped {
+        script = script.turn(finish());
+    }
+    let provider = ScriptedProvider::new(script.turn(Turn::new().text("All done.")));
+    let engine = fixture
+        .builder_with_catalog(provider.clone(), true, &[], Some(&skills))
+        .permissions(permissions())
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).expect("open");
+    handle.submit(message(&handle)).await.expect("start work");
+    if scoped {
+        approve_lifecycle(&handle, &["scope_enter", "scope_finish"]).await;
+    }
+    handle.wait_idle().await.expect("run");
+    provider.assert_finished();
+    let requests = provider.canonical_requests();
+    let has_body = Matcher::contains_text(MARKER);
+    assert!(offered(&requests[0]));
+    assert!(!has_body.matches(&requests[0]));
+    assert!(has_body.matches(&requests[1]));
+    assert_eq!(results(&requests[1], "open"), [false]);
+    let last = requests.last().expect("final request");
+    assert_eq!(has_body.matches(last), !scoped);
+    assert_eq!(results(last, "open"), [false]);
+    assert_eq!(results(last, "finish"), Vec::<bool>::new());
+    let replay = handle.reader().state().expect("replay");
+    let active = capability::active(replay.context.head().expect("context"));
+    assert_eq!(active.len(), usize::from(!scoped));
+    assert_eq!(replay.attempts.attempts().count(), usize::from(scoped));
+    let items: Vec<_> = last.items.iter().map(|item| &item.item).collect();
+    serde_json::to_vec(&items)
+        .expect("compact conversation")
+        .len()
+}
+
+#[tokio::test]
+async fn scoped_skill_body_leaves_context_with_its_attempt() {
+    let short = final_bytes(false, 0).await;
+    let plain = final_bytes(false, 256).await;
+    let small_scope = final_bytes(true, 0).await;
+    let scoped = final_bytes(true, 256).await;
+    eprintln!(
+        "Final conversation JSON bytes. Plain {short} / {plain}. Scoped {small_scope} / {scoped}."
+    );
+    assert_eq!(plain - short, EXTRA.len() * 256);
+    assert_eq!(small_scope, scoped);
+    assert!(scoped < plain);
+}
+
+#[tokio::test]
+async fn a_denied_missing_or_already_loaded_skill_never_opens_an_attempt() {
+    for case in [
+        "unknown",
+        "load_skill",
+        "scope_enter",
+        "active",
+        "manual",
+        "unavailable",
+    ] {
+        let f = Fixture::new();
+        let skills = install(&f, 0);
+        let mut config = permissions();
+        if matches!(case, "load_skill" | "scope_enter") {
+            config
+                .rules
+                .push(Layer::User, Rule::deny(ToolSelector::name(case)));
+        }
+        let mut script = Script::new();
+        if case == "active" {
+            script =
+                script.turn(Turn::new().tool_call("first", "load_skill", json!({"name":"guide"})));
+        }
+        let provider = ScriptedProvider::new(
+            script
+                .turn(enter(if case == "unknown" { "other" } else { "guide" }))
+                .turn(Turn::new().text("Finished.")),
+        );
+        let builder = f
+            .builder_with_catalog(
+                provider.clone(),
+                true,
+                &[],
+                (case != "unavailable").then_some(&skills),
+            )
+            .permissions(config);
+        let engine = if case == "manual" {
+            builder.build()
+        } else {
+            builder.interactive_approvals().build()
+        };
+        let handle = engine.open(start()).unwrap();
+        handle.submit(message(&handle)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), handle.wait_idle())
+            .await
+            .expect("a rejected scope must not wait for approval")
+            .unwrap();
+        provider.assert_finished();
+        let requests = provider.canonical_requests();
+        let last = requests.last().unwrap();
+        assert_eq!(offered(last), case != "unavailable");
+        assert_eq!(results(last, "open"), [true], "{case}");
+        assert_eq!(
+            Matcher::contains_text(MARKER).matches(last),
+            case == "active"
+        );
+        assert_eq!(
+            handle.reader().state().unwrap().attempts.attempts().count(),
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_second_opening_in_the_same_response_stays_outside_the_first_scope() {
+    let f = Fixture::new();
+    let skills = install(&f, 0);
+    let provider = ScriptedProvider::new(
+        Script::new()
+            .turn(enter("guide").tool_call(
+                "other",
+                "scope_enter",
+                json!({"goal":"Try a second entry.", "skill":"guide"}),
+            ))
+            .turn(finish())
+            .turn(Turn::new().text("Done.")),
+    );
+    let engine = f
+        .builder_with_catalog(provider.clone(), true, &[], Some(&skills))
+        .permissions(permissions())
+        .interactive_approvals()
+        .build();
+    let handle = engine.open(start()).unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    approve_lifecycle(&handle, &["scope_enter", "scope_finish"]).await;
+    handle.wait_idle().await.unwrap();
+    provider.assert_finished();
+    let sent = provider.canonical_requests();
+    assert!(Matcher::contains_text(MARKER).matches(&sent[1]));
+    assert!(!Matcher::contains_text(MARKER).matches(&sent[2]));
+    for request in &sent[1..] {
+        assert_eq!(results(request, "other"), [true]);
+        assert_eq!(results(request, "open"), [false]);
+    }
+    assert_eq!(
+        handle.reader().state().unwrap().attempts.attempts().count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
+    let f = Fixture::new();
+    let id = {
+        let skills = install(&f, 1);
+        let provider = ScriptedProvider::new(
+            Script::new()
+                .turn(enter("guide"))
+                .turn(Turn::new().text("Pause.")),
+        );
+        let engine = f
+            .builder_with_catalog(provider, true, &[], Some(&skills))
+            .permissions(permissions())
+            .interactive_approvals()
+            .build();
+        let h = engine.open(start()).unwrap();
+        h.submit(message(&h)).await.unwrap();
+        approve_lifecycle(&h, &["scope_enter"]).await;
+        h.wait_idle().await.unwrap();
+        h.id()
+    };
+    std::fs::remove_file(f.0.join("skills/guide/SKILL.md")).unwrap();
+    let provider =
+        ScriptedProvider::new(Script::new().turn(finish()).turn(Turn::new().text("Done.")));
+    let engine = f
+        .configured_builder(provider.clone(), true)
+        .permissions(permissions())
+        .interactive_approvals()
+        .build();
+    let h = engine
+        .open(ClientCommand::new(
+            "resume",
+            Command::ResumeSession { session: id },
+        ))
+        .unwrap();
+    h.submit(ClientCommand::new(
+        "msg/2",
+        Command::SendMessage {
+            session: id,
+            content: vec![InputPart::text("Continue.")],
+        },
+    ))
+    .await
+    .unwrap();
+    approve_lifecycle(&h, &["scope_finish"]).await;
+    h.wait_idle().await.unwrap();
+    provider.assert_finished();
+    let requests = provider.canonical_requests();
+    assert!(Matcher::contains_text(MARKER).matches(&requests[0]));
+    assert!(!Matcher::contains_text(MARKER).matches(&requests[1]));
+    assert_eq!(results(&requests[1], "open"), [false]);
+}

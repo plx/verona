@@ -245,10 +245,10 @@ fn scoped_engine(
         .build()
 }
 
-async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str]) {
+pub(super) async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str]) {
     let mut approvals = handle.approvals();
     let mut answered = std::collections::BTreeSet::new();
-    for (i, tool) in expected.iter().enumerate() {
+    for tool in expected {
         let question = tokio::time::timeout(
             Duration::from_secs(5),
             approvals.wait_for(|q| q.iter().any(|r| !answered.contains(r.id.as_str()))),
@@ -264,7 +264,7 @@ async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str]) {
         answered.insert(question.id.as_str().to_owned());
         handle
             .submit(ClientCommand::new(
-                format!("approve/{i}"),
+                format!("approve/{}", question.id.as_str()),
                 Command::AnswerApproval {
                     session: handle.id(),
                     approval: question.id.as_str().into(),
