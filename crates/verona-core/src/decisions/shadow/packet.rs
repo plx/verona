@@ -102,6 +102,9 @@ impl Proposal<'_> {
         // runs. An ordinary unmatched write has no explicit restriction.
         let restriction = match (self.prohibited, self.decision.effect) {
             (true, _) | (_, Effect::Deny) => Restriction::Deny,
+            // Plan submission (#205) requests a change to session controls.
+            // An allow rule only permits asking, never the change itself.
+            _ if self.call.name == verona_tools_session::plan::handoff::NAME => Restriction::Human,
             (_, Effect::Ask) if !matches!(self.decision.reason, Reason::NotReadOnly) => {
                 Restriction::Human
             }

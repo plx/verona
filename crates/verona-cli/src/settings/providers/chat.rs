@@ -2,10 +2,16 @@
 
 use anyhow::{Result, anyhow, ensure};
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use verona_catalog::model::{Catalog, Features, Modalities, Model, ModelKind, ModelStatus};
 use verona_config::load::Config;
-use verona_provider_compat::chat::ChatClient;
+use verona_provider_compat::chat::{
+    ChatClient,
+    local::{LocalServer, suggested_output_limit},
+};
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +25,7 @@ enum Auth {
 #[serde(deny_unknown_fields)]
 struct Deployment {
     base_url: String,
+    profile: Option<LocalServer>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -31,7 +38,7 @@ struct Deployment {
 #[serde(deny_unknown_fields)]
 struct Limits {
     context_window: u64,
-    output_limit: u64,
+    output_limit: Option<u64>,
     #[serde(default)]
     tools: bool,
 }
@@ -39,6 +46,7 @@ struct Limits {
 pub(crate) struct Clients {
     entries: BTreeMap<String, (Arc<ChatClient>, Auth)>,
     models: Vec<Model>,
+    small_windows: BTreeSet<(String, String)>,
 }
 
 impl Clients {
@@ -50,21 +58,37 @@ impl Clients {
         let mut clients = Self {
             entries: BTreeMap::new(),
             models: vec![],
+            small_windows: BTreeSet::new(),
         };
         for (name, d) in entries {
             ensure!(
                 !super::SUPPORTED.contains(&name.as_str()) && name != "priority",
                 "reserved provider name in chat_completions"
             );
-            let client = ChatClient::new(&name, &d.base_url)?.with_headers(&d.headers)?;
+            let client = match d.profile {
+                Some(server) => server.client(&name, &d.base_url)?,
+                None => ChatClient::new(&name, &d.base_url)?,
+            }
+            .with_headers(&d.headers)?;
             for (id, limits) in d.models {
+                let output_limit = limits
+                    .output_limit
+                    .or_else(|| {
+                        d.profile
+                            .and_then(|_| suggested_output_limit(limits.context_window))
+                    })
+                    .ok_or_else(|| anyhow!("missing output_limit for {name}"))?;
                 ensure!(
                     !id.is_empty()
                         && id == id.trim()
-                        && limits.output_limit > 0
-                        && limits.output_limit <= limits.context_window,
+                        && output_limit > 0
+                        && output_limit <= limits.context_window
+                        && (d.profile.is_none() || output_limit < limits.context_window),
                     "invalid Chat Completions model or token limits for {name}"
                 );
+                if d.profile.is_some() && limits.context_window <= 16_384 {
+                    clients.small_windows.insert((name.clone(), id.clone()));
+                }
                 clients.models.push(Model {
                     provider: name.as_str().into(),
                     id: id.as_str().into(),
@@ -73,7 +97,7 @@ impl Clients {
                     kind: ModelKind::Llm,
                     context_window: limits.context_window,
                     input_limit: None,
-                    output_limit: limits.output_limit,
+                    output_limit,
                     pricing: None,
                     modalities: Modalities::text(),
                     features: Features {
@@ -89,6 +113,13 @@ impl Clients {
             clients.entries.insert(name, (Arc::new(client), d.auth));
         }
         Ok(clients)
+    }
+
+    pub(crate) fn small_window(&self, selection: &verona_roles::resolve::Resolution) -> bool {
+        self.small_windows.contains(&(
+            selection.provider.as_str().into(),
+            selection.model.as_str().into(),
+        ))
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {

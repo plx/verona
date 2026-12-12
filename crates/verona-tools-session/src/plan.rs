@@ -1,5 +1,7 @@
 //! A session task list, updated as one snapshot and rendered to the client (#178).
 
+pub mod handoff;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
