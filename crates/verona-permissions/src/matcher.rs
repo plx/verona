@@ -170,6 +170,14 @@ impl PathBases {
 /// Why a [`RuleSet`] could not be compiled.
 #[derive(Debug, thiserror::Error)]
 pub enum MatcherError {
+    /// A web fetch domain is neither a hostname nor a subdomain pattern.
+    #[error("rule {index} of the {layer} rules has an invalid web fetch domain")]
+    InvalidDomain {
+        /// The rule's layer.
+        layer: Layer,
+        /// The rule's index within its layer.
+        index: usize,
+    },
     /// A tool-name or path glob does not parse.
     #[error("rule {index} of the {layer} rules has an invalid glob `{glob}`: {source}")]
     InvalidGlob {
@@ -356,6 +364,7 @@ enum CompiledTool {
 
 #[derive(Debug, Clone)]
 enum CompiledArg {
+    Domain(crate::domain::Pattern),
     Path(GlobMatcher),
     Command(CommandPattern),
     Field {
@@ -667,6 +676,7 @@ impl CompiledArg {
     ) -> bool {
         let whole = effect == Effect::Allow;
         match self {
+            CompiledArg::Domain(pattern) => pattern.matches(&tool.name, call.args),
             CompiledArg::Path(glob) => {
                 if whole {
                     !call.paths_opaque
@@ -726,6 +736,10 @@ fn compile_rule(
         .iter()
         .map(|arg| {
             Ok(match arg {
+                ArgPattern::Domain(domain) => CompiledArg::Domain(
+                    crate::domain::Pattern::parse(domain)
+                        .ok_or(MatcherError::InvalidDomain { layer, index })?,
+                ),
                 ArgPattern::Path(pattern) => {
                     CompiledArg::Path(glob(anchored_glob(layer, index, pattern, bases)?, true)?)
                 }

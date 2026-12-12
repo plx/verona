@@ -17,6 +17,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tempfile = { workspace = true }
 toml_edit = { workspace = true, features = ["serde"] }
+url = { workspace = true }
 verona-config = { workspace = true }
 
 verona-syntax = { workspace = true, features = ["bash"] }

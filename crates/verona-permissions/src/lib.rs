@@ -5,6 +5,7 @@
 
 pub mod approval;
 pub mod claude;
+pub mod domain;
 pub mod matcher;
 pub mod mode;
 pub mod paths;

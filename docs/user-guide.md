@@ -83,6 +83,12 @@ An SDK tool can implement `Tool::variants` to supply a description and input sch
 
 The epoch stores the registered alternatives. Each invocation’s `model_config_ref` records which presentation it used in `tool_variants`, keyed by qualified tool name. A null value means the invocation used the default for that tool. The stored request contains the exact description and schema sent to the provider.
 
+## Read a web page
+
+Ask Verona to fetch a specific HTTP or HTTPS URL. The `web_fetch` tool selects the main content or a single article where available, removes common navigation and page controls, and converts HTML to Markdown. It labels the page as untrusted web content. Web pages supply evidence and cannot authorize actions.
+
+An outbound request normally requires approval. Use [web fetch domain rules](configuration.md#web-fetch-domains) to allow a documentation host or deny a domain. The tool does not follow redirects, sign in, or run page scripts.
+
 ## Set spending and time limits
 
 Set limits in your user or personal configuration, a named host profile, or with a flag such as `-c budgets.session.cost_microusd=500000` (50 US cents). Omitted limits have no ceiling. A zero limit stops before the first dispatch.

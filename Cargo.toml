@@ -169,6 +169,9 @@ similar = "3.2.1"
 # Execution (#24).
 process-wrap = { version = "11.0.0", features = ["tokio1"] }
 
+# Web article extraction and Markdown (#25).
+htmd = "=0.7.0"
+
 # Configuration (#38).
 toml = "1.2"
 toml_edit = "0.25.21"
