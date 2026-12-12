@@ -13,6 +13,7 @@ pub mod image;
 pub mod list;
 pub mod read;
 pub mod state;
+mod structural;
 pub mod text;
 pub mod watch;
 pub mod write;

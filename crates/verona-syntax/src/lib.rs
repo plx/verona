@@ -6,3 +6,5 @@
 pub mod outline;
 #[cfg(feature = "bash")]
 pub mod shell;
+#[cfg(feature = "structural")]
+pub mod structural;
