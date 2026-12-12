@@ -7254,6 +7254,7 @@ dependencies = [
  "verona-credentials",
  "verona-decision",
  "verona-exec",
+ "verona-hooks",
  "verona-instructions",
  "verona-lsp",
  "verona-model",
@@ -7346,6 +7347,15 @@ dependencies = [
 [[package]]
 name = "verona-hooks"
 version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "proptest",
+ "serde",
+ "serde_json",
+ "verona-content",
+ "verona-model",
+ "verona-tools",
+]
 
 [[package]]
 name = "verona-instructions"

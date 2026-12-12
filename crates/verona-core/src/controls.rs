@@ -881,10 +881,10 @@ mod tests {
             change
         );
 
-        verify_clear_and_replay(agent, &provider).await;
+        verify_clear_and_replay(&mut agent, &provider).await;
     }
 
-    async fn verify_clear_and_replay(mut agent: AgentLoop, provider: &ScriptedProvider) {
+    async fn verify_clear_and_replay(agent: &mut AgentLoop, provider: &ScriptedProvider) {
         agent
             .session_mut()
             .set_control(Control::ClearModelOverride {

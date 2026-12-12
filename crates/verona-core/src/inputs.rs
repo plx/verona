@@ -8,7 +8,10 @@ use verona_content::{
     item::Item,
 };
 use verona_exec::env::Environment;
-use verona_model::{id::ObjectRef, refs::ActorRef};
+use verona_model::{
+    id::{ObjectRef, OperationId},
+    refs::ActorRef,
+};
 use verona_prompt::{
     attachments::{Attachment, AttachmentLimits, AttachmentResolver},
     notices::{Notice, notice_registry},
@@ -24,6 +27,8 @@ use verona_store::objects::Digest;
 /// only `role` and `content`, which still decode identically.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct InputMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hook_operation_id: Option<OperationId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) input_sources: Vec<ObjectRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,6 +40,7 @@ pub(crate) struct InputMetadata {
 #[derive(Debug)]
 pub(crate) struct Incoming {
     pub(crate) actor: ActorRef,
+    pub(crate) hook_operation_id: Option<OperationId>,
     pub(crate) item: Item,
     attachments: Vec<Attachment>,
     submitted_parts: Option<Vec<InputPart>>,
@@ -53,6 +59,7 @@ impl Incoming {
     pub(crate) fn plain(item: Item) -> Self {
         Self {
             actor: ActorRef::User,
+            hook_operation_id: None,
             item,
             attachments: vec![],
             submitted_parts: None,
@@ -119,6 +126,7 @@ impl Incoming {
         let rendered = notice.render(&registry)?;
         Ok(Self {
             actor: rendered.actor,
+            hook_operation_id: None,
             item: rendered.item,
             attachments: Vec::new(),
             submitted_parts: None,
@@ -147,12 +155,13 @@ impl Incoming {
         if let Some(notice) = &self.notice {
             sources.push(s.put_json(notice)?);
         }
-        if sources.is_empty() {
+        if sources.is_empty() && self.hook_operation_id.is_none() {
             return s.put_json(&self.item);
         }
         s.put_json(&Record {
             item: &self.item,
             metadata: InputMetadata {
+                hook_operation_id: self.hook_operation_id,
                 input_sources: sources,
                 budget_notice: self.budget_notice.clone(),
                 submitted_parts: self.submitted_parts.clone(),
