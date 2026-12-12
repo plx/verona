@@ -75,9 +75,10 @@ async fn builder(
     crate::trust::before_run(&cwd, &layout, &mut config, &host, args)?;
     let paths = layout.project_data(&project);
     let recorded = existing.map(|id| Recorded::open(id, &paths)).transpose()?;
-    let catalog = catalog(&layout, &paths, recorded.as_ref())?;
+    let chat = settings::providers::chat::Clients::load(&host)?;
+    let catalog = catalog(&layout, &paths, recorded.as_ref(), &chat)?;
     let aliases = super::profiles::aliases(&catalog);
-    let providers = settings::providers::HeadlessProviders::load(&host, catalog)?;
+    let providers = settings::providers::HeadlessProviders::load(&host, catalog, &chat)?;
     let selection = startup_model(&providers, &config, args, recorded.as_ref())?;
     let selected = providers
         .registry
@@ -268,6 +269,7 @@ fn catalog(
     layout: &StorageLayout,
     paths: &ProjectDataPaths,
     recorded: Option<&Recorded>,
+    chat: &settings::providers::chat::Clients,
 ) -> Result<verona_catalog::model::Catalog> {
     Ok(
         if let Some(reference) = recorded.and_then(|r| r.settings.catalog_ref) {
@@ -276,9 +278,11 @@ fn catalog(
                 verona_store::objects::FsObjectStore::read_existing(&paths.objects_dir(), &digest)?;
             verona_catalog::model::Catalog::thaw(&object.bytes)?
         } else {
-            verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
-                .load()?
-                .catalog
+            chat.catalog(
+                verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
+                    .load()?
+                    .catalog,
+            )?
         },
     )
 }
@@ -406,10 +410,10 @@ fn preamble(
     instructions: verona_instructions::imports::InstructionSettings,
     store: &ProjectStore,
 ) -> Result<RequestPreamble> {
-    let family = if provider == "openai" {
-        "gpt"
-    } else {
-        "claude"
+    let family = match provider {
+        "openai" => "gpt",
+        "anthropic" => "claude",
+        _ => "generic",
     };
     let prompt = system::assemble(
         &system::system_registry()?,

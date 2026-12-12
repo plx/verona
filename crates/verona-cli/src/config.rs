@@ -109,6 +109,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             Ok(())
         }
         View::Validate => {
+            settings::providers::chat::Clients::load(&host)?;
             settings::instruction_settings(&config, &host)?;
             config.section::<verona_tools_patch::selection::EditPolicy>("editing")?;
             let roles = load_roles(&config)?;

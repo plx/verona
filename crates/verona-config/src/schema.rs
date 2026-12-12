@@ -117,6 +117,11 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     BUDGETS,
     PROMPT_CACHE,
     SectionSpec {
+        name: "chat_completions",
+        owner: "verona-provider-compat",
+        summary: "Host-only Chat Completions deployments, headers and model limits.",
+    },
+    SectionSpec {
         name: "mcp",
         owner: "verona-mcp",
         summary: "MCP server transports, enablement and tool filters.",
@@ -219,6 +224,8 @@ pub struct TopLevel {
     pub roles: Table,
     /// The `providers` section.
     pub providers: Table,
+    /// The `chat_completions` section.
+    pub chat_completions: Table,
     /// The `permissions` section.
     pub permissions: Table,
     /// The `ask_user` section.

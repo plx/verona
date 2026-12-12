@@ -31,6 +31,7 @@ verona-lsp = { workspace = true }
 verona-mcp = { workspace = true }
 verona-decision = { workspace = true }
 verona-provider-anthropic = { workspace = true }
+verona-provider-compat = { workspace = true }
 verona-provider-openai = { workspace = true }
 verona-instructions = { workspace = true }
 verona-skills = { workspace = true }
