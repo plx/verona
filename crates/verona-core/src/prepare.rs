@@ -1227,6 +1227,15 @@ fn select(
     input: &RequestView<'_>,
     materializer: &dyn Materialize,
 ) -> Result<BuiltRequest, PrepareError> {
+    select_with_positions(input, materializer).map(|(built, _)| built)
+}
+
+// The cache cost of a cut (#654) needs the same live positions as the
+// resume points. Individual request items can name archived trace entries.
+pub(crate) fn select_with_positions(
+    input: &RequestView<'_>,
+    materializer: &dyn Materialize,
+) -> Result<(BuiltRequest, BTreeMap<EntryId, usize>), PrepareError> {
     let epoch_id = input.epoch.id;
     if input.path.epoch_id() != epoch_id {
         return Err(PrepareError::ForeignPath {
@@ -1295,13 +1304,14 @@ fn select(
         .filter_map(|count| count.checked_sub(1))
         .collect();
 
-    Ok(BuiltRequest {
+    let built = BuiltRequest {
         request,
         tool_variants,
         item_entries,
         included_source_refs: included.refs,
         resume_points,
-    })
+    };
+    Ok((built, items_through))
 }
 
 /// Source references in first-seen order, without repeats.

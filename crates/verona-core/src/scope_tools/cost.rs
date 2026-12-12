@@ -4,7 +4,8 @@ use super::materialize::StoreMaterializer;
 use crate::controls::read_object;
 use crate::r#loop::LoopError;
 use crate::prepare::{
-    FrozenModelConfig, PrepareError, PrepareInput, RequestCosts, build_request, entry_of, sequence,
+    FrozenModelConfig, PrepareError, RequestCosts, RequestView, entry_of, select_with_positions,
+    sequence,
 };
 use crate::session::Session;
 use std::collections::BTreeSet;
@@ -74,17 +75,7 @@ fn estimate(
         .with_adapter(&input.adapter_id);
     let copies = copied_entries(s, &prefix, tx, materializer)?;
     let marks = input.cache_marks.as_deref().unwrap_or_default();
-    let mut retained = BTreeSet::new();
-    if marks
-        .last()
-        .is_some_and(|mark| !prefix.contains(mark.entry_id))
-    {
-        let marked: BTreeSet<_> = marks.iter().map(|mark| mark.entry_id).collect();
-        for entry in prefix.iter_rev().take_while(|e| !marked.contains(&e.id())) {
-            retained.insert(entry.id());
-        }
-    }
-    if copies.is_empty() && retained.is_empty() {
+    if copies.is_empty() && marks.is_empty() {
         return Ok(cost);
     }
 
@@ -97,13 +88,9 @@ fn estimate(
         .ok_or(LoopError::EmptyContext)?;
     let frozen: FrozenModelConfig = read_object(s, input.model_config_ref)?;
     let preamble = read_object(s, input.preamble_ref)?;
-    let built = build_request(
-        &PrepareInput {
+    let (built, positions) = select_with_positions(
+        &RequestView {
             session_id: s.id(),
-            invocation_id: input.invocation_id,
-            context_revision_id: input.context_revision_id,
-            observed_through_seq: input.observed_through_seq,
-            control_revision_ref: &input.control_revision_ref,
             epoch: s.epoch().ok_or(LoopError::NoEpoch)?,
             preamble: &preamble,
             path: &original,
@@ -111,10 +98,30 @@ fn estimate(
         },
         &materializer,
     )?;
+    // The retained portion is a range of *items*. A scope result can
+    // expand to several items whose source IDs are outside the live path.
+    let shared = prefix
+        .common_prefix(&original)
+        .head_id()
+        .map_or(0, |head| positions[&head]);
+    let (kept, removed) = built.item_entries.split_at(shared);
+    let marked: BTreeSet<_> = marks.iter().map(|mark| mark.entry_id).collect();
+    let covered = if removed.iter().any(|id| marked.contains(id)) {
+        kept.iter()
+            .rposition(|id| marked.contains(id))
+            .map_or(0, |last| last + 1)
+    } else {
+        shared
+    };
     let estimator = HeuristicEstimator::default();
-    for (id, mut item) in built.item_entries.into_iter().zip(built.request.items) {
+    for (index, (id, mut item)) in built
+        .item_entries
+        .into_iter()
+        .zip(built.request.items)
+        .enumerate()
+    {
         let carried = copies.contains(&id);
-        if !carried && !retained.contains(&id) {
+        if !carried && !(covered..shared).contains(&index) {
             continue;
         }
         if carried || item.provenance == Provenance::Copy {
