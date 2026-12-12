@@ -1,6 +1,6 @@
 # Parser fuzzing
 
-`cargo test -p verona-testkit --test parser_fuzz --locked` runs all five parser targets with generated inputs on the workspace toolchain.
+`cargo test -p verona-testkit --test 'parser_fuzz_*' --locked` runs all five parser tests on the workspace toolchain. Cargo runs each test in a separate executable. The `Running tests/parser_fuzz_sse.rs` line, for example, identifies the SSE parser even if the process exits before reporting a result. To run just that test, replace the quoted pattern with `parser_fuzz_sse`.
 
 For coverage-guided runs, install the pinned runner and toolchain, then launch the same targets from the repository root.
 
