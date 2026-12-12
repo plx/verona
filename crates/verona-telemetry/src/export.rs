@@ -1,0 +1,294 @@
+//! Opt-in journal projection to OpenTelemetry GenAI spans (#263).
+//!
+//! There is no global subscriber. The SDK receives only selected metadata
+//! from successful commits on this writer, never a replay of old inferences.
+//! Operations and their originating chat invocations share the enclosing
+//! attempt as parent. A tool-owned auxiliary inference nests in its operation.
+//! No context guard crosses an await or affects an unrelated session.
+
+mod events;
+mod fields;
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    time::Duration,
+};
+
+use opentelemetry::{
+    Context, KeyValue,
+    propagation::TextMapPropagator,
+    trace::{SpanKind, Status, TraceContextExt, Tracer, TracerProvider},
+};
+use opentelemetry_otlp::WithExportConfig;
+use opentelemetry_sdk::{
+    Resource,
+    propagation::TraceContextPropagator,
+    trace::{SdkTracer, SdkTracerProvider},
+};
+use url::Url;
+use verona_model::{
+    id::{AttemptId, InvocationId, ObjectRef, OperationId, ScopeId, SessionId},
+    scope::ScopeAttempt,
+};
+
+pub use events::Batch;
+use events::Change;
+
+/// A configured provider, shared by a host's session writers.
+#[derive(Debug, Clone)]
+pub struct Exporter(SdkTracerProvider);
+
+/// Initialization failed. The endpoint and any headers stay private.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The supplied URL is invalid or includes credentials.
+    #[error("expected an HTTP(S) traces endpoint without credentials, a query or a fragment")]
+    Endpoint,
+    /// The SDK could not initialize its exporter.
+    #[error("could not initialize the OpenTelemetry HTTP exporter")]
+    Exporter,
+}
+
+impl Exporter {
+    /// Use an existing SDK provider, for example with an in-memory collector.
+    #[must_use]
+    pub fn new(provider: SdkTracerProvider) -> Self {
+        Self(provider)
+    }
+
+    /// Send batched OTLP/HTTP protobuf requests to the supplied full endpoint.
+    /// The SDK's dedicated worker owns network I/O and drains on shutdown.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid URL or SDK initialization failure.
+    pub fn otlp(endpoint: &str) -> Result<Self, Error> {
+        let url = Url::parse(endpoint).map_err(|_| Error::Endpoint)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(Error::Endpoint);
+        }
+        let exporter = opentelemetry_otlp::SpanExporter::builder()
+            .with_http()
+            .with_endpoint(url.as_str())
+            .with_timeout(Duration::from_secs(2))
+            .build()
+            .map_err(|_| Error::Exporter)?;
+        let provider = SdkTracerProvider::builder()
+            .with_resource(
+                Resource::builder_empty()
+                    .with_service_name("verona")
+                    .build(),
+            )
+            .with_batch_exporter(exporter)
+            .build();
+        Ok(Self(provider))
+    }
+
+    /// Start a writer for the current live part of this session. Only names in
+    /// the host's tool registry can enter tool spans.
+    #[must_use]
+    pub fn writer<'a>(&self, id: SessionId, tools: impl Iterator<Item = &'a str>) -> Writer {
+        let tracer = self.0.tracer("verona");
+        let session = start(
+            &tracer,
+            &Context::new(),
+            "invoke_agent verona".into(),
+            SpanKind::Internal,
+            [
+                KeyValue::new("gen_ai.operation.name", "invoke_agent"),
+                KeyValue::new("gen_ai.agent.name", "verona"),
+                conversation(id),
+            ],
+        );
+        Writer {
+            id,
+            tracer,
+            session,
+            tools: tools.map(str::to_owned).collect(),
+            attempts: BTreeMap::new(),
+            calls: BTreeMap::new(),
+            operations: BTreeMap::new(),
+        }
+    }
+}
+
+/// Open spans for one live session. Retention is bounded by active work.
+#[derive(Debug)]
+pub struct Writer {
+    id: SessionId,
+    tracer: SdkTracer,
+    session: Context,
+    tools: BTreeSet<String>,
+    attempts: BTreeMap<AttemptId, Context>,
+    calls: BTreeMap<InvocationId, Context>,
+    operations: BTreeMap<OperationId, Context>,
+}
+
+impl Writer {
+    /// Recreate the enclosing span of an attempt still open on resume, from
+    /// the outermost to the innermost. Does not replay its earlier work.
+    pub fn resume(&mut self, attempt: &ScopeAttempt) {
+        self.open(attempt.id, attempt.scope_id, attempt.parent_attempt_id);
+    }
+
+    fn parent(&self, attempt: Option<AttemptId>) -> &Context {
+        attempt
+            .and_then(|id| self.attempts.get(&id))
+            .unwrap_or(&self.session)
+    }
+
+    fn open(&mut self, id: AttemptId, scope: ScopeId, parent: Option<AttemptId>) {
+        let cx = start(
+            &self.tracer,
+            self.parent(parent),
+            "attempt".into(),
+            SpanKind::Internal,
+            [
+                KeyValue::new("verona.attempt.id", id.to_string()),
+                KeyValue::new("verona.scope.id", scope.to_string()),
+            ],
+        );
+        self.attempts.insert(id, cx);
+    }
+
+    /// Apply one committed batch. Object reads are best effort. An unavailable
+    /// object can omit a counter or label, never fail the committed action.
+    pub fn commit(&mut self, batch: Batch, get: impl Fn(ObjectRef) -> Option<Vec<u8>>) {
+        for change in batch.0 {
+            match change {
+                Change::Open(id, scope, parent) => self.open(id, scope, parent),
+                Change::Close(id) => {
+                    if let Some(cx) = self.attempts.remove(&id) {
+                        cx.span().end();
+                    }
+                }
+                Change::Infer {
+                    id,
+                    config,
+                    attempt,
+                    operation,
+                } => {
+                    let (model, provider) = fields::model(&get, config);
+                    let parent = operation
+                        .and_then(|op| self.operations.get(&op))
+                        .unwrap_or_else(|| self.parent(attempt));
+                    let cx = start(
+                        &self.tracer,
+                        parent,
+                        format!("chat {model}"),
+                        SpanKind::Client,
+                        [
+                            conversation(self.id),
+                            KeyValue::new("verona.invocation.id", id.to_string()),
+                            KeyValue::new("gen_ai.operation.name", "chat"),
+                            KeyValue::new("gen_ai.provider.name", provider),
+                            KeyValue::new("gen_ai.request.model", model),
+                        ],
+                    );
+                    self.calls.insert(id, cx);
+                }
+                Change::Received(id, output) => {
+                    if let Some(cx) = self.calls.remove(&id) {
+                        if let Some(output) = output {
+                            fields::counts(&cx, &get, output);
+                            end(&cx, "ok");
+                        } else {
+                            end(&cx, "error");
+                        }
+                    }
+                }
+                Change::Requested {
+                    id,
+                    request,
+                    attempt,
+                    invocation,
+                } => {
+                    let name = fields::tool(&get, request)
+                        .filter(|n| self.tools.contains(n))
+                        .unwrap_or_else(|| "unknown".into());
+                    let cx = start(
+                        &self.tracer,
+                        self.parent(attempt),
+                        format!("execute_tool {name}"),
+                        SpanKind::Internal,
+                        [
+                            conversation(self.id),
+                            KeyValue::new("verona.operation.id", id.to_string()),
+                            KeyValue::new("gen_ai.operation.name", "execute_tool"),
+                            KeyValue::new("gen_ai.tool.name", name),
+                            KeyValue::new("gen_ai.agent.name", "verona"),
+                        ],
+                    );
+                    if let Some(id) = invocation {
+                        cx.span()
+                            .set_attribute(KeyValue::new("verona.invocation.id", id.to_string()));
+                    }
+                    self.operations.insert(id, cx);
+                }
+                Change::Settled(id, outcome) => {
+                    if let Some(cx) = self.operations.remove(&id) {
+                        end(&cx, outcome);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The W3C trace parent for one live operation. Never carry process
+    /// baggage, user-supplied headers, or a different operation's context.
+    #[must_use]
+    pub fn traceparent(&self, operation: OperationId) -> Option<String> {
+        let cx = self.operations.get(&operation)?;
+        let mut carrier = HashMap::new();
+        TraceContextPropagator::new().inject_context(cx, &mut carrier);
+        carrier.remove("traceparent")
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        for open in self
+            .calls
+            .values()
+            .chain(self.operations.values())
+            .chain(self.attempts.values())
+        {
+            end(open, "detached");
+        }
+        self.session.span().end();
+    }
+}
+
+fn conversation(id: SessionId) -> KeyValue {
+    KeyValue::new("gen_ai.conversation.id", id.to_string())
+}
+
+fn start<const N: usize>(
+    tracer: &SdkTracer,
+    parent: &Context,
+    name: String,
+    kind: SpanKind,
+    attrs: [KeyValue; N],
+) -> Context {
+    let span = tracer
+        .span_builder(name)
+        .with_kind(kind)
+        .with_attributes(attrs)
+        .start_with_context(tracer, parent);
+    Context::new().with_span(span)
+}
+
+fn end(cx: &Context, outcome: &'static str) {
+    let span = cx.span();
+    if matches!(outcome, "error" | "unknown") {
+        span.set_attribute(KeyValue::new("error.type", outcome));
+        span.set_status(Status::error(outcome));
+    }
+    span.set_attribute(KeyValue::new("verona.outcome", outcome));
+    span.end();
+}

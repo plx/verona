@@ -54,7 +54,8 @@ use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::command::CommandId as ClientCommandId;
 use verona_store::journal::{Journal, JournalError, UnixMillis};
-use verona_store::objects::{MediaType, ObjectError, ObjectStore};
+use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
+use verona_telemetry::export::{Batch, Writer};
 
 use crate::prepare::RequestPreamble;
 
@@ -262,6 +263,7 @@ impl SessionError {
 /// One session: the single writer of its journal, and the state derived
 /// from it (spec 3.1, 14.1).
 pub struct Session {
+    pub(crate) trace: Option<Writer>,
     plan_cache: (Seq, verona_tools_session::plan::Plan),
     pub(crate) archive: Option<verona_context::archive::ArchiveTools>,
     id: SessionId,
@@ -303,6 +305,7 @@ impl Session {
 
     pub(crate) fn empty(env: SessionEnv, id: SessionId) -> Self {
         Self {
+            trace: None,
             id,
             env,
             state: SessionState::default(),
@@ -411,6 +414,12 @@ impl Session {
         drafts: Vec<EventDraft>,
     ) -> Result<Vec<RawEvent>, SessionError> {
         let expected = self.head();
+        let mut spans = Batch::default();
+        if self.trace.is_some() {
+            for draft in &drafts {
+                spans.push(&draft.payload, draft.attribution.as_ref());
+            }
+        }
         let (state, epoch, stored) = self.stage(drafts)?;
         if stored.is_empty() {
             return Ok(stored);
@@ -424,6 +433,15 @@ impl Session {
         }
         self.state = state;
         self.epoch = epoch;
+        if let Some(trace) = &mut self.trace {
+            trace.commit(spans, |key| {
+                self.env
+                    .store
+                    .get(&Digest::from_bytes(*key.digest()))
+                    .ok()
+                    .map(|o| o.bytes)
+            });
+        }
         let _ = self
             .notices
             .send(crate::api::Notice::Committed(self.head()));

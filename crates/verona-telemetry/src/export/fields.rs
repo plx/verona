@@ -1,0 +1,83 @@
+//! Positive list of metadata read from frozen objects (#263). Unknown fields,
+//! including tool arguments, messages, model blocks and credentials, are skipped.
+
+use opentelemetry::{Context, KeyValue, trace::TraceContextExt};
+use serde::{Deserialize, de::DeserializeOwned};
+use verona_model::id::ObjectRef;
+use verona_provider::event::Usage;
+
+#[derive(Deserialize)]
+struct Config {
+    model: String,
+    role_resolution_ref: Option<ObjectRef>,
+}
+
+#[derive(Deserialize)]
+struct Resolution {
+    provider: String,
+}
+
+#[derive(Deserialize)]
+struct Call {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Output {
+    usage: Usage,
+}
+
+fn read<T: DeserializeOwned>(
+    get: &impl Fn(ObjectRef) -> Option<Vec<u8>>,
+    key: ObjectRef,
+) -> Option<T> {
+    serde_json::from_slice(&get(key)?).ok()
+}
+
+pub(super) fn model(
+    get: &impl Fn(ObjectRef) -> Option<Vec<u8>>,
+    config: ObjectRef,
+) -> (String, String) {
+    let Some(config) = read::<Config>(get, config) else {
+        return ("unknown".into(), "unknown".into());
+    };
+    let provider = config
+        .role_resolution_ref
+        .and_then(|key| read::<Resolution>(get, key))
+        .map_or_else(|| "unknown".into(), |resolution| resolution.provider);
+    (config.model, provider)
+}
+
+pub(super) fn tool(
+    get: &impl Fn(ObjectRef) -> Option<Vec<u8>>,
+    request: ObjectRef,
+) -> Option<String> {
+    read::<Call>(get, request).map(|call| call.name)
+}
+
+pub(super) fn counts(
+    span: &Context,
+    get: &impl Fn(ObjectRef) -> Option<Vec<u8>>,
+    output: ObjectRef,
+) {
+    let Some(Output { usage }) = read(get, output) else {
+        return;
+    };
+    let input = usage.input_tokens.map(|_| usage.total_input_tokens());
+    for (key, value) in [
+        ("gen_ai.usage.input_tokens", input),
+        ("gen_ai.usage.output_tokens", usage.output_tokens),
+        (
+            "gen_ai.usage.cache_read.input_tokens",
+            usage.cache_read_tokens,
+        ),
+        (
+            "gen_ai.usage.cache_write.input_tokens",
+            usage.cache_write_tokens,
+        ),
+    ] {
+        if let Some(value) = value.and_then(|n| i64::try_from(n).ok()) {
+            span.span().set_attribute(KeyValue::new(key, value));
+        }
+    }
+}

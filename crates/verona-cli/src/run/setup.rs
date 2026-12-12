@@ -158,6 +158,7 @@ async fn builder(
     }
     Ok((
         builder
+            .telemetry(trace_exporter(logging)?)
             .with_archive_tools()
             .with_child_tools(profiles)
             .roles(providers.registry)
@@ -307,6 +308,14 @@ fn catalog(
             )?
         },
     )
+}
+
+fn trace_exporter(logging: &LoggingArgs) -> Result<Option<verona_telemetry::export::Exporter>> {
+    Ok(logging
+        .otel_traces_endpoint
+        .as_deref()
+        .map(verona_telemetry::export::Exporter::otlp)
+        .transpose()?)
 }
 
 fn provider_logging(

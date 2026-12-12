@@ -47,6 +47,7 @@ use verona_store::{
     projections::{open_read_only, session_creation},
     schema::StoreOptions,
 };
+use verona_telemetry::export::Exporter;
 
 type CommandResult = Result<(), ErrorInfo>;
 
@@ -82,6 +83,7 @@ pub struct EngineBuilder {
     setup: LoopSetup,
     config: Option<Config>,
     permissions: SchedulerConfig,
+    telemetry: Option<Exporter>,
     roles: Option<RoleProviders>,
     interactive: bool,
     archive: bool,
@@ -103,6 +105,7 @@ impl EngineBuilder {
             setup,
             config: None,
             permissions: SchedulerConfig::default(),
+            telemetry: None,
             roles: None,
             interactive: false,
             archive: false,
@@ -168,6 +171,14 @@ impl EngineBuilder {
     #[must_use]
     pub fn permissions(mut self, config: SchedulerConfig) -> Self {
         self.permissions = config;
+        self
+    }
+
+    /// Export metadata for future commits on attached session writers.
+    /// Disabled by default. Replay and offline inspection never export traces.
+    #[must_use]
+    pub fn telemetry(mut self, exporter: Option<Exporter>) -> Self {
+        self.telemetry = exporter;
         self
     }
 
@@ -473,6 +484,18 @@ impl Engine {
                 ApprovalFlow::interactive(*scheduler.approvals.config(), approvals.clone());
         }
         agent.set_scheduler(scheduler);
+        if let Some(exporter) = &self.builder.telemetry {
+            let mut trace = exporter.writer(agent.session().id(), agent.setup.tools.names());
+            let state = agent.session().state();
+            if let Ok(stack) = state.context.stack() {
+                for frame in stack.frames() {
+                    if let Some(attempt) = state.attempts.get(frame.attempt_id) {
+                        trace.resume(attempt);
+                    }
+                }
+            }
+            agent.session_mut().trace = Some(trace);
+        }
         let reader = agent.session().reader();
         let inner = Arc::new(Active {
             stopping: self.stopping.clone(),

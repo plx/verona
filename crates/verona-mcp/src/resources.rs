@@ -6,14 +6,15 @@ use rmcp::{
     Peer, RoleClient, ServiceError,
     model::{
         DEFAULT_LIST_ALL_MAX_PAGES, GetPromptRequestParams, GetPromptResponse,
-        PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, Resource,
-        ResourceContents,
+        PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, RequestParamsMeta,
+        Resource, ResourceContents,
     },
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use verona_commands::registry::mcp::{Message, Prompt, PromptClient, Response};
 use verona_tools::{
+    context::ToolContext,
     result::{ToolError, ToolResult},
     tool::ToolDefinition,
 };
@@ -68,6 +69,7 @@ enum Output {
 
 pub(super) async fn call(
     peer: &Peer<RoleClient>,
+    ctx: &ToolContext,
     name: &str,
     mut args: Map<String, Value>,
 ) -> Result<ToolResult, ToolError> {
@@ -88,7 +90,10 @@ pub(super) async fn call(
                     ));
                 }
             };
-            let params = PaginatedRequestParams::default().with_cursor(cursor);
+            let mut params = PaginatedRequestParams::default().with_cursor(cursor);
+            if let Some(parent) = ctx.traceparent() {
+                params.set_traceparent(parent);
+            }
             let mut page = peer.list_resources(Some(params)).await.map_err(rpc_error)?;
             for resource in &mut page.resources {
                 resource.meta = None;
@@ -110,10 +115,11 @@ pub(super) async fn call(
                 }
             };
             // The URI is a server identifier. Never open it on the host.
-            let response = peer
-                .read_resource_once(ReadResourceRequestParams::new(uri))
-                .await
-                .map_err(rpc_error)?;
+            let mut params = ReadResourceRequestParams::new(uri);
+            if let Some(parent) = ctx.traceparent() {
+                params.set_traceparent(parent);
+            }
+            let response = peer.read_resource_once(params).await.map_err(rpc_error)?;
             let ReadResourceResponse::Complete(mut result) = response else {
                 return Err(failed("resource read requires a continuation"));
             };

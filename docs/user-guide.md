@@ -358,6 +358,37 @@ With an open `verona_store::layout::ProjectStore`, call `store.search(&ArchiveQu
 
 The default limit is 50 hits, newest first. Each hit has a snippet and the event reference for the original message, context entry, note, outcome, or export. If a restore is still copying referenced objects, the result's `incomplete_events` count tells you how many events may have missing text. Run the same query after the objects arrive to pick them up.
 
+## Export session traces
+
+To connect a live session to your OpenTelemetry collector, pass its full
+OTLP/HTTP protobuf traces URL. Use a trusted endpoint and HTTPS outside
+your local environment.
+
+```sh
+verona run --otel-traces-endpoint http://127.0.0.1:4318/v1/traces "Review this change."
+```
+
+Export is off by default. Environment variables alone do not enable it.
+The URL must omit credentials, query and fragment. The OpenTelemetry SDK
+supports collector headers through `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
+The flag also applies to a session writer started by `sessions resume` or
+`serve`. Offline inspection never exports. Restarting a writer begins a
+new trace for the same conversation ID. Already recorded calls stay in
+the journal and are never sent a second time.
+
+The [GenAI spans](https://github.com/open-telemetry/semantic-conventions-genai/tree/main/docs/gen-ai)
+record session, attempt, invocation and operation IDs, provider and model
+names, registered tool names, outcomes, timing and reported token counts.
+Input counts include cache reads and writes. Prompts, model replies, tool
+arguments and results, raw error messages and credentials stay out of
+spans. MCP tool calls and resource requests carry the operation's W3C
+`traceparent` in `params._meta`. No process baggage is forwarded.
+
+Export is best effort. The SDK batches work on a separate thread. A
+collector outage does not roll back a committed session event. Embedders
+can supply a provider with `EngineBuilder::telemetry` and
+`verona_telemetry::export::Exporter::new`.
+
 ## Report recorded token usage
 
 For a recorded model call, `verona inspect invocation ID --json` includes `input_reconciliation` when the provider reported input usage. It shows the local baseline, the prediction calibrated from the preceding comparable dispatch, total reported input (including cache reads and writes), and their absolute difference. The report flags differences greater than 16 tokens and 5% of the reported input. A new model, tokenizer, adapter version or preamble starts from its own baseline.
