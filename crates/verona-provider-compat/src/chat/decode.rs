@@ -1,0 +1,285 @@
+//! Map one streamed Chat Completions choice to Verona's block events (#157).
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use verona_content::block::{ContentBlock, ToolCallBlock};
+use verona_provider::{
+    error::{ErrorDetail, EventSequenceError, ProviderError},
+    event::{Delta, ProviderEvent as Event, StopReason, Usage},
+    sse::{SseDecoder, SseEvent},
+};
+
+#[derive(Deserialize)]
+struct Chunk {
+    id: Option<String>,
+    model: Option<String>,
+    choices: Vec<Choice>,
+    usage: Option<Counts>,
+    error: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    index: usize,
+    delta: Update,
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Update {
+    role: Option<String>,
+    content: Option<String>,
+    refusal: Option<String>,
+    tool_calls: Option<Vec<Call>>,
+    function_call: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct Call {
+    index: usize,
+    id: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    function: Function,
+}
+
+#[derive(Deserialize)]
+struct Function {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Counts {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    prompt_tokens_details: Option<Details>,
+    completion_tokens_details: Option<Details>,
+}
+
+#[derive(Deserialize)]
+struct Details {
+    cached_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
+}
+
+impl Counts {
+    fn usage(self) -> Usage {
+        let cached = self.prompt_tokens_details.and_then(|v| v.cached_tokens);
+        Usage {
+            input_tokens: self
+                .prompt_tokens
+                .and_then(|n| n.checked_sub(cached.unwrap_or(0))),
+            output_tokens: self.completion_tokens,
+            cache_read_tokens: cached,
+            reasoning_tokens: self
+                .completion_tokens_details
+                .and_then(|v| v.reasoning_tokens),
+            ..Usage::default()
+        }
+    }
+}
+
+struct Slot {
+    id: String,
+    name: String,
+    block: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Decoder {
+    request_id: Option<String>,
+    response_id: Option<String>,
+    started: bool,
+    next: usize,
+    text: Option<usize>,
+    calls: Vec<Slot>,
+    refusal: Option<String>,
+    finish: Option<StopReason>,
+    done: bool,
+}
+
+impl Decoder {
+    pub(super) fn new(request_id: Option<String>) -> Self {
+        Self {
+            request_id,
+            ..Self::default()
+        }
+    }
+
+    fn invalid(&self, reason: &'static str) -> ProviderError {
+        ProviderError::Server(ErrorDetail {
+            request_id: self.request_id.clone(),
+            ..ErrorDetail::new(reason)
+        })
+    }
+
+    fn block(&mut self, events: &mut Vec<Event>, block: ContentBlock) -> usize {
+        let index = self.next;
+        self.next += 1;
+        events.push(Event::BlockStart { index, block });
+        index
+    }
+
+    fn call(&mut self, call: Call, events: &mut Vec<Event>) -> Result<(), ProviderError> {
+        let invalid = || self.invalid("invalid Chat Completions function call");
+        if call.kind.is_some_and(|kind| kind != "function") {
+            return Err(invalid());
+        }
+        let Function { name, arguments } = call.function;
+        let index = if let Some(slot) = self.calls.get(call.index) {
+            if call.id.is_some_and(|id| id != slot.id) || name.is_some_and(|n| n != slot.name) {
+                return Err(invalid());
+            }
+            slot.block
+        } else {
+            // Allocate only in the order of first appearance. A sparse index
+            // cannot cause a proportional allocation or silently reorder tools.
+            let id = call
+                .id
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(invalid)?;
+            let name = name.filter(|n| !n.trim().is_empty()).ok_or_else(invalid)?;
+            if call.index != self.calls.len() || self.calls.iter().any(|s| s.id == id) {
+                return Err(invalid());
+            }
+            let block = self.block(events, ToolCallBlock::new(&id, &name, json!({})).into());
+            self.calls.push(Slot { id, name, block });
+            block
+        };
+        // ResponseAccumulator joins these fragments, preserving malformed JSON
+        // as text for the scheduler's ordinary invalid-arguments response.
+        if let Some(json) = arguments {
+            events.push(Event::BlockDelta {
+                index,
+                delta: Delta::ToolArguments { json },
+            });
+        }
+        Ok(())
+    }
+
+    fn choice(&mut self, choice: Choice, events: &mut Vec<Event>) -> Result<(), ProviderError> {
+        let delta = choice.delta;
+        if choice.index != 0
+            || self.finish.is_some()
+            || delta.role.is_some_and(|r| r != "assistant")
+            || delta.function_call.is_some()
+        {
+            return Err(self.invalid("unexpected Chat Completions choice or legacy function call"));
+        }
+        if let Some(refusal) = delta.refusal.as_deref().filter(|s| !s.is_empty()) {
+            self.refusal
+                .get_or_insert_with(String::new)
+                .push_str(refusal);
+        }
+        // The durable response and a resumed conversation are built from
+        // blocks. Stop metadata alone never enters the assistant message.
+        for text in [delta.content, delta.refusal]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+        {
+            let index = if let Some(index) = self.text {
+                index
+            } else {
+                let index = self.block(events, ContentBlock::text(""));
+                self.text = Some(index);
+                index
+            };
+            events.push(Event::BlockDelta {
+                index,
+                delta: Delta::Text { text },
+            });
+        }
+        for call in delta.tool_calls.unwrap_or_default() {
+            self.call(call, events)?;
+        }
+        if let Some(end) = choice.finish_reason {
+            let reason = match end.as_str() {
+                "stop" if self.calls.is_empty() => {
+                    self.refusal
+                        .take()
+                        .map_or(StopReason::EndTurn, |message| StopReason::Refusal {
+                            category: None,
+                            explanation: Some(message),
+                        })
+                }
+                "tool_calls" if !self.calls.is_empty() && self.refusal.is_none() => {
+                    StopReason::ToolUse
+                }
+                "length" if self.calls.is_empty() => StopReason::MaxOutputTokens,
+                "content_filter" if self.calls.is_empty() => StopReason::ContentFilter,
+                _ => {
+                    return Err(
+                        self.invalid("inconsistent or unsupported Chat Completions finish reason")
+                    );
+                }
+            };
+            self.finish = Some(reason);
+            events.extend((0..self.next).map(|index| Event::BlockStop { index }));
+        }
+        Ok(())
+    }
+}
+
+impl SseDecoder for Decoder {
+    fn decode(&mut self, frame: &SseEvent) -> Result<Vec<Event>, ProviderError> {
+        if frame.data.trim() == "[DONE]" {
+            // The final (empty choices) usage frame follows finish_reason.
+            let reason = self
+                .finish
+                .take()
+                .ok_or_else(|| self.invalid("missing Chat Completions finish reason"))?;
+            self.done = true;
+            return Ok(vec![Event::Stop { reason }]);
+        }
+        let chunk: Chunk = serde_json::from_str(&frame.data)
+            .map_err(|_| self.invalid("invalid Chat Completions chunk"))?;
+        if chunk.error.is_some() || frame.event == "error" {
+            return Err(self.invalid("Chat Completions stream failed"));
+        }
+        let mut events = vec![];
+        if !self.started {
+            self.started = true;
+            self.response_id.clone_from(&chunk.id);
+            events.push(Event::ResponseStart {
+                response_id: chunk.id,
+                model: chunk.model,
+            });
+        } else if let Some(id) = chunk.id {
+            let current = self.response_id.get_or_insert_with(|| id.clone());
+            if *current != id {
+                return Err(self.invalid("Chat Completions response ID changed"));
+            }
+        }
+        let mut choices = chunk.choices.into_iter();
+        match (choices.next(), choices.next()) {
+            (Some(choice), None) => self.choice(choice, &mut events)?,
+            (None, None) if chunk.usage.is_some() => {}
+            _ => return Err(self.invalid("expected one Chat Completions choice")),
+        }
+        if let Some(counts) = chunk.usage {
+            events.push(Event::Usage(counts.usage()));
+        }
+        Ok(events)
+    }
+
+    fn is_finished(&self) -> bool {
+        self.done
+    }
+
+    fn finish(&mut self) -> Result<(), ProviderError> {
+        if self.done {
+            Ok(())
+        } else {
+            Err(ProviderError::Network(ErrorDetail {
+                request_id: self.request_id.clone(),
+                ..ErrorDetail::new("Chat Completions stream ended before [DONE]")
+            }))
+        }
+    }
+
+    fn sequence_error(&self, _: EventSequenceError) -> ProviderError {
+        self.invalid("invalid Chat Completions event sequence")
+    }
+}

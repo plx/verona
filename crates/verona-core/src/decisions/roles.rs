@@ -6,7 +6,11 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use verona_config::load::Config;
-use verona_decision::{eval::run::Status, mode::DecisionPointKey, question::DecisionQuestion};
+use verona_decision::{
+    eval::run::Status,
+    mode::{DecisionMode, DecisionPointKey},
+    question::DecisionQuestion,
+};
 use verona_roles::{
     config::load_roles,
     prefs::{ModelId, ProviderId},
@@ -16,7 +20,7 @@ use verona_roles::{
     role::{RoleId, RoleKind},
 };
 
-use super::{Backend, Context, Error, Point, Registry, Subject};
+use super::{Backend, Context, Error, Point, Purpose, Registry, Subject};
 use crate::{roles::RoleProviders, session::Session};
 
 pub use language::LanguageRequest;
@@ -54,16 +58,22 @@ type Points = BTreeMap<DecisionPointKey, Point>;
 
 impl Point {
     pub(super) fn is_approval_assessment(&self, key: &str) -> bool {
-        self.role.is_some() && key == APPROVAL_ASSESSMENT
+        key == APPROVAL_ASSESSMENT || self.purpose == Purpose::ApprovalAssessment
     }
 
     pub(super) fn validate(&self, key: &str) -> Result<(), Error> {
+        // A generic guard can defer to the proposer. Even an abstention
+        // must leave the independent permission and approval path in charge.
+        if self.is_approval_assessment(key)
+            && (!self.shadow || self.policy.mode != DecisionMode::Assist)
+        {
+            return Err(Error::ApprovalPolicy(key.to_owned()));
+        }
         let valid_target = match &self.role {
             Some(role) => !role.as_str().trim().is_empty() && self.backend.is_empty(),
             None => !self.backend.trim().is_empty(),
         };
         if !valid_target
-            || (self.is_approval_assessment(key) && !self.shadow)
             || self.max_chars == 0
             || self.timeout_ms == 0
             || (super::turn::observes(key) && (!self.shadow || self.is_approval_assessment(key)))

@@ -61,6 +61,9 @@ pub enum Error {
     /// An unknown decision point, backend, or invalid setting.
     #[error("invalid decision configuration for {0}")]
     Configuration(String),
+    /// An approval assessment attempted to act on its answer.
+    #[error("approval assessment {0} requires shadow = true and policy.mode = \"assist\"")]
+    ApprovalPolicy(String),
     /// A live context is required to freeze a question.
     #[error("no selected context for this decision")]
     NoContext,
@@ -91,6 +94,22 @@ fn hash(value: &impl Serialize) -> Result<Digest, Error> {
     Ok(Digest::of(&serde_json::to_vec(value)?))
 }
 
+/// A point's intended use. No purpose grants permission to run a tool.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    /// Advice subject to the ordinary mode and threshold. The reserved
+    /// [`APPROVAL_ASSESSMENT`] key always retains its stricter checks.
+    #[default]
+    Ordinary,
+    /// Evaluate a proposed action in shadow, with no language fallback.
+    ApprovalAssessment,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    value == &T::default()
+}
+
 /// One resolved, credential-free configuration entry. The host supplies
 /// an already configured backend separately. No provider is enabled by default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,6 +135,9 @@ pub struct Point {
     /// Record the candidate without releasing its answer.
     #[serde(default)]
     pub shadow: bool,
+    /// Apply approval restrictions to a custom point name as well.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub purpose: Purpose,
 }
 
 fn default_chars() -> usize {
@@ -207,6 +229,9 @@ pub enum Disposition {
     Stale,
     /// Observation only, regardless of confidence.
     Shadow,
+    /// The selected context contains untrusted observations. The engine
+    /// retained the response as evidence and withheld it from the caller.
+    Untrusted,
 }
 
 /// A terminal record. Only [`Self::answer`] returns usable advice.
@@ -497,6 +522,9 @@ impl Completed {
         }
         if request.config.shadow || current.operation().is_some() {
             return Ok(Disposition::Shadow);
+        }
+        if request.context.untrusted {
+            return Ok(Disposition::Untrusted);
         }
         let Some(answer) = obs.response.as_ref().and_then(|r| r.answers.first()) else {
             return Ok(Disposition::Unavailable);

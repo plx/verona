@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::{JoinError, JoinSet};
 use verona_decision::{
     eval::{
-        Input, Sample,
+        Input, Sample, Source as EvidenceSource,
         policy::{Policy, QUESTION_VERSION, Strategy},
         run::{Observation, Status},
     },
@@ -34,7 +34,7 @@ use crate::r#loop::AgentLoop;
 pub use export::{Dataset, Evaluation, Sampling, export};
 pub(crate) use packet::Proposal;
 
-const KEY: &str = "approval_assessment";
+const KEY: &str = super::APPROVAL_ASSESSMENT;
 
 /// Provenance and corpus version for a native pre-approval export.
 pub const SOURCE: &str = "verona.shadow.v1";
@@ -92,6 +92,7 @@ impl Config {
             return Err(Error::Configuration(KEY.into()));
         }
         let point = Point {
+            purpose: super::Purpose::ApprovalAssessment,
             policy_id: PolicyId::new("approval.shadow", 1)
                 .map_err(|_| Error::Configuration(KEY.into()))?,
             policy: DecisionPolicy::new(DecisionMode::Assist, settings.min_confidence),
@@ -165,6 +166,16 @@ impl Capture {
             state,
             omitted_blocks: 0,
             unavailable: self.skipped.is_some(),
+            // Use the private packet's own source labels for this
+            // consultation. Unknown evidence remains untrusted.
+            untrusted: self.input.as_ref().is_none_or(|input| {
+                input.evidence.iter().any(|evidence| {
+                    !matches!(
+                        evidence.source,
+                        EvidenceSource::User | EvidenceSource::Control
+                    )
+                })
+            }),
         })
     }
 }
