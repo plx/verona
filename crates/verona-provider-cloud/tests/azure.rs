@@ -17,7 +17,7 @@ use futures::{FutureExt, StreamExt};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use verona_content::{
-    block::ContentBlock,
+    block::{ContentBlock, DocumentBlock, ImageBlock, MediaSource},
     item::{Item, Role},
 };
 use verona_provider::{
@@ -331,6 +331,44 @@ async fn map_azure_response_headers_and_do_not_retry_or_hide_partial_output() {
             ),
         }
     }
+}
+
+#[test]
+fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resource() {
+    let client = Azure::new("https://first.openai.azure.com", DEPLOYMENT).expect("Azure");
+    let document = |source| {
+        ContentBlock::Document(DocumentBlock {
+            source,
+            title: None,
+            context: None,
+            enable_citations: false,
+        })
+    };
+    let image = "https://example.invalid/test.png";
+    let pdf = "https://example.invalid/test.pdf";
+    let mut request = CanonicalRequest::new(DEPLOYMENT);
+    request.items.push(RequestItem::new(
+        "attachments",
+        Item::user(vec![
+            ContentBlock::Image(ImageBlock {
+                source: MediaSource::Url { url: image.into() },
+            }),
+            document(MediaSource::Url { url: pdf.into() }),
+            document(MediaSource::File {
+                provider: client.info().id,
+                file_id: "file-fixture".into(),
+            }),
+        ]),
+    ));
+    let prepared = client.lower(&request).expect("lower Azure attachments");
+    assert_eq!(prepared.unaccounted_sources(&request).len(), 0);
+    let body: Value = serde_json::from_slice(&prepared.body).expect("wire request");
+    let parts = &body["input"][0]["content"];
+    assert_eq!(parts[0]["image_url"], image);
+    assert_eq!(parts[1]["file_url"], pdf);
+    assert_eq!(parts[2]["file_id"], "file-fixture");
+    let other = Azure::new("https://second.openai.azure.com", DEPLOYMENT).expect("Azure");
+    assert!(other.lower(&request).is_err());
 }
 
 #[test]
