@@ -9,7 +9,8 @@ use verona_content::block::ToolCallBlock;
 use verona_hooks::{Event, Point, Registry, Stop};
 use verona_model::{
     apply::Payload,
-    id::{InvocationId, Seq},
+    id::{InvocationId, OperationId, Seq},
+    operation::{OperationSettled, OperationState},
     refs::{ActorRef, EventRef},
     session::{SealReason, SessionSealed},
 };
@@ -71,7 +72,8 @@ impl AgentLoop {
     ///
     /// # Errors
     /// Rejects active invocations or outstanding operations and fails if the journal cannot record
-    /// the lifecycle or the final seal.
+    /// the lifecycle or the final seal. If a previous end future was dropped,
+    /// verify the reported effect before calling [`Self::reconcile_end_handler`].
     pub async fn end_session(&mut self) -> Result<(), LoopError> {
         if self.session.state().session.is_sealed() {
             return Ok(());
@@ -85,16 +87,7 @@ impl AgentLoop {
         {
             return Err(LoopError::HookLifecycle("an invocation is still active"));
         }
-        if self
-            .session
-            .state()
-            .operations
-            .outstanding()
-            .next()
-            .is_some()
-        {
-            return Err(LoopError::HookLifecycle("operations remain outstanding"));
-        }
+        self.require_settled_operations()?;
         self.observe_hook_events().await?;
         self.notify(None, &mut Event::SessionEnd).await?;
         self.session.commit(vec![EventDraft::new(
@@ -108,8 +101,77 @@ impl AgentLoop {
         Ok(())
     }
 
+    fn require_settled_operations(&mut self) -> Result<(), LoopError> {
+        let Some(op) = self.session.state().operations.outstanding().next() else {
+            return Ok(());
+        };
+        let operation_id = op.id;
+        if let Some(handler) = self.end_handlers()?.remove(&operation_id)
+            && matches!(
+                op.state,
+                OperationState::Running
+                    | OperationState::CancellationRequested
+                    | OperationState::Unknown
+            )
+        {
+            if let Some(draft) = crate::recovery::operation_outcome(&self.session, op)? {
+                self.session.commit(vec![draft])?;
+            }
+            return Err(LoopError::InterruptedEndHandler {
+                operation_id,
+                handler,
+            });
+        }
+        Err(LoopError::HookLifecycle("operations remain outstanding"))
+    }
+
+    /// Record the verified outcome of an interrupted session-end handler.
+    /// Then retry [`Self::end_session`] to finish any remaining handlers.
+    /// Never infer a failure or cancellation from a dropped future alone.
+    ///
+    /// # Errors
+    /// Rejects other operations, non-terminal outcomes and repeated settlement.
+    /// Fails if the journal cannot be read or the outcome cannot be recorded.
+    pub fn reconcile_end_handler(
+        &mut self,
+        operation_id: OperationId,
+        verified: OperationState,
+    ) -> Result<(), LoopError> {
+        if !self
+            .session
+            .state()
+            .operations
+            .get(operation_id)
+            .is_some_and(|op| op.state == OperationState::Unknown)
+            || !self.end_handlers()?.contains_key(&operation_id)
+        {
+            return Err(LoopError::HookLifecycle(
+                "expected an interrupted end handler",
+            ));
+        }
+        let settled = OperationSettled {
+            operation_id,
+            result_ref: None,
+        };
+        let payload = match verified {
+            OperationState::Completed => Payload::OperationCompleted(settled),
+            OperationState::Failed => Payload::OperationFailed(settled),
+            OperationState::Cancelled => Payload::OperationCancelled(settled),
+            _ => {
+                return Err(LoopError::HookLifecycle(
+                    "the end handler outcome must be settled",
+                ));
+            }
+        };
+        self.session.commit(vec![EventDraft::new(
+            self.session.next_id(),
+            ActorRef::Harness,
+            payload,
+        )])?;
+        Ok(())
+    }
+
     pub(crate) async fn observe_stop(&mut self, stop: &LoopStop) -> Result<(), LoopError> {
-        self.observe_hook_events().await?;
         let reason = match stop {
             LoopStop::EndTurn => Stop::EndTurn,
             LoopStop::Stopped(_) => Stop::Provider,

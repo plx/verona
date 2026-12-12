@@ -1,6 +1,6 @@
 //! Record each handler as an independent operation before running it (#261).
 
-use std::panic::AssertUnwindSafe;
+use std::{collections::BTreeSet, panic::AssertUnwindSafe};
 
 use futures::FutureExt;
 use serde_json::{Value, json};
@@ -29,12 +29,18 @@ impl AgentLoop {
         let Some(registry) = self.hooks.registry.clone() else {
             return Ok(None);
         };
-        let ended = if matches!(event, Event::SessionEnd) {
-            self.previous_end_handlers()?
-        } else {
-            std::collections::BTreeSet::new()
-        };
+        // The end_session readiness check has verified that every previous
+        // end request is settled. Reconnection must never re-execute it.
+        let ended: BTreeSet<_> =
+            if matches!(event, Event::SessionEnd) && self.hooks.observes(Point::SessionEnd) {
+                self.end_handlers()?.into_values().collect()
+            } else {
+                BTreeSet::new()
+            };
         for (name, handler) in registry.matching(event.point()) {
+            if self.steering.interrupted() {
+                break;
+            }
             if ended.contains(name) {
                 continue;
             }
@@ -106,7 +112,7 @@ impl AgentLoop {
         };
         let payload = if result.is_ok() {
             Payload::OperationCompleted(settled)
-        } else if request.event.point() == Point::BeforeTool && self.steering.interrupted() {
+        } else if self.steering.interrupted() {
             Payload::OperationCancelled(settled)
         } else {
             Payload::OperationFailed(settled)
@@ -139,12 +145,17 @@ impl AgentLoop {
         let future = AssertUnwindSafe(async { handler.run(request).await }).catch_unwind();
         let bounded = tokio::time::timeout(self.scheduler.timeout, future);
         let result = match request.event {
-            Event::BeforeTool { invocation_id, .. } => self
-                .steering
-                .wait(&mut self.session, Some(invocation_id), bounded)
-                .await
-                .ok_or("handler interrupted")?,
-            _ => bounded.await,
+            Event::SessionStart | Event::SessionEnd | Event::Stop { .. } => bounded.await,
+            _ => {
+                let invocation = match request.event {
+                    Event::BeforeTool { invocation_id, .. } => Some(invocation_id),
+                    _ => None,
+                };
+                self.steering
+                    .wait(&mut self.session, invocation, bounded)
+                    .await
+                    .ok_or("handler interrupted")?
+            }
         };
         let mut outcome = result
             .map_err(|_| "handler timed out")?

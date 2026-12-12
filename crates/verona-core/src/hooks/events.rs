@@ -1,6 +1,6 @@
 //! Observe only events committed since host registration, never replay (#261).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use verona_hooks::{Event, Point, Request};
 use verona_model::{
     apply::{AnyEvent, Payload},
@@ -17,13 +17,10 @@ use crate::{
 };
 
 impl AgentLoop {
-    /// A host may reconnect after recording a handler's outcome but before
-    /// committing the terminal seal. Do not repeat a completed end handler.
-    pub(super) fn previous_end_handlers(&self) -> Result<BTreeSet<String>, LoopError> {
-        let mut previous = BTreeSet::new();
-        if !self.hooks.observes(Point::SessionEnd) {
-            return Ok(previous);
-        }
+    /// Match only end requests from this session's own hook runner. A host
+    /// may reconnect after starting a handler but before committing the seal.
+    pub(super) fn end_handlers(&self) -> Result<BTreeMap<OperationId, String>, LoopError> {
+        let mut handlers = BTreeMap::new();
         let rows = self
             .session
             .env()
@@ -41,30 +38,37 @@ impl AgentLoop {
             let event =
                 AnyEvent::from_raw(row).map_err(|source| SessionError::Decode { seq, source })?;
             if let JournalEvent::Known(envelope) = event
+                && let ActorRef::External { name } = envelope.actor
                 && let Payload::OperationRequested(op) = envelope.data
-                && self
-                    .session
-                    .state()
-                    .operations
-                    .get(op.id)
-                    .is_some_and(|op| op.state.is_settled())
+                && op.origin_invocation_id.is_none()
+                && op.origin_attempt_id.is_none()
             {
                 let request: Request = read_object(&self.session, op.request_ref)?;
-                if request.event == Event::SessionEnd {
-                    previous.insert(request.handler);
+                if request.session_id == self.session.id()
+                    && request.source.is_none()
+                    && request.event == Event::SessionEnd
+                    && name.strip_prefix("hook:") == Some(&request.handler)
+                {
+                    handlers.insert(op.id, request.handler);
                 }
             }
         }
-        Ok(previous)
+        Ok(handlers)
     }
 
-    /// Drain a fixed journal prefix. Handler operations cannot recursively
-    /// invoke hooks, and handler context has an external, non-user actor.
+    /// Process any additional user messages accepted while a handler waited
+    /// before preparing input. Handler operations and context cannot recurse.
     pub(crate) async fn observe_hook_events(&mut self) -> Result<(), LoopError> {
-        if self.hooks.registry.is_none() || self.hooks.cursor == self.session.head() {
-            return Ok(());
+        while self.hooks.registry.is_some()
+            && self.hooks.cursor != self.session.head()
+            && !self.steering.interrupted()
+        {
+            self.observe_prefix(self.session.head()).await?;
         }
-        let through = self.session.head();
+        Ok(())
+    }
+
+    async fn observe_prefix(&mut self, through: Seq) -> Result<(), LoopError> {
         let rows = self
             .session
             .env()
@@ -82,6 +86,9 @@ impl AgentLoop {
                 }
             }
             self.hooks.cursor = seq;
+            if self.steering.interrupted() {
+                break;
+            }
         }
         Ok(())
     }

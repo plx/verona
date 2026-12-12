@@ -220,6 +220,16 @@ pub enum LoopError {
     /// The requested hook lifecycle change conflicts with the session state.
     #[error("cannot change the session lifecycle: {0}")]
     HookLifecycle(&'static str),
+    /// A previous shutdown did not record this handler's outcome.
+    #[error(
+        "end handler {handler} has an unknown outcome for {operation_id:?}. Verify the effect and call reconcile_end_handler"
+    )]
+    InterruptedEndHandler {
+        /// The operation to reconcile.
+        operation_id: OperationId,
+        /// The registered handler that was interrupted.
+        handler: String,
+    },
     /// The context cannot be compacted into a valid, fitting continuation.
     #[error("could not compact working context: {0}")]
     Compaction(String),
@@ -657,6 +667,20 @@ impl AgentLoop {
             .iterate(&mut invocations, &mut operations, &mut structured_output)
             .await;
         self.family.permit = None;
+        // Drain committed observations before retiring the active steering
+        // channel, including tools that hit the iteration limit.
+        let stop = match stop {
+            Ok(reason) if !self.steering.interrupted() => {
+                self.observe_hook_events().await.map(|()| {
+                    if self.steering.interrupted() {
+                        LoopStop::Interrupted
+                    } else {
+                        reason
+                    }
+                })
+            }
+            other => other,
+        };
         if let Some(queue) = &mut self.approval_shadow {
             if self.steering.interrupted() {
                 queue.cancel();
@@ -708,6 +732,9 @@ impl AgentLoop {
             }
             self.queue_file_changes().await?;
             self.observe_hook_events().await?;
+            if self.steering.interrupted() {
+                return Ok(LoopStop::Interrupted);
+            }
             self.session.include_queued_messages()?;
             let Some((input, output, attempt, policy)) = self
                 .invoke_with_retry(invocations, operations, limit)

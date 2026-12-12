@@ -54,6 +54,15 @@ Reattaching to an existing epoch observes only new activity. Replay and
 disconnect never invoke end handlers. End the session only when the work
 is complete and operations are settled. Sealing is permanent.
 
+If the host drops an in-flight `end_session` future, call it again. An
+interrupted cleanup returns `LoopError::InterruptedEndHandler` with the
+operation ID and handler name. Its effects remain unknown, even after a
+restart. Verify the external outcome, then call
+`agent.reconcile_end_handler(operation_id, outcome)?` with
+`OperationState::Completed`, `Failed` or `Cancelled`. Retry `end_session`
+to run remaining handlers and seal. Reinstall the same named registrations
+if reopening. Verona never repeats a settled cleanup.
+
 ## Handler decisions
 
 Handlers run in registration order. A pre-tool handler may replace the
@@ -76,3 +85,7 @@ must release its work when cancelled. An invalid response, error, panic
 or timeout records a failed operation. A pre-tool failure prevents
 dispatch. Failures at observational points do not undo an event or veto
 termination. Journal errors propagate to the caller.
+
+During a run, the engine accepts input and control changes while a handler
+waits. Interrupting an active observation cancels the handler operation and
+preserves the observed message, tool outcome or scope transition.

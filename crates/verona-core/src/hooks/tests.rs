@@ -265,6 +265,162 @@ async fn resuming_between_end_delivery_and_sealing_does_not_repeat_cleanup() {
 }
 
 #[tokio::test]
+async fn interrupted_end_delivery_requires_reconciliation_and_never_repeats() {
+    for outcome in [
+        OperationState::Completed,
+        OperationState::Failed,
+        OperationState::Cancelled,
+    ] {
+        Box::pin(reconcile_interrupted_end(outcome)).await;
+    }
+}
+
+async fn reconcile_interrupted_end(outcome: OperationState) {
+    let trace = Arc::new(Trace::default());
+    let bindings = [
+        (Point::SessionEnd, "timeout"),
+        (Point::SessionEnd, "cleanup"),
+    ];
+    let mut original = agent(
+        &trace,
+        Script::new().turn(Turn::new().text("done")),
+        &bindings,
+    )
+    .await;
+    original.run().await.unwrap();
+    tokio::select! {
+        () = trace.waiting.notified() => {}
+        result = original.end_session() => panic!("end handler should be pending: {result:?}"),
+    }
+    let id = original
+        .session()
+        .state()
+        .operations
+        .outstanding()
+        .next()
+        .unwrap()
+        .id;
+    let mut resumed = if outcome == OperationState::Completed {
+        original
+    } else {
+        let session = original.into_session();
+        let mut reopened = Session::open(session.env().clone(), session.id()).unwrap();
+        if outcome == OperationState::Cancelled {
+            crate::recovery::reconcile(&mut reopened).unwrap();
+        }
+        let mut resumed = AgentLoop::start(reopened, setup(&trace, Script::new())).unwrap();
+        resumed.install_hooks(trace.hooks(&bindings)).await.unwrap();
+        resumed
+    };
+    assert!(
+        matches!(resumed.end_session().await,Err(LoopError::InterruptedEndHandler { operation_id, handler }) if operation_id == id && handler == "timeout")
+    );
+    assert_eq!(
+        resumed.session().state().operations.get(id).unwrap().state,
+        OperationState::Unknown
+    );
+    assert_eq!(trace.points(), [Point::SessionEnd]);
+    let head = resumed.session().head();
+    assert!(resumed.end_session().await.is_err());
+    assert!(
+        resumed
+            .reconcile_end_handler(id, OperationState::Unknown)
+            .is_err()
+    );
+    assert_eq!(resumed.session().head(), head);
+    resumed.reconcile_end_handler(id, outcome).unwrap();
+    assert!(resumed.reconcile_end_handler(id, outcome).is_err());
+    resumed.end_session().await.unwrap();
+    resumed.end_session().await.unwrap();
+    let session = resumed.into_session();
+    let replay = Session::open(session.env().clone(), session.id()).unwrap();
+    assert!(replay.state().session.is_sealed());
+    assert_eq!(replay.state().operations.get(id).unwrap().state, outcome);
+    assert_eq!(trace.points(), [Point::SessionEnd, Point::SessionEnd]);
+    assert_eq!(trace.seen.lock().unwrap()[1].handler, "cleanup");
+}
+
+#[tokio::test]
+async fn shutdown_cannot_settle_an_unrelated_unknown_operation() {
+    let trace = Arc::new(Trace::default());
+    let mut original = agent(&trace, Script::new(), &[(Point::UserMessage, "timeout")]).await;
+    tokio::select! {
+        () = trace.waiting.notified() => {}
+        result = original.run() => panic!("message handler should be pending: {result:?}"),
+    }
+    let mut session = original.into_session();
+    crate::recovery::reconcile(&mut session).unwrap();
+    let id = session.state().operations.outstanding().next().unwrap().id;
+    let mut resumed = AgentLoop::start(session, setup(&trace, Script::new())).unwrap();
+    assert!(
+        resumed
+            .reconcile_end_handler(id, OperationState::Completed)
+            .is_err()
+    );
+    assert!(matches!(
+        resumed.end_session().await,
+        Err(LoopError::HookLifecycle(_))
+    ));
+    assert_eq!(
+        resumed.session().state().operations.get(id).unwrap().state,
+        OperationState::Unknown
+    );
+    assert!(!resumed.session().state().session.is_sealed());
+}
+
+#[tokio::test]
+async fn active_observations_service_input_and_interrupts_before_their_timeout() {
+    for point in [
+        Point::UserMessage,
+        Point::AfterTool,
+        Point::ScopeEnter,
+        Point::ScopeClose,
+    ] {
+        let trace = Arc::new(Trace::default());
+        let script = if matches!(point, Point::ScopeEnter | Point::ScopeClose) {
+            scope_script()
+        } else {
+            Script::new().turn(call())
+        };
+        let mut agent = agent(&trace, script, &[(point, "timeout")]).await;
+        allow_scopes(&mut agent);
+        agent.scheduler.timeout = std::time::Duration::from_secs(60);
+        agent
+            .scheduler
+            .rules
+            .push(Layer::Session, Rule::allow(ToolSelector::name("probe")));
+        let steering = agent.steering();
+        let (result, receipt) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(agent.run(), async {
+                trace.waiting.notified().await;
+                let receipt = steering
+                    .send(Item::text(Role::User, "More evidence"), None)
+                    .await
+                    .unwrap();
+                steering.interrupt(None).await.unwrap();
+                receipt
+            })
+        })
+        .await
+        .expect("steering should complete before the hook deadline");
+        assert_eq!(result.unwrap().stop, LoopStop::Interrupted);
+        let state = agent.session().state();
+        assert!(state.inbox.get(receipt).is_some());
+        assert_eq!(trace.points(), [point]);
+        assert_eq!(
+            trace.calls.lock().unwrap().len(),
+            usize::from(point == Point::AfterTool)
+        );
+        assert!(
+            state.operations.records().any(
+                |op| op.origin_invocation_id.is_none() && op.state == OperationState::Cancelled
+            )
+        );
+        assert!(state.operations.outstanding().next().is_none());
+    }
+}
+
+#[tokio::test]
 async fn stale_writer_cannot_deliver_hooks_or_mark_another_writers_input_observed() {
     let trace = Arc::new(Trace::default());
     let mut agent = agent(
@@ -397,19 +553,14 @@ async fn failures_do_not_dispatch_the_proposal_or_change_the_final_stop() {
     }
 }
 
-#[tokio::test]
-async fn transitions_deliver_each_scope_attempt_once_in_order() {
-    let trace = Arc::new(Trace::default());
-    let script = Script::new()
+fn scope_script() -> Script {
+    Script::new()
         .turn(Turn::new().tool_call("open", "scope_enter", json!({"goal":"Inspect fixture"})))
         .turn(Turn::new().tool_call("close", "scope_finish", json!({"narrative":"Verified"})))
-        .turn(Turn::new().text("done"));
-    let mut agent = agent(
-        &trace,
-        script,
-        &[(Point::ScopeEnter, "enter"), (Point::ScopeClose, "close")],
-    )
-    .await;
+        .turn(Turn::new().text("done"))
+}
+
+fn allow_scopes(agent: &mut AgentLoop) {
     for name in ["scope_enter", "scope_finish"] {
         agent
             .scheduler
@@ -427,6 +578,18 @@ async fn transitions_deliver_each_scope_attempt_once_in_order() {
             }),
         )])
         .unwrap();
+}
+
+#[tokio::test]
+async fn transitions_deliver_each_scope_attempt_once_in_order() {
+    let trace = Arc::new(Trace::default());
+    let mut agent = agent(
+        &trace,
+        scope_script(),
+        &[(Point::ScopeEnter, "enter"), (Point::ScopeClose, "close")],
+    )
+    .await;
+    allow_scopes(&mut agent);
     agent.run().await.unwrap();
     assert_eq!(trace.points(), [Point::ScopeEnter, Point::ScopeClose]);
     let events = trace.seen.lock().unwrap();
