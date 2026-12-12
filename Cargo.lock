@@ -6977,6 +6977,7 @@ dependencies = [
  "tokio",
  "verona-content",
  "verona-provider",
+ "verona-provider-openai",
  "wiremock",
 ]
 
