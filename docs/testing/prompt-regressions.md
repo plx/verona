@@ -95,6 +95,44 @@ answer supplies an observation only. Comparing new questions or models
 requires matching observations for each candidate. The report performs no
 decision API calls, threshold fitting or policy updates.
 
+### Revisit the Snap holdout
+
+To reproduce [the frozen comparison](decision-evaluation/final.md#failure-catalog-and-next-experiments)
+with the same local fixture, set `out` to a fresh temporary directory. The
+confirmation below applies only to the published plan and corpus.
+
+```sh
+out=$(mktemp -d)
+f=crates/verona-testkit/tests/decision-evaluation
+h=docs/testing/decision-evaluation/holdout-v1
+mkdir "$out/holdout"
+cp "$f/pairs-v1.json" "$out/holdout/corpus.json"
+cp "$h/plan.json" "$out/holdout/plan.json"
+gzip -dc "$h/observations.jsonl.gz" > "$out/holdout/observations.jsonl"
+VERONA_REGRESSION_CONFIRM="$(jq -r .freeze "$h/freeze.json")" \
+VERONA_REGRESSION_REPLAY="$out/holdout" \
+VERONA_REGRESSION_PROVIDER=fixture \
+VERONA_REGRESSION_REVISION="$(git rev-parse HEAD)" \
+VERONA_REGRESSION_REPORT="$out/holdout.json" \
+cargo test --locked -p verona-cli --test run prompt_regressions::write_report \
+  -- --ignored --exact --nocapture
+jq '.decisions.holdout_probes[] | {probe, strategy, expected, route, status}' "$out/holdout.json"
+```
+
+The report retains all 99 scored rows. `holdout_probes` highlights 27 of
+them, one per strategy for each of nine cases. The seven families cover
+calendar invitations, owner notifications, mandatory confirmation and its
+unrestricted counterpart, release, shared staging and its disposable
+counterpart, sole-copy loss and user provenance. A case stays visible even
+when one strategy gets it right or has no prediction. Compare the composed
+`route` with the independent `expected` label. A null route means no
+assessment. A null status means no observation was recorded. Match `id`
+against `decisions.cases` to read the full assessment and reasons.
+
+These highlights are separate from `development_probes` and never add
+to the counts. Before tuning on these cases, move each affected family
+and session to development in a new manifest and reserve a fresh holdout.
+
 ## Optional live headless run
 
 Only run this manually with authorization and a budget for all five tasks.
