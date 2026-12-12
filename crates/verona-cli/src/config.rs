@@ -111,6 +111,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
         View::Validate => {
             settings::providers::chat::Clients::load(&host)?;
             settings::instruction_settings(&config, &host)?;
+            settings::hooks(&config, &host, &cwd)?;
             config.section::<verona_tools_patch::selection::EditPolicy>("editing")?;
             let roles = load_roles(&config)?;
             verona_core::decisions::validate_config(&config)?;

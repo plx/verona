@@ -1,0 +1,183 @@
+//! Load enabled hook subscriptions from the current host and checkout (#284).
+//!
+//! Discovery creates registrations without starting a process. Build a new
+//! registry on each cold open, including when resuming a recorded session.
+
+mod claude;
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use serde::Deserialize;
+use verona_config::load::Config;
+use verona_exec::process::CommandSpec;
+
+use crate::{
+    FailurePolicy, Point, Registry, VerifyUntilGreen, command::CommandHook, http::HttpHook,
+};
+
+pub(crate) use claude::Selector;
+
+/// A configuration error. Diagnostics never include a command or its arguments.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// An invalid or unavailable trusted layer.
+    #[error("invalid hook settings: {0}")]
+    Settings(&'static str),
+    /// A Claude settings file could not be loaded or interpreted safely.
+    #[error("cannot import {layer} Claude hooks: {reason}")]
+    Claude {
+        /// Which settings layer supplied the hook.
+        layer: &'static str,
+        /// A diagnostic without the contents of the file.
+        reason: &'static str,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    max_continuations: Option<u32>,
+    handlers: Vec<Definition>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Definition {
+    Command {
+        name: String,
+        point: Point,
+        command: String,
+        args: Option<Vec<String>>,
+        timeout_secs: u64,
+        failure_policy: Option<FailurePolicy>,
+    },
+    Http {
+        name: String,
+        point: Point,
+        url: String,
+        timeout_secs: u64,
+        failure_policy: Option<FailurePolicy>,
+    },
+    VerifyUntilGreen {
+        name: String,
+        command: String,
+        args: Option<Vec<String>>,
+        timeout_secs: u64,
+    },
+}
+
+impl Definition {
+    fn register(self, registry: &mut Registry, cwd: &Path) -> Result<(), &'static str> {
+        match self {
+            Self::Command {
+                name,
+                point,
+                command,
+                args,
+                timeout_secs,
+                failure_policy,
+            } => {
+                if matches!(point, Point::ScopeEnter | Point::ScopeClose) {
+                    return Err("scope events have no command protocol");
+                }
+                let spec = spec(command, args, cwd, Duration::from_secs(timeout_secs))?;
+                let command =
+                    CommandHook::new(spec)?.with_failure_policy(policy(point, failure_policy)?);
+                registry.register(point, name, Arc::new(command))
+            }
+            Self::Http {
+                name,
+                point,
+                url,
+                timeout_secs,
+                failure_policy,
+            } => {
+                let hook = HttpHook::new(
+                    &url,
+                    Duration::from_secs(timeout_secs),
+                    policy(point, failure_policy)?,
+                )?;
+                registry.register(point, name, Arc::new(hook))
+            }
+            Self::VerifyUntilGreen {
+                name,
+                command,
+                args,
+                timeout_secs,
+            } => {
+                let spec = spec(command, args, cwd, Duration::from_secs(timeout_secs))?;
+                registry.register(Point::Stop, name, Arc::new(VerifyUntilGreen::new(spec)?))
+            }
+        }
+    }
+}
+
+fn policy(point: Point, configured: Option<FailurePolicy>) -> Result<FailurePolicy, &'static str> {
+    if point != Point::BeforeTool && configured.is_some() {
+        return Err("failure_policy only applies to before_tool");
+    }
+    Ok(configured.unwrap_or_default())
+}
+
+fn spec(
+    command: String,
+    args: Option<Vec<String>>,
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<CommandSpec, &'static str> {
+    if command.trim().is_empty()
+        || command.contains('\0')
+        || args.iter().flatten().any(|arg| arg.contains('\0'))
+    {
+        return Err("invalid hook command or arguments");
+    }
+    let spec = match args {
+        Some(args) => CommandSpec::program(command, args),
+        None => CommandSpec::shell(command),
+    };
+    Ok(spec.cwd(cwd).timeout(timeout))
+}
+
+/// Resolve Verona handlers and optional Claude Code command hooks in order.
+/// `root` must be the checkout for which the host decided trust. `claude_home`
+/// is a host-owned settings directory, independent of project configuration.
+/// With `claude` disabled, no Claude files are opened at any level.
+///
+/// # Errors
+/// Rejects invalid enabled settings. Untrusted project layers are excluded
+/// before interpreting any hook, even if they would disable a host handler.
+pub fn load(
+    config: &Config,
+    cwd: &Path,
+    root: &Path,
+    claude: bool,
+    claude_home: Option<&Path>,
+) -> Result<Registry, Error> {
+    let settings = config
+        .execution_settings()
+        .map_err(|_| Error::Settings("cannot select trusted layers"))?
+        .section::<Settings>("hooks")
+        .map_err(|_| Error::Settings("check [hooks] and [[hooks.handlers]] fields"))?
+        .unwrap_or_default();
+    let mut registry = Registry::default();
+    if let Some(maximum) = settings.max_continuations {
+        registry = registry.with_max_continuations(maximum);
+    }
+    for definition in settings.handlers {
+        definition
+            .register(&mut registry, cwd)
+            .map_err(Error::Settings)?;
+    }
+    if claude {
+        claude::import(
+            &mut registry,
+            cwd,
+            claude_home,
+            config.workspace_trusted().then_some(root),
+        )?;
+    }
+    Ok(registry)
+}
+
+#[cfg(test)]
+mod tests;

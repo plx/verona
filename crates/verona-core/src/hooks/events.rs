@@ -59,6 +59,7 @@ impl AgentLoop {
     /// Process any additional user messages accepted while a handler waited
     /// before preparing input. Handler operations and context cannot recurse.
     pub(crate) async fn observe_hook_events(&mut self) -> Result<(), LoopError> {
+        self.activate_hooks().await?;
         while self.hooks.registry.is_some()
             && self.hooks.cursor != self.session.head()
             && !self.steering.interrupted()
