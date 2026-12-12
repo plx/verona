@@ -75,7 +75,7 @@ use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
 use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
 use verona_provider::error::{EventSequenceError, ProviderError};
-use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
+use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_roles::resolve::Resolution;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
@@ -93,6 +93,41 @@ use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
 use crate::structured::{OutputContract, OutputError};
 use verona_tools::validate::CompiledSchema;
+
+/// The frozen intent being sent, including the tool that owns any
+/// auxiliary response. A role name alone does not identify its audience.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Dispatch {
+    pub(crate) invocation: InvocationId,
+    pub(crate) operation: Option<OperationId>,
+    pub(crate) intent: EventRef,
+    pub(crate) deadline: ToolDeadline,
+}
+
+/// The same monotonic deadline bounds all waits owned by one tool,
+/// including provider retries. Ordinary model dispatches have no tool timer.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ToolDeadline(Option<tokio::time::Instant>);
+
+impl ToolDeadline {
+    pub(crate) fn new(start: tokio::time::Instant, limit: std::time::Duration) -> Self {
+        Self(start.checked_add(limit))
+    }
+
+    pub(crate) fn elapsed(self) -> bool {
+        self.0.is_some_and(|at| tokio::time::Instant::now() >= at)
+    }
+
+    pub(crate) async fn wait<T>(self, work: impl Future<Output = T>) -> Option<T> {
+        let Some(at) = self.0 else {
+            return Some(work.await);
+        };
+        if self.elapsed() {
+            return None;
+        }
+        tokio::time::timeout_at(at, work).await.ok()
+    }
+}
 
 /// Where the loop is (#105).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -309,6 +344,9 @@ impl LoopError {
 /// Why a model response could not be accepted.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum InvocationFailure {
+    /// The operation that requested this invocation exhausted its execution allowance.
+    #[error("the tool execution deadline elapsed")]
+    ToolTimeout,
     /// The provider reported an error.
     #[error("{0}")]
     Provider(ProviderError),
@@ -318,6 +356,16 @@ pub enum InvocationFailure {
     /// The stream ended before the response was complete.
     #[error("the response ended before it was complete")]
     Incomplete,
+}
+
+impl InvocationFailure {
+    pub(crate) fn stopped(interrupted: bool) -> Self {
+        if interrupted {
+            Self::Provider(ProviderError::Cancelled)
+        } else {
+            Self::ToolTimeout
+        }
+    }
 }
 
 /// The object an `invocation.failed` event's `error_ref` names.
@@ -383,6 +431,7 @@ impl FailureRecord {
                 Some((**decoded).clone())
             }
             InvocationFailure::Provider(_)
+            | InvocationFailure::ToolTimeout
             | InvocationFailure::Sequence(_)
             | InvocationFailure::Incomplete => partial,
         };
@@ -765,6 +814,7 @@ impl AgentLoop {
                 operations.extend(
                     self.run_operations(
                         &accepted.calls,
+                        invocations,
                         invocation_id,
                         accepted.group,
                         accepted.at,
@@ -964,21 +1014,22 @@ impl AgentLoop {
     }
 
     /// Commits the frozen input and the intent to dispatch it, before
-    /// anything is sent (spec 13.1). Returns the intent's event.
+    /// anything is sent (spec 13.1).
     pub(crate) fn record_prepared(
         &mut self,
         prepared: &PreparedInvocation,
         resolution: &Resolution,
-        prior_failure: Option<EventRef>,
-        auxiliary: bool,
-    ) -> Result<EventRef, LoopError> {
+        cause: Option<EventRef>,
+        operation: Option<OperationId>,
+        compaction: bool,
+    ) -> Result<Dispatch, LoopError> {
         let invocation_id = prepared.input.invocation_id;
-        let attribution = self.attribution(invocation_id, None)?;
+        let attribution = self.attribution(invocation_id, operation)?;
         let prepared_id = self.session.next_id();
         let intent_id = self.session.next_id();
         let mut frozen = EventDraft::new(prepared_id, ActorRef::Harness, prepared.payload())
             .attributed(attribution.clone());
-        frozen.caused_by.extend(prior_failure);
+        frozen.caused_by.extend(cause);
         let rows = self.session.commit_recorded(vec![
             frozen,
             EventDraft::new(
@@ -998,10 +1049,18 @@ impl AgentLoop {
         // Observe only a frozen normal input. Pressure can replace the
         // path and a fallback can include new messages. Retransmitting
         // these same bytes is still one routing observation (#281).
-        if !auxiliary && let Some(queue) = &mut self.turn_shadow {
+        if !compaction
+            && operation.is_none()
+            && let Some(queue) = &mut self.turn_shadow
+        {
             queue.route(&mut self.session, &self.scheduler.secrets);
         }
-        Ok(self.session.event_ref(intent_id))
+        Ok(Dispatch {
+            invocation: invocation_id,
+            operation,
+            intent: self.session.event_ref(intent_id),
+            deadline: ToolDeadline::default(),
+        })
     }
 
     /// Resolves a registered OAuth account again immediately before dispatch.
@@ -1042,15 +1101,21 @@ impl AgentLoop {
     /// and what was decoded before it.
     pub(crate) async fn stream(
         &mut self,
-        invocation: InvocationId,
+        dispatch: Dispatch,
         lowered: LoweredRequest,
         provider_id: &verona_roles::prefs::ProviderId,
         provider: &RoleProvider,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
-        let credentials = self
-            .stream_credentials(invocation, provider_id, provider)
+        let invocation = dispatch.invocation;
+        let credentials = dispatch
+            .deadline
+            .wait(self.stream_credentials(invocation, provider_id, provider))
             .await
+            .ok_or_else(|| StreamFailure::new(InvocationFailure::ToolTimeout, None))?
             .map_err(|error| StreamFailure::new(InvocationFailure::Provider(error), None))?;
+        if dispatch.deadline.elapsed() {
+            return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
+        }
         let cancel = CancelToken::new();
         let mut events = provider
             .adapter
@@ -1061,14 +1126,18 @@ impl AgentLoop {
                 let snapshot = accumulator.snapshot();
                 (snapshot != DecodedResponse::default()).then_some(snapshot)
             };
-            let Some(event) = self
-                .steering
-                .wait(&mut self.session, Some(invocation), events.next())
+            let Some(event) = dispatch
+                .deadline
+                .wait(
+                    self.steering
+                        .wait(&mut self.session, Some(invocation), events.next()),
+                )
                 .await
+                .flatten()
             else {
                 cancel.cancel();
                 return Err(StreamFailure::new(
-                    InvocationFailure::Provider(ProviderError::Cancelled),
+                    InvocationFailure::stopped(self.steering.interrupted()),
                     decoded(&accumulator),
                 ));
             };
@@ -1088,8 +1157,11 @@ impl AgentLoop {
                     decoded(&accumulator),
                 ));
             }
-            self.events
-                .update(&self.session, invocation, &event, accumulator.usage());
+            // Only the tool can validate and publish its model's output.
+            if dispatch.operation.is_none() || matches!(event, ProviderEvent::Usage(_)) {
+                self.events
+                    .update(&self.session, invocation, &event, accumulator.usage());
+            }
         }
         let response = accumulator.finish();
         if response.is_complete() {
@@ -1110,16 +1182,17 @@ impl AgentLoop {
     /// 13.3). The failure does not erase that evidence.
     pub(crate) fn record_failure(
         &mut self,
-        invocation_id: InvocationId,
+        dispatch: Dispatch,
         record: &FailureRecord,
         error_ref: verona_model::id::ObjectRef,
         observed: EventRef,
     ) -> Result<EventRef, LoopError> {
+        let invocation_id = dispatch.invocation;
         let started = record
             .partial
             .as_ref()
             .is_some_and(|partial| partial.started);
-        let attribution = self.attribution(invocation_id, None)?;
+        let attribution = self.attribution(invocation_id, dispatch.operation)?;
         let mut drafts = Vec::new();
         let mut cause = observed;
         if started {
@@ -1153,7 +1226,12 @@ impl AgentLoop {
         );
         let rows = self.session.commit_recorded(drafts)?;
         self.events.durable(&rows[rows.len() - 1], || {
-            stream::finished(invocation_id, record.outcome(), record.partial.as_ref())
+            stream::finished(
+                invocation_id,
+                dispatch.operation,
+                record.outcome(),
+                record.partial.as_ref(),
+            )
         });
         Ok(self.session.event_ref(failed))
     }
@@ -1264,7 +1342,13 @@ impl AgentLoop {
         let rows = self.session.commit_recorded(drafts)?;
         if let Some(stop) = &response.stop {
             self.events.durable(&rows[0], || {
-                stream::finished(invocation, stream::completed(stop), Some(response))
+                let operation = rows[0].attribution.as_ref().and_then(|a| a.operation_id);
+                stream::finished(
+                    invocation,
+                    operation,
+                    stream::completed(stop),
+                    Some(response),
+                )
             });
         }
         Ok(())

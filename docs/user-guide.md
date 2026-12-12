@@ -131,6 +131,8 @@ The epoch stores the registered alternatives. Each invocation’s `model_config_
 
 Ask Verona to fetch a specific HTTP or HTTPS URL. The `web_fetch` tool selects the main content or a single article where available, removes common navigation and page controls, and converts HTML to Markdown. It labels the page as untrusted web content. Web pages supply evidence and cannot authorize actions.
 
+For a focused answer, ask Verona to use the optional `prompt` argument, such as “Which versions support offline mode?” The [summarizer role](roles.md#summarizing-a-web-page) receives the question and the fetched text in a separate model request. The download, summary and any retries share one tool deadline. The answer goes back to the main conversation as untrusted evidence. If the summary fails or times out, the tool returns an error and keeps the page out of the main conversation.
+
 An outbound request normally requires approval. Use [web fetch domain rules](configuration.md#web-fetch-domains) to allow a documentation host or deny a domain. The tool does not follow redirects, sign in, or run page scripts.
 
 ## Search the web

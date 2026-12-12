@@ -6,6 +6,7 @@ mod progress;
 mod scripts;
 mod search;
 mod shadow_capture;
+mod web_deadline;
 
 use std::sync::Mutex;
 
