@@ -1,0 +1,361 @@
+//! Chat Completions stream, transport and lowering tests (#157).
+
+use super::*;
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use verona_content::{
+    block::{ContentBlock, ProviderBinding, ReasoningBlock, ToolCallBlock, ToolResultBlock},
+    item::{Item, Role},
+};
+use verona_provider::{
+    adapter::{Change, Secret},
+    event::{DecodedResponse, ResponseAccumulator, StopReason},
+    request::{RequestItem, SystemBlock, ToolChoice, ToolDefinition},
+};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{header, method, path},
+};
+
+fn request() -> CanonicalRequest {
+    let mut input = CanonicalRequest::new("vendor/name:tag");
+    input
+        .preamble
+        .system
+        .push(SystemBlock::new("instructions", "Be helpful."));
+    input.preamble.tools.push(ToolDefinition::function(
+        "tool",
+        "probe",
+        "Read a label.",
+        json!({"type":"object"}),
+    ));
+    input.items.push(RequestItem::new(
+        "question",
+        Item::text(Role::User, "Check the status."),
+    ));
+    input
+}
+
+fn chunk(delta: &Value, finish: Option<&str>) -> String {
+    let body = json!({"id":"chat-1","model":"returned","choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
+    format!("data: {body}\n\n")
+}
+
+fn begin(id: &str, index: usize, args: &str) -> Value {
+    json!({"index":index,"id":id,"type":"function","function":{"name":"probe","arguments":args}})
+}
+
+fn end(reason: &str) -> String {
+    chunk(&json!({}), Some(reason)) + "data: [DONE]\n\n"
+}
+
+async fn collect(mut events: ProviderStream) -> Result<DecodedResponse, ProviderError> {
+    let mut response = ResponseAccumulator::new();
+    while let Some(next) = events.next().await {
+        response.apply(&next?).expect("canonical order");
+    }
+    Ok(response.finish())
+}
+
+fn decode(s: &str, width: usize) -> ProviderStream {
+    let packets = s
+        .as_bytes()
+        .chunks(width)
+        .map(|c| Ok(c.to_vec()))
+        .collect::<Vec<_>>();
+    decoded_stream(
+        decode::Decoder::new(None),
+        stream::iter(packets),
+        CancelToken::new(),
+    )
+}
+
+fn client(base: &str) -> ChatClient {
+    ChatClient::new("custom", base).expect("valid URL")
+}
+
+#[tokio::test]
+async fn streams_parallel_tool_calls_and_trailing_usage_over_the_shared_transport() {
+    let server = MockServer::start().await;
+    let chat = client(&format!("{}/proxy/v1/", server.uri()))
+        .with_headers(&BTreeMap::from([("X-App".into(), "fixture-header".into())]))
+        .unwrap();
+    let mut input = request();
+    input.tool_choice = ToolChoice::Tool {
+        name: "probe".into(),
+    };
+    input.output.max_output_tokens = Some(100);
+    input.parallel_tool_calls = Some(false);
+    let wire = chat.lower(&input).unwrap();
+    assert_eq!(TokenBudget::for_request(&wire).output, 100);
+    assert_eq!(wire.headers, Vec::new());
+    assert!(!format!("{chat:?} {wire:?}").contains("fixture-header"));
+    assert_eq!(chat.capabilities(&input.model), Capabilities::default());
+    let mut body = chunk(&json!({"role":"assistant","content":"Now"}), None);
+    body += &chunk(
+        &json!({"tool_calls":[begin("t0",0,"{\"a\":"),begin("t1",1,"{\"b\":")]}),
+        None,
+    );
+    body += &chunk(
+        &json!({"tool_calls":[{"index":1,"function":{"arguments":"2}"}},{"index":0,"function":{"arguments":"1}"}}]}),
+        None,
+    );
+    body += &chunk(&json!({}), Some("tool_calls"));
+    body += "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":13,\"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":3},\"completion_tokens_details\":{\"reasoning_tokens\":1}}}\n\ndata: [DONE]\n\n";
+    Mock::given(method("POST"))
+        .and(path("/proxy/v1/chat/completions"))
+        .and(header("Authorization", "Bearer fixture-key"))
+        .and(header("X-App", "fixture-header"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let output = collect(chat.stream(
+        wire,
+        Credentials::ApiKey(Secret::new("fixture-key")),
+        CancelToken::new(),
+    ))
+    .await
+    .unwrap();
+    let sent: Value = server.received_requests().await.unwrap()[0]
+        .body_json()
+        .unwrap();
+    assert_eq!(sent["model"], "vendor/name:tag");
+    assert_eq!(sent["tool_choice"]["function"]["name"], "probe");
+    assert_eq!(sent["tools"][0]["function"]["parameters"]["type"], "object");
+    assert_eq!(sent["max_completion_tokens"], 100);
+    assert_eq!(sent["parallel_tool_calls"], false);
+    assert_eq!(sent["stream_options"]["include_usage"], true);
+    assert!(!sent.to_string().contains("fixture-"));
+    assert_eq!(output.stop, Some(StopReason::ToolUse));
+    assert_eq!(output.model.as_deref(), Some("returned"));
+    assert_eq!(output.usage.input_tokens, Some(10));
+    assert_eq!(output.usage.cache_read_tokens, Some(3));
+    assert_eq!(output.usage.output_tokens, Some(5));
+    assert_eq!(output.usage.reasoning_tokens, Some(1));
+    assert_eq!(
+        output.blocks,
+        [
+            ContentBlock::text("Now"),
+            ToolCallBlock::new("t0", "probe", json!({"a":1})).into(),
+            ToolCallBlock::new("t1", "probe", json!({"b":2})).into()
+        ]
+    );
+}
+
+#[test]
+fn adjacency_omissions_and_every_source_survive_lowering() {
+    let chat = client("https://example.test/v1");
+    let mut input = request();
+    input.items.push(RequestItem::copy(
+        "proposal",
+        Item::assistant(vec![
+            ReasoningBlock {
+                text: "omit this".into(),
+                binding: Some(ProviderBinding::provider("other")),
+                ..Default::default()
+            }
+            .into(),
+            ContentBlock::text("Checking."),
+            ToolCallBlock::new("id", "probe", json!({"label":"abc"})).into(),
+        ]),
+    ));
+    assert!(matches!(chat.lower(&input), Err(LowerError::Protocol(_))));
+    input.items.push(RequestItem::new(
+        "answer",
+        Item::user(vec![
+            ToolResultBlock::error("id", vec![ContentBlock::text("gone")]).into(),
+            ContentBlock::text("Please recover."),
+        ]),
+    ));
+    let wire = chat.lower(&input).unwrap();
+    let body: Value = serde_json::from_slice(&wire.body).unwrap();
+    assert_eq!(
+        body["messages"][2]["tool_calls"][0]["function"]["arguments"],
+        r#"{"label":"abc"}"#
+    );
+    assert_eq!(
+        body["messages"][3],
+        json!({"role":"tool","tool_call_id":"id","content":"Tool execution failed.\ngone"})
+    );
+    assert_eq!(body["messages"][4]["content"], "Please recover.");
+    assert!(!body.to_string().contains("omit this"));
+    assert_eq!(wire.transformations[0].change, Change::OmittedBound);
+    assert_eq!(
+        wire.unaccounted_sources(&input),
+        Vec::<&verona_provider::request::SourceRef>::new()
+    );
+    for mapping in wire.source_map.mappings() {
+        assert!(body.pointer(&mapping.pointer).is_some(), "{mapping:?}");
+    }
+    input.items.insert(
+        2,
+        RequestItem::new("break", Item::text(Role::User, "interrupt")),
+    );
+    assert!(matches!(
+        chat.lower(&input),
+        Err(LowerError::Unsupported { .. })
+    ));
+}
+
+#[test]
+fn deployment_identity_and_transport_fields_are_host_owned() {
+    for bad in [
+        "file:///secret",
+        "http://user:pass@example.org",
+        "https://h/?k=abc",
+        "https://h/v1#f",
+    ] {
+        assert!(ChatClient::new("client", bad).is_err());
+    }
+    let chat = client("https://example.test/v1");
+    let mut input = request();
+    for name in [
+        "Authorization",
+        "Host",
+        "Transfer-Encoding",
+        "Content-Length",
+        "Cookie",
+    ] {
+        assert!(
+            chat.clone()
+                .with_headers(&BTreeMap::from([(name.into(), "bad".into())]))
+                .is_err()
+        );
+    }
+    let mut frozen = chat.lower(&input).unwrap();
+    frozen.headers.push(("X-App".into(), "foreign".into()));
+    assert!(chat.request(&frozen, &Credentials::None).is_err());
+    for field in ["messages", "model", "tools", "n", "stream", "authorization"] {
+        input.extras.insert(
+            "custom".into(),
+            serde_json::Map::from_iter([(field.to_owned(), json!(1))]),
+        );
+        assert!(chat.lower(&input).is_err());
+    }
+}
+
+#[tokio::test]
+async fn aborted_or_contradictory_streams_never_yield_a_completed_tool_call() {
+    let initial = chunk(&json!({"tool_calls":[begin("c",0,"{")]}), None);
+    for tail in [
+        String::new(),
+        chunk(&json!({}), Some("tool_calls")),
+        "data: [DONE]\n\n".into(),
+        "data: {\"error\":{\"message\":\"private\"}}\n\n".into(),
+        chunk(&json!({"tool_calls":[begin("new",0,"}")]}), None),
+        chunk(&json!({"tool_calls":[begin("other",99,"{}")]}), None),
+        end("stop"),
+        end("length"),
+        end("content_filter"),
+    ] {
+        let error = collect(decode(&(initial.clone() + &tail), 11))
+            .await
+            .unwrap_err();
+        let ProviderError::StreamInterrupted { decoded, cause } = error else {
+            panic!("expected interruption")
+        };
+        assert!(decoded.stop.is_none());
+        assert_eq!(decoded.blocks.len(), 1);
+        assert!(!format!("{cause:?}").contains("private"));
+    }
+    let done = collect(decode(&(initial + &end("tool_calls")), 1))
+        .await
+        .unwrap();
+    assert_eq!(
+        done.blocks[0],
+        ToolCallBlock::new("c", "probe", json!("{")).into()
+    );
+}
+
+#[tokio::test]
+async fn cancellation_and_status_errors_do_not_replay_or_echo_private_diagnostics() {
+    let server = MockServer::start().await;
+    let chat = client(&server.uri());
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("Retry-After", "7")
+                .set_body_string("private"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let wire = chat.lower(&request()).unwrap();
+    let token = CancelToken::new();
+    token.cancel();
+    assert!(matches!(
+        collect(chat.stream(wire.clone(), Credentials::None, token)).await,
+        Err(ProviderError::Cancelled)
+    ));
+    let err = collect(chat.stream(wire, Credentials::None, CancelToken::new()))
+        .await
+        .unwrap_err();
+    assert!(!format!("{err:?}").contains("private"));
+    assert!(matches!(err,ProviderError::RateLimited{retry_after:Some(t),..} if t.as_secs()==7));
+}
+
+#[tokio::test]
+async fn cancellation_after_a_delta_keeps_the_exact_partial_output() {
+    let token = CancelToken::new();
+    let bytes = chunk(&json!({"content":"partial"}), None);
+    let chunks = stream::iter([Ok(bytes.into_bytes())]).chain(stream::pending());
+    let mut events = decoded_stream(decode::Decoder::new(None), chunks, token.clone());
+    for _ in 0..3 {
+        events.next().await.expect("event").expect("valid frame");
+    }
+    token.cancel();
+    let error = events
+        .next()
+        .await
+        .expect("cancel notification")
+        .unwrap_err();
+    let ProviderError::StreamInterrupted { cause, decoded } = error else {
+        panic!("expected partial response");
+    };
+    assert!(matches!(*cause, ProviderError::Cancelled));
+    assert_eq!(decoded.blocks, [ContentBlock::text("partial")]);
+    assert_eq!(decoded.incomplete, [0]);
+    assert!(events.next().await.is_none());
+}
+
+#[tokio::test]
+async fn preserves_refusal_text_and_distinguishes_other_stops_without_inventing_usage() {
+    for (reason, expected) in [
+        ("stop", StopReason::EndTurn),
+        ("content_filter", StopReason::ContentFilter),
+        ("length", StopReason::MaxOutputTokens),
+    ] {
+        let message = chunk(&json!({"content":"hello"}), None) + &end(reason);
+        let out = collect(decode(&message, 17)).await.unwrap();
+        assert_eq!(out.stop, Some(expected));
+        assert_eq!(out.usage.input_tokens, None);
+        assert_eq!(out.usage.output_tokens, None);
+    }
+    let refusal = chunk(&json!({"refusal":"No"}), None)
+        + &chunk(&json!({"refusal":"."}), None)
+        + &end("stop");
+    let out = collect(decode(&refusal, 3)).await.unwrap();
+    assert_eq!(out.blocks, vec![ContentBlock::text("No.")]);
+    assert_eq!(
+        out.stop,
+        Some(StopReason::Refusal {
+            category: None,
+            explanation: Some("No.".into())
+        })
+    );
+}
+
+proptest! {
+    #[test]
+    fn byte_boundaries_do_not_change_utf8_or_arguments(width in 1usize..60,text in ".{0,40}", offset in 0usize..65) {
+        let args=json!({"text":text});
+        let raw=args.to_string();
+        let split=raw.char_indices().nth(offset).map_or(raw.len(),|(idx,_)|idx);
+        let first=chunk(&json!({"content":"🔎","tool_calls":[begin("x",0,&raw[..split])]}),None);
+        let second=chunk(&json!({"tool_calls":[{"index":0,"function":{"arguments":&raw[split..]}}]}),None);
+        let result=futures::executor::block_on(collect(decode(&(first+&second+&end("tool_calls")),width))).unwrap();
+        prop_assert!(result.is_complete());
+        prop_assert_eq!(result.blocks,vec![ContentBlock::text("🔎"),ToolCallBlock::new("x","probe",args).into()]);
+    }
+}

@@ -6252,6 +6252,7 @@ dependencies = [
  "verona-protocol",
  "verona-provider",
  "verona-provider-anthropic",
+ "verona-provider-compat",
  "verona-provider-openai",
  "verona-roles",
  "verona-skills",
@@ -6635,6 +6636,18 @@ version = "0.1.0"
 [[package]]
 name = "verona-provider-compat"
 version = "0.1.0"
+dependencies = [
+ "futures",
+ "proptest",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "verona-content",
+ "verona-provider",
+ "wiremock",
+]
 
 [[package]]
 name = "verona-provider-openai"
