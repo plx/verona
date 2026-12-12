@@ -6300,6 +6300,7 @@ dependencies = [
  "verona-commands",
  "verona-config",
  "verona-credentials",
+ "verona-roles",
  "verona-tools",
  "wiremock",
 ]

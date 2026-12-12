@@ -23,6 +23,7 @@ tokio = { workspace = true }
 url = { workspace = true }
 verona-commands = { workspace = true }
 verona-credentials = { workspace = true }
+verona-roles = { workspace = true }
 verona-tools = { workspace = true }
 
 [dev-dependencies]

@@ -119,6 +119,14 @@ With the Claude source enabled, Verona also reads `mcpServers` from the host's C
 
 Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root. The tool catalogue is captured when the engine starts.
 
+### Older MCP servers
+
+Roots and sampling are off by default. An embedded host can opt in separately for each approved 2025-era server with `McpSource::connect_legacy` and `verona_mcp::legacy::LegacyOptions`. Project files and editor declarations cannot enable these callbacks.
+
+Use `with_root` once per approved absolute directory to share its canonical file URI. Verona omits directories that are no longer accessible. Publishing a root grants no filesystem access.
+
+Use `with_sampling` with a resolved [Verona role](roles.md), a nonzero token limit and a host `Sampler`. The host reviews untrusted text, records the role invocation, and decides whether to release its reply. Return `None` to decline. The server cannot select the model, add tools or request session context. Verona serializes tool calls on sampling-enabled connections and cancels a pending sample when its tool call ends. Shutdown ends both grants.
+
 ### Checkout approval
 
 A checkout starts untrusted. Its project and checkout-local files can restrict tool calls, while grants, wider default modes, project language servers, and automatic post-edit commands require an explicit trust decision. Host credentials, provider endpoints and spending limits keep their original authority rules. Your user settings and private per-project settings apply across the same worktrees as before.
