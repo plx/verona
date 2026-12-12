@@ -54,6 +54,7 @@ pub const DEFAULT_ENV_VARS: &[(&str, &[&str])] = &[
     ("anthropic", &["ANTHROPIC_API_KEY"]),
     ("openai", &["OPENAI_API_KEY"]),
     ("openrouter", &["OPENROUTER_API_KEY"]),
+    ("subq", &["SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"]),
 ];
 
 /// How long a helper command may run before it is killed.
@@ -727,6 +728,10 @@ mod tests {
         assert_eq!(default_env_vars("anthropic"), ["ANTHROPIC_API_KEY"]);
         assert_eq!(default_env_vars("openai"), ["OPENAI_API_KEY"]);
         assert_eq!(default_env_vars("openrouter"), ["OPENROUTER_API_KEY"]);
+        assert_eq!(
+            default_env_vars("subq"),
+            ["SUBQUADRATIC_API_TOKEN", "SUBQ_API_KEY"]
+        );
         assert_eq!(default_env_vars("unknown"), [""; 0]);
     }
 
@@ -738,12 +743,15 @@ mod tests {
                 ("ANTHROPIC_API_KEY", "a"),
                 ("OPENAI_API_KEY", "o"),
                 ("OPENROUTER_API_KEY", "r"),
+                ("SUBQUADRATIC_API_TOKEN", "q"),
+                ("SUBQ_API_KEY", "fallback"),
             ]),
         );
         for (provider, value, var) in [
             ("anthropic", "a", "ANTHROPIC_API_KEY"),
             ("openai", "o", "OPENAI_API_KEY"),
             ("openrouter", "r", "OPENROUTER_API_KEY"),
+            ("subq", "q", "SUBQUADRATIC_API_TOKEN"),
         ] {
             assert_eq!(
                 resolved(&resolver, provider),

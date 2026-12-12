@@ -1,0 +1,452 @@
+//! Native text decisions with a pinned `SubQ` Snap model (#547).
+//!
+//! [`DecisionBackend::answer`] is the portable interface. [`SubqBackend::evaluate`]
+//! also retains per-attempt diagnostics and the provider's original scores for
+//! offline evaluation. Neither method makes a permission decision.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use serde::{Deserialize, Serialize};
+use tokio::time::{Instant, sleep, sleep_until};
+use verona_config::load::Config;
+use verona_credentials::{
+    resolve::{CredentialResolver, EnvSource},
+    secret::{ApiKey, ExposeSecret},
+};
+use verona_provider::{
+    adapter::{CancelToken, Credentials, Secret},
+    http::{HttpClient, HttpConfig, HttpError},
+    ratelimit::TokenBudget,
+    retry::{RetryPolicy, Retryable},
+};
+
+use crate::{
+    backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
+    local::DecisionSection,
+    question::{DecisionQuestion, DecisionState},
+};
+
+#[cfg(test)]
+mod tests;
+mod wire;
+
+/// Versioned model sent on every request. No floating alias.
+pub const MODEL: &str = "subq-snap-1.3";
+const ENDPOINT: &str = "https://api.subq.ai/v1/systemone";
+const RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
+
+/// Host-owned settings under `[decision.subq]`. The origin and model are fixed.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SubqConfig {
+    /// Whole-call deadline including admission, all attempts and backoff (1–60,000 ms).
+    pub timeout_ms: u64,
+    /// Total attempts including the first (1–3). The default never retries.
+    pub max_attempts: u32,
+}
+
+impl Default for SubqConfig {
+    fn default() -> Self {
+        Self {
+            timeout_ms: 15_000,
+            max_attempts: 1,
+        }
+    }
+}
+
+/// Why the host could not construct a Snap backend.
+#[derive(Debug, thiserror::Error)]
+pub enum SubqError {
+    /// Malformed host settings.
+    #[error(transparent)]
+    Config(#[from] verona_config::load::ConfigError),
+    /// Invalid attempt or deadline limits.
+    #[error("expected 1–3 attempts and a 1–60000 ms SubQ deadline")]
+    Limits,
+    /// No usable credential was resolved.
+    #[error("SubQ credential unavailable")]
+    Credential,
+    /// The HTTP client could not be initialized.
+    #[error("could not build the SubQ HTTP client")]
+    Http,
+}
+
+/// A terminal outcome or a failed attempt. Provider error text is never copied.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum SubqFailure {
+    /// Beyond supported question, option or request size limits.
+    #[error("unsupported Snap request")]
+    Unsupported,
+    /// Admission rejected before dispatch.
+    #[error("local quota refused the request")]
+    Admission,
+    /// Missing or invalid credentials.
+    #[error("authentication failed")]
+    Unauthorized,
+    /// The credential cannot access this model.
+    #[error("model access forbidden")]
+    Forbidden,
+    /// Account credit is exhausted.
+    #[error("insufficient credits")]
+    InsufficientCredits,
+    /// Provider rate limit.
+    #[error("rate limited")]
+    RateLimited,
+    /// The service is unavailable or overloaded.
+    #[error("provider overloaded")]
+    Overloaded,
+    /// Other unsuccessful status, recorded on the attempt.
+    #[error("provider rejected request")]
+    Http,
+    /// Failed to connect, send or read.
+    #[error("transport error")]
+    Transport,
+    /// The time budget ran out.
+    #[error("deadline exceeded")]
+    Timeout,
+    /// Cancelled by the caller, including during backoff.
+    #[error("cancelled")]
+    Cancelled,
+    /// Unparseable, oversized, incomplete or inconsistent answer.
+    #[error("invalid Snap response")]
+    InvalidResponse,
+    /// Wrong model for the pinned request.
+    #[error("unexpected Snap model")]
+    ModelMismatch,
+}
+
+/// One attempt, including a local refusal or an interrupted send.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubqAttempt {
+    /// HTTP status if headers arrived.
+    pub status: Option<u16>,
+    /// Provider correlation ID when supplied.
+    pub request_id: Option<String>,
+    /// Time spent on this attempt including local admission.
+    pub elapsed: Duration,
+    /// Failure before the next wait, if any.
+    pub failure: Option<SubqFailure>,
+    /// Server-requested delay, even when it exceeds the remaining deadline.
+    pub retry_after: Option<Duration>,
+    /// The delay scheduled before another attempt, if any.
+    pub retry_in: Option<Duration>,
+}
+
+/// Evidence from one call. Keep this separate from independent labels.
+/// The wire object contains only validated response fields, without headers,
+/// error bodies, credentials or a copy of potentially private input.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SubqObservation {
+    /// Requested model ID.
+    pub requested_model: String,
+    /// Echoed model ID when available.
+    pub returned_model: Option<String>,
+    /// Total latency, including any retry waits.
+    pub elapsed: Duration,
+    /// Attempts in issue order.
+    pub attempts: Vec<SubqAttempt>,
+    /// Reported text input and output counts.
+    pub usage: Option<SubqUsage>,
+    /// Validated provider answer fields before normalization, including
+    /// provider confidence only where actually supplied.
+    pub wire: Option<serde_json::Value>,
+    /// All answers in original order, or a typed failure for the whole batch.
+    pub result: Result<DecisionResponse, SubqFailure>,
+}
+
+/// Provider-reported counts for a single text request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubqUsage {
+    /// Tokens evaluated, including the questions.
+    pub input_tokens: u32,
+    /// Output count reported by the endpoint (currently zero).
+    pub output_tokens: u32,
+}
+
+impl SubqUsage {
+    /// Estimate at the Dec 2026 reference text price of $0.04 per million
+    /// input tokens. This does not establish the actual charge or promotion.
+    #[must_use]
+    pub fn estimated_normal_usd(self) -> f64 {
+        f64::from(self.input_tokens) * 0.04 / 1_000_000.0
+    }
+}
+
+/// Text-only `SubQ` Decisions API client. Construction performs no inference.
+#[derive(Debug)]
+pub struct SubqBackend {
+    http: HttpClient,
+    endpoint: String,
+    key: ApiKey,
+    config: SubqConfig,
+}
+
+impl SubqBackend {
+    /// Configure a pinned Snap client with a host-resolved key.
+    ///
+    /// # Errors
+    /// Rejects invalid limits, a blank key or a client initialization failure.
+    pub fn new(config: SubqConfig, key: ApiKey) -> Result<Self, SubqError> {
+        if !(1..=60_000).contains(&config.timeout_ms) || !(1..=3).contains(&config.max_attempts) {
+            return Err(SubqError::Limits);
+        }
+        if key.is_blank() {
+            return Err(SubqError::Credential);
+        }
+        let http = HttpClient::single_request(HttpConfig {
+            max_error_body_bytes: 0,
+            ..HttpConfig::default()
+        })
+        .map_err(|_| SubqError::Http)?;
+        Ok(Self {
+            http,
+            endpoint: ENDPOINT.into(),
+            key,
+            config,
+        })
+    }
+
+    /// Resolve `subq` only when a host layer supplies `[decision.subq]`.
+    /// The resolver can run helpers, so construct the backend outside async work.
+    ///
+    /// # Errors
+    /// Reports bad settings, missing credentials or an unavailable transport.
+    pub fn from_config<E: EnvSource>(
+        config: &Config,
+        credentials: &CredentialResolver<E>,
+    ) -> Result<Option<Self>, SubqError> {
+        let section = config
+            .host_settings()?
+            .section::<DecisionSection<serde::de::IgnoredAny, SubqConfig>>("decision")?;
+        let Some(settings) = section.and_then(|s| s.subq) else {
+            return Ok(None);
+        };
+        let key = credentials
+            .resolve("subq")
+            .map_err(|_| SubqError::Credential)?
+            .key;
+        Self::new(settings, key).map(Some)
+    }
+
+    /// Exact JSON sent for an accepted batch. This includes the rendered
+    /// state with truncation markers. Treat the bytes as private input.
+    ///
+    /// # Errors
+    /// Returns [`SubqFailure::Unsupported`] for an empty or out-of-bounds request.
+    pub fn request_body(
+        state: &DecisionState,
+        questions: &[DecisionQuestion],
+    ) -> Result<Vec<u8>, SubqFailure> {
+        wire::request(state, questions)
+    }
+
+    /// Evaluate one shared state with cancellation and retain replay evidence.
+    /// The caller can hash [`Self::request_body`] and retain the separate
+    /// [`DecisionState`] to record caps and section-level truncations.
+    pub async fn evaluate(
+        &self,
+        state: &DecisionState,
+        questions: &[DecisionQuestion],
+        cancel: &CancelToken,
+    ) -> SubqObservation {
+        let start = Instant::now();
+        let mut evidence = SubqObservation {
+            requested_model: MODEL.to_owned(),
+            returned_model: None,
+            elapsed: Duration::ZERO,
+            attempts: Vec::new(),
+            usage: None,
+            wire: None,
+            result: Err(SubqFailure::Unsupported),
+        };
+        if cancel.is_cancelled() {
+            evidence.result = Err(SubqFailure::Cancelled);
+        } else if questions.is_empty() {
+            evidence.result = Ok(DecisionResponse::free(vec![]));
+        } else if let Ok(body) = Self::request_body(state, questions) {
+            let deadline = start + Duration::from_millis(self.config.timeout_ms);
+            evidence.result = self
+                .run(&body, questions, cancel, deadline, &mut evidence)
+                .await;
+        }
+        evidence.elapsed = start.elapsed();
+        if let Ok(response) = &mut evidence.result {
+            response.usage.latency = evidence.elapsed;
+        }
+        evidence
+    }
+
+    async fn run(
+        &self,
+        body: &[u8],
+        questions: &[DecisionQuestion],
+        cancel: &CancelToken,
+        deadline: Instant,
+        evidence: &mut SubqObservation,
+    ) -> Result<DecisionResponse, SubqFailure> {
+        let policy = RetryPolicy {
+            max_attempts: self.config.max_attempts,
+            ..RetryPolicy::default()
+        };
+        let mut schedule = policy.schedule();
+        loop {
+            let start = Instant::now();
+            if start >= deadline {
+                return Err(SubqFailure::Timeout);
+            }
+            let mut attempt = SubqAttempt::default();
+            let result = tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err(SubqFailure::Cancelled),
+                () = sleep_until(deadline) => Err(SubqFailure::Timeout),
+                result = self.send(body, &mut attempt) => match result {
+                    Ok(bytes) => wire::decode(&bytes, questions, evidence, self.key.expose_secret()),
+                    Err(Failed::Invalid) => Err(SubqFailure::InvalidResponse),
+                    Err(Failed::Send(error)) => {
+                        attempt.status = error.status().map(|s| s.as_u16()).or(attempt.status);
+                        if let Some(id) = error.request_id() {
+                            attempt.request_id = self.safe_id(id);
+                        }
+                        let failure = classify(&error);
+                        attempt.retry_after = error.retry_after();
+                        if matches!(failure, SubqFailure::RateLimited | SubqFailure::Overloaded |
+                            SubqFailure::Http | SubqFailure::Transport | SubqFailure::Timeout)
+                            && let Ok((delay, _)) = schedule.after_failure(&error, false)
+                            && delay < deadline.saturating_duration_since(Instant::now())
+                        {
+                            attempt.retry_in = Some(delay);
+                        }
+                        Err(failure)
+                    }
+                }
+            };
+            let result = if cancel.is_cancelled() {
+                attempt.retry_in = None;
+                Err(SubqFailure::Cancelled)
+            } else if Instant::now() >= deadline {
+                attempt.retry_in = None;
+                Err(SubqFailure::Timeout)
+            } else {
+                result
+            };
+            attempt.elapsed = start.elapsed();
+            attempt.failure = result.as_ref().err().copied();
+            let wait = attempt.retry_in;
+            evidence.attempts.push(attempt);
+            let Some(wait) = wait else { return result };
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(SubqFailure::Cancelled),
+                () = sleep_until(deadline) => return Err(SubqFailure::Timeout),
+                () = sleep(wait) => {}
+            }
+        }
+    }
+
+    fn safe_id(&self, value: &str) -> Option<String> {
+        (value.len() <= 256 && !value.contains(self.key.expose_secret())).then(|| value.to_owned())
+    }
+
+    async fn send(&self, body: &[u8], attempt: &mut SubqAttempt) -> Result<Vec<u8>, Failed> {
+        let key = self.key.expose_secret();
+        let request = self
+            .http
+            .post(&self.endpoint)
+            .bearer_auth(key)
+            .header("content-type", "application/json")
+            .body(body.to_vec())
+            .build()
+            .map_err(HttpError::Request)?;
+        let budget = TokenBudget {
+            input: u64::try_from(body.len())
+                .unwrap_or(u64::MAX)
+                .div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
+            output: 0,
+        };
+        let response = self
+            .http
+            .execute_model(
+                request,
+                "subq",
+                Credentials::ApiKey(Secret::new(key)),
+                budget,
+            )
+            .await?;
+        attempt.status = Some(response.status().as_u16());
+        attempt.request_id = response.request_id().and_then(|id| self.safe_id(id));
+        let mut stream = response.into_byte_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if bytes.len() + chunk.len() > RESPONSE_LIMIT {
+                return Err(Failed::Invalid);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+}
+
+enum Failed {
+    Send(HttpError),
+    Invalid,
+}
+
+impl From<HttpError> for Failed {
+    fn from(error: HttpError) -> Self {
+        Self::Send(error)
+    }
+}
+
+fn classify(error: &HttpError) -> SubqFailure {
+    match error {
+        HttpError::Admission(_) => SubqFailure::Admission,
+        HttpError::FirstByteTimeout { .. } | HttpError::IdleTimeout { .. } => SubqFailure::Timeout,
+        HttpError::Connect(e) | HttpError::Transport { source: e, .. } if e.is_timeout() => {
+            SubqFailure::Timeout
+        }
+        HttpError::Status(status) => match status.status.as_u16() {
+            401 => SubqFailure::Unauthorized,
+            402 => SubqFailure::InsufficientCredits,
+            403 => SubqFailure::Forbidden,
+            408 => SubqFailure::Timeout,
+            429 => SubqFailure::RateLimited,
+            503 | 529 => SubqFailure::Overloaded,
+            _ => SubqFailure::Http,
+        },
+        _ => SubqFailure::Transport,
+    }
+}
+
+#[async_trait]
+impl DecisionBackend for SubqBackend {
+    fn name(&self) -> &'static str {
+        "subq/subq-snap-1.3"
+    }
+
+    async fn answer(
+        &self,
+        state: &DecisionState,
+        questions: &[DecisionQuestion],
+    ) -> Result<DecisionResponse, DecisionError> {
+        self.evaluate(state, questions, &CancelToken::new())
+            .await
+            .result
+            .map_err(|error| {
+                let message = error.to_string();
+                match error {
+                    SubqFailure::Unsupported => DecisionError::Unsupported { message },
+                    SubqFailure::InvalidResponse | SubqFailure::ModelMismatch => {
+                        DecisionError::InvalidResponse { message }
+                    }
+                    SubqFailure::Timeout => DecisionError::Timeout {
+                        after: Duration::from_millis(self.config.timeout_ms),
+                    },
+                    _ => DecisionError::Unavailable { message },
+                }
+            })
+    }
+}

@@ -16,14 +16,16 @@ verona-provider = { workspace = true }
 verona-tokens = { workspace = true }
 regex = { workspace = true }
 verona-config = { workspace = true }
+verona-credentials = { workspace = true }
 verona-content = { workspace = true }
+tokio = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
+verona-testkit = { workspace = true }
 wiremock = { workspace = true }
 proptest = { workspace = true }
 
