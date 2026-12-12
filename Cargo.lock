@@ -6228,7 +6228,9 @@ dependencies = [
  "tokio",
  "verona-config",
  "verona-content",
+ "verona-credentials",
  "verona-provider",
+ "verona-testkit",
  "verona-tokens",
  "wiremock",
 ]

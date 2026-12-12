@@ -1,0 +1,283 @@
+//! Deterministic per-server tool inventories and connection-local caching (#232).
+
+use rmcp::{
+    Peer, RoleClient,
+    model::{CacheScope as Hint, DEFAULT_LIST_ALL_MAX_PAGES, PaginatedRequestParams, Tool},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    sync::{Mutex, watch},
+    time::Instant,
+};
+use verona_tools::{
+    meta::ToolMeta,
+    registry::{ToolOrigin, ToolRegistry},
+    result::ToolError,
+    source::{MCP_INLINE_LIMIT, SourceListing},
+    tool::ToolDefinition,
+};
+
+use crate::{Endpoint, McpSource, failed, resources};
+
+/// The scope shared by all pages, with missing or mixed hints treated as private.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CacheScope {
+    /// Reuse is permitted across callers. Verona still isolates connections.
+    Public,
+    /// Never reuse across authorization contexts.
+    Private,
+}
+
+/// The immutable object referenced by a `snapshot.recorded` event under
+/// `mcp:<server>`. Names here are local to that server. Join them to the
+/// invocation receipt using [`ToolOrigin::qualify`] to inspect delivery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    /// Lowest advertised TTL in milliseconds, zero for a missing hint.
+    pub ttl_ms: u64,
+    /// Most restrictive scope across all pages.
+    pub cache_scope: CacheScope,
+    /// Every definition offered by `tools/list`, sorted before host filters.
+    pub offered: Vec<ToolDefinition>,
+    /// Local adapters for the server's resource capability, before filters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_tools: Vec<ToolDefinition>,
+    /// Names allowed by this server's host filters, before context selection.
+    pub enabled: BTreeSet<String>,
+}
+
+impl Snapshot {
+    fn listing(mut self, permits: impl Fn(&str) -> bool) -> Result<SourceListing, ToolError> {
+        self.enabled.retain(|name| permits(name));
+        let snapshot = serde_json::to_value(&self).map_err(failed)?;
+        if !self.resource_tools.is_empty() {
+            self.offered.append(&mut self.resource_tools);
+            self.offered.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        self.offered
+            .retain(|tool| self.enabled.contains(&tool.name));
+        Ok(SourceListing {
+            tools: self.offered,
+            snapshot: Some(snapshot),
+        })
+    }
+}
+
+/// Return the qualified overflow from each approved MCP catalogue. The
+/// context manager keeps these definitions outside the model-visible prefix.
+/// Hosts retain the first 64 tools per server in registry order.
+#[must_use]
+pub fn deferred_names(tools: &ToolRegistry) -> BTreeSet<String> {
+    let mut counts = BTreeMap::new();
+    let mut deferred = BTreeSet::new();
+    for entry in tools.iter() {
+        if let ToolOrigin::Mcp { server } = entry.origin() {
+            let count = counts.entry(server).or_insert(0_usize);
+            *count += 1;
+            if *count > MCP_INLINE_LIMIT {
+                deferred.insert(entry.name().to_owned());
+            }
+        }
+    }
+    deferred
+}
+
+// One cache per live connection. A notification during a catalogue read must
+// still invalidate that read, so subscribe before fetching the first page.
+#[derive(Clone, Default)]
+pub(super) struct Cache(Arc<Mutex<Option<Cached>>>);
+
+struct Cached {
+    snapshot: Snapshot,
+    expires: Instant,
+    changes: watch::Receiver<()>,
+}
+
+impl Cached {
+    fn fresh(&self) -> bool {
+        Instant::now() < self.expires && matches!(self.changes.has_changed(), Ok(false))
+    }
+}
+
+impl McpSource {
+    pub(super) async fn listing(
+        &self,
+        permits: impl Fn(&str) -> bool,
+    ) -> Result<SourceListing, ToolError> {
+        let snapshot = tokio::time::timeout(self.timeout, self.current_catalog())
+            .await
+            .map_err(|_| ToolError::timeout(self.timeout))??;
+        snapshot.listing(permits)
+    }
+
+    async fn current_catalog(&self) -> Result<Snapshot, ToolError> {
+        let (peer, cache) = self.peer_with_cache().await?;
+        let mut cached = cache.0.lock().await;
+        if let Some(current) = cached.as_ref().filter(|current| current.fresh()) {
+            return Ok(current.snapshot.clone());
+        }
+        *cached = None;
+        let mut changes = self.changes.clone();
+        changes.borrow_and_update();
+        let (snapshot, expires) = fetch(&peer).await?;
+        // OAuth can rotate credentials on a single HTTP connection. A private
+        // response may only be reused when identity is fixed for its lifetime.
+        let reusable = snapshot.cache_scope == CacheScope::Public
+            || !matches!(self.endpoint, Endpoint::AuthorizedHttp(_));
+        if reusable && expires > Instant::now() {
+            *cached = Some(Cached {
+                snapshot: snapshot.clone(),
+                expires,
+                changes,
+            });
+        }
+        Ok(snapshot)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Hints {
+    ttl_ms: u64,
+    expires: Instant,
+    scope: CacheScope,
+}
+
+impl Hints {
+    fn page(received: Instant, ttl: Option<u64>, scope: Option<Hint>) -> Self {
+        let ttl_ms = ttl.unwrap_or_default();
+        Self {
+            ttl_ms,
+            expires: received
+                .checked_add(Duration::from_millis(ttl_ms))
+                .unwrap_or(received),
+            scope: if matches!(scope, Some(Hint::Public)) {
+                CacheScope::Public
+            } else {
+                CacheScope::Private
+            },
+        }
+    }
+
+    fn intersect(self, other: Self) -> Self {
+        Self {
+            ttl_ms: self.ttl_ms.min(other.ttl_ms),
+            expires: self.expires.min(other.expires),
+            scope: if self.scope == other.scope {
+                self.scope
+            } else {
+                CacheScope::Private
+            },
+        }
+    }
+}
+
+async fn fetch(peer: &Peer<RoleClient>) -> Result<(Snapshot, Instant), ToolError> {
+    let info = peer
+        .peer_info()
+        .ok_or_else(|| failed("missing server capabilities"))?;
+    let mut tools = BTreeMap::new();
+    let mut hints = None;
+    if info.capabilities.tools.is_some() {
+        let mut cursor = None;
+        for _ in 0..DEFAULT_LIST_ALL_MAX_PAGES {
+            let params = PaginatedRequestParams::default().with_cursor(cursor);
+            let page = peer.list_tools(Some(params)).await.map_err(failed)?;
+            let current = Hints::page(Instant::now(), page.ttl_ms, page.cache_scope);
+            hints = Some(hints.map_or(current, |previous| current.intersect(previous)));
+            for tool in page.tools {
+                if resources::reserved(&tool.name) {
+                    return Err(failed(format!(
+                        "reserved resource tool name: {}",
+                        tool.name
+                    )));
+                }
+                let name = tool.name.to_string();
+                if tools.insert(name.clone(), definition(tool)).is_some() {
+                    return Err(failed(format!("duplicate MCP tool name: {name}")));
+                }
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        if cursor.is_some() {
+            return Err(failed("too many tool pages"));
+        }
+    }
+    let resource_tools = if info.capabilities.resources.is_some() {
+        Vec::from(resources::definitions())
+    } else {
+        Vec::new()
+    };
+    let enabled = tools
+        .keys()
+        .chain(resource_tools.iter().map(|tool| &tool.name))
+        .cloned()
+        .collect();
+    let hints = hints.unwrap_or_else(|| Hints::page(Instant::now(), None, None));
+    Ok((
+        Snapshot {
+            ttl_ms: hints.ttl_ms,
+            cache_scope: hints.scope,
+            offered: tools.into_values().collect(),
+            resource_tools,
+            enabled,
+        },
+        hints.expires,
+    ))
+}
+
+fn definition(tool: Tool) -> ToolDefinition {
+    let mut definition = ToolDefinition::new(
+        tool.name,
+        tool.description.unwrap_or_default(),
+        Value::Object((*tool.input_schema).clone()),
+    );
+    definition.output_schema = tool
+        .output_schema
+        .map(|schema| Value::Object((*schema).clone()));
+    if let Some(hints) = tool.annotations {
+        let behavior = if hints.read_only_hint.unwrap_or(false) {
+            ToolMeta::read_only()
+        } else {
+            ToolMeta::conservative()
+        };
+        definition.meta = behavior
+            .with_destructive(hints.is_destructive())
+            .with_idempotent(hints.is_idempotent())
+            .with_open_world(hints.open_world_hint.unwrap_or(true));
+    }
+    definition
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_merged_list_never_outlives_or_widens_any_page(
+            pages in prop::collection::vec((0_u64..30000, prop::option::of(0_u64..60000), prop::option::of(any::<bool>())), 1..32)
+        ) {
+            let now = Instant::now();
+            let merged = pages.iter().map(|(offset,ttl,public)| {
+                Hints::page(now + Duration::from_millis(*offset), *ttl,
+                    public.map(|is_public| if is_public { Hint::Public } else { Hint::Private }))
+            }).reduce(Hints::intersect).unwrap();
+            let deadline = pages.iter().map(|(offset,ttl,_)| offset + ttl.unwrap_or(0)).min().unwrap();
+            prop_assert_eq!(merged.expires,now+Duration::from_millis(deadline));
+            prop_assert_eq!(merged.ttl_ms,pages.iter().map(|(_,ttl,_)|ttl.unwrap_or(0)).min().unwrap());
+            prop_assert_eq!(merged.scope==CacheScope::Public,pages.iter().all(|(_,_,scope)| *scope == Some(true)));
+        }
+    }
+}

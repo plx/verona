@@ -89,13 +89,21 @@ mod tests {
         let env = BTreeMap::from([
             ("WORK_TOKEN".into(), " fake short token ".into()),
             ("OPENROUTER_API_KEY".into(), "unused fixture".into()),
+            ("SUBQUADRATIC_API_TOKEN".into(), "snap fixture".into()),
+            ("SUBQ_API_KEY".into(), "snap alias".into()),
             ("NORMAL".into(), "keep".into()),
         ]);
         let mut known = Vec::new();
         policy.visit_values(&env, |v| known.push(v.to_owned()));
         assert_eq!(
             known,
-            ["unused fixture", " fake short token ", "fake short token"]
+            [
+                "unused fixture",
+                "snap fixture",
+                "snap alias",
+                " fake short token ",
+                "fake short token"
+            ]
         );
         let mut cmd = Command::new("fixture");
         cmd.envs(&env);

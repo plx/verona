@@ -113,11 +113,15 @@ When a server advertises MCP resources, the same filters govern two additional l
 
 For example, `mcp__notes__verona_list_resources` takes `{}` for the first page. If the result has a `nextCursor`, pass its exact value as `cursor` for the next page. Call `mcp__notes__verona_read_resource` with `{"uri":"notes://project/today"}` to return the server’s ordered text and base64 blob parts. Verona sends the URI to that server and never opens it locally. Each page or complete read is limited to 256 KiB of compact JSON. An oversized response fails without returning partial data. Verona reserves these two names in every MCP namespace and rejects a server tool that uses either one.
 
-On connections that advertise resources or prompts, Verona disables the SDK’s response cache to avoid retaining oversized replies. This also means a tool catalogue refresh on those connections contacts the server.
+Verona sorts enabled tools by local name within each MCP server. New CLI and editor sessions declare the first 64 per server and retain the rest in the epoch’s deferred catalogue. A deferred tool cannot be called directly. Use `enabled_tools` to select a smaller set if a tool you need falls outside that prefix.
+
+Catalogue reads reuse complete lists only on the original connection, until the earliest page expires or the server reports a change. A missing `ttlMs` requires another read. A missing or mixed `cacheScope` counts as private. Private catalogues on OAuth connections require a new read because credentials can change. Resource and prompt replies are never cached.
 
 With the Claude source enabled, Verona also reads `mcpServers` from the host's Claude state file, its entry for this canonical project, and the checkout-root `.mcp.json`, in that order. Verona's native declarations take precedence. A native entry with only filters and enablement can configure an imported server of the same name. Disable a native server with `enabled = false` or a JSON declaration with `"disabled": true`.
 
-Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root. The tool catalogue is captured when the engine starts.
+Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root.
+
+Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
 
 ### Older MCP servers
 
@@ -294,6 +298,75 @@ chat_template_kwargs = { enable_thinking = false }
 ```
 
 Set `system_prompt` and `user_template` to the format used to train the served model. The user template receives `state`, `question` and the lettered `options`. Set the calibration temperature from the model's own calibration data when available. Endpoint and template selection use host configuration. The `LocalBackend` implementation is available to decision-backend callers. [vLLM serving](https://docs.vllm.ai/en/latest/serving/online_serving/) · [llama.cpp server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) · [AgentDecision model card](https://huggingface.co/JevAgentHarness/AgentDecision-4B)
+
+## SubQ Snap decisions
+
+A host using the decision library can send a batch of typed questions about
+one state to [SubQ's Decisions API](https://docs.subq.ai/endpoints/decisions-api/).
+Set `SUBQUADRATIC_API_TOKEN` or `SUBQ_API_KEY` in the host environment, or
+use a credential source for `subq`. Verona checks those names in that order
+and removes both from child processes. Keep keys out of configuration files.
+
+```toml
+[decision.subq]
+timeout_ms = 15000
+max_attempts = 1
+```
+
+Call `SubqBackend::from_config(&config, &resolver)` with a host credential
+resolver. Project and checkout-local configuration cannot enable this backend.
+Only a call to `answer` or `evaluate` sends state. Adding the section does
+not select a session role or enable automatic approval.
+
+Verona pins `subq-snap-1.3` at `https://api.subq.ai/v1/systemone`. The
+deadline (1–60,000 ms) covers all attempts (1–3) and backoff. The defaults
+above send at most once. Each retry can consume quota. The client honors
+retry delays that fit the budget and backs off when no delay is supplied.
+An invalid or incomplete batch yields no decision. A response over 4 MiB
+is rejected. For a yes/no question, `noul` is the probability of yes. For a
+choice, the selected option's probability and the provider's confidence
+are separate fields. Neither establishes an application threshold.
+
+`SubqBackend::request_body` returns the exact JSON including retained state.
+Keep it private along with the original `DecisionState` and truncation records.
+`evaluate` accepts a cancellation token and returns attempt status, request
+IDs, elapsed time, model identity, token counts, validated wire scores and
+normalized answers. Snap reports no invoice amount, so `cost_usd` stays
+unknown. `SubqUsage::estimated_normal_usd` estimates text cost at the
+[December 2026 reference price](https://subq.ai/snap) of $0.04 per million
+input tokens. Check [current pricing](https://docs.subq.ai/using-the-api/models/)
+and [rate limits](https://docs.subq.ai/using-the-api/rate-limits/) before sending data.
+
+### Replay or capture the synthetic contract
+
+The [reviewed cassette](../crates/verona-decision/tests/cassettes/subq/snap.json)
+was captured on 2026-12-12 UTC. All ten requests returned `subq-snap-1.3`
+with 18 answers, 1,275 input tokens and no output tokens. The published
+promotion implied $0 for that run, compared with $0.000051 at the reference
+price. The fixture preserves synthetic build logs and response bodies,
+omits credentials and replaces request IDs with local identifiers.
+Replay uses only loopback, even when `VERONA_RECORD` is set.
+
+```sh
+cargo test --locked -p verona-decision --lib subq::tests::replay_snap_contract -- --exact
+```
+
+For a **live** check, first confirm the account terms, available quota and
+billing window. This command requires an environment key and a new directory.
+It sends at most ten synthetic requests sequentially, with a 16,384-token
+reservation budget based on request bytes plus framing. It stops on error
+and checks observed counts after each call. Set the UTC stop time to an
+authorized Unix timestamp. The example allows at most five minutes.
+
+```sh
+VERONA_RECORD=1 VERONA_SUBQ_CAPTURE="$PWD/target/snap-capture" \
+  VERONA_SUBQ_STOP_UNIX="$(( $(date +%s) + 300 ))" \
+  cargo test --locked -p verona-decision --lib subq::tests::capture_snap_contract -- --ignored --exact --nocapture
+```
+
+Captures are refused in CI. Review the scratch output before sharing any
+part of it. Keep provider observations separate from independent labels and
+follow [SubQ's terms](https://subq.ai/terms) on model development.
 
 ## Other harness layouts
 

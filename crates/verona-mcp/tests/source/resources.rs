@@ -60,6 +60,20 @@ disabled_tools = ["verona_read_resource"]
     servers.attach(&mut tools, LIMIT).await.unwrap();
     assert_eq!(tools.definitions().len(), 1);
     assert!(tools.contains(LIST));
+    let snapshot: verona_mcp::catalog::Snapshot = serde_json::from_value(
+        tools
+            .source_snapshot(&ToolOrigin::mcp("docs"))
+            .unwrap()
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(snapshot.offered.len(), 1);
+    assert_eq!(snapshot.offered[0].name, "echo");
+    assert_eq!(snapshot.resource_tools.len(), 2);
+    assert_eq!(
+        snapshot.enabled.into_iter().collect::<Vec<_>>(),
+        ["verona_list_resources"]
+    );
     let ctx = ToolContext::new("configured");
     assert!(tools.try_call(LIST, &ctx, json!({})).await.is_ok());
     assert!(

@@ -23,7 +23,7 @@ use verona_tools::{
     context::ToolContext,
     registry::{ToolOrigin, ToolRegistry},
     result::{ToolError, ToolResult},
-    source::{SourceTrust, ToolSource},
+    source::{SourceListing, SourceTrust, ToolSource},
     tool::ToolDefinition,
 };
 
@@ -309,9 +309,10 @@ struct Filtered {
 #[async_trait]
 impl ToolSource for Filtered {
     async fn list(&self) -> Result<Vec<ToolDefinition>, ToolError> {
-        let mut tools = self.source.list().await?;
-        tools.retain(|tool| self.filter.permits(&tool.name));
-        Ok(tools)
+        Ok(self.list_with_snapshot().await?.tools)
+    }
+    async fn list_with_snapshot(&self) -> Result<SourceListing, ToolError> {
+        self.source.listing(|name| self.filter.permits(name)).await
     }
     async fn call(
         &self,

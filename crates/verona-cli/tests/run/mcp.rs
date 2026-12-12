@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "mcp_catalog.rs"]
+mod catalog;
+
 #[tokio::test]
 async fn project_server_starts_only_in_the_approved_checkout() {
     let model = MockServer::start().await;

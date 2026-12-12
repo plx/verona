@@ -25,6 +25,7 @@
 //! ```
 
 pub mod authorization;
+pub mod catalog;
 pub mod config;
 mod connection;
 pub mod legacy;
@@ -45,9 +46,8 @@ use url::Url;
 use verona_credentials::environment::SecretEnvironment;
 use verona_tools::{
     context::ToolContext,
-    meta::ToolMeta,
     result::{ToolContent, ToolError, ToolResult},
-    source::ToolSource,
+    source::{SourceListing, ToolSource},
     tool::ToolDefinition,
 };
 
@@ -254,20 +254,23 @@ impl McpSource {
     }
 
     async fn peer(&self) -> Result<Peer<RoleClient>, ToolError> {
-        let mut guard = self.state.lock().await;
-        let state = guard.as_mut().ok_or_else(stopped)?;
-        if let Some(connection) = &state.connection
-            && connection.live()
-        {
-            return Ok(connection.peer.clone());
-        }
-        if let Some(previous) = state.connection.take() {
-            previous.close().await;
-        }
-        self.start(state).await
+        Ok(self.peer_with_cache().await?.0)
     }
 
-    async fn start(&self, state: &mut State) -> Result<Peer<RoleClient>, ToolError> {
+    async fn peer_with_cache(&self) -> Result<(Peer<RoleClient>, catalog::Cache), ToolError> {
+        let mut guard = self.state.lock().await;
+        let state = guard.as_mut().ok_or_else(stopped)?;
+        if !state.connection.as_ref().is_some_and(Connection::live) {
+            if let Some(previous) = state.connection.take() {
+                previous.close().await;
+            }
+            self.start(state).await?;
+        }
+        let connection = state.connection.as_ref().ok_or_else(stopped)?;
+        Ok((connection.peer.clone(), connection.catalog.clone()))
+    }
+
+    async fn start(&self, state: &mut State) -> Result<(), ToolError> {
         let connection = tokio::time::timeout(
             self.timeout,
             Connection::start(
@@ -281,9 +284,8 @@ impl McpSource {
         )
         .await
         .map_err(|_| ToolError::timeout(self.timeout))??;
-        let peer = connection.peer.clone();
         state.connection = Some(connection);
-        Ok(peer)
+        Ok(())
     }
 }
 
@@ -298,52 +300,11 @@ fn failed(error: impl std::fmt::Display) -> ToolError {
 #[async_trait]
 impl ToolSource for McpSource {
     async fn list(&self) -> Result<Vec<ToolDefinition>, ToolError> {
-        let peer = self.peer().await?;
-        let info = peer
-            .peer_info()
-            .ok_or_else(|| failed("missing server capabilities"))?;
-        let tools = if info.capabilities.tools.is_some() {
-            peer.list_all_tools().await.map_err(failed)?
-        } else {
-            Vec::new()
-        };
-        // Keep dispatch unambiguous across reconnects, even if a replacement
-        // server no longer advertises resources.
-        if let Some(tool) = tools.iter().find(|tool| resources::reserved(&tool.name)) {
-            return Err(failed(format!(
-                "reserved resource tool name: {}",
-                tool.name
-            )));
-        }
-        let mut definitions: Vec<_> = tools
-            .into_iter()
-            .map(|tool| {
-                let mut definition = ToolDefinition::new(
-                    tool.name,
-                    tool.description.unwrap_or_default(),
-                    Value::Object((*tool.input_schema).clone()),
-                );
-                definition.output_schema = tool
-                    .output_schema
-                    .map(|schema| Value::Object((*schema).clone()));
-                if let Some(hints) = tool.annotations {
-                    let behavior = if hints.read_only_hint.unwrap_or(false) {
-                        ToolMeta::read_only()
-                    } else {
-                        ToolMeta::conservative()
-                    };
-                    definition.meta = behavior
-                        .with_destructive(hints.is_destructive())
-                        .with_idempotent(hints.is_idempotent())
-                        .with_open_world(hints.open_world_hint.unwrap_or(true));
-                }
-                definition
-            })
-            .collect();
-        if info.capabilities.resources.is_some() {
-            definitions.extend(resources::definitions());
-        }
-        Ok(definitions)
+        Ok(self.list_with_snapshot().await?.tools)
+    }
+
+    async fn list_with_snapshot(&self) -> Result<SourceListing, ToolError> {
+        self.listing(|_| true).await
     }
 
     async fn call(

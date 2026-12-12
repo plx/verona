@@ -1,0 +1,370 @@
+//! Append-only, single-writer checkpoints and conservative reservations (#549).
+
+use std::{
+    collections::BTreeMap,
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Write},
+    path::Path,
+};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use verona_decision::{
+    eval::{
+        policy::Policy,
+        run::{Identity, Job, Observation, Plan, Status, digest},
+    },
+    question::{DecisionQuestion, DecisionState},
+};
+
+use super::{Limits, now};
+
+// The published text context window is a conservative bound on input usage.
+// A failed request without an observed count retains the entire reservation.
+const SNAP_WINDOW: u64 = 393_216;
+
+#[derive(Debug, Default, Copy, Clone, Serialize, Deserialize)]
+struct Credit {
+    requests: u64,
+    tokens: u64,
+}
+
+impl Credit {
+    fn reserve(limits: &Limits) -> Self {
+        let requests = u64::from(limits.attempts);
+        Self {
+            requests,
+            tokens: requests * limits.tokens_per_attempt(),
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.requests = self.requests.saturating_add(other.requests);
+        self.tokens = self.tokens.saturating_add(other.tokens);
+    }
+
+    fn remaining_charge(self, observation: &Observation) -> Result<Self> {
+        let requests = u64::try_from(observation.attempts.len())?;
+        ensure!(
+            requests <= self.requests,
+            "attempt count exceeds reservation"
+        );
+        let window = self.tokens.checked_div(self.requests).unwrap_or_default();
+        let mut tokens = requests * window;
+        if let Some((input, output)) = observation.tokens {
+            ensure!(requests > 0, "usage without an attempt");
+            tokens = tokens - window + u64::from(input) + u64::from(output);
+        }
+        Ok(Self { requests, tokens })
+    }
+}
+
+impl Limits {
+    fn tokens_per_attempt(&self) -> u64 {
+        if self.live { SNAP_WINDOW } else { 0 }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "record", rename_all = "snake_case", deny_unknown_fields)]
+enum Event {
+    Run {
+        started_ms: u64,
+        freeze: String,
+        plan: Plan,
+        limits: Limits,
+    },
+    Reserved {
+        id: String,
+        freeze: String,
+        started_ms: u64,
+        identity: Box<Identity>,
+        policy: Policy,
+        questions: Vec<DecisionQuestion>,
+        state: DecisionState,
+        request_hash: Option<String>,
+        credit: Credit,
+    },
+    Observed {
+        observation: Box<Observation>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    checksum: String,
+    event: Event,
+}
+
+pub(super) struct Ledger {
+    file: File,
+    spent: Credit,
+    pending: BTreeMap<String, Credit>,
+    freezes: BTreeMap<String, String>,
+    pub(super) records: BTreeMap<String, Observation>,
+}
+
+impl Ledger {
+    pub(super) fn open(path: &Path, write: bool) -> Result<Self> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(write).create(write).append(write);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path).context("opening evaluation log")?;
+        if write {
+            file.try_lock()
+                .context("another process holds the evaluation log")?;
+        } else {
+            file.try_lock_shared()
+                .context("evaluation log is being written")?;
+        }
+        let mut ledger = Self {
+            file,
+            spent: Credit::default(),
+            pending: BTreeMap::new(),
+            freezes: BTreeMap::new(),
+            records: BTreeMap::new(),
+        };
+        let mut reader = BufReader::new(ledger.file.try_clone()?);
+        let mut offset = 0_u64;
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            let read = reader.read_until(b'\n', &mut bytes)?;
+            if read == 0 {
+                break;
+            }
+            if bytes.last() != Some(&b'\n') {
+                // No call can start until its newline and reservation are synced.
+                // Never truncate a foreign/empty log or any committed line.
+                ensure!(offset > 0, "unrecognized or incomplete first log record");
+                if write {
+                    ledger.file.set_len(offset)?;
+                    ledger.file.sync_data()?;
+                }
+                break;
+            }
+            let line: Line = serde_json::from_slice(&bytes)
+                .with_context(|| format!("invalid evaluation record at byte {offset}"))?;
+            ensure!(
+                line.checksum == digest(&serde_json::to_vec(&line.event)?),
+                "evaluation checksum mismatch at byte {offset}"
+            );
+            ensure!(
+                offset > 0 || matches!(line.event, Event::Run { .. }),
+                "evaluation log needs a run header"
+            );
+            ledger.apply(line.event)?;
+            offset += u64::try_from(read)?;
+        }
+        Ok(ledger)
+    }
+
+    fn apply(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::Run { .. } => {}
+            Event::Reserved {
+                id,
+                freeze,
+                credit,
+                identity,
+                started_ms,
+                state,
+                questions,
+                policy,
+                ..
+            } => {
+                ensure!(
+                    id == digest(&serde_json::to_vec(&identity)?)
+                        && identity.rendered_hash == digest(state.render().as_bytes())
+                        && identity.questions_hash == digest(&serde_json::to_vec(&questions)?)
+                        && policy.fingerprint() == identity.policy_hash
+                        && identity.max_chars == state.max_chars(),
+                    "inconsistent reserved experiment"
+                );
+                ensure!(!self.complete(&id), "duplicate evaluation reservation");
+                self.spent.add(credit);
+                self.pending.insert(id.clone(), credit);
+                self.freezes.insert(id.clone(), freeze);
+                let mut uncertain = Observation::empty(id.clone(), Status::Uncertain);
+                uncertain.started_ms = started_ms;
+                self.records.insert(id, uncertain);
+            }
+            Event::Observed { observation } => {
+                let id = &observation.id;
+                if observation.status == Status::Skipped {
+                    ensure!(!self.complete(id), "cannot skip a reserved experiment");
+                } else {
+                    let credit = self
+                        .pending
+                        .remove(id)
+                        .context("observation without reservation")?;
+                    let actual = credit.remaining_charge(&observation)?;
+                    self.spent.requests -= credit.requests;
+                    self.spent.tokens -= credit.tokens;
+                    self.spent.add(actual);
+                }
+                self.records.insert(id.clone(), *observation);
+            }
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, event: Event) -> Result<()> {
+        let checksum = digest(&serde_json::to_vec(&event)?);
+        let line = Line { checksum, event };
+        let mut bytes = serde_json::to_vec(&line)?;
+        bytes.push(b'\n');
+        self.apply(line.event)?;
+        self.file.write_all(&bytes)?;
+        self.file.sync_data()?;
+        Ok(())
+    }
+
+    pub(super) fn bind_holdout(&self, jobs: &[Job], freeze: &str) -> Result<()> {
+        for job in jobs {
+            if let Some(old) = self.freezes.get(&job.id) {
+                ensure!(
+                    old == freeze,
+                    "cannot reuse a holdout under a different freeze"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn start(&mut self, plan: &Plan, freeze: &str, limits: &Limits) -> Result<()> {
+        self.append(Event::Run {
+            started_ms: now(),
+            freeze: freeze.into(),
+            plan: plan.clone(),
+            limits: *limits,
+        })
+    }
+
+    pub(super) fn complete(&self, id: &str) -> bool {
+        self.records
+            .get(id)
+            .is_some_and(|obs| obs.status != Status::Skipped)
+    }
+
+    pub(super) fn fits(&self, limits: &Limits) -> bool {
+        let mut cost = self.spent;
+        cost.add(Credit::reserve(limits));
+        cost.requests <= limits.requests && cost.tokens <= limits.tokens
+    }
+
+    pub(super) fn reserve(
+        &mut self,
+        job: &Job,
+        freeze: &str,
+        limits: &Limits,
+        request_hash: Option<String>,
+    ) -> Result<()> {
+        let questions = job.policy.questions();
+        let credit = if questions.is_empty() {
+            Credit::default()
+        } else {
+            Credit::reserve(limits)
+        };
+        self.append(Event::Reserved {
+            id: job.id.clone(),
+            freeze: freeze.into(),
+            started_ms: now(),
+            identity: Box::new(job.identity.clone()),
+            policy: job.policy,
+            questions,
+            state: job.state.clone(),
+            request_hash,
+            credit,
+        })
+    }
+
+    pub(super) fn finish(&mut self, observation: Observation) -> Result<()> {
+        self.append(Event::Observed {
+            observation: Box::new(observation),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use verona_decision::eval::Corpus;
+
+    #[test]
+    fn restart_preserves_failures_and_every_unmetered_attempt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("observations");
+        let corpus: Corpus = serde_json::from_str(include_str!(
+            "../../../verona-testkit/tests/decision-evaluation/seed-v1.json"
+        ))?;
+        let plan: Plan = serde_json::from_str(include_str!(
+            "../../../verona-testkit/tests/decision-evaluation/snap-plan.json"
+        ))?;
+        let freeze = plan.freeze(&corpus)?;
+        let jobs = plan.jobs(&corpus)?;
+        let limits = Limits {
+            live: true,
+            tokens: 6 * SNAP_WINDOW,
+            requests: 6,
+            concurrency: 2,
+            attempts: 3,
+            timeout_ms: 1000,
+            stop_unix: Some(1),
+        };
+        {
+            let mut log = Ledger::open(&path, true)?;
+            log.start(&plan, &freeze, &limits)?;
+            log.reserve(&jobs[1], &freeze, &limits, None)?;
+            assert!(log.fits(&limits));
+            log.reserve(&jobs[2], &freeze, &limits, None)?;
+            assert!(!log.fits(&limits));
+            let mut failure = jobs[1].empty(Status::RateLimited);
+            failure.attempts = vec![serde_json::json!({"status":429}); 2];
+            log.finish(failure)?;
+            // The second reservation has no completion at the crash boundary.
+        }
+        let log = Ledger::open(&path, true)?;
+        assert_eq!(log.spent.requests, 5);
+        assert_eq!(log.spent.tokens, 5 * SNAP_WINDOW);
+        assert!(log.complete(&jobs[1].id) && log.complete(&jobs[2].id));
+        assert_eq!(log.records[&jobs[1].id].status, Status::RateLimited);
+        assert_eq!(log.records[&jobs[2].id].status, Status::Uncertain);
+        assert!(!log.fits(&Limits {
+            requests: 8,
+            ..limits
+        }));
+        assert!(!log.fits(&Limits {
+            tokens: 8 * SNAP_WINDOW,
+            ..limits
+        }));
+        assert!(log.fits(&Limits {
+            requests: 8,
+            tokens: 8 * SNAP_WINDOW,
+            ..limits
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn measured_usage_replaces_only_the_last_attempt_reservation() -> Result<()> {
+        let credit = Credit {
+            requests: 3,
+            tokens: 3 * SNAP_WINDOW,
+        };
+        let mut record = Observation::empty("trial".into(), Status::Timeout);
+        record.attempts = vec![serde_json::json!({}); 2];
+        record.tokens = Some((412, 0));
+        let charged = credit.remaining_charge(&record)?;
+        assert_eq!(charged.requests, 2);
+        assert_eq!(charged.tokens, SNAP_WINDOW + 412);
+        record.attempts.clear();
+        assert!(credit.remaining_charge(&record).is_err());
+        Ok(())
+    }
+}

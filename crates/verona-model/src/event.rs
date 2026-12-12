@@ -62,9 +62,22 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::id::{
-    AttemptId, CommandId, EventId, InvocationId, OperationId, PolicyId, Seq, SessionId,
+    AttemptId, CommandId, EventId, InvocationId, ObjectRef, OperationId, PolicyId, Seq, SessionId,
 };
 use crate::refs::{ActorRef, EventRef, Timestamp};
+
+/// An immutable inventory observation, independent of what was sent in a
+/// particular invocation (spec 3.5, #232).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotRecorded {
+    /// Stable source key, such as `mcp:notes`.
+    pub source: String,
+    /// The new immutable object, published before the event.
+    pub snapshot_ref: ObjectRef,
+    /// The observation this one replaces in the same session, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_ref: Option<ObjectRef>,
+}
 
 /// A recorded observation or committed harness action (spec 3.2).
 ///

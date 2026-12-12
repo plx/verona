@@ -13,11 +13,12 @@ Commands:
   serve            Serve the session JSON-RPC protocol over stdio or a local socket
   sessions         List, show, and resume sessions
   commands         Discover and invoke user-facing slash commands
+  decision-eval    Freeze, run or replay a hypothetical decision evaluation
+  decision-import  Capture or import local Claude Code tool observations for offline evaluation
   inspect          Inspect a session's journal, context, and scope tree
   models           List models and show how roles resolve to them
   credentials      Manage credentials in the host credential store
   trust            Inspect or change trust for a checkout
-  decision-import  Capture or import local Claude Code tool observations for offline evaluation
   config           Inspect and validate layered configuration
   usage            Report recorded token usage and estimated USD cost
   doctor           Check the installation, configuration, and credentials

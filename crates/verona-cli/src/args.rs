@@ -53,6 +53,10 @@ pub(crate) enum Command {
     Sessions(crate::sessions::SessionsArgs),
     /// Discover and invoke user-facing slash commands.
     Commands(crate::commands::CommandsArgs),
+    /// Freeze, run or replay a hypothetical decision evaluation.
+    DecisionEval(crate::decision_eval::Args),
+    /// Capture or import local Claude Code tool observations for offline evaluation.
+    DecisionImport(crate::decision_import::ImportArgs),
     /// Inspect a session's journal, context, and scope tree.
     Inspect(crate::inspect::InspectArgs),
     /// List models and show how roles resolve to them.
@@ -61,8 +65,6 @@ pub(crate) enum Command {
     Credentials(crate::credentials::CredentialArgs),
     /// Inspect or change trust for a checkout.
     Trust(crate::trust::TrustArgs),
-    /// Capture or import local Claude Code tool observations for offline evaluation.
-    DecisionImport(crate::decision_import::ImportArgs),
     /// Inspect and validate layered configuration.
     Config(crate::config::ConfigArgs),
     /// Report recorded token usage and estimated USD cost.
@@ -79,13 +81,14 @@ impl Command {
             Self::Serve(_) => "serve",
             Self::Sessions(_) => "sessions",
             Self::Commands(_) => "commands",
+            Self::DecisionEval(_) => "decision-eval",
+            Self::DecisionImport(_) => "decision-import",
             Self::Inspect(_) => "inspect",
             Self::Models(_) => "models",
             Self::Credentials(_) => "credentials",
             Self::Config(_) => "config",
             Self::Usage(_) => "usage",
             Self::Trust(_) => "trust",
-            Self::DecisionImport(_) => "decision-import",
             Self::Doctor(_) => "doctor",
         }
     }
@@ -643,11 +646,12 @@ mod tests {
             "serve",
             "sessions",
             "commands",
+            "decision-eval",
+            "decision-import",
             "inspect",
             "models",
             "credentials",
             "trust",
-            "decision-import",
             "config",
             "usage",
             "doctor",

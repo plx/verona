@@ -35,6 +35,7 @@ impl From<Lifecycle> for ClientLifecycleMode {
 
 pub(super) struct Connection {
     pub(super) peer: Peer<RoleClient>,
+    pub(super) catalog: crate::catalog::Cache,
     cancel: Option<RunningServiceCancellationToken>,
     monitor: JoinHandle<()>,
 }
@@ -92,7 +93,11 @@ impl Connection {
         }
         .map_err(failed)?;
         let peer = service.peer().clone();
-        crate::resources::configure_cache(&peer).await;
+        // The source caches a complete inventory with its original page
+        // deadlines. SDK page reuse would restart those clocks and could
+        // retain rejected resource or prompt payloads.
+        peer.set_response_cache_config(rmcp::ClientCacheConfig::disabled())
+            .await;
         let listen = peer.peer_info().is_some_and(|info| {
             info.protocol_version == ProtocolVersion::V_2026_07_28
                 && info
@@ -141,6 +146,7 @@ impl Connection {
         });
         Ok(Self {
             peer,
+            catalog: crate::catalog::Cache::default(),
             cancel: Some(cancel),
             monitor,
         })

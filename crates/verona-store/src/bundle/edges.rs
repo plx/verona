@@ -196,6 +196,9 @@ impl Edges {
             }
             Payload::MessageSent(p) => self.add(p.content_ref, Kind::Input),
             Payload::EpochStarted(p) => self.add(p.preamble_ref, Kind::Preamble),
+            Payload::SnapshotRecorded(p) => {
+                self.plain([p.snapshot_ref].into_iter().chain(p.previous_ref));
+            }
             Payload::InvocationPrepared(p) => {
                 self.add(p.model_config_ref, Kind::ModelConfig);
                 self.add(p.preamble_ref, Kind::Preamble);

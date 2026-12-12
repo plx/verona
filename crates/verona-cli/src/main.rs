@@ -22,6 +22,7 @@ mod args;
 mod commands;
 mod config;
 mod credentials;
+mod decision_eval;
 mod decision_import;
 mod doctor;
 mod inspect;
@@ -107,14 +108,15 @@ where
         args::Command::Run(args) => run::run(args, &cli.logging),
         args::Command::Serve(args) => serve::run(args, &cli.logging),
         args::Command::Trust(args) => trust::run(args).map(|()| Exit::Success),
-        args::Command::DecisionImport(args) => {
-            decision_import::run(args, &mut out).map(|()| Exit::Success)
-        }
         args::Command::Sessions(args) => sessions::run(args, &cli.logging),
         args::Command::Credentials(args) => {
             credentials::run(args, &mut out).map(|()| Exit::Success)
         }
         args::Command::Commands(args) => commands::run(args, &mut out).map(|()| Exit::Success),
+        args::Command::DecisionEval(args) => decision_eval::run(args, &mut out),
+        args::Command::DecisionImport(args) => {
+            decision_import::run(args, &mut out).map(|()| Exit::Success)
+        }
         args::Command::Inspect(args) => inspect::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Usage(args) => usage::run(args, &mut out).map(|()| Exit::Success),
         args::Command::Config(args) => config::run(args, &mut out),

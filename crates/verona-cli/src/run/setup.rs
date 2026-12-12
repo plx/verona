@@ -438,7 +438,17 @@ fn preamble(
             },
         },
     )?;
-    let mut preamble = RequestPreamble::assemble(&prompt, tools);
+    let mut preamble = if tools
+        .source_origins()
+        .any(|origin| matches!(origin, ToolOrigin::Mcp { .. }))
+    {
+        let deferred = verona_mcp::catalog::deferred_names(tools);
+        RequestPreamble::assemble_with_deferred(&prompt, tools, |tool| {
+            deferred.contains(tool.name())
+        })
+    } else {
+        RequestPreamble::assemble(&prompt, tools)
+    };
     let homes = HarnessHomes::from_env();
     let loader = settings::instruction_loader(cwd, layout, instructions, homes.clone());
     let skills =
