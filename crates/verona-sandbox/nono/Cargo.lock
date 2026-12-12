@@ -1819,7 +1819,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "verona-sandbox-comparison"
+name = "verona-nono"
 version = "0.0.0"
 dependencies = [
  "nono",

@@ -1,0 +1,5 @@
+# Only nono's schema generator uses version-ranges at build time. This
+# exception is local to the isolated worker and its comparison example.
+exceptions = [
+    { crate = "version-ranges@0.1.3", allow = ["MPL-2.0"] },
+]

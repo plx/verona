@@ -300,6 +300,51 @@ printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest 
 
 A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
 
+## Confine the local shell
+
+On macOS and Linux, install the optional worker from the same trusted
+checkout as Verona. Choose an installation directory outside all workspaces
+where the agent will run.
+
+```sh
+cargo install --locked --path crates/verona-sandbox/nono --root "$HOME/.local"
+```
+
+In your personal configuration, set the absolute path to the installed
+executable. Replace the example with your actual home directory.
+
+```toml
+[sandbox]
+enabled = true
+worker = "/home/me/.local/bin/verona-nono"
+```
+
+`verona doctor` checks the configuration without launching the worker.
+Session startup probes the OS in a clean child. A missing worker, unsupported
+platform or failed policy stops execution. Linux requires Landlock ABI 3 or
+later. macOS uses Seatbelt. Project configuration cannot disable this setting.
+Leaving the section out keeps the existing approvals-only behavior.
+
+The ordinary shell approval rules still apply. Plan mode refuses shell calls.
+In default, accept-edits and bypass modes, each permitted command runs under
+`/bin/sh -c` with the **entire working directory selected at session startup**
+as its single writable root. A tool's `cwd` selects a subdirectory, without
+moving that boundary. The worker can read standard system binaries and
+libraries. It sets `PATH=/usr/bin:/bin` and skips login environment loading.
+Keep secrets, the worker and private session data outside the writable tree.
+Use a dedicated workspace without shared hard links or mounted data.
+
+This setting covers the local shell tool. Hooks, MCP servers, language
+servers and other programs launched by the host have separate trust controls.
+The worker requests nono's network block. There is no domain proxy or retry
+with wider access. Treat this as filesystem confinement, with no general
+network or process isolation guarantee.
+
+Run `bash crates/verona-sandbox/tests/check.sh` to exercise the installed
+OS policy with a temporary test workspace and a local model fixture.
+The [comparison](../crates/verona-sandbox/tests/comparison/README.md)
+records the platform tests and the rationale for building nono separately.
+
 ## Run shell tools in a container or micro-VM from Rust
 
 On Unix, a host application can pass a `verona_exec::mounted::MountedEnvironment` to the usual tools. Select a trusted, preloaded Linux image with `/bin/sh` and `/usr/bin/env`. Install the local runtime separately. The standard CLI still uses the local environment.

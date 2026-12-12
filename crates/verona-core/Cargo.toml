@@ -37,6 +37,7 @@ verona-tools-session = { workspace = true }
 verona-tools-web = { workspace = true }
 verona-exec = { workspace = true }
 verona-permissions = { workspace = true }
+verona-sandbox = { workspace = true }
 verona-config = { workspace = true }
 verona-protocol = { workspace = true }
 verona-telemetry = { workspace = true }
