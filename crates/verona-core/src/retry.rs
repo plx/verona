@@ -405,6 +405,37 @@ impl AgentLoop {
         Ok(estimate)
     }
 
+    /// Send a tool-free auxiliary invocation without changing the context
+    /// head or turning a model proposal into another operation (#274).
+    pub(crate) async fn send_summary(
+        &mut self,
+        invocation: InvocationId,
+        choice: &verona_roles::resolve::Resolution,
+        provider: &RoleProvider,
+        request: LoweredRequest,
+        estimate: &InputEstimate,
+        intent: EventRef,
+    ) -> Result<(EventRef, Option<ReceivedOutput>), LoopError> {
+        let (observed, result) = self
+            .send_with_retry(
+                invocation,
+                &choice.provider,
+                provider,
+                request,
+                estimate,
+                intent,
+            )
+            .await?;
+        match result {
+            Ok(output) => Ok((observed, Some(output))),
+            Err(failure) => {
+                let at =
+                    self.record_failure(invocation, &failure.record, failure.error_ref, observed)?;
+                Ok((at, None))
+            }
+        }
+    }
+
     async fn send_with_retry(
         &mut self,
         invocation: InvocationId,

@@ -9,6 +9,7 @@ mod redact;
 mod skills;
 mod spill_reader;
 mod tool_search;
+mod web_summary;
 
 mod patch;
 
@@ -243,6 +244,7 @@ impl AgentLoop {
     pub(crate) async fn run_operations(
         &mut self,
         calls: &[ToolCallBlock],
+        invocations: &mut Vec<InvocationId>,
         invocation: InvocationId,
         group: Option<ProtocolGroupId>,
         mut cause: EventRef,
@@ -321,7 +323,7 @@ impl AgentLoop {
                 }
             }
             let results = self
-                .execute_batch(&pending, invocation, interrupted)
+                .execute_tools(&mut pending, invocation, interrupted, invocations)
                 .await?;
             if self.activation(batch[0].1) {
                 cause = self.settle_capabilities(&pending, results, group, &spiller)?;
@@ -784,8 +786,8 @@ impl AgentLoop {
         if let Some(access) = access {
             context =
                 context.with_environment(verona_tools::context::EnvironmentHandle::new(access));
-        } else if let Some(plan) = self.plan_context(call, denied.is_none())? {
-            context = context.with_environment(plan);
+        } else if let Some(handle) = self.builtin_context(call, denied.is_none())? {
+            context = context.with_environment(handle);
         }
         if let Some(paths) = paths
             && matches!(call.name.as_str(), "list" | "glob" | "grep")
@@ -842,11 +844,16 @@ impl AgentLoop {
             })
     }
 
-    fn plan_context(
+    fn builtin_context(
         &mut self,
         call: &ToolCallBlock,
         allowed: bool,
     ) -> Result<Option<verona_tools::context::EnvironmentHandle>, SessionError> {
+        if allowed && self.prompted_fetch(call) {
+            return Ok(Some(verona_tools::context::EnvironmentHandle::new(
+                verona_tools_web::fetch::SummaryInput::default(),
+            )));
+        }
         if allowed
             && self.has_plan(&call.name)
             && call

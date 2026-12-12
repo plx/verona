@@ -708,6 +708,7 @@ impl AgentLoop {
                 operations.extend(
                     self.run_operations(
                         &accepted.calls,
+                        invocations,
                         invocation_id,
                         accepted.group,
                         accepted.at,

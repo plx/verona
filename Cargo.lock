@@ -6353,6 +6353,7 @@ dependencies = [
  "verona-tools-fs",
  "verona-tools-patch",
  "verona-tools-session",
+ "verona-tools-web",
 ]
 
 [[package]]
