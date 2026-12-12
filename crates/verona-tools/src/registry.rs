@@ -408,7 +408,8 @@ impl ToolRegistry {
             .get(name)
             .ok_or_else(|| ToolError::failed(format!("No tool named `{name}` is available.")))?;
         ctx.check_cancelled()?;
-        entry.tool.call(ctx, args).await
+        let (call, _progress) = ctx.for_call();
+        entry.tool.call(&call, args).await
     }
 }
 

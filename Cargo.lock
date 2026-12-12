@@ -7048,6 +7048,7 @@ dependencies = [
  "unicode-normalization",
  "verona-config",
  "verona-model",
+ "verona-permissions",
  "verona-tools",
 ]
 

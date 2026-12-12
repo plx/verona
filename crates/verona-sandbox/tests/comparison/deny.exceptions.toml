@@ -1,0 +1,5 @@
+# Only for the disposable #188 comparison. nono's schema generator uses
+# version-ranges at build time. No Verona workspace package takes this exception.
+exceptions = [
+    { crate = "version-ranges@0.1.3", allow = ["MPL-2.0"] },
+]

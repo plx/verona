@@ -1,17 +1,17 @@
 //! Install and route the built-in skill tool using the session's frozen catalog (#236).
 use super::{
     ActorRef, AgentLoop, Append, Arc, ConcurrencyClass, End, EventDraft, EventRef, ExecutionResult,
-    LoopError, Path, Payload, Pending, ProtocolGroupId, ScheduleError, SourceRef, Spiller,
-    ToolCallBlock, Value, append,
+    Grant, GrantScope, LoopError, Path, Payload, Pending, ProtocolGroupId, ScheduleError,
+    SourceRef, Spiller, ToolCallBlock, Value, append,
 };
 use crate::{controls::read_object, r#loop::LoopSetup, session::Session};
 use std::collections::BTreeMap;
-use verona_model::capability;
+use verona_model::{capability, id::EntryId};
 use verona_provider::request::{ToolDefinition, ToolSpec};
 use verona_skills::{
     load::{LoadSkill, NAME, resolve_resource},
     scope::{ScopedSkill, extend_schema},
-    snapshot::Snapshot,
+    snapshot::{Available, Snapshot},
 };
 use verona_tools::registry::ToolOrigin;
 use verona_tools::tool::Tool;
@@ -214,6 +214,41 @@ impl AgentLoop {
         errors
     }
 
+    /// A grant is control state. Commit it with the exact successful load,
+    /// leaving attempt closure and unwind to the common revocation path.
+    fn skill_grant(
+        &self,
+        skill: &Available,
+        entry: EntryId,
+    ) -> Result<Option<EventDraft>, LoopError> {
+        let policy = &self.scheduler.skill_grants;
+        if !policy.authorizes(skill) {
+            return Ok(None);
+        }
+        let manual = read_object(&self.session, skill.manual_ref)?;
+        let Some(permit) = policy.activate(skill, &manual, entry) else {
+            return Ok(None);
+        };
+        let id = self.session.next_id();
+        let scope = self
+            .top_attempt()?
+            .map_or(GrantScope::Session, |attempt_id| GrantScope::Attempt {
+                attempt_id,
+            });
+        let grant = Grant {
+            id: self.session.next_id(),
+            permits_ref: self.session.put_json(&permit)?,
+            scope,
+            granted_by: ActorRef::Harness,
+            defined_by: self.session.event_ref(id),
+        };
+        Ok(Some(EventDraft::new(
+            id,
+            ActorRef::Harness,
+            Payload::GrantGiven(grant),
+        )))
+    }
+
     /// Complete the operation receipts, native tool-result blocks and fresh capability
     /// entries in one append. A lost writer cannot leave a successful activation without
     /// its manual, or an unresolved call with a manual already loaded.
@@ -232,26 +267,34 @@ impl AgentLoop {
             .head()
             .map_or_default(capability::active);
         let mut loads = Vec::new();
+        let mut grants = Vec::new();
         let mut loaded = self.active_tools()?;
         let mut entries = Vec::new();
         let mut drafts = Vec::new();
         let mut causes = Vec::new();
         for (op, (result, end, _)) in pending.iter().zip(results) {
             if matches!(end, End::Known) && !result.is_error && op.denied.is_none() {
-                let references = if self.native_skill(op.call) {
-                    op.call.arguments["name"]
-                        .as_str()
-                        .and_then(|name| self.skill_catalog.as_ref()?.package(name))
-                        .map(|s| s.manual_ref)
-                        .into_iter()
-                        .collect()
+                let skill = self
+                    .native_skill(op.call)
+                    .then(|| {
+                        self.skill_catalog
+                            .as_ref()?
+                            .package(op.call.arguments["name"].as_str()?)
+                    })
+                    .flatten();
+                let references = if let Some(skill) = skill {
+                    vec![skill.manual_ref]
                 } else {
                     self.tool_loads(op.call, &result, &mut loaded)?
                 };
                 for reference in references {
                     if active.insert(reference) {
+                        let id = self.session.next_id();
+                        if let Some(skill) = skill {
+                            grants.extend(self.skill_grant(skill, id)?);
+                        }
                         loads.push(capability::entry(
-                            self.session.next_id(),
+                            id,
                             reference,
                             CapabilityAction::Add,
                             Retention::Region,
@@ -292,6 +335,7 @@ impl AgentLoop {
         let mut attribution = pending[0].attribution.clone();
         attribution.operation_id = None;
         drafts.push(event.attributed(attribution));
+        drafts.extend(grants.into_iter().map(|event| event.caused_by(at)));
         self.session.commit(drafts)?;
         Ok(at)
     }

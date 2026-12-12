@@ -32,6 +32,15 @@ used 428 bytes. The test checks that all 7,680 added bytes disappear.
 Paths can affect the baseline. This measures retained conversation only,
 excluding the preamble and the cost of opening and closing a scope.
 
+## Requested permissions
+
+`allowed-tools` lists the rules a skill requests. The optional host
+[skill allowance policy](../../docs/configuration.md#skill-allowances)
+preapproves exact rules for a particular manifest. The scheduler records
+the intersection with the frozen request as a scoped grant. It checks the
+active entry, winning package and current host approvals before applying
+each grant. Default policy grants nothing.
+
 ## Validator conformance
 
 Run `just skill-conformance` with Python 3.11 or newer to compare Verona and the upstream `skills-ref validate` CLI on each fixture. The job installs the pinned validator in a temporary virtual environment and removes it after testing. A validator execution error also fails the check. `just ci` checks the same corpus against the expected results offline.

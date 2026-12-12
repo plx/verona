@@ -2,6 +2,7 @@
 
 mod assessments;
 mod handoff;
+mod progress;
 mod search;
 mod shadow_capture;
 
