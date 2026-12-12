@@ -60,7 +60,7 @@ A command with a result contract enters the scope at an idle boundary. The entry
 | Delivery | What the client receives | Replay |
 | --- | --- | --- |
 | Durable | A committed journal fact, such as a message receipt or a finished invocation | Carries a session sequence number. Subscribe after the last number processed. |
-| Ephemeral | Live output deltas and running usage updates | Delivered live. The finished invocation contains its coalesced output. |
+| Ephemeral | Live output deltas, usage updates and tool progress | Delivered live. The finished invocation contains its coalesced output. |
 | Rejected | A command rejection | Returned to the client that submitted the command. |
 
 Durable sequence numbers can skip because the client sees a projection of the journal. Store the last processed sequence number per session. The session reader can catch up after a disconnect and then follow new events. A message receipt establishes that the engine recorded the message. A prepared invocation's input lists the messages presented to the model. An explicit disposition records handling.
@@ -70,6 +70,14 @@ The `scope_entered.goal` field contains the display text of the scope’s brief,
 The Rust protocol types and their JSON Schema exports define the fields and variants. The session reader exposes committed state, immutable objects and the event subscription. [Commands](../crates/verona-protocol/src/command.rs) · [Events](../crates/verona-protocol/src/event.rs) · [Session reader](../crates/verona-core/src/api.rs)
 
 A `peer_message_received` event reports a message from another session. Its `sender` and `origin` identify the sending session and its journal event. Its stable `message` and optional `in_reply_to` link the two sides of a task or reply. The event records receipt. The receiving session's frozen invocation records show when it presented that input to the model.
+
+### Tool progress and cancellation
+
+Negotiate `live_previews` and subscribe before submitting work. Between `tool_call_started` and `tool_call_finished`, a running tool can emit `tool_call_progress` with an `operation` ID, an increasing numeric `progress` value and optional `total` and `message`. Track each operation separately. A shell command reports 0 of 1 at dispatch and 1 of 1 when it returns. The final status tells you whether it succeeded.
+
+Progress is best effort. Slow clients may miss updates and replay omits them. Use the durable completion event for the result. An interrupt asks active tools to stop. A process may need time to exit, and a tool that cannot confirm cleanup can have an unknown outcome. Check its effects before retrying.
+
+Rust hosts can set `SchedulerConfig::tool_timeouts` by qualified name. Each entry sets a default and a maximum execution duration. Only a tool whose schema declares `timeout_ms` can request a different duration, and the scheduler's global `timeout` still caps it. Approval and cleanup time are outside this duration.
 
 ## Client bindings
 
