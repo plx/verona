@@ -40,7 +40,9 @@ The regular adapter still sends full-history HTTP requests. Enable
 `Feature::WebSocket` and `Feature::Compaction` independently for a model
 whose deployment supports the corresponding endpoint. Use a separate
 `Conversation` for each session, epoch and credential. It can send one
-turn at a time.
+turn at a time. WebSocket upgrades and HTTP requests share the deployment
+and credential's rate limits. Quota headers on an accepted upgrade and
+`Retry-After` on a 429 or 503 apply to subsequent calls on either transport.
 
 ```rust
 use futures::TryStreamExt;

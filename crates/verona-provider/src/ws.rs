@@ -62,6 +62,7 @@ use crate::{
         HttpClient, HttpConfig, HttpError, find_request_id, is_retryable_status, parse_retry_after,
         parse_should_retry,
     },
+    ratelimit::Reservation,
     sse::{
         DEFAULT_EVENT_TYPE, EventSource, SseDecoder, SseEvent, decode_with_completion,
         decoded_events,
@@ -176,13 +177,32 @@ impl WsClient {
         payload: String,
         cancel: CancelToken,
     ) -> Result<WsResponse> {
+        self.send_with_reservation(url, headers, payload, cancel, None)
+            .await
+    }
+
+    /// Send one payload and reconcile a caller's admission reservation with
+    /// the upgrade response, including when the server refuses the upgrade.
+    /// No second reservation is made. Without a response the reservation
+    /// drops normally, as on HTTP transport failure.
+    ///
+    /// # Errors
+    /// As for [`Self::send`].
+    pub async fn send_with_reservation(
+        &self,
+        url: Url,
+        headers: HeaderMap,
+        payload: String,
+        cancel: CancelToken,
+        reservation: Option<Reservation>,
+    ) -> Result<WsResponse> {
         let first = deadline(self.http.config().first_byte_timeout);
         let (socket, request_id) = wait(
             &cancel,
             first,
             None,
             "WebSocket upgrade timed out",
-            self.upgrade(url, headers),
+            self.upgrade(url, headers, reservation),
         )
         .await?;
         WsConnection {
@@ -199,6 +219,7 @@ impl WsClient {
         &self,
         mut url: Url,
         headers: HeaderMap,
+        reservation: Option<Reservation>,
     ) -> Result<(WebSocketStream<reqwest::Upgraded>, Option<String>)> {
         let scheme = match url.scheme() {
             "wss" => "https",
@@ -230,6 +251,9 @@ impl WsClient {
             .await
             .map_err(|_| network("WebSocket connection failed", None))?;
         let headers = response.headers();
+        if let Some(reservation) = reservation {
+            reservation.observe(response.status(), headers);
+        }
         let request_id = find_request_id(headers, &self.http.config().request_id_headers);
         if response.status() != StatusCode::SWITCHING_PROTOCOLS {
             return Err(rejected(response.status(), headers, request_id));

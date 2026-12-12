@@ -567,3 +567,106 @@ async fn cancelled_compaction_sends_nothing_and_oversize_replies_are_bounded() {
     assert_eq!(detail.request_id.as_deref(), Some("large"));
     assert!(detail.message.contains("16 MiB"));
 }
+
+// A zero queue budget makes refusal observable without wall-clock sleeps.
+fn limited(base: &str) -> super::OpenResponsesClient {
+    use verona_provider::ratelimit::{Limits, RateLimits};
+
+    let http = super::HttpClient::new(super::HttpConfig {
+        proxy: super::ProxyConfig::Disabled,
+        ..Default::default()
+    })
+    .expect("loopback")
+    .with_rate_limits(RateLimits::new(
+        Limits::default(),
+        std::time::Duration::ZERO,
+    ));
+    super::OpenResponsesClient::with_http("limited", base, http)
+        .expect("API root")
+        .with_model("gpt-5.4", [Feature::WebSocket])
+}
+
+async fn check_cooldown(client: &super::OpenResponsesClient) {
+    let mut another = client
+        .conversation("gpt-5.4", credentials())
+        .expect("second session");
+    let request = question();
+    let turn = another.turn(&request, "next").expect("valid turn");
+    assert!(matches!(
+        drain(turn, CancelToken::new()).await,
+        Err(ProviderError::Admission(_))
+    ));
+    let lowered = client.lower(&request).expect("lower HTTP request");
+    assert!(matches!(
+        super::send(client, lowered, credentials()).await,
+        Err(ProviderError::Admission(_))
+    ));
+}
+
+#[tokio::test]
+async fn rejected_upgrade_shares_retry_after_with_websocket_and_http() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "120"))
+        .mount(&server)
+        .await;
+    let client = limited(&format!("{}/v1", server.uri()));
+    let mut chain = client
+        .conversation("gpt-5.4", credentials())
+        .expect("session");
+    let request = question();
+    let turn = chain.turn(&request, "reply").expect("turn");
+    assert!(matches!(drain(turn,CancelToken::new()).await,
+        Err(ProviderError::RateLimited {retry_after: Some(wait),..}) if wait == std::time::Duration::from_secs(120)));
+    check_cooldown(&client).await;
+    let mut other = client
+        .conversation("gpt-5.4", Credentials::ApiKey(Secret::new("other")))
+        .expect("different account");
+    let turn = other.turn(&request, "reply").expect("turn");
+    assert!(matches!(
+        drain(turn, CancelToken::new()).await,
+        Err(ProviderError::RateLimited { .. })
+    ));
+    assert_eq!(server.received_requests().await.expect("requests").len(), 2);
+}
+
+#[tokio::test]
+async fn accepted_upgrade_shares_quota_with_websocket_and_http() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let client = limited(&format!(
+        "http://{}/v1",
+        listener.local_addr().expect("address")
+    ));
+    let mut chain = client
+        .conversation("gpt-5.4", credentials())
+        .expect("session");
+    let request = question();
+    let turn = chain.turn(&request, "reply").expect("turn");
+    let serve = async {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut peer = accept_hdr_async(tcp, |_: &Request, mut response: Response| {
+            response.headers_mut().insert(
+                "x-ratelimit-remaining-requests",
+                "0".parse().expect("remaining"),
+            );
+            response
+                .headers_mut()
+                .insert("x-ratelimit-reset-requests", "2m0s".parse().expect("reset"));
+            Ok(response)
+        })
+        .await
+        .expect("upgrade");
+        receive(&mut peer).await;
+        reply(&mut peer, "resp_1", answer()).await;
+    };
+    let (result, ()) = tokio::join!(drain(turn, CancelToken::new()), serve);
+    assert!(result.expect("completed").is_complete());
+    drop(listener);
+    check_cooldown(&client).await;
+    let turn = chain.turn(&request, "later").expect("reused connection");
+    assert!(matches!(
+        drain(turn, CancelToken::new()).await,
+        Err(ProviderError::Admission(_))
+    ));
+}

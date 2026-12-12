@@ -130,7 +130,7 @@ impl Conversation {
             .build_request(input, &self.credentials)?;
         let key = RateLimitKey::new(&input.adapter.id, request.url(), &self.credentials);
         let budget = TokenBudget::for_request(input);
-        let _reservation = cancellable(&cancel, async {
+        let reservation = cancellable(&cancel, async {
             self.http
                 .rate_limits()
                 .acquire(key, budget)
@@ -150,7 +150,9 @@ impl Conversation {
         let mut headers = request.headers().clone();
         headers.remove(reqwest::header::ACCEPT);
         headers.remove(reqwest::header::CONTENT_TYPE);
-        self.ws.send(url, headers, payload, cancel).await
+        self.ws
+            .send_with_reservation(url, headers, payload, cancel, Some(reservation))
+            .await
     }
 }
 
