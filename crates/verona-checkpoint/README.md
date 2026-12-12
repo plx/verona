@@ -65,3 +65,25 @@ leave a multi-file restore partially applied. Capture while writers are idle
 to obtain a consistent view across files.
 
 See [workspace references in the data model](../../docs/spec/data-model.md#87-what-these-operations-do-not-roll-back).
+
+## Parallel sessions in Git worktrees
+
+To request a separate checkout for a new session, call
+`verona_checkpoint::worktree::create_session(&store, checkout, id, start)?`
+with a `ProjectStore`, a path in the source checkout, a fresh `SessionId`
+and the usual `SessionStart`. Git creates a detached worktree at the
+current commit under `session-worktrees/<session-id>` in the project's
+private data directory. Staged changes, unstaged edits and untracked files
+stay with the original checkout. The worktrees share Git objects and refs.
+
+Use the returned `state.session.working_directory()` as the root for tools
+and execution. Loading the session again returns the recorded absolute
+path. A missing checkout requires explicit attention. Never silently
+substitute the source directory.
+
+To remove a worktree, stop all writers and preserve your changes first.
+Call `verona_checkpoint::worktree::remove(&store, id)?` explicitly. This
+requires an idle session, its original detached commit and a clean checkout
+including ignored and untracked files. A worktree with commits or edits
+to keep can be managed separately with Git. Cleanup leaves the session's
+recorded path in the journal for historical use.

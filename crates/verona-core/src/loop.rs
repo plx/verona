@@ -421,6 +421,7 @@ pub struct AgentLoop {
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
     pub(crate) approval_shadow: Option<crate::decisions::shadow::Queue>,
+    pub(crate) turn_shadow: Option<crate::decisions::turn::Queue>,
     pub(crate) file_watch: Option<verona_tools_fs::watch::FileWatch>,
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
@@ -583,6 +584,7 @@ impl AgentLoop {
             events: InvocationEvents::new(),
             scheduler,
             approval_shadow: None,
+            turn_shadow: None,
             file_watch: None,
             steering: RunInput::default(),
             questions: Arc::default(),
@@ -656,6 +658,9 @@ impl AgentLoop {
                 queue.cancel();
             }
             queue.poll(&mut self.session);
+        }
+        if let Some(queue) = &mut self.turn_shadow {
+            queue.poll(&mut self.session, self.steering.interrupted());
         }
         let stop = match (
             self.steering.budget_stop.take(),
@@ -763,7 +768,12 @@ impl AgentLoop {
             }
             match response.stop {
                 Some(StopReason::EndTurn) if pending => {}
-                Some(StopReason::EndTurn) => return Ok(LoopStop::EndTurn),
+                Some(StopReason::EndTurn) => {
+                    if let Some(queue) = &mut self.turn_shadow {
+                        queue.stop(&mut self.session, invocation_id, &self.scheduler.secrets);
+                    }
+                    return Ok(LoopStop::EndTurn);
+                }
                 Some(StopReason::Pause) => {}
                 Some(reason) => return Ok(LoopStop::Stopped(reason)),
                 None => return Ok(LoopStop::Stopped(StopReason::Other("none".into()))),
@@ -922,6 +932,7 @@ impl AgentLoop {
         prepared: &PreparedInvocation,
         resolution: &Resolution,
         prior_failure: Option<EventRef>,
+        auxiliary: bool,
     ) -> Result<EventRef, LoopError> {
         let invocation_id = prepared.input.invocation_id;
         let attribution = self.attribution(invocation_id, None)?;
@@ -946,6 +957,12 @@ impl AgentLoop {
         self.events.durable(&rows[0], || {
             stream::started(prepared, attribution.attempt_id, resolution)
         });
+        // Observe only a frozen normal input. Pressure can replace the
+        // path and a fallback can include new messages. Retransmitting
+        // these same bytes is still one routing observation (#281).
+        if !auxiliary && let Some(queue) = &mut self.turn_shadow {
+            queue.route(&mut self.session, &self.scheduler.secrets);
+        }
         Ok(self.session.event_ref(intent_id))
     }
 
