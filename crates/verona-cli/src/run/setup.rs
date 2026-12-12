@@ -142,14 +142,10 @@ async fn builder(
     let assignment = assignment(&paths, &cwd)?;
     let (opening, structured) = opening(recorded, args, selection.provider.as_str());
     let scheduler = SchedulerConfig {
-        approval_shadow: verona_core::decisions::shadow::Config::local_rules(&host)?,
         file_tracker: Some(files),
         diagnostics,
         secrets,
-        rules: settings::rules(&config)?,
-        approval_files: Some(settings::approval_files(&cwd, &layout, &config)?),
-        home: settings::permission_home(),
-        ..SchedulerConfig::default()
+        ..permission_settings(&config, &host, &cwd, &layout)?
     };
     let mut builder = EngineBuilder::new(store, assignment, setup);
     if server || args.command.is_some() {
@@ -165,6 +161,25 @@ async fn builder(
         opening,
         structured,
     ))
+}
+
+fn permission_settings(
+    config: &verona_config::load::Config,
+    host: &verona_config::load::Config,
+    cwd: &Path,
+    layout: &StorageLayout,
+) -> Result<SchedulerConfig> {
+    Ok(SchedulerConfig {
+        approval_shadow: verona_core::decisions::shadow::Config::local_rules(host)?,
+        rules: settings::rules(config)?,
+        skill_grants: verona_skills::grants::Policy::from_config(
+            config,
+            &settings::config_root(cwd),
+        )?,
+        approval_files: Some(settings::approval_files(cwd, layout, config)?),
+        home: settings::permission_home(),
+        ..SchedulerConfig::default()
+    })
 }
 
 fn startup_model(

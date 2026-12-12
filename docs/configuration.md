@@ -338,7 +338,44 @@ A single leading slash anchors at the workspace for project rules and at `~/.cla
 
 The importer reports unsupported entries with the list name, original index and source text. One invalid entry rejects the list. Unsupported forms include negated path exceptions, scalar parameter matches, unpinned tool-name allow globs, and domain or URL rules. Path-scoped `Read` denies also require filtering search results and attachments. The importer reports this limitation. Run `verona config validate` to check a policy offline. [Claude Code permissions](https://code.claude.com/docs/en/permissions)
 
-Embedders can pass a skill’s `allowed-tools` string to `verona_permissions::claude::skill_allowances`, or a string array to `import_rules`. The parser preserves spaces and commas inside a tool specifier. The host decides whether to grant a skill’s requested permissions.
+### Skill allowances
+
+By default, loading a skill grants no permissions. To preapprove a specific
+command while a skill is active, add a table to your user or personal project
+settings. Use the absolute manifest path shown by `verona doctor --json`.
+Choose a command you would allow throughout that activation.
+
+```toml
+[[permissions.skill_grants]]
+manifest = "/work/site/.verona/skills/guide/SKILL.md"
+allow = "Bash(printf approved)"
+```
+
+The manifest must request the same rule in its [Agent Skills
+frontmatter](https://agentskills.io/specification), for example
+`allowed-tools: "Bash(printf approved) Read"`. This example preapproves only
+`printf approved`. The request for `Read` leaves ordinary read permissions
+unchanged. Separate rules with spaces or commas outside parentheses. Rules
+must match after parsing, including argument patterns. An unsupported rule
+in the skill prevents the entire request from taking effect. Use
+`verona config validate` to check your own tables.
+
+The table applies to the selected manifest at that path. Project and local
+files cannot authorize a grant. A skill in a checkout also requires
+[workspace trust](#workspace-trust). Verona checks the frozen manifest when
+`load_skill` succeeds. A slash command listing a manual as a capability
+grants no additional skill permissions. The allowance applies to subsequent
+calls from the agent while that exact activation remains in
+context. Closing its scope ends the grant. A top-level activation can last
+for the session. On resume, removing your approval disables the allowance.
+Ask and deny rules, plan mode, managed policy and path protections still
+apply. As with other shell allowances, command matching requires
+`bash -c`, `sh -c` or `dash -c`.
+
+Embedders can load the same policy with
+`verona_skills::grants::Policy::from_config` and install it in
+`SchedulerConfig::skill_grants`. The underlying string parser is
+`verona_permissions::claude::skill_allowances`.
 
 ## Checks after edits
 
