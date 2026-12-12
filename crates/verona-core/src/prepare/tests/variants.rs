@@ -15,7 +15,7 @@ use verona_tools::{
 };
 
 #[derive(Default)]
-struct Echo(AtomicUsize);
+pub(super) struct Echo(AtomicUsize);
 
 #[async_trait]
 impl Tool for Echo {

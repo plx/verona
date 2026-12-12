@@ -64,6 +64,7 @@ use verona_content::block::{ContentBlock, DocumentBlock, MediaSource};
 use verona_content::item::Item;
 use verona_context::accounting::ModelLimits;
 use verona_context::cache::{CachePlan, CachePolicy, Placement};
+use verona_context::tool_catalog::DeferredTools;
 use verona_model::apply::Payload;
 use verona_model::entry::{CapabilityAction, ContextEntry};
 use verona_model::epoch::Epoch;
@@ -88,7 +89,7 @@ use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::TokenEstimator;
 use verona_tokens::heuristic::{MESSAGE_OVERHEAD_TOKENS, REQUEST_OVERHEAD_TOKENS};
 use verona_tools::{
-    registry::{ToolOrigin, ToolRegistry},
+    registry::{RegisteredTool, ToolOrigin, ToolRegistry},
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
@@ -138,6 +139,9 @@ pub struct RequestPreamble {
     /// only the corresponding metadata block in the base preamble.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) skill_catalog_ref: Option<ObjectRef>,
+    /// Snapshotted outside the provider-visible base preamble (#246).
+    #[serde(default, skip_serializing_if = "DeferredTools::is_empty")]
+    deferred_tools: DeferredTools,
 }
 
 impl From<Preamble> for RequestPreamble {
@@ -148,6 +152,7 @@ impl From<Preamble> for RequestPreamble {
             capability_index: verona_model::capability::Index::default(),
             editing: None,
             skill_catalog_ref: None,
+            deferred_tools: DeferredTools::default(),
         }
     }
 }
@@ -159,7 +164,27 @@ impl RequestPreamble {
     /// the source `preamble:tool:<name>`.
     #[must_use]
     pub fn assemble(prompt: &SystemPrompt, tools: &ToolRegistry) -> Self {
-        let system = prompt
+        Self::assemble_selected(prompt, tools, None)
+    }
+
+    /// Choose which registered definitions to defer before starting the epoch.
+    /// The optional catalog gets one stable index line, independent of contents.
+    /// Deferred names are unavailable for direct dispatch in this epoch.
+    #[must_use]
+    pub fn assemble_with_deferred(
+        prompt: &SystemPrompt,
+        tools: &ToolRegistry,
+        defer: impl Fn(&RegisteredTool) -> bool,
+    ) -> Self {
+        Self::assemble_selected(prompt, tools, Some(&defer))
+    }
+
+    fn assemble_selected(
+        prompt: &SystemPrompt,
+        tools: &ToolRegistry,
+        defer: Option<&dyn Fn(&RegisteredTool) -> bool>,
+    ) -> Self {
+        let mut system: Vec<_> = prompt
             .blocks
             .iter()
             .enumerate()
@@ -167,17 +192,26 @@ impl RequestPreamble {
                 SystemBlock::new(format!("preamble:system:{index}"), block.text.clone())
             })
             .collect();
+        let mut variants = BTreeMap::new();
+        let (definitions, deferred_tools) = if let Some(defer) = defer {
+            system.push(SystemBlock::new(
+                "preamble:optional-tools",
+                DeferredTools::INDEX,
+            ));
+            DeferredTools::select(tools, defer)
+        } else {
+            (tools.definitions(), DeferredTools::default())
+        };
         let editing = ["edit", "apply_patch"]
             .iter()
             .all(|name| {
-                tools
-                    .get(name)
-                    .is_some_and(|t| t.origin() == &ToolOrigin::Builtin)
+                definitions.iter().any(|tool| tool.name == *name)
+                    && tools
+                        .get(name)
+                        .is_some_and(|t| t.origin() == &ToolOrigin::Builtin)
             })
             .then(EditPolicy::default);
-        let mut variants = BTreeMap::new();
-        let tools = tools
-            .definitions()
+        let tools = definitions
             .into_iter()
             .map(|tool| {
                 if !tool.variants.is_empty() {
@@ -197,6 +231,7 @@ impl RequestPreamble {
             capability_index: verona_model::capability::Index::default(),
             editing,
             skill_catalog_ref: None,
+            deferred_tools,
         }
     }
 
@@ -232,6 +267,19 @@ impl RequestPreamble {
     pub(crate) fn retain_tools(&mut self, allows: impl Fn(&str) -> bool) {
         self.base.tools.retain(|tool| allows(tool.spec.name()));
         self.variants.retain(|name, _| allows(name));
+        self.deferred_tools.retain(allows);
+        if !["edit", "apply_patch"]
+            .iter()
+            .all(|name| self.tool_names().any(|n| n == *name))
+        {
+            self.editing = None;
+        }
+    }
+
+    /// Definitions available for later loading, including their variants.
+    #[must_use]
+    pub const fn deferred_tools(&self) -> &DeferredTools {
+        &self.deferred_tools
     }
 
     /// The bytes the preamble is stored as.
@@ -1264,6 +1312,7 @@ fn put_json(store: &dyn ObjectStore, value: &impl Serialize) -> Result<ObjectRef
 
 #[cfg(test)]
 mod tests {
+    mod catalog;
     mod variants;
 
     use std::collections::HashMap;

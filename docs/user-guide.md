@@ -142,6 +142,14 @@ Before dispatch, Verona compares the estimated request size with the resolved mo
 
 The journal records the pressure measurement, policy version, estimated rebill and entry IDs behind each summary. Use `verona inspect --session <id> diff revisions <before> <after>` to see which entries an authored summary replaced. An input too large to carry, or a compaction role that cannot produce a fitting text handoff, stops the turn and leaves the previous working context available.
 
+### Defer tool definitions in an embedding
+
+Use `RequestPreamble::assemble_with_deferred(&prompt, &registry, |tool| matches!(tool.origin(), ToolOrigin::Mcp { .. }))` to keep MCP schemas out of an epoch's requests. The predicate receives each registered tool, so you can also select individual qualified names. Ordinary `RequestPreamble::assemble` still declares the entire registry.
+
+With deferral enabled, one fixed index line covers the group. Adding a deferred tool leaves the other definitions and the provider's cached prefix unchanged. The stored epoch retains the complete deferred definitions and model variants through `deferred_tools()`. A model cannot call a deferred tool directly. This selection alone does not install a search or loading tool.
+
+For a recorded invocation, `verona_context::tool_catalog::ToolReceipt::read(store, record)` lists the available names, epoch declarations, and definitions mapped to the prepared request. The sent list stays unknown until the provider acknowledges or answers the request. A missing source map also leaves it unknown. [Invocation inputs and delivery evidence](spec/data-model.md#131-working-context-is-not-a-complete-api-request)
+
 ### Load capability manuals in an embedding
 
 At startup, headless runs discover local Agent Skills in the active project and user layouts. The closest project directory wins a name collision, and a native `.verona/skills` package takes precedence within its directory. `instructions.sources.agents`, `.claude` and `.codex` control their respective compatibility layouts. The model receives skill names and one-line descriptions in a listing capped at 8,192 UTF-8 bytes. The journal's epoch preamble identifies a snapshot of all valid manifests, including the sources omitted by the cap or shadowed by another package. The frozen invocation request shows which text reached that provider. [Skill discovery and snapshots](../crates/verona-skills/README.md)
