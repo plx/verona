@@ -14,6 +14,7 @@ use super::policy::{Policy, Strategy};
 use super::{Corpus, Error, Input, Split, valid_id};
 use crate::backend::{DecisionBackend, DecisionError, DecisionResponse};
 use crate::question::{DEFAULT_STATE_CHARS, DecisionQuestion, DecisionState};
+use crate::subq::{SubqFailure, SubqObservation};
 
 #[cfg(test)]
 mod tests;
@@ -320,17 +321,36 @@ impl Job {
     /// The deterministic baseline never invokes the backend. A different
     /// backend identity cannot be substituted for the one in the plan.
     pub async fn evaluate(&self, backend: &dyn DecisionBackend) -> Observation {
-        let start = Instant::now();
-        let mut result = self.empty(Status::Answered);
         if self.policy.strategy() == Strategy::Deterministic {
-            return result;
+            return self.empty(Status::Answered);
         }
         if backend.name() != self.identity.model {
             return self.empty(Status::Invalid);
         }
-        let questions = self.policy.questions();
-        match backend.answer(&self.state, &questions).await {
-            Ok(response) if fits(&response, &questions) => result.response = Some(response),
+        Observation::query(&self.id, backend, &self.state, &self.policy.questions()).await
+    }
+
+    /// An observation with no answer, timing or attempts yet. A scheduler
+    /// populates timing and transport evidence when available.
+    #[must_use]
+    pub fn empty(&self, status: Status) -> Observation {
+        Observation::empty(self.id.clone(), status)
+    }
+}
+
+impl Observation {
+    /// Run any decision backend against explicit questions and retain only
+    /// validated, typed evidence. The caller owns deadlines and correlation.
+    pub async fn query(
+        id: &str,
+        backend: &dyn DecisionBackend,
+        state: &DecisionState,
+        questions: &[DecisionQuestion],
+    ) -> Self {
+        let start = Instant::now();
+        let mut result = Self::empty(id.to_owned(), Status::Answered);
+        match backend.answer(state, questions).await {
+            Ok(response) if fits(&response, questions) => result.response = Some(response),
             Ok(_) | Err(DecisionError::InvalidResponse { .. }) => result.status = Status::Invalid,
             Err(DecisionError::Unsupported { .. }) => result.status = Status::Unsupported,
             Err(DecisionError::Unavailable { .. }) => result.status = Status::Unavailable,
@@ -343,15 +363,44 @@ impl Job {
         result
     }
 
-    /// An observation with no answer, timing or attempts yet. A scheduler
-    /// populates timing and transport evidence when available.
-    #[must_use]
-    pub fn empty(&self, status: Status) -> Observation {
-        Observation::empty(self.id.clone(), status)
+    /// Preserve pinned Snap evidence without credentials or raw request IDs.
+    ///
+    /// # Errors
+    /// When an attempt cannot be serialized.
+    pub fn from_snap(id: &str, evidence: SubqObservation) -> Result<Self, serde_json::Error> {
+        let mut record = Self::empty(id.to_owned(), Status::Answered);
+        record.elapsed = evidence.elapsed;
+        record.returned_model = evidence.returned_model;
+        record.wire = evidence.wire;
+        if let Some(usage) = evidence.usage {
+            record.tokens = Some((usage.input_tokens, usage.output_tokens));
+            record.estimated_usd = Some(usage.estimated_normal_usd());
+        }
+        for mut attempt in evidence.attempts {
+            // Retain correlation without publishing account-specific request IDs.
+            attempt.request_id = attempt.request_id.map(|id| digest(id.as_bytes()));
+            record.attempts.push(serde_json::to_value(attempt)?);
+        }
+        match evidence.result {
+            Ok(response) => record.response = Some(response),
+            Err(failure) => {
+                record.status = match failure {
+                    SubqFailure::Unsupported => Status::Unsupported,
+                    SubqFailure::Admission | SubqFailure::RateLimited => Status::RateLimited,
+                    SubqFailure::Overloaded => Status::Overloaded,
+                    SubqFailure::Http | SubqFailure::Transport => Status::Unavailable,
+                    SubqFailure::Timeout => Status::Timeout,
+                    SubqFailure::Cancelled => Status::Cancelled,
+                    SubqFailure::InvalidResponse | SubqFailure::ModelMismatch => Status::Invalid,
+                    SubqFailure::Unauthorized
+                    | SubqFailure::Forbidden
+                    | SubqFailure::InsufficientCredits => Status::Account,
+                }
+            }
+        }
+        Ok(record)
     }
-}
 
-impl Observation {
     /// A placeholder for a reservation whose terminal state is unknown.
     #[must_use]
     pub fn empty(id: String, status: Status) -> Self {

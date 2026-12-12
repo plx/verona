@@ -31,6 +31,9 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DecisionSection<L, S = serde::de::IgnoredAny, J = serde::de::IgnoredAny> {
+    // The engine resolves the registry independently of provider construction.
+    #[serde(rename = "points")]
+    _points: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     pub(super) rules: Vec<crate::rules::Rule>,
     local: Option<L>,

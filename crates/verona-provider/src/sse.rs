@@ -395,8 +395,17 @@ where
     B: AsRef<[u8]> + Send + 'static,
     D: SseDecoder + Send + 'static,
 {
+    decoded_events(decoder, SseStream::new(chunks), cancel)
+}
+
+// Both SSE and WebSocket feed complete messages through the same accumulator.
+pub(super) fn decoded_events<S, D>(decoder: D, events: S, cancel: CancelToken) -> ProviderStream
+where
+    S: Stream<Item = Result<SseEvent, ProviderError>> + Send + Unpin + 'static,
+    D: SseDecoder + Send + 'static,
+{
     let reader = Reader {
-        sse: SseStream::new(chunks),
+        events,
         decoder,
         accumulator: ResponseAccumulator::new(),
         ready: VecDeque::new(),
@@ -413,7 +422,7 @@ where
 
 /// The state behind [`decoded_stream`].
 struct Reader<S, D> {
-    sse: SseStream<S>,
+    events: S,
     decoder: D,
     /// Everything yielded so far, for an interruption to carry.
     accumulator: ResponseAccumulator,
@@ -426,10 +435,9 @@ struct Reader<S, D> {
     cancel: CancelToken,
 }
 
-impl<S, B, D: SseDecoder> Reader<S, D>
+impl<S, D: SseDecoder> Reader<S, D>
 where
-    S: Stream<Item = Result<B, ProviderError>>,
-    B: AsRef<[u8]>,
+    S: Stream<Item = Result<SseEvent, ProviderError>> + Unpin,
 {
     async fn next(&mut self) -> Option<Result<ProviderEvent, ProviderError>> {
         loop {
@@ -456,7 +464,7 @@ where
                 None
             } else {
                 let cancelled = pin!(self.cancel.cancelled());
-                match future::select(self.sse.next(), cancelled).await {
+                match future::select(self.events.next(), cancelled).await {
                     Either::Left((next, _)) => Some(next),
                     Either::Right(((), _)) => None,
                 }
