@@ -343,14 +343,47 @@ Use a dedicated workspace without shared hard links or mounted data.
 
 This setting covers the local shell tool. Hooks, MCP servers, language
 servers and other programs launched by the host have separate trust controls.
-The worker requests nono's network block. There is no domain proxy or retry
-with wider access. Treat this as filesystem confinement, with no general
-network or process isolation guarantee.
+The worker requests nono's network block. There is no domain proxy.
+Treat this as filesystem confinement, with no general network or process
+isolation guarantee.
 
 Run `bash crates/verona-sandbox/tests/check.sh` to exercise the installed
 OS policy with a temporary test workspace and a local model fixture.
 The [comparison](../crates/verona-sandbox/tests/comparison/README.md)
 records the platform tests and the rationale for building nono separately.
+
+### Review one denied write
+
+To allow a person to approve one retry, install the current worker and set
+`retry_write_root` in the host's `[sandbox]` section. Use the absolute path
+of an existing, dedicated output directory outside the workspace. It cannot
+contain the workspace or the worker. Leave this setting out to disable
+retries.
+
+```toml
+[sandbox]
+enabled = true
+worker = "/home/me/.local/bin/verona-nono"
+retry_write_root = "/home/me/reviewed-outputs"
+```
+
+An unsuccessful shell command that reports “Permission denied” or
+“Operation not permitted” can trigger a question in an interactive session,
+such as a client connected to `verona serve --stdio`. These diagnostics are
+only hints. The command cannot choose or change the proposed directory.
+
+Read the command, working directory and proposed grant before answering.
+**The entire command runs again.** The first attempt may already have made
+changes. Approval gives the command and its children read and write access
+to the whole named directory for that retry. Keep credentials, private data
+and unrelated files out of it.
+
+Only a live answer authorizes the retry. A shell allow rule or bypass mode
+still requires that answer. Headless runs keep the original failure. A
+changed directory or a change to session controls invalidates the pending
+request. The journal records the original failure, a distinct retry
+operation and the grant that expires when the retry settles. A later
+command needs its own review.
 
 ## Run shell tools in a container or micro-VM from Rust
 
@@ -420,6 +453,31 @@ Invocation comparisons search all sessions in the project unless you supply `--s
 The inspector reads an existing store using the same project identity and storage roots as the engine. To inspect a store created under a custom `VERONA_HOME`, use the same setting. [Configuration](configuration.md) · [Supported platforms](platforms.md)
 
 Context inspection uses the last received invocation’s model in the displayed epoch. For recognized OpenAI and versioned Claude models, `verona inspect context --json` names the tokenizer family and reports offline text estimates plus estimated message framing. Claude uses the pinned ctok reconstruction for its 3.x–4.6, 4.7 and 4.8-or-newer families. The estimator removes the provider’s fixed per-message frame from each text fragment. Newer Claude versions share the 4.8 approximation. Unmapped model names and sessions without an observed model use the heuristic.
+
+### Preview a request from Rust
+
+Use `SessionReader::preview` to see how an adapter would render the current
+working context with a prospective model configuration. Get the reader
+from `handle.reader()` or reopen the recorded session with
+`SessionReader::open`.
+
+```rust
+let view = reader.preview(&model_config, &adapter)?;
+let revision = view.head_revision_id;
+let through = view.as_of_seq;
+let sources = &view.lowered.source_map;
+```
+
+The revision, journal position and epoch preamble come from one snapshot.
+A future turn may include queued input or a fresh scope status and use
+a different revision. An empty context or incomplete
+tool round can prevent rendering. The read uses fresh cache placement and
+leaves hosted search delegation off. It does not run tools, check a live
+budget, send a request or store a new invocation.
+
+Treat the body and its source map as private session data. For a past
+invocation, use `verona inspect invocation` to read the frozen bytes and
+dispatch status.
 
 ### Retrieve archived work in a session
 

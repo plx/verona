@@ -362,6 +362,20 @@ fn entering_call_keeps_its_answer_through_closure_and_reopen() {
     assert_eq!(answers[0], block("read-2", "sibling"));
     assert_eq!(answers[1], block("enter-1", "selected result"));
     assert_eq!(closed["messages"].as_array().unwrap().len(), 3);
+    let prospective = s
+        .reader()
+        .preview(
+            &ModelConfig::new("claude-sonnet-4-5"),
+            &AnthropicClient::new().unwrap(),
+        )
+        .unwrap();
+    let rendered: Value = serde_json::from_slice(&prospective.lowered.body).unwrap();
+    assert_eq!(rendered["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        rendered["messages"][2]["content"][1]["tool_use_id"],
+        "enter-1"
+    );
+    assert!(!rendered.to_string().contains("private work"));
     assert_eq!(
         request(&Session::open(s.env().clone(), s.id()).unwrap()),
         closed
@@ -505,6 +519,13 @@ fn an_entering_answer_cannot_stand_in_for_a_missing_sibling_result() {
     append_items(&mut s, vec![call]);
     let attempt = open_scope(&mut s, Some(group));
     let head = s.head();
+    assert!(matches!(
+        s.reader().preview(
+            &ModelConfig::new("claude-sonnet-4-5"),
+            &AnthropicClient::new().unwrap(),
+        ),
+        Err(crate::api::PreviewError::Prepare(_))
+    ));
     assert!(
         matches!(close_scope(&mut s, attempt, false), Err(verona_model::transition::TransitionError::Cut(
         verona_model::cut::CutError::DividesProtocolGroup {group: split}

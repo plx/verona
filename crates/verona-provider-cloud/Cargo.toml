@@ -10,6 +10,18 @@ publish.workspace = true
 
 [features]
 default = []
+azure = [
+    "dep:azure_core",
+    "dep:azure_identity",
+    "dep:futures",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:thiserror",
+    "dep:tokio",
+    "dep:url",
+    "dep:verona-provider",
+    "dep:verona-provider-openai",
+]
 bedrock = [
     "dep:aws-config",
     "dep:aws-sdk-bedrockruntime",
@@ -40,9 +52,12 @@ aws-config = { workspace = true, optional = true }
 aws-sdk-bedrockruntime = { workspace = true, optional = true }
 aws-smithy-eventstream = { workspace = true, optional = true }
 aws-smithy-types = { workspace = true, optional = true }
+azure_core = { workspace = true, optional = true }
+azure_identity = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
 google-cloud-auth = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
@@ -51,13 +66,19 @@ verona-catalog = { workspace = true, optional = true }
 verona-provider = { workspace = true, optional = true }
 verona-provider-anthropic = { workspace = true, optional = true }
 verona-provider-compat = { workspace = true, optional = true }
+verona-provider-openai = { workspace = true, optional = true }
 
 [dev-dependencies]
+async-trait = { workspace = true }
 base64 = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 verona-content = { workspace = true }
 wiremock = { workspace = true }
+
+[[test]]
+name = "azure"
+required-features = ["azure"]
 
 [[test]]
 name = "bedrock"
