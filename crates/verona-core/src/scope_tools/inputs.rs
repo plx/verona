@@ -161,7 +161,7 @@ pub(crate) fn shown_inputs(
     invocation: InvocationId,
     command: Command,
 ) -> Result<Option<InformedBy>, LoopError> {
-    if command != Command::Finish {
+    if !matches!(command, Command::Finish | Command::Succeed) {
         return Ok(None);
     }
     let state = s.state();

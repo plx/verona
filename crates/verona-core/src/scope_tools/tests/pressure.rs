@@ -202,6 +202,41 @@ async fn the_notice_itself_can_cross_the_soft_boundary_without_publishing_two_ve
 
 #[tokio::test]
 async fn changed_tier_reaches_the_model_once_and_tracks_a_blocked_finish_across_replay() {
+    blocked_closure("scope_finish", json!({}), ProposalKind::Finish).await;
+}
+
+#[tokio::test]
+async fn a_revision_cannot_strand_an_outstanding_operation() {
+    blocked_closure(
+        "scope_succeed",
+        json!({"goal":"Inspect the failure"}),
+        ProposalKind::Succeed,
+    )
+    .await;
+}
+
+fn start_operation(
+    session: &mut Session,
+    attempt: verona_model::id::AttemptId,
+) -> verona_model::id::OperationId {
+    let op = session.next_id();
+    session
+        .commit(vec![EventDraft::new(
+            session.next_id(),
+            ActorRef::Harness,
+            Payload::OperationRequested(OperationRecord::requested(
+                op,
+                session.id(),
+                Some(attempt),
+                None,
+                session.put_json(&"pending").unwrap(),
+            )),
+        )])
+        .unwrap();
+    op
+}
+
+async fn blocked_closure(name: &str, args: Value, kind: ProposalKind) {
     let script = Script::new()
         .turn(enter())
         .turn(
@@ -217,9 +252,13 @@ async fn changed_tier_reaches_the_model_once_and_tracks_a_blocked_finish_across_
         .turn(
             Turn::new()
                 .expect(Matcher::contains_text("Context pressure: soft"))
-                .tool_call("finish", "scope_finish", json!({})),
+                .tool_call("change", name, args),
         );
     let (mut agent, provider) = fixture(script, ApprovalMode::AcceptAll);
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
     agent.run().await.unwrap();
     agent.run().await.unwrap();
     let session = agent.session_mut();
@@ -233,20 +272,7 @@ async fn changed_tier_reaches_the_model_once_and_tracks_a_blocked_finish_across_
         .top()
         .unwrap()
         .attempt_id;
-    let op = session.next_id();
-    session
-        .commit(vec![EventDraft::new(
-            session.next_id(),
-            ActorRef::Harness,
-            Payload::OperationRequested(OperationRecord::requested(
-                op,
-                session.id(),
-                Some(attempt),
-                None,
-                session.put_json(&"pending").unwrap(),
-            )),
-        )])
-        .unwrap();
+    let op = start_operation(session, attempt);
     agent
         .submit(&Item::text(Role::User, "What remains?"))
         .unwrap();
@@ -276,13 +302,22 @@ async fn changed_tier_reaches_the_model_once_and_tracks_a_blocked_finish_across_
             .count(),
         2
     );
-    let finish = events
+    assert_eq!(state.context.stack().unwrap().attempt_ids(), [attempt]);
+    assert_eq!(
+        state
+            .operations
+            .outstanding()
+            .map(|o| o.id)
+            .collect::<Vec<_>>(),
+        [op]
+    );
+    let proposal = events
         .iter()
         .filter(|e| e.kind.as_str() == "proposal.recorded")
         .map(|e| serde_json::from_value::<Proposal>(e.data.clone()).unwrap())
-        .find(|p| p.kind == ProposalKind::Finish)
+        .find(|p| p.kind == kind)
         .unwrap();
-    let facts = finish.informed_by.unwrap();
+    let facts = proposal.informed_by.unwrap();
     assert_eq!(facts.pressure, state.pressure_event);
     assert_eq!(facts.outstanding_operations, [op]);
     let input = &state.invocations.get(run.invocations[0]).unwrap().input;
