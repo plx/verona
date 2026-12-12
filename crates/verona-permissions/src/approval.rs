@@ -664,6 +664,9 @@ pub fn suggest_rule(
     }
 
     let mut rule = Rule::allow(ToolSelector::name(&tool.name));
+    if tool.name == crate::domain::WEB_FETCH {
+        rule = rule.with_arg(ArgPattern::Domain(crate::domain::host(args)?));
+    }
     if tool.command_arg.is_some() {
         let command = command(tool, args)?;
         if command.contains('*') {

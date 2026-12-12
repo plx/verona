@@ -167,6 +167,8 @@ impl fmt::Display for PathPattern {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ArgPattern {
+    /// Exact HTTP(S) host or `*.example.org` subdomain of a web fetch.
+    Domain(String),
     /// The paths the call touches match a glob.
     Path(PathPattern),
     /// The call's command line matches a wildcard pattern.
@@ -238,6 +240,7 @@ impl ArgPattern {
 impl fmt::Display for ArgPattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ArgPattern::Domain(domain) => write!(f, "domain {domain}"),
             ArgPattern::Path(path) => write!(f, "path {path}"),
             ArgPattern::Command(pattern) => write!(f, "command {pattern:?}"),
             ArgPattern::Field { name, pattern } => write!(f, "{name} {pattern:?}"),

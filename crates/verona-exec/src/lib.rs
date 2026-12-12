@@ -5,6 +5,8 @@
 
 pub mod env;
 pub mod local;
+#[cfg(unix)]
+pub mod login;
 pub mod output;
 pub mod process;
 pub mod shell_tool;
