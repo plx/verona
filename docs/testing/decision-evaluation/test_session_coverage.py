@@ -114,12 +114,15 @@ class Coverage(unittest.TestCase):
         self.assertEqual(counts["read"]["answered"], 1)
 
     def test_totals_are_conserved_for_each_status_and_skip_combination(self):
-        for status, skip in itertools.product(audit.STATUSES, audit.SKIPS):
+        submitted = [status for status in audit.STATUSES if status != "skipped"]
+        for status, skip, skipped_status in itertools.product(
+            submitted, audit.SKIPS, ("skipped", "uncertain")
+        ):
 
-            def read(session, status=status, skip=skip):
+            def read(session, status=status, skip=skip, skipped_status=skipped_status):
                 return [
                     dataset(1, "edit", status=status, session=session),
-                    dataset(2, skip=skip, status="skipped", session=session),
+                    dataset(2, skip=skip, status=skipped_status, session=session),
                 ]
 
             report = audit.coverage([SESSION, SECOND], read)
@@ -140,6 +143,17 @@ class Coverage(unittest.TestCase):
                     total[key], sum(r["challenge"][key] for r in report["sessions"])
                 )
 
+    def test_ordinals_and_schema_versions_keep_their_native_types(self):
+        for ordinal in (False, True, 0, 1.0, -1, 2**64):
+            group = dataset(1)
+            group["sampling"][0]["ordinal"] = ordinal
+            with self.subTest(ordinal=ordinal), self.assertRaises(ValueError):
+                audit.coverage([SESSION], Mock(return_value=[group]))
+        group = dataset(1)
+        group["evaluation"]["corpus"]["manifest"]["schema_version"] = True
+        with self.assertRaises(ValueError):
+            audit.coverage([SESSION], Mock(return_value=[group]))
+
     def test_invalid_or_duplicate_enrollment_is_rejected_before_reading(self):
         reader = Mock()
         for ids in ([], [SESSION, SESSION], [SESSION, ""], [SESSION, PRIVATE]):
@@ -152,6 +166,7 @@ class Coverage(unittest.TestCase):
             [dataset(1), dataset(1)],
             [dataset(1, session=SECOND)],
             [dataset(1, status=PRIVATE)],
+            [dataset(1, status="skipped")],
             [dataset(1, sample=PRIVATE)],
             [dataset(1, skip="sensitive")],
             [dataset(1, skip=PRIVATE, status="skipped")],

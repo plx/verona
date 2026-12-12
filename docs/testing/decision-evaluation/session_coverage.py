@@ -68,7 +68,8 @@ def actions(dataset, session, sample):
     corpus = evaluation["corpus"]
     manifest = corpus["manifest"]
     if (
-        manifest["schema_version"] != 1
+        type(manifest["schema_version"]) is not int
+        or manifest["schema_version"] != 1
         or manifest["corpus_version"] != "verona.shadow.v1"
         or not corpus["cases"]
     ):
@@ -116,7 +117,10 @@ def rows(session, datasets):
                 or event in events
                 or not re.fullmatch("opn_[0-9a-f]{32}", op)
                 or op in operations
+                or type(row["ordinal"]) is not int
+                or not 1 <= row["ordinal"] < 2**64
                 or status not in STATUSES
+                or (status == "skipped" and skip is None)
                 or row["submitted"] is not (skip is None)
             ):
                 raise ValueError("inconsistent sampling record")
