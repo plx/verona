@@ -6688,10 +6688,12 @@ version = "0.1.0"
 name = "verona-script"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "verona-tools",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@
 //! execution resumes it exactly once with the outcome of that operation.
 
 pub mod fixture;
+pub mod stubs;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
