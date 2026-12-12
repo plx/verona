@@ -1,0 +1,57 @@
+name: Release checks
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release-checks.yml
+      - .github/workflows/release.yml
+      - deny.toml
+      - rust-toolchain.toml
+      - release/**
+      - dist-workspace.toml
+      - Cargo.toml
+      - Cargo.lock
+      - crates/verona-cli/Cargo.toml
+      - LICENSE*
+      - crates/verona-tools-patch/*-CODEX
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Check release packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Check tagged revision
+        if: github.event_name == 'push'
+        run: git merge-base --is-ancestor HEAD origin/main
+      - run: rustup toolchain install
+      - name: Install pinned packaging tools
+        run: |
+          bash release/tools.sh "$RUNNER_TEMP/verona-tools"
+          echo "$RUNNER_TEMP/verona-tools" >> "$GITHUB_PATH"
+      - run: cargo fetch --locked
+      - name: Check notices and stage all four target layouts
+        run: |
+          python3 release/notices.py
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            python3 release/package.py preview --tag "$GITHUB_REF_NAME"
+          else
+            python3 release/package.py preview
+          fi
+          python3 -B release/test_package.py
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: notices
+          path: target/release-notices/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error

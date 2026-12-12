@@ -1,0 +1,75 @@
+//! Contract and lifecycle applicability regressions (#261).
+
+use super::*;
+use proptest::prelude::*;
+
+struct Observer;
+
+#[async_trait]
+impl Handler for Observer {
+    async fn run(&self, _: &Request) -> Result<Outcome, String> {
+        Ok(Outcome::Continue {})
+    }
+}
+
+#[test]
+fn subscriptions_are_named_and_ordered_per_point() {
+    let mut registry = Registry::default();
+    for (point, name) in [
+        (Point::BeforeTool, "first"),
+        (Point::AfterTool, "first"),
+        (Point::BeforeTool, "second"),
+    ] {
+        registry.register(point, name, Arc::new(Observer)).unwrap();
+    }
+    for name in ["first", "  "] {
+        assert!(
+            registry
+                .register(Point::BeforeTool, name, Arc::new(Observer))
+                .is_err()
+        );
+    }
+    assert_eq!(
+        registry
+            .matching(Point::BeforeTool)
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+}
+
+#[test]
+fn an_input_edit_cannot_carry_a_tool_name_or_approval() {
+    for value in [
+        serde_json::json!({"outcome":"modify_input","input":{},"name":"other"}),
+        serde_json::json!({"outcome":"modify_input","input":42}),
+        serde_json::json!({"outcome":"continue","allow":true}),
+        serde_json::json!({"outcome":"approve"}),
+    ] {
+        assert!(
+            serde_json::from_value::<Outcome>(value.clone()).is_err(),
+            "{value}"
+        );
+    }
+}
+
+proptest! {
+    #[test]
+    fn only_proposals_accept_edits_and_blocks(index in 0_usize..8, text in ".{0,128}") {
+        let point = [
+            Point::BeforeTool, Point::AfterTool, Point::SessionStart, Point::SessionEnd,
+            Point::UserMessage, Point::Stop, Point::ScopeEnter, Point::ScopeClose,
+        ][index];
+        let nonempty = !text.trim().is_empty();
+        let block = Outcome::Block { reason: text.clone() };
+        let edit = Outcome::ModifyInput { input: Map::from_iter([("arg".to_owned(), Value::String(text.clone()))]) };
+        let add = Outcome::AddContext { text };
+        prop_assert_eq!(block.validate(point).is_ok(), point == Point::BeforeTool && nonempty);
+        prop_assert_eq!(edit.validate(point).is_ok(), point == Point::BeforeTool);
+        prop_assert_eq!(add.validate(point).is_ok(), point != Point::SessionEnd && nonempty);
+        for outcome in [Outcome::Continue {}, block, edit, add] {
+            let encoded = serde_json::to_vec(&outcome).unwrap();
+            prop_assert_eq!(serde_json::from_slice::<Outcome>(&encoded).unwrap(), outcome);
+        }
+    }
+}
