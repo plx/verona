@@ -1,0 +1,309 @@
+//! Model-entered scope history through serve, inspect and cold resume (#629).
+
+use super::{
+    DEADLINE, Fixture, Mock, MockServer, ResponseTemplate, method, response, stdio, timeout,
+};
+use serde_json::{Value, json};
+
+const GOAL: &str = "Check the local greeting report.";
+const EVIDENCE: &str = "GREETING fixture-729";
+const REJECTION: &str = "Report whether the greeting passed.";
+const RESULT: &str = "The greeting check passed.";
+
+fn call(id: &str, tool: &str, arguments: &Value) -> String {
+    super::super::response_with(
+        &json!({"type":"tool_use","id":id,"name":tool,"input":{}}),
+        &json!({"type":"input_json_delta","partial_json":arguments.to_string()}),
+        "tool_use",
+    )
+}
+
+async fn provider() -> MockServer {
+    let server = MockServer::start().await;
+    let turns = [
+        call("open", "scope_enter", &json!({"goal":GOAL})),
+        call(
+            "search",
+            "grep",
+            &json!({"pattern":"GREETING","path":"report.txt","output_mode":"content"}),
+        ),
+        call("draft", "scope_finish", &json!({"narrative":"Checked."})),
+        call("finish", "scope_finish", &json!({"narrative":RESULT})),
+        response(),
+        response(), // Cold resume.
+    ];
+    for (priority, turn) in (1..).zip(turns) {
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(turn, "text/event-stream"))
+            .with_priority(priority)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+async fn run_scope(fixture: &Fixture, endpoint: &str) -> (String, Vec<String>) {
+    // The host permits these tools. The user must still review each proposed
+    // change to the scope stack through the regular approval channel.
+    let config = fixture.0.join("home/config");
+    std::fs::create_dir_all(&config).expect("create fixture host config");
+    std::fs::write(
+        config.join("config.toml"),
+        r"
+        [[permissions.rules]]
+        effect='allow'
+        tool={name='scope_enter'}
+        [[permissions.rules]]
+        effect='allow'
+        tool={name='scope_finish'}
+    ",
+    )
+    .expect("permit the two scope tools");
+    std::fs::write(fixture.0.join("report.txt"), EVIDENCE).expect("write greeting report");
+    let (mut child, mut client) = stdio(fixture, endpoint, true);
+    let session = client.prompt().await;
+    let mut invocations = Vec::new();
+    let mut reviews = [
+        (5, "scope_enter", GOAL, json!({"kind":"allow_once"})),
+        (
+            6,
+            "scope_finish",
+            "Checked.",
+            json!({"kind":"deny","message":REJECTION}),
+        ),
+        (7, "scope_finish", RESULT, json!({"kind":"allow_once"})),
+    ]
+    .into_iter();
+    loop {
+        let frame = client
+            .until(|n| {
+                let event = &n["params"]["event"];
+                if event["type"] == "invocation_started" {
+                    invocations.push(
+                        event["invocation"]
+                            .as_str()
+                            .expect("invocation ID")
+                            .to_owned(),
+                    );
+                }
+                (n["method"] == "session/approvals" && n["params"]["pending"][0].is_object())
+                    || (event["type"] == "invocation_finished"
+                        && event["output"].to_string().contains("Hello."))
+            })
+            .await;
+        if frame["method"] != "session/approvals" {
+            break;
+        }
+        let question = &frame["params"]["pending"][0];
+        let (id, name, text, answer) = reviews.next().expect("unexpected approval");
+        assert_eq!(question["tool"], name);
+        assert!(
+            question["summary"]
+                .as_str()
+                .expect("proposal summary")
+                .contains(text),
+            "{question}"
+        );
+        assert!(
+            question["explanation"]
+                .as_str()
+                .expect("approval reason")
+                .contains("scope proposals"),
+            "{question}"
+        );
+        client
+            .send(
+                id,
+                "session/answer_approval",
+                json!({
+                    "session":session,"command_id":format!("review-{id}"),
+                    "approval":question["approval"],"answer":answer
+                }),
+            )
+            .await;
+    }
+    assert_eq!(reviews.len(), 0);
+    assert_eq!(invocations.len(), 5);
+    drop(client);
+    assert!(
+        timeout(DEADLINE, child.wait())
+            .await
+            .expect("server shutdown deadline")
+            .expect("wait for server")
+            .success()
+    );
+    (
+        session.as_str().expect("session ID").to_owned(),
+        invocations,
+    )
+}
+
+async fn inspect(fixture: &Fixture, session: &str, args: &[&str]) -> Value {
+    let output = timeout(
+        DEADLINE,
+        fixture
+            .subcommand("", "inspect")
+            .env_remove("ANTHROPIC_API_KEY")
+            .args(args)
+            .args(["--session", session, "--json"])
+            .output(),
+    )
+    .await
+    .expect("inspector deadline")
+    .expect("run inspector");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("inspector JSON")
+}
+
+fn blocks(messages: &Value) -> impl Iterator<Item = &Value> {
+    messages
+        .as_array()
+        .expect("Messages request")
+        .iter()
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+}
+
+fn result_for<'a>(messages: &'a Value, id: &str) -> &'a Value {
+    let mut results =
+        blocks(messages).filter(|b| b["type"] == "tool_result" && b["tool_use_id"] == id);
+    let result = results
+        .next()
+        .unwrap_or_else(|| panic!("missing result for {id}"));
+    assert!(results.next().is_none(), "duplicate result for {id}");
+    result
+}
+
+fn check_closed(messages: &Value) {
+    let calls: Vec<_> = blocks(messages)
+        .filter(|b| b["type"] == "tool_use")
+        .map(|b| {
+            (
+                b["id"].as_str().expect("call ID"),
+                b["name"].as_str().expect("tool name"),
+            )
+        })
+        .collect();
+    assert_eq!(calls, [("open", "scope_enter")]);
+    assert!(
+        result_for(messages, "open")["content"]
+            .to_string()
+            .contains(RESULT)
+    );
+    let body = messages.to_string();
+    for hidden in ["Opened a", EVIDENCE, REJECTION] {
+        assert!(!body.contains(hidden), "{hidden} leaked into the parent");
+    }
+}
+
+// Scope objects can be rendered as text or as the stored JSON string/Item.
+// Check the selected text independently of those storage representations.
+fn assert_result_text(view: &Value) {
+    let decoded = view
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let content = decoded.as_ref().unwrap_or(view);
+    if content.is_string() {
+        assert_eq!(content, RESULT);
+    } else {
+        assert_eq!(content["content"][0]["text"], RESULT, "{content}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input() {
+    let server = provider().await;
+    let fixture = Fixture::new();
+    let (session, calls) = run_scope(&fixture, &server.uri()).await;
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 5);
+    let messages: Vec<_> = requests
+        .iter()
+        .map(|r| r.body_json::<Value>().unwrap()["messages"].take())
+        .collect();
+    for request in &messages[1..4] {
+        let ack = result_for(request, "open")["content"].to_string();
+        assert!(ack.contains("Opened a") && ack.contains(GOAL));
+    }
+    let after_denial = &messages[3];
+    assert!(
+        result_for(after_denial, "search")["content"]
+            .to_string()
+            .contains(EVIDENCE)
+    );
+    let draft = result_for(after_denial, "draft");
+    assert_eq!(draft["is_error"], true);
+    assert!(draft["content"].to_string().contains(REJECTION));
+    check_closed(&messages[4]);
+
+    let archived = ["invocation", &calls[3]];
+    let input = inspect(&fixture, &session, &archived).await;
+    assert_eq!(input["request"]["encoding"], "utf-8");
+    assert_eq!(
+        input["request"]["body"].as_str().unwrap().as_bytes(),
+        requests[3].body
+    );
+    assert_eq!(input["invocation"]["accepted"], true);
+    let revision = input["invocation"]["input"]["context_revision_id"]
+        .as_str()
+        .unwrap();
+    let earlier = inspect(&fixture, &session, &["context", "--revision", revision]).await;
+    assert!(earlier["entries"].to_string().contains(EVIDENCE));
+
+    let scopes = inspect(&fixture, &session, &["scopes"]).await;
+    let attempts = scopes["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(), 1);
+    let attempt = &attempts[0];
+    assert_eq!(
+        attempt["scope"]["goal_authority"],
+        json!({"type":"model","invocation_id":calls[0]})
+    );
+    assert_eq!(attempt["closure"]["disposition"], "completed");
+    assert_result_text(&attempt["narrative"]);
+    let context = inspect(&fixture, &session, &["context"]).await;
+    let entries = context["entries"].as_array().unwrap();
+    assert!(!context["entries"].to_string().contains(EVIDENCE));
+    let selected = entries
+        .iter()
+        .find(|row| row["entry"]["kind"] == "scope_result")
+        .unwrap();
+    assert_eq!(
+        selected["entry"]["represented_attempt_id"],
+        attempt["attempt"]["id"]
+    );
+    assert_eq!(selected["entry"]["outcome_id"], attempt["outcome"]["id"]);
+    assert_result_text(&selected["content"]);
+
+    let resumed = timeout(
+        DEADLINE,
+        fixture
+            .subcommand(&server.uri(), "sessions")
+            .args(["resume", &session, "--prompt", "Continue.", "--json"])
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        resumed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let last = server
+        .received_requests()
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .body_json::<Value>()
+        .unwrap();
+    check_closed(&last["messages"]);
+    assert_eq!(inspect(&fixture, &session, &archived).await, input);
+    assert_eq!(inspect(&fixture, &session, &["scopes"]).await, scopes);
+}

@@ -8,6 +8,8 @@ mod plan_handoff;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "sandbox/retry.rs"]
 mod sandbox;
+#[path = "scope_inspection.rs"]
+mod scope_inspection;
 #[cfg(unix)]
 #[path = "tool_progress.rs"]
 mod tool_progress;
