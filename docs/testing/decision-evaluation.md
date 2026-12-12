@@ -395,6 +395,19 @@ cancel just the current observations. After execution, a host may call
 `finish_approval_shadow().await` to collect the remaining workers and check
 for recording failures. The normal loop collects ready work without this wait.
 
+To check a library host's Snap observation path without sending data off
+the machine, run the scheduler tests with their local HTTP fixture.
+
+```sh
+cargo test --locked -p verona-core --lib shadow_capture::snap
+```
+
+The tests compare actual tool effects with the observer disabled, then
+reopen each session after closing the server. A synthetic prediction cannot
+overrule a deny. An unexpected model ID yields a failed observation while
+an allowed tool still runs. The fixture tests recording and replay only.
+Its invented probabilities and usage are excluded from the trial.
+
 ### Keep the evidence private
 
 The session's private decision exports contain the original prepared call,
@@ -405,6 +418,16 @@ whitespace is unavailable. Only a matching active user grant counts as an
 explicit grant. User text supplies purpose and may need independent review.
 Attachments, uncertain targets and missing facts stay visible as omissions.
 The compact packet omits later approvals, independent labels and results.
+
+For a command or model scope, new observations also include the active
+scope's visible goal (the brief when present). The control snapshot
+identifies its author and stored object in `shown_goal`. The text is
+untrusted context from a document or the assistant. Even if a command
+renders as a user message, its text cannot establish user purpose or
+permission. Missing user evidence stays missing. A child scope replaces
+the parent's goal in this view until the child closes. Treat these private
+exports and any worksheets as sensitive, including command arguments
+rendered into goals.
 
 The collector skips registered credentials and malformed packets. These
 filters cannot detect every secret. Review source rights before capture.

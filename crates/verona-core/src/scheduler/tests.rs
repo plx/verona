@@ -123,6 +123,20 @@ fn agent_with_preamble(
     environment: Option<EnvironmentHandle>,
     assemble: impl FnOnce(&SystemPrompt, &ToolRegistry) -> RequestPreamble,
 ) -> AgentLoop {
+    let (session, setup) = loop_fixture(script, tools, environment, assemble);
+    let mut agent = AgentLoop::start(session, setup).unwrap();
+    agent
+        .submit(&Item::text(Role::User, "Run the checks."))
+        .unwrap();
+    agent
+}
+
+fn loop_fixture(
+    script: Script,
+    tools: Vec<Arc<dyn Tool>>,
+    environment: Option<EnvironmentHandle>,
+    assemble: impl FnOnce(&SystemPrompt, &ToolRegistry) -> RequestPreamble,
+) -> (Session, LoopSetup) {
     let mut registry = ToolRegistry::new();
     for tool in tools {
         registry.register(ToolOrigin::Builtin, tool).unwrap();
@@ -140,11 +154,7 @@ fn agent_with_preamble(
         environment,
         config: LoopConfig::new(ModelConfig::new("scripted")),
     };
-    let mut agent = AgentLoop::start(session, setup).unwrap();
-    agent
-        .submit(&Item::text(Role::User, "Run the checks."))
-        .unwrap();
-    agent
+    (session, setup)
 }
 
 fn two_turns(turn: Turn, last: &str) -> Script {
