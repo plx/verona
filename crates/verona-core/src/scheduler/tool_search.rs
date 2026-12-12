@@ -79,12 +79,7 @@ impl AgentLoop {
             }
             if !active.as_ref().is_some_and(|names| names.contains(name)) {
                 errors.insert(index, "the tool is deferred and has not been loaded".into());
-            } else if !self
-                .setup
-                .tools
-                .get(name)
-                .is_some_and(|live| live.definition() == definition)
-            {
+            } else if !self.still_offered(definition) {
                 errors.insert(
                     index,
                     "the loaded tool changed since the epoch began".into(),

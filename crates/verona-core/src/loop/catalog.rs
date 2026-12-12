@@ -73,6 +73,14 @@ pub(super) fn restrict_to_epoch(setup: &mut LoopSetup) {
 }
 
 impl AgentLoop {
+    // Dispatch stays bound to the epoch. A refreshed observation can revoke
+    // use of an old load, but can never grant a newly discovered name.
+    pub(crate) fn still_offered(&self, tool: &verona_tools::tool::ToolDefinition) -> bool {
+        self.catalogs
+            .get(&tool.name)
+            .is_some_and(|entry| entry.definition() == tool)
+    }
+
     pub(super) async fn refresh_catalogs(&mut self) -> Result<(), SessionError> {
         let pending: Vec<_> = self
             .catalogs

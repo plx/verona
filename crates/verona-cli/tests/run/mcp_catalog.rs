@@ -47,7 +47,16 @@ async fn provider() -> MockServer {
     model
 }
 
-async fn configure(f: &Fixture, url: &str, allowed: &str) {
+async fn configure(f: &Fixture, url: &str, allowed: &[&str]) {
+    use std::fmt::Write;
+    let mut rules = String::new();
+    for name in allowed {
+        writeln!(
+            rules,
+            "[[permissions.rules]]\neffect='allow'\ntool={{name='mcp__notes__{name}'}}"
+        )
+        .expect("format fixture permissions");
+    }
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/catalog.py");
     let dir = f.0.join(".verona");
@@ -60,9 +69,7 @@ async fn configure(f: &Fixture, url: &str, allowed: &str) {
 command='python3'
 args=['{}','large']
 disabled_tools=['filtered']
-[[permissions.rules]]
-effect='allow'
-tool={{name='mcp__notes__{allowed}'}}
+{rules}
 ",
             script.display()
         ),
@@ -78,7 +85,7 @@ tool={{name='mcp__notes__{allowed}'}}
 }
 
 async fn run(f: &Fixture, url: &str) -> SessionId {
-    configure(f, url, "change").await;
+    configure(f, url, &["change"]).await;
     let initial = f.run(url, "json").await;
     assert!(
         initial.status.success(),
@@ -113,8 +120,9 @@ async fn tool_search_loads_a_real_deferred_tool_and_rechecks_it_after_restart() 
             let index = step.fetch_add(1, Ordering::SeqCst);
             let call = match index {
                 0 => Some(("tool_search", json!({"query":"visible first"}))),
-                1 | 5 => Some((name, json!({}))),
+                1 | 5 | 7 => Some((name, json!({}))),
                 3 => Some(("call_tool", json!({"name":name,"arguments":{}}))),
+                4 => Some(("mcp__notes__change", json!({}))),
                 _ => None,
             };
             let stream = call.map_or_else(response, |(tool, arguments)| {
@@ -126,12 +134,12 @@ async fn tool_search_loads_a_real_deferred_tool_and_rechecks_it_after_restart() 
             });
             ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
         })
-        .expect(7)
+        .expect(9)
         .mount(&model)
         .await;
 
     let f = Fixture::new();
-    configure(&f, &model.uri(), "visible").await;
+    configure(&f, &model.uri(), &["visible", "change"]).await;
     let initial = f
         .command(&model.uri())
         .args([
@@ -151,12 +159,9 @@ async fn tool_search_loads_a_real_deferred_tool_and_rechecks_it_after_restart() 
     );
     let result: Value = serde_json::from_slice(&initial.stdout).unwrap();
     let id = result["session"].as_str().unwrap();
-    for changed in [false, true] {
-        if changed {
-            // The live implementation is now backed by a different definition.
-            // Its old load must not authorize the replacement.
-            std::fs::write(f.0.join("catalog-changed"), "").unwrap();
-        }
+    // The first resume replaces the loaded definition via a list-change
+    // notification. Recheck it both then and on a fresh connection.
+    for _ in 0..2 {
         let resumed = f
             .subcommand(&model.uri(), "sessions")
             .args(["resume", id, "--prompt", "Run it again.", "--json"])
@@ -194,13 +199,16 @@ async fn tool_search_loads_a_real_deferred_tool_and_rechecks_it_after_restart() 
             .contains("inventory updated")
     );
     assert!(sent[4]["messages"].to_string().contains("tool-3"));
-    assert!(
-        sent[6]["messages"]
-            .to_string()
-            .contains("changed since the epoch")
-    );
+    for i in [6, 8] {
+        assert!(
+            sent[i]["messages"]
+                .to_string()
+                .contains("changed since the epoch"),
+            "changed tool was callable at step {i}"
+        );
+    }
     let log = std::fs::read_to_string(f.0.join("catalog-methods")).unwrap();
-    assert_eq!(log.lines().filter(|m| *m == "tools/call").count(), 2);
+    assert_eq!(log.lines().filter(|m| *m == "tools/call").count(), 3);
 }
 
 fn verify(store: &ProjectStore, id: SessionId, records: &[SnapshotRecorded]) {
