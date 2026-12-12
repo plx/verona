@@ -17,9 +17,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+verona-tools = { workspace = true }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+async-trait = { workspace = true }
 proptest = { workspace = true }

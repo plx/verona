@@ -11,6 +11,7 @@ mod redact;
 mod skills;
 mod spill_reader;
 mod tool_search;
+mod web_summary;
 
 mod patch;
 
@@ -309,12 +310,17 @@ impl TurnPolicy {
         }
     }
 
-    fn resolve(
+    async fn resolve(
         &self,
-        agent: &AgentLoop,
+        agent: &mut AgentLoop,
         calls: &mut std::borrow::Cow<'_, [ToolCallBlock]>,
+        invocation: InvocationId,
+        cause: EventRef,
     ) -> Result<std::collections::BTreeMap<usize, String>, LoopError> {
         let mut refusals = agent.resolve_dispatch(calls)?;
+        agent
+            .before_tool_hooks(calls, invocation, cause, &mut refusals)
+            .await?;
         refusals.extend(agent.resolve_skill_reads(calls));
         // No sibling proposed under read-only authority may run using
         // the new mode. Context transitions can reorder the final call.
@@ -388,6 +394,7 @@ impl AgentLoop {
     pub(crate) async fn run_operations(
         &mut self,
         calls: &[ToolCallBlock],
+        invocations: &mut Vec<InvocationId>,
         invocation: InvocationId,
         group: Option<ProtocolGroupId>,
         mut cause: EventRef,
@@ -406,13 +413,11 @@ impl AgentLoop {
                 .map_err(ScheduleError::from)
         };
         let mut matcher = compile(&rules)?;
-        let spiller = Spiller::new(
-            self.session.env().store.clone(),
-            Arc::new(HeuristicEstimator::default()),
-            self.scheduler.spill.clone(),
-        );
+        let spiller = self.result_spiller();
         let mut resolved = std::borrow::Cow::Borrowed(calls);
-        let refusals = policy.resolve(self, &mut resolved)?;
+        let refusals = policy
+            .resolve(self, &mut resolved, invocation, cause)
+            .await?;
         let calls = resolved.as_ref();
         let lifecycle = self.first_context_change(calls);
         let activation_first = lifecycle.is_some_and(|i| self.activation(&calls[i]));
@@ -466,7 +471,7 @@ impl AgentLoop {
                 }
             }
             let results = self
-                .execute_batch(&mut pending, invocation, interrupted)
+                .execute_tools(&mut pending, invocation, interrupted, invocations)
                 .await?;
             if self.activation(batch[0].1) {
                 cause = self.settle_capabilities(&pending, results, group, &spiller)?;
@@ -492,6 +497,14 @@ impl AgentLoop {
             );
         }
         Ok(operations)
+    }
+
+    fn result_spiller(&self) -> Spiller {
+        Spiller::new(
+            self.session.env().store.clone(),
+            Arc::new(HeuristicEstimator::default()),
+            self.scheduler.spill.clone(),
+        )
     }
 
     fn settle_dispatched(
@@ -659,15 +672,23 @@ impl AgentLoop {
                 "This response requested another scope transition on the same context. Propose this change after seeing its outcome."
             }
         }));
+        let mut refusal = refusal.map(str::to_owned);
+        let skill = match self.scoped_skill(op.call) {
+            Ok(skill) => skill,
+            Err(reason) => {
+                refusal.get_or_insert(reason);
+                None
+            }
+        };
         let call = ScopeCall {
             command,
+            skill,
             call: op.call,
             invocation,
             operation: op.id,
             group,
             checkpoints: &self.scheduler.scope_checkpoints,
         };
-        let mut refusal = refusal.map(str::to_owned);
         let mut answer = None;
         let standing = if command == scope_tools::Command::Finish
             && self.session.state().controls.approval.lifecycle_proposal
@@ -716,13 +737,18 @@ impl AgentLoop {
             }
         }
         let facts = scope_tools::shown_inputs(&self.session, invocation, command)?;
-        let action = call.propose(
+        let mut action = call.propose(
             &self.session,
             answer.as_ref(),
             standing,
             refusal.as_deref(),
             facts,
         )?;
+        if action.replaces_result
+            && let Some(skill) = &call.skill
+        {
+            self.grant_scoped_skill(skill, &mut action.events)?;
+        }
         self.settle(
             op,
             group,
@@ -944,8 +970,8 @@ impl AgentLoop {
         if let Some(access) = access {
             context =
                 context.with_environment(verona_tools::context::EnvironmentHandle::new(access));
-        } else if let Some(plan) = self.plan_context(call, denied.is_none())? {
-            context = context.with_environment(plan);
+        } else if let Some(handle) = self.builtin_context(call, denied.is_none())? {
+            context = context.with_environment(handle);
         }
         if let Some(paths) = paths
             && matches!(call.name.as_str(), "list" | "glob" | "grep" | LSP)
@@ -1055,11 +1081,16 @@ impl AgentLoop {
             })
     }
 
-    fn plan_context(
+    fn builtin_context(
         &mut self,
         call: &ToolCallBlock,
         allowed: bool,
     ) -> Result<Option<verona_tools::context::EnvironmentHandle>, SessionError> {
+        if allowed && self.prompted_fetch(call) {
+            return Ok(Some(verona_tools::context::EnvironmentHandle::new(
+                verona_tools_web::fetch::SummaryInput::default(),
+            )));
+        }
         if allowed
             && (self.has_plan(&call.name) || call.name == SUBMIT_PLAN)
             && call
@@ -1760,6 +1791,15 @@ fn call_decision(
         matcher.decide(info, canonical, mode),
         matcher.decide(info, &call.arguments, mode),
     );
+    if call.name == "scope_enter"
+        && let Some(skill) = canonical.get("skill")
+    {
+        let load = ToolInfo::new(verona_skills::load::NAME).read_only();
+        return stricter(
+            named,
+            matcher.decide(&load, &serde_json::json!({"name":skill}), mode),
+        );
+    }
     if !matches!(call.name.as_str(), "view_image" | LSP) {
         return named;
     }

@@ -22,6 +22,8 @@ tracing = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 blake3 = { workspace = true }
 rustix = { workspace = true }
+uuid = { workspace = true }
+tempfile = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

@@ -1,0 +1,169 @@
+//! Record each handler as an independent operation before running it (#261).
+
+use std::{collections::BTreeSet, panic::AssertUnwindSafe};
+
+use futures::FutureExt;
+use serde_json::{Value, json};
+use verona_content::item::{Item, Role};
+use verona_hooks::{Event, Handler, Outcome, Point, Request};
+use verona_model::{
+    apply::Payload,
+    operation::{OperationRecord, OperationSettled, OperationStarted},
+    refs::{ActorRef, EventRef},
+};
+use verona_telemetry::init::Redact;
+
+use crate::{
+    inputs::Incoming,
+    r#loop::{AgentLoop, LoopError},
+    session::EventDraft,
+};
+
+impl AgentLoop {
+    /// Returns a refusal only at the pre-tool point.
+    pub(super) async fn notify(
+        &mut self,
+        source: Option<EventRef>,
+        event: &mut Event,
+    ) -> Result<Option<String>, LoopError> {
+        let Some(registry) = self.hooks.registry.clone() else {
+            return Ok(None);
+        };
+        // The end_session readiness check has verified that every previous
+        // end request is settled. Reconnection must never re-execute it.
+        let ended: BTreeSet<_> =
+            if matches!(event, Event::SessionEnd) && self.hooks.observes(Point::SessionEnd) {
+                self.end_handlers()?.into_values().collect()
+            } else {
+                BTreeSet::new()
+            };
+        for (name, handler) in registry.matching(event.point()) {
+            if self.steering.interrupted() {
+                break;
+            }
+            if ended.contains(name) {
+                continue;
+            }
+            let request = Request {
+                handler: name.into(),
+                session_id: self.session.id(),
+                source,
+                event: event.clone(),
+            };
+            match self.run_hook(&request, handler.as_ref()).await? {
+                Some(Outcome::Block { reason }) => return Ok(Some(reason)),
+                Some(Outcome::ModifyInput { input }) => {
+                    if let Event::BeforeTool { call, .. } = event {
+                        call.arguments = Value::Object(input);
+                    }
+                }
+                None if event.point() == Point::BeforeTool => {
+                    return Ok(Some(format!("Hook {name} failed before dispatch.")));
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    async fn run_hook(
+        &mut self,
+        request: &Request,
+        handler: &dyn Handler,
+    ) -> Result<Option<Outcome>, LoopError> {
+        let actor = ActorRef::External {
+            name: format!("hook:{}", request.handler),
+        };
+        let id = self.session.next_id();
+        // Keep hooks distinct from tool calls during crash recovery. Their
+        // originating model call, if any, is evidence in the request.
+        let record = OperationRecord::requested(
+            id,
+            self.session.id(),
+            None,
+            None,
+            self.session.put_json(request)?,
+        );
+        let mut requested = EventDraft::new(
+            self.session.next_id(),
+            actor.clone(),
+            Payload::OperationRequested(record),
+        );
+        requested.caused_by.extend(request.source);
+        let started = EventDraft::new(
+            self.session.next_id(),
+            actor.clone(),
+            Payload::OperationStarted(OperationStarted { operation_id: id }),
+        )
+        .caused_by(self.session.event_ref(requested.id));
+        let start = self.session.event_ref(started.id);
+        self.session.commit(vec![requested, started])?;
+
+        let result = self.invoke_handler(request, handler).await;
+        let result_ref = match &result {
+            Ok(outcome) => self.session.put_json(outcome)?,
+            Err(reason) => self
+                .session
+                .put_json(&json!({"error": self.scheduler.secrets.redact(reason)}))?,
+        };
+        let settled = OperationSettled {
+            operation_id: id,
+            result_ref: Some(result_ref),
+        };
+        let payload = if result.is_ok() {
+            Payload::OperationCompleted(settled)
+        } else if self.steering.interrupted() {
+            Payload::OperationCancelled(settled)
+        } else {
+            Payload::OperationFailed(settled)
+        };
+        let settled =
+            EventDraft::new(self.session.next_id(), actor.clone(), payload).caused_by(start);
+        let cause = self.session.event_ref(settled.id);
+        let mut drafts = vec![settled];
+        if let Ok(Outcome::AddContext { text }) = &result {
+            let mut input = Incoming::plain(Item::text(
+                Role::User,
+                format!("[External hook context]\n{text}"),
+            ));
+            input.actor = actor;
+            input.hook_operation_id = Some(id);
+            let (mut message, mut receipt) = self.session.receipt(&input)?;
+            message.origin = Some(cause);
+            receipt.payload = Payload::MessageReceived(message);
+            drafts.push(receipt.caused_by(cause));
+        }
+        self.session.commit(drafts)?;
+        Ok(result.ok())
+    }
+
+    async fn invoke_handler(
+        &mut self,
+        request: &Request,
+        handler: &dyn Handler,
+    ) -> Result<Outcome, String> {
+        let future = AssertUnwindSafe(async { handler.run(request).await }).catch_unwind();
+        let bounded = tokio::time::timeout(self.scheduler.timeout, future);
+        let result = match request.event {
+            Event::SessionStart | Event::SessionEnd | Event::Stop { .. } => bounded.await,
+            _ => {
+                let invocation = match request.event {
+                    Event::BeforeTool { invocation_id, .. } => Some(invocation_id),
+                    _ => None,
+                };
+                self.steering
+                    .wait(&mut self.session, invocation, bounded)
+                    .await
+                    .ok_or("handler interrupted")?
+            }
+        };
+        let mut outcome = result
+            .map_err(|_| "handler timed out")?
+            .map_err(|_| "handler panicked")??;
+        outcome.validate(request.event.point())?;
+        if let Outcome::Block { reason: text } | Outcome::AddContext { text } = &mut outcome {
+            *text = self.scheduler.secrets.redact(text).into_owned();
+        }
+        Ok(outcome)
+    }
+}

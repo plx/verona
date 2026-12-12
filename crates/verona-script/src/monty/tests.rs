@@ -10,6 +10,7 @@ fn paused() -> Paused {
     let runtime = MontyRuntime {
         executable: "unreachable".into(),
         key: [5; 32],
+        stubs: None,
     };
     let limits = Limits {
         memory_bytes: 4096,

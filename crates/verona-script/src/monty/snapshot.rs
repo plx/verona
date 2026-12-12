@@ -9,7 +9,15 @@ fn version() -> String {
 }
 
 fn mac(runtime: &MontyRuntime, payload: &[u8]) -> blake3::Hash {
-    blake3::Hasher::new_keyed(&runtime.key)
+    let mut hasher = blake3::Hasher::new_keyed(&runtime.key);
+    if let Some(stubs) = &runtime.stubs {
+        // Separate typed snapshots from untyped ones, keeping the
+        // existing wire format for hosts without a tool registry.
+        hasher
+            .update(b"typed-tools-v1")
+            .update(stubs.binding.as_bytes());
+    }
+    hasher
         .update(RUNTIME.as_bytes())
         .update(version().as_bytes())
         .update(payload)

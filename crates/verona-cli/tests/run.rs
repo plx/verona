@@ -58,6 +58,8 @@ mod commands;
 mod compaction;
 #[path = "run/skill_catalog.rs"]
 mod skill_catalog;
+#[path = "run/web_summary.rs"]
+mod web_summary;
 
 impl Fixture {
     fn new() -> Self {

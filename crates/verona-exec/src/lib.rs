@@ -7,6 +7,8 @@ pub mod env;
 pub mod local;
 #[cfg(unix)]
 pub mod login;
+#[cfg(unix)]
+pub mod mounted;
 pub mod output;
 pub mod process;
 pub mod shell_tool;

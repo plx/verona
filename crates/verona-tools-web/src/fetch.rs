@@ -4,7 +4,10 @@
 //! Automatic redirects and retries are disabled so authorization for one
 //! destination can never silently authorize a second fetch.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -24,12 +27,38 @@ use verona_tools::{
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_MARKDOWN: usize = 64 * 1024;
+const MAX_PROMPT: usize = 2048;
 const CHROME: &[&str] = &[
     "head", "script", "style", "noscript", "template", "svg", "iframe", "nav", "header", "footer",
     "aside", "form", "button", "dialog", "canvas", "video", "audio", "object", "embed",
 ];
 
+/// Per-operation handoff for a host that will invoke the summarizer role
+/// after the network read (#274). The page never enters a prompted tool
+/// result, even if the subsequent inference fails.
+#[derive(Default)]
+pub struct SummaryInput(OnceLock<(String, String)>);
+
+impl std::fmt::Debug for SummaryInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SummaryInput").finish_non_exhaustive()
+    }
+}
+
+impl SummaryInput {
+    /// The validated question and labelled page, available after a
+    /// successful prompted fetch in this operation's environment.
+    #[must_use]
+    pub fn get(&self) -> Option<(&str, &str)> {
+        self.0
+            .get()
+            .map(|(prompt, page)| (prompt.as_str(), page.as_str()))
+    }
+}
+
 /// Single-request HTTP(S) page reader. Use with Verona's permission scheduler.
+/// Provide a fresh [`SummaryInput`] as the tool environment for a prompted
+/// call. The host resolves the role and replaces the receipt with its answer.
 #[derive(Clone, Debug)]
 pub struct WebFetch {
     client: HttpClient,
@@ -163,13 +192,16 @@ impl Tool for WebFetch {
     }
 
     fn description(&self) -> &'static str {
-        "Fetch a single HTTP(S) URL as untrusted Markdown. Do not include credentials. No redirects."
+        "Fetch an HTTP(S) URL as untrusted Markdown. An optional prompt asks the summarizer role a focused question and returns only its answer. Do not include credentials. No redirects."
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type":"object",
-            "properties":{"url":{"type":"string","maxLength":8192}},
+            "properties":{
+                "url":{"type":"string","maxLength":8192},
+                "prompt":{"type":"string","minLength":1,"maxLength":MAX_PROMPT}
+            },
             "required":["url"],
             "additionalProperties":false
         })
@@ -186,18 +218,47 @@ impl Tool for WebFetch {
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
-        if args.as_object().is_none_or(|args| args.len() != 1) {
+        if args
+            .as_object()
+            .is_none_or(|a| !a.contains_key("url") || a.keys().any(|k| k != "url" && k != "prompt"))
+        {
             return Err(ToolError::invalid_arguments(
-                "Expected only the url argument.",
+                "Expected url and an optional prompt.",
             ));
         }
-        tokio::select! {
+        let question = if let Some(prompt) = args.get("prompt") {
+            let prompt = prompt
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.chars().count() <= MAX_PROMPT)
+                .ok_or_else(|| {
+                    ToolError::invalid_arguments(
+                        "Expected a nonempty prompt of up to 2048 characters.",
+                    )
+                })?;
+            let input = ctx.environment_as::<SummaryInput>().map_err(|_| {
+                ToolError::invalid_arguments(
+                    "A prompted fetch requires a summarizer in this epoch.",
+                )
+            })?;
+            Some((input, prompt))
+        } else {
+            None
+        };
+        let mut result = tokio::select! {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
             result = tokio::time::timeout(self.timeout, self.fetch(&args)) => {
                 result.map_err(|_| ToolError::timeout(self.timeout))?
             }
+        }?;
+        if let Some((input, prompt)) = question {
+            input
+                .0
+                .set((prompt.to_owned(), result.joined_text()))
+                .map_err(|_| ToolError::failed("The web summary input was already used."))?;
+            result.content.clear();
         }
+        Ok(result)
     }
 }
 

@@ -1,0 +1,110 @@
+name: Release packages
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: >-
+      github.event_name == 'push' && github.event.created &&
+      github.repository == 'plx/verona' && github.ref_type == 'tag'
+    uses: ./.github/workflows/release-checks.yml
+
+  native:
+    needs: preview
+    if: >-
+      github.event_name == 'push' && github.event.created &&
+      github.repository == 'plx/verona' && github.ref_type == 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: rustup toolchain install
+      - name: Install pinned packaging tools
+        run: |
+          bash release/tools.sh "$RUNNER_TEMP/verona-tools"
+          echo "$RUNNER_TEMP/verona-tools" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v8
+        with:
+          name: notices
+          path: target/release-notices
+      - run: cargo fetch --locked
+      - run: python3 release/package.py local --tag "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.runner }}
+          if-no-files-found: error
+          path: |
+            target/distrib/*.tar.xz
+            target/distrib/*.tar.xz.sha256
+            target/distrib/*-dist-manifest.json
+
+  bundle:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: rustup toolchain install
+      - name: Install pinned packaging tools
+        run: |
+          bash release/tools.sh "$RUNNER_TEMP/verona-tools"
+          echo "$RUNNER_TEMP/verona-tools" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v8
+        with:
+          name: notices
+          path: target/release-notices
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*
+          path: target/distrib
+          merge-multiple: true
+      - run: cargo fetch --locked
+      - name: Verify checksums, Homebrew formula and offline shell installation
+        run: python3 release/package.py bundle --tag "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verified-packages
+          if-no-files-found: error
+          path: |
+            target/distrib/*.tar.xz
+            target/distrib/*.tar.xz.sha256
+            target/distrib/sha256.sum
+            target/distrib/verona-cli-installer.sh
+            target/distrib/verona.rb
+
+  publish:
+    needs: bundle
+    if: >-
+      github.event_name == 'push' && github.event.created &&
+      github.repository == 'plx/verona' && github.ref_type == 'tag'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: verified-packages
+          path: packages
+      - name: Attach packages to the existing maintainer tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --generate-notes packages/*

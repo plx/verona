@@ -6,6 +6,7 @@
 
 pub mod fixture;
 pub mod monty;
+pub mod stubs;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

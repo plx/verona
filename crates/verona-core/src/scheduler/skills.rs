@@ -6,10 +6,14 @@ use super::{
 };
 use crate::{controls::read_object, r#loop::LoopSetup, session::Session};
 use std::collections::BTreeMap;
-use verona_model::{capability, id::EntryId};
-use verona_provider::request::ToolDefinition;
+use verona_model::{
+    capability,
+    id::{AttemptId, EntryId},
+};
+use verona_provider::request::{ToolDefinition, ToolSpec};
 use verona_skills::{
     load::{LoadSkill, NAME, resolve_resource},
+    scope::{ScopedSkill, extend_schema},
     snapshot::{Available, Snapshot},
 };
 use verona_tools::registry::ToolOrigin;
@@ -48,6 +52,19 @@ pub(crate) fn install_skill_tool(
     }
     let tool = Arc::new(LoadSkill::new(catalog.clone()));
     if !recorded {
+        if crate::scope_tools::command(setup, "scope_enter").is_some()
+            && crate::scope_tools::command(setup, "scope_finish").is_some()
+        {
+            for tool in &mut setup.preamble.base.tools {
+                if let ToolSpec::Function {
+                    name, input_schema, ..
+                } = &mut tool.spec
+                    && name == "scope_enter"
+                {
+                    extend_schema(input_schema);
+                }
+            }
+        }
         setup.preamble.base.tools.push(ToolDefinition::function(
             SOURCE,
             NAME,
@@ -64,6 +81,37 @@ pub(crate) fn install_skill_tool(
 }
 
 impl AgentLoop {
+    /// An old epoch or a restricted child must not gain a new route to an
+    /// unavailable tool by guessing an argument.
+    pub(super) fn scoped_skill(&self, call: &ToolCallBlock) -> Result<Option<ScopedSkill>, String> {
+        let Some(skill) = call
+            .arguments
+            .get("skill")
+            .filter(|_| call.name == "scope_enter")
+        else {
+            return Ok(None);
+        };
+        let offered = self.setup.preamble.base.tools.iter().any(|tool| {
+            matches!(&tool.spec, ToolSpec::Function {name, input_schema,..}
+                if name == "scope_enter" && input_schema["properties"].get("skill").is_some())
+        });
+        let Some(catalog) = self.skill_catalog.as_deref().filter(|_| {
+            offered
+                && self.has_frozen_builtin(NAME)
+                && crate::scope_tools::command(&self.setup, "scope_finish").is_some()
+        }) else {
+            return Err("Scoped skill activation is unavailable in this session.".into());
+        };
+        let path = self
+            .session
+            .state()
+            .context
+            .head()
+            .ok_or("No active context.")?;
+        let name = skill.as_str().ok_or("Expected a skill name.")?;
+        ScopedSkill::resolve(catalog, path, name, self.session.next_id()).map(Some)
+    }
+
     pub(super) fn first_context_change(&self, calls: &[ToolCallBlock]) -> Option<usize> {
         calls.iter().position(|call| {
             self.activation(call)
@@ -169,12 +217,29 @@ impl AgentLoop {
         errors
     }
 
+    /// The scheduler's current top is the parent until this transaction
+    /// commits. A grant for the new entry belongs to the opened attempt.
+    pub(super) fn grant_scoped_skill(
+        &self,
+        skill: &ScopedSkill,
+        events: &mut Vec<EventDraft>,
+    ) -> Result<(), LoopError> {
+        if let Some(Payload::ContextTransitionCommitted(change)) = events.last().map(|e| &e.payload)
+            && let [opened] = change.opened.as_slice()
+            && let Some(grant) = self.skill_grant(&skill.skill, skill.entry_id, Some(opened.id))?
+        {
+            events.push(grant);
+        }
+        Ok(())
+    }
+
     /// A grant is control state. Commit it with the exact successful load,
     /// leaving attempt closure and unwind to the common revocation path.
     fn skill_grant(
         &self,
         skill: &Available,
         entry: EntryId,
+        attempt: Option<AttemptId>,
     ) -> Result<Option<EventDraft>, LoopError> {
         let policy = &self.scheduler.skill_grants;
         if !policy.authorizes(skill) {
@@ -185,11 +250,9 @@ impl AgentLoop {
             return Ok(None);
         };
         let id = self.session.next_id();
-        let scope = self
-            .top_attempt()?
-            .map_or(GrantScope::Session, |attempt_id| GrantScope::Attempt {
-                attempt_id,
-            });
+        let scope = attempt.map_or(GrantScope::Session, |attempt_id| GrantScope::Attempt {
+            attempt_id,
+        });
         let grant = Grant {
             id: self.session.next_id(),
             permits_ref: self.session.put_json(&permit)?,
@@ -246,7 +309,7 @@ impl AgentLoop {
                     if active.insert(reference) {
                         let id = self.session.next_id();
                         if let Some(skill) = skill {
-                            grants.extend(self.skill_grant(skill, id)?);
+                            grants.extend(self.skill_grant(skill, id, self.top_attempt()?)?);
                         }
                         loads.push(capability::entry(
                             id,

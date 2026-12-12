@@ -702,8 +702,12 @@ impl Session {
                 let mut sources = vec![SourceRef::Message {
                     message_id: message.message_id,
                 }];
+                let metadata = crate::inputs::metadata(self, message.content_ref)?;
+                if let Some(operation_id) = metadata.hook_operation_id {
+                    sources.push(SourceRef::Operation { operation_id });
+                }
                 sources.extend(
-                    crate::inputs::metadata(self, message.content_ref)?
+                    metadata
                         .input_sources
                         .into_iter()
                         .map(|object| SourceRef::Object { object }),

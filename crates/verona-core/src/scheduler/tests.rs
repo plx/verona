@@ -5,6 +5,7 @@ mod handoff;
 mod progress;
 mod search;
 mod shadow_capture;
+mod web_deadline;
 
 use std::sync::Mutex;
 
