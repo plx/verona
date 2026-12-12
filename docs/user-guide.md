@@ -7,6 +7,79 @@ cargo build --locked -p verona-cli
 ./target/debug/verona --help
 ```
 
+## Try a session without a provider key
+
+Run this example from the repository root on macOS or Linux. A local
+fixture plays the model. The real `verona run` reads and edits a meeting
+note, finishes a scope and saves the session. The example creates a
+private temporary project and a separate Verona home. It runs `git init`
+inside the new project so command and instruction discovery stop there,
+even if your temporary directory is in another checkout. It gives the child
+process a clean environment and a placeholder key for the loopback server.
+Building the binary and tests may download dependencies.
+
+```sh
+VERONA_KEEP_EXAMPLE=1 cargo test --locked -p verona-cli --test run \
+  commands::first_session::inspect_a_finished_command -- --exact --no-capture
+```
+
+Look for the printed **Example directory**. Only `VERONA_KEEP_EXAMPLE=1`
+keeps it after the test. The example's `update` command asks for two grants,
+`edit` and `scope_finish`. They expire when the attempt ends. Its result is
+`true` when the edit succeeds. The companion test
+`commands::first_session::no_edit_without_the_command_grant` withholds
+`edit` and verifies that the file stays unchanged.
+
+### Compare the request with the finished scope
+
+The server has stopped. Stay in the same shell at the repository root and
+set `example` below to the printed directory. These commands use
+[jq](https://jqlang.org/) and run the reader against the example alone.
+
+```sh
+example='/replace/with/the/printed/directory'
+bin="${CARGO_TARGET_DIR:-target}/debug/verona"
+session=$(jq -er .session "$example/ids.json")
+invocation=$(jq -er .invocation "$example/ids.json")
+revision=$(jq -er .revision "$example/ids.json")
+verona_example_read() {
+  env -i PATH=/usr/bin:/bin HOME="$example/home" VERONA_HOME="$example/verona" \
+    "$bin" "$@" -C "$example/project"
+}
+cat "$example/project/meeting.txt"
+verona_example_read sessions show "$session"
+verona_example_read inspect scopes --session "$session"
+verona_example_read inspect context --session "$session"
+verona_example_read inspect context --session "$session" --revision "$revision"
+verona_example_read inspect invocation "$invocation" --session "$session" --json | \
+  jq '.request.body | fromjson | .messages[-1]'
+```
+
+The file now names the west gate. The earlier context revision and the
+archived request still show the north gate. The current context contains
+a scope result in place of the intermediate work. `ids.json` identifies
+the invocation that saw the original note and proposed the edit.
+
+### Inspect the local approval observations
+
+```sh
+verona_example_read inspect approval-shadow --session "$session" --json | \
+  jq '.[0].evaluation | {
+    outcomes: [.corpus.cases[] | [.input.action.tool, .outcome, .label.kind]],
+    routes: [.report.cases[].assessment.route]
+  }'
+```
+
+The example's local shadow rule recommends `ask_human` for every
+proposal. The command grants and ordinary tool permissions still decide
+what runs. No person labeled these cases, so the labels remain
+`unadjudicated`. See [decision evaluation](testing/decision-evaluation.md#observe-a-session)
+for offline replay. The example measures neither model quality nor cost.
+
+The operating system may eventually clear the temporary files. When done,
+delete only the generated `verona-example-…` directory. A live run or
+resume uses your configured provider and can incur charges.
+
 ## List and invoke slash commands
 
 Run `verona commands list` to see available slash commands with their names, argument hints and sources. Add `--json` to inspect the path and origin for each active definition and any definitions it shadows. The built-in `/help` command lists the same registry. Project files take precedence over personal files, and native Verona definitions take precedence over Claude definitions in the same scope.
