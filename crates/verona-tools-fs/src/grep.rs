@@ -1,4 +1,5 @@
-//! The grep tool: regular-expression search across the workspace.
+//! The grep tool searches across the workspace by regular expression or
+//! an optional Rust or Python structural pattern (#183).
 //!
 //! Owned by #83: Grep tool.
 //!
@@ -50,6 +51,7 @@ use ignore::types::{Types, TypesBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use verona_exec::env::{EnvError, Environment, EnvironmentKind, FileKind};
+use verona_syntax::structural::Query;
 use verona_tools::context::{CancellationToken, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
@@ -57,6 +59,7 @@ use verona_tools::tool::Tool;
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
 use crate::ignore::{IgnoreMatcher, IgnoreOptions, IgnoreStatus};
+use crate::structural::Dialect;
 use crate::text::{self, DecodeError};
 
 /// The name the grep tool is registered under.
@@ -217,6 +220,9 @@ Patterns use Rust regex syntax, the same as ripgrep. Escape metacharacters such 
 match stays within one line unless `multiline` is set; then `.` also matches newlines, so \
 `struct Foo \\{{.*?\\}}` can span several lines.
 
+Set `structural` to rust or python to search code with an ast-grep pattern such as \
+`old($A)`. Structural matches can span lines. Omit `literal` and `case_insensitive`.
+
 Narrow a search with `glob` (such as `*.rs` or `src/**/*.{{ts,tsx}}`, relative to `path`; a \
 leading `!` excludes instead) or `type` (a ripgrep file type such as rust, py, js, ts, go, \
 java or md).
@@ -236,6 +242,7 @@ Lines longer than {max_line_chars} characters are shortened.",
 #[serde(deny_unknown_fields)]
 struct GrepArgs {
     pattern: String,
+    structural: Option<Dialect>,
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
@@ -276,9 +283,10 @@ impl Tool for GrepTool {
         json!({
             "type": "object",
             "properties": {
+                "structural": Dialect::schema(),
                 "pattern": {
                     "type": "string",
-                    "description": "The regular expression to search for, in Rust regex syntax (as ripgrep uses). With `literal`, the exact text to search for.",
+                    "description": "The regular expression to search for, in Rust regex syntax (as ripgrep uses). With `literal`, the exact text to search for. With `structural`, a code pattern.",
                 },
                 "path": {
                     "type": "string",
@@ -400,12 +408,18 @@ fn capitalize(message: &str) -> String {
     })
 }
 
+#[derive(Debug)]
+enum Matcher {
+    Regex(RegexMatcher),
+    Structural(Dialect, Query),
+}
+
 /// A validated search, ready to run on a blocking thread.
 #[derive(Debug)]
 struct Search {
     read_filter: Option<Arc<dyn verona_tools::context::ReadPathFilter>>,
     mode: OutputMode,
-    matcher: RegexMatcher,
+    matcher: Matcher,
     multiline: bool,
     before: usize,
     after: usize,
@@ -432,7 +446,19 @@ impl Search {
         is_dir: bool,
         roots: Vec<PathBuf>,
     ) -> Result<Self, ToolError> {
-        let matcher = build_matcher(args)?;
+        let matcher = if let Some(language) = args.structural {
+            if args.case_insensitive || args.literal {
+                return Err(ToolError::invalid_arguments(
+                    "structural patterns cannot use literal or case_insensitive",
+                ));
+            }
+            Matcher::Structural(
+                language,
+                language.query(&text::normalize_line_endings(&args.pattern))?,
+            )
+        } else {
+            Matcher::Regex(build_matcher(args)?)
+        };
         let types = build_types(args.file_type.as_deref())?;
         let overrides = build_overrides(&target, args.glob.as_deref())?;
         let (before, after) = if args.output_mode == OutputMode::Content {
@@ -454,7 +480,7 @@ impl Search {
             read_filter: None,
             mode: args.output_mode,
             matcher,
-            multiline: args.multiline,
+            multiline: args.multiline || args.structural.is_some(),
             before,
             after,
             limit,
@@ -496,6 +522,10 @@ impl Search {
                     }
                 };
                 if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                    continue;
+                }
+                if matches!(&self.matcher, Matcher::Structural(language, _) if !language.accepts(entry.path()))
+                {
                     continue;
                 }
                 // A `glob` match overrides every ignore rule in the walker,
@@ -889,15 +919,15 @@ impl Run<'_> {
             binary: false,
             stopped: false,
         };
-        let result = match encoding {
-            None => self
-                .searcher
-                .search_path(&self.search.matcher, path, &mut sink),
-            Some(encoding) => self.search.searcher(Some(encoding)).search_path(
-                &self.search.matcher,
-                path,
-                &mut sink,
-            ),
+        let result = match &self.search.matcher {
+            Matcher::Regex(matcher) => match encoding {
+                None => self.searcher.search_path(matcher, path, &mut sink),
+                Some(encoding) => self
+                    .search
+                    .searcher(Some(encoding))
+                    .search_path(matcher, path, &mut sink),
+            },
+            Matcher::Structural(_, query) => sink.structural(path, query, self.search),
         };
         let FileSink {
             matching_lines,
@@ -1043,6 +1073,83 @@ struct FileSink<'a> {
     binary: bool,
     /// Whether the collector filled up during this file.
     stopped: bool,
+}
+
+impl FileSink<'_> {
+    /// Parse the whole bounded file once. A multiline node can intersect
+    /// several lines and several nodes can intersect the same line.
+    fn structural(&mut self, path: &Path, query: &Query, search: &Search) -> io::Result<()> {
+        let mut bytes = Vec::new();
+        let cap = search.max_multiline_file_bytes;
+        let size = File::open(path)?
+            .take(cap.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        if size as u64 > cap {
+            return Err(io::Error::other("file grew beyond structural search limit"));
+        }
+        let decoded = match text::decode(&bytes) {
+            Ok(value) if !value.lossy => value,
+            Ok(_) | Err(DecodeError::Binary(_)) => {
+                self.binary = true;
+                return Ok(());
+            }
+            Err(error) => return Err(io::Error::other(error)),
+        };
+        let source = decoded.normalized();
+        let ranges = query.ranges(&source).map_err(io::Error::other)?;
+        if self.collector.mode == OutputMode::FilesWithMatches {
+            self.matching_lines = usize::from(!ranges.is_empty());
+            return Ok(());
+        }
+        // Convert disjoint byte ranges to inclusive line intervals. Looking
+        // one interval ahead suffices to include leading context.
+        let (mut at, mut line) = (0, 0);
+        let mut intervals = ranges
+            .iter()
+            .map(|range| {
+                let first = line + source[at..range.start].matches('\n').count();
+                let matched = &source[range.clone()];
+                line = first + matched.matches('\n').count();
+                at = range.end;
+                (first, line - usize::from(matched.ends_with('\n')))
+            })
+            .peekable();
+        let mut after_until = 0;
+        for (i, text) in source.split_inclusive('\n').enumerate() {
+            if self.cancel.is_cancelled() {
+                break;
+            }
+            while intervals.peek().is_some_and(|&(_, end)| end < i) {
+                intervals.next();
+            }
+            let marker = match intervals.peek() {
+                Some(&(start, _)) if start <= i => {
+                    self.matching_lines += 1;
+                    after_until = i.saturating_add(search.after);
+                    ':'
+                }
+                next if (i > 0 && i <= after_until)
+                    || next.is_some_and(|&(start, _)| start <= i.saturating_add(search.before)) =>
+                {
+                    '-'
+                }
+                None => break,
+                _ => {
+                    self.collector.pending_break = search.before != 0 || search.after != 0;
+                    continue;
+                }
+            };
+            if self.collector.mode == OutputMode::Content
+                && !self
+                    .collector
+                    .push_line(self.path, i as u64 + 1, marker, text.as_bytes())
+            {
+                self.stopped = true;
+                break;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Sink for FileSink<'_> {
@@ -1248,6 +1355,38 @@ mod tests {
         let result = run(tool, dir, args).await;
         assert!(!result.is_error, "{}", result.joined_text());
         result.joined_text()
+    }
+
+    #[tokio::test]
+    async fn structural_matches_count_lines_once_and_respect_filters_context_and_pages() {
+        let repo = sample_repo();
+        repo.write("secrets/blocked.py", "old(0)");
+        repo.write("target/generated.py", "old(0)");
+        repo.write("other.txt", "old(1)");
+        repo.write(
+            "a.pyi",
+            "# first\nold(\n    value\n)\n# after\n\n# again\nold(a); old(b)\n",
+        );
+        let mut args = json!({"pattern":"old($A)", "structural":"python", "output_mode":"content", "context":1});
+        assert_eq!(
+            text(&tool(), &repo, args.clone()).await,
+            "a.pyi\n1-# first\n2:old(\n3:    value\n4:)\n5-# after\n--\n7-# again\n8:old(a); old(b)"
+        );
+        args["offset"] = json!(5);
+        assert_eq!(
+            text(&tool(), &repo, args.clone()).await,
+            "a.pyi\n7-# again\n8:old(a); old(b)"
+        );
+        args["offset"] = json!(0);
+        args["output_mode"] = json!("count");
+        assert!(
+            text(&tool(), &repo, args.clone())
+                .await
+                .starts_with("a.pyi:4\n")
+        );
+        args["glob"] = json!("**/*.pyi");
+        args["literal"] = json!(true);
+        assert!(run(&tool(), &repo, args).await.is_error);
     }
 
     #[tokio::test]

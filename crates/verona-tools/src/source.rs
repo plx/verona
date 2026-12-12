@@ -290,6 +290,10 @@ struct SourceTool {
 
 #[async_trait]
 impl Tool for SourceTool {
+    fn definition(&self) -> ToolDefinition {
+        // Preserve source metadata that is not part of a provider schema.
+        self.definition.clone()
+    }
     fn name(&self) -> &str {
         &self.definition.name
     }

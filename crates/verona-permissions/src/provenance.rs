@@ -32,10 +32,15 @@ pub enum Authority {
 impl Authority {
     /// Label a block from its shape, independently of any text it contains.
     #[must_use]
-    pub const fn of(block: &ContentBlock) -> Self {
+    pub fn of(block: &ContentBlock) -> Self {
         match block {
             ContentBlock::ToolResult(_) => Self::Untrusted(Source::Tool),
             ContentBlock::ServerToolResult(_) => Self::Untrusted(Source::ProviderTool),
+            ContentBlock::Opaque(item)
+                if item.provider == "openai" && item.raw["type"] == "web_search_call" =>
+            {
+                Self::Untrusted(Source::ProviderTool)
+            }
             ContentBlock::Document(_) => Self::Untrusted(Source::Document),
             _ => Self::Unspecified,
         }
@@ -124,6 +129,9 @@ mod tests {
         };
         for (item, source) in [
             (Item::assistant(vec![native.into()]), Source::ProviderTool),
+            (Item::assistant(vec![verona_content::block::OpaqueBlock::new(
+                "openai", json!({"type":"web_search_call", "action":{"type":"search","query":"reference"}})
+            ).into()]), Source::ProviderTool),
             (Item::user(vec![document.into()]), Source::Document),
         ] {
             let mut copy: Item =

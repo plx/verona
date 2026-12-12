@@ -24,7 +24,10 @@ Options:
           Plan JSON with model, split, policies and optional case selections
 
       --log <LOG>
-          Private append-only JSONL file. Required except for freeze
+          Private append-only JSONL file. Required except for freeze or native shadow replay
+
+      --shadow-records <SHADOW_RECORDS>
+          Saved observations from inspect approval-shadow. Offline development replay only
 
       --confirm <CONFIRM>
           Digest printed by freeze. Required for live runs and held-out scoring

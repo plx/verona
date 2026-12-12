@@ -82,11 +82,14 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[editing]` | `verona-tools-patch` | Per-model selection of patch or exact-replace editing. |
 | `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
 | `[prompt_cache]` | `verona-provider-anthropic` | Cache lifetime for Anthropic prompt breakpoints. |
+| `[chat_completions]` | `verona-provider-compat` | Host-only Chat Completions deployments, headers and model limits. |
+| `[web_search]` | `verona-tools-web` | Host permission for provider search and an optional SearXNG endpoint. |
 | `[mcp]` | `verona-mcp` | MCP server transports, enablement and tool filters. |
 
 <!-- END generated configuration sections -->
 
 For role definitions, model names and provider priority examples, see the [model roles guide](roles.md).
+For custom servers, see [Chat Completions providers](roles.md#chat-completions-providers).
 
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
 
@@ -122,7 +125,15 @@ With the Claude source enabled, Verona also reads `mcpServers` from the host's C
 
 Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root.
 
-Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. If the latest catalogue removes or changes a loaded tool, Verona refuses calls under the old definition. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
+Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. Verona refuses calls when the latest catalogue removes a tool or changes its input schema. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
+
+### Reviewing MCP tool changes
+
+Verona marks server descriptions and results as untrusted. A selected description counts as external evidence for `when_untrusted` rules even before the first call. Each tool description shown to the model fits within 4,096 UTF-8 bytes, including its warning and any truncation marker. A `description` string inside a schema that exceeds this limit causes the catalogue read to fail. The permission check fingerprints the complete text and both schemas, so a change beyond the displayed portion still counts.
+
+When you remember a tool approval, Verona binds it to that qualified name and description version. A new version needs explicit approval, even if a broader rule would normally allow the call. The approval prompt shows the changed description. Deny it if you cannot verify the change. Unattended sessions refuse the call. A change during approval prevents dispatch until the catalogue can be checked again.
+
+Existing name-only rules remain general policies. They have no saved description to compare across sessions. Within an epoch Verona also checks for changes against the frozen declaration. A description-only update can be approved without rewriting that declaration. Open a new session to show the updated definition to the model.
 
 ### Answering an MCP form
 
@@ -265,6 +276,45 @@ A domain is an exact hostname, an IP address, or a wildcard beginning with `*.`.
 
 Verona refuses URLs with embedded credentials. Keep sensitive data out of URLs, which appear in the tool call. Redirects require a separate request and permission check. The tool accepts UTF-8 HTML, Markdown or plain text, and requests uncompressed content. The operation times out after 15 seconds. Downloads over 1 MiB are rejected. The first 64 KiB of converted text is returned at a character boundary with a truncation notice if needed.
 
+## Web search
+
+Search is off by default. Enable either option or both in user or personal
+configuration. Project and checkout-local files cannot enable hosted search
+or choose a search service, even in a trusted checkout.
+
+```toml
+[web_search]
+hosted = true
+searxng_url = "https://search.example.org/search"
+```
+
+`hosted = true` lets a supported provider search during inference. Searches
+may incur provider charges and disclose queries to the provider and its
+search service. The provider cannot pause for individual approvals. Plan
+mode, any potentially applicable ask or deny rule for `web_search`, and a
+managed allow-only policy without an unrestricted managed grant all
+prevent hosted execution. This includes conditional rules and tool globs.
+
+Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
+for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
+searches per request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+for supported GPT models, including GPT-5.4 and GPT-6.2 Astra. Native
+results and citations retain their provider format when a session resumes.
+
+When hosted search is off or unavailable for the selected model or policy,
+Verona can offer the ordinary `web_search` tool. It sends one GET request
+with `q` and `format=json` to the configured [SearXNG API](https://docs.searxng.org/dev/search_api.html).
+Enable JSON output on that service. Use an HTTPS endpoint without
+credentials, a query or a fragment. For a local service, HTTP on a
+loopback IP also works. Redirects are refused. Queries are limited to
+512 characters, downloads to 1 MiB and requests to 15 seconds. The tool
+returns up to eight untrusted titles, URLs and snippets. In default mode
+it requires approval or a matching allow rule. Plan mode denies the call.
+
+An error from hosted search does not trigger a second search through the
+API. Changing either setting disables search on resume for the old epoch.
+Start a new session to use the new settings.
+
 ## Claude Code permission strings
 
 Use Claude Code rule strings in the `allow`, `ask` and `deny` arrays of a Verona configuration file. You can combine them with structured `permissions.rules`. All three use the same matcher, where denying a call takes precedence over asking, and asking takes precedence over allowing. Project and checkout-local files can restrict calls. A host-controlled layer or an explicitly trusted checkout can supply an allowance.
@@ -398,6 +448,10 @@ attempt outcomes and archive search, but full session bundles contain
 their input and output. Keep those bundles private.
 
 ## Offline decision rules
+
+To measure proposed tool actions without affecting permissions, see
+[private approval observation](testing/decision-evaluation.md#observe-a-session).
+Only host settings can enable `[decision.shadow]`. The CLI uses local rules.
 
 The `verona-decision` rules backend answers typed questions from the retained state of a decision point. Configure the rules in priority order. The first rule whose regular expressions match the question instructions and a state section, and whose option is among the question's labels, selects that option. An optional `section` restricts the state match to an exact section title. Matches stay within one section. Regular expressions search for substrings by default. Use `^` and `$` to match the entire input.
 

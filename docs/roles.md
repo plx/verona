@@ -36,11 +36,15 @@ The role views use the same host credential sources, Anthropic and OpenAI transp
 | `title` | Writes a short title for a session. | (none) | `utility` |
 | `classifier` | Answers a narrow question, such as whether a command is safe. | (none) | `utility` |
 
-Providers are tried in the order `anthropic`, then `openai`. Each one names a
-strong model for `main`, a mid-sized model for `child` and `compaction`, and
-its smallest current model for the utility roles. The exact models are in the
-data file, and every one of them is checked against the bundled model
-catalog by the crate's tests.
+The default provider order is `anthropic`, `openai`, then `google`. Each
+provider names a strong model for `main`, a mid-sized model for `child` and
+`compaction`, and a smaller model for the utility roles. The crate's tests
+check every preference against the bundled model catalog.
+
+Google defaults to Gemini 4 Carbon for `main`, Gemini 4 Neon for `child` and
+`compaction`, and Gemini 3.5 Flash-Lite for utility work. These preferences
+require a host with a Google transport. The CLI lists the models offline and
+skips Google during resolution when the transport is unavailable.
 
 ## Runtime provider health
 
@@ -184,9 +188,70 @@ role binding requires `shadow = true` and a decision-only fallback chain.
 Use `mode = "assist"` for this observation. Existing rules and human approval
 remain in charge even when the model is certain.
 
+## Chat Completions providers
+
+Use an API root that serves streaming [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/).
+Verona appends `/chat/completions` and sends the configured model ID unchanged.
+For a server you run locally, put the following in your **user configuration**
+and substitute the actual model ID and limits. Use a distinct provider name
+for each endpoint.
+
+```toml
+[chat_completions.lab]
+base_url = "http://127.0.0.1:8080/v1"
+auth = "none"
+headers = { "X-App" = "Verona" }
+
+[chat_completions.lab.models."company/demo:tag"]
+context_window = 32768
+output_limit = 4096
+tools = true
+
+[providers.priority]
+global = ["lab"]
+
+[providers.lab.roles.main]
+model = "company/demo:tag"
+params = { max_output_tokens = 2048, temperature = 0.25 }
+```
+
+Run `verona config validate`, then `verona models resolve main --explain`
+and `verona doctor` to check the configuration offline. The example restricts
+the provider list to `lab`. To send a real request, use `verona run "Read README.md"`.
+A hosted endpoint may charge for the request.
+
+For a service that requires a key, use HTTPS and omit `auth` to select
+the default `bearer` mode. Save a key with `verona credentials add lab` or
+name an environment variable in the host settings.
+
+```toml
+[credentials.lab]
+env = ["LAB_API_KEY"]
+```
+
+Only host settings can register an endpoint, set the authentication mode,
+declare deployment headers or describe a model's limits. Project files can
+express role preferences. Reserve `headers` for public metadata. Configuration
+inspection shows these values. Verona supplies the authorization header at
+dispatch and excludes deployment headers and credentials from the frozen body.
+The `none` mode skips credential lookup for that provider.
+
+A model already in the catalog needs no extra declaration. Explicit declarations
+set the limits for new sessions and default to text with tools disabled. Set
+`tools = true` only for models supporting function calls. The built-in main
+role requires them. Reopening a session preserves its saved catalog. The
+offline `models list` view continues to list the base catalog.
+
+This adapter supports a single streamed choice, text, function tools,
+interleaved argument fragments and trailing usage. It requests
+`stream_options.include_usage` and maps `max_output_tokens` to
+`max_completion_tokens`. The server must finish the choice and send
+`[DONE]`. Missing usage stays unknown. Explicit reasoning controls, native
+media and provider-specific tools are outside this portable subset.
+
 ## Provider rate limits
 
-Anthropic Messages and OpenAI Responses calls in the same Verona process share an admission queue for each provider, URL origin, and credential. On a fresh key, one call discovers the server's quotas before other sessions proceed. Quota headers on successful responses and status errors update request and token budgets. A retry delay on an HTTP 429 or 503 also applies to subsequent calls sharing that credential.
+Anthropic Messages, OpenAI Responses and Chat Completions calls in the same Verona process share an admission queue for each provider, URL origin, and credential. On a fresh key, one call discovers the server's quotas before other sessions proceed. Quota headers on successful responses and status errors update request and token budgets. A retry delay on an HTTP 429 or 503 also applies to subsequent calls sharing that credential.
 
 Admission reserves input tokens using the byte-count heuristic and output tokens using the request's output cap. An omitted output cap reserves 1,024 tokens. A call that exceeds a token bucket's full capacity returns a local rate-limit error immediately. The default queue wait is 30 seconds, including time spent behind other sessions. Cancelling a queued call releases its position. The error reaches the client before sending the request.
 

@@ -11,8 +11,10 @@
 | [Tool sources](../crates/verona-tools/README.md) | Tool registration, namespaces, trust and catalogue changes | [Tool framework](https://github.com/plx/verona/issues/21) |
 | [Local Agent Skills](../crates/verona-skills/README.md) | Skill discovery roots, manifest fields and validation | [Skills](https://github.com/plx/verona/issues/28) |
 | [Source outlines](../crates/verona-syntax/README.md) | Rust and Python symbols, byte ranges, grammar selection and linked size | [Syntax layer](https://github.com/plx/verona/issues/33) |
+| [File checkpoints](../crates/verona-checkpoint/README.md) | Snapshot, compare and explicitly restore selected files | [Checkpoints and Git](https://github.com/plx/verona/issues/37) |
 | [Platforms](platforms.md) | Supported hosts, CI coverage and native Windows gaps | [Workspace foundation](https://github.com/plx/verona/issues/4) |
 | [Dependency audit](dependency-audit.md) | License allowlist, RustSec advisories, and checks for release dependencies | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Decision evaluation](testing/decision-evaluation.md) | Approval rubric, frozen evidence and grouped evaluation cases | [Decision evaluation](https://github.com/plx/verona/issues/546) |
 | [Prompt regressions](testing/prompt-regressions.md) | Score headless tasks and compare decision contexts offline | [Test kit](https://github.com/plx/verona/issues/44) |
 | [Data model specification](spec/data-model.md) | Journal facts, context, scopes, invocations and immutable objects | [Session data model](https://github.com/plx/verona/issues/5) |
+| [Workspace references](workspace-references.md) | Attach file evidence to a checkpoint and report drift during rewind | [Session data model](https://github.com/plx/verona/issues/5) |

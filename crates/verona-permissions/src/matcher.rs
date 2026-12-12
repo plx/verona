@@ -18,7 +18,7 @@
 //!    it, [`Mode::Default`] applies instead.
 //! 2. A matching deny rule denies, in every mode.
 //! 3. In [`Mode::Plan`], a tool that is not read-only is denied.
-//! 4. A matching ask rule asks, in every mode.
+//! 4. A matching ask rule or changed MCP description asks, in every mode.
 //! 5. In [`Mode::Bypass`], the call is allowed.
 //! 6. A matching allow rule allows. When the ceiling sets
 //!    [`Ceiling::managed_allow_only`], only managed allow rules count.
@@ -102,6 +102,19 @@ pub struct ToolInfo {
     /// The tool runs a dialect outside the supported Bash grammar. Its
     /// command remains opaque to allow rules.
     pub opaque_shell: bool,
+    /// Server-controlled description and its relation to the active epoch.
+    pub mcp_description: Option<McpDescription>,
+}
+
+/// Host observations for re-approval, never populated from model arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpDescription {
+    /// Bounded, labelled description for display in an approval request.
+    pub text: String,
+    /// Fingerprint of the complete MCP tool description before capping it.
+    pub id: String,
+    /// The live description differs from the one in the frozen epoch.
+    pub changed: bool,
 }
 
 impl ToolInfo {
@@ -176,6 +189,14 @@ impl PathBases {
 /// Why a [`RuleSet`] could not be compiled.
 #[derive(Debug, thiserror::Error)]
 pub enum MatcherError {
+    /// Only an unconditional exact-name MCP allowance can remember a version.
+    #[error("rule {index} of the {layer} rules has an invalid MCP description binding")]
+    InvalidMcpDescription {
+        /// The rule's layer.
+        layer: Layer,
+        /// The rule's index within its layer.
+        index: usize,
+    },
     /// Observing untrusted data can only add restrictions.
     #[error(
         "rule {index} of the {layer} rules cannot allow a call based on untrusted observations"
@@ -279,6 +300,8 @@ pub enum Reason {
     ReadOnlyTool,
     /// No rule matched and the tool is not read-only.
     NotReadOnly,
+    /// A prior MCP approval or epoch declaration describes another version.
+    McpDescriptionChanged,
 }
 
 /// The answer for one tool call, with its explanation.
@@ -344,6 +367,12 @@ impl fmt::Display for Decision {
             }
             Reason::NotReadOnly => {
                 write!(f, "{effect}: no rule matched and `{tool}` is not read-only")?;
+            }
+            Reason::McpDescriptionChanged => {
+                write!(
+                    f,
+                    "{effect}: the MCP description of `{tool}` changed and needs a new approval"
+                )?;
             }
         }
         if self.mode != self.requested_mode {
@@ -519,6 +548,24 @@ impl Matcher {
         self.ceiling
     }
 
+    /// Whether an explicit host opt-in may delegate the tool to a provider.
+    /// The service cannot stop for approval or reveal its arguments before
+    /// execution. Any potentially applicable ask or deny therefore wins,
+    /// even one conditioned on an argument or an untrusted observation.
+    #[must_use]
+    pub fn permits_hosted(&self, name: &str) -> bool {
+        let mut permitted = !self.ceiling.managed_allow_only;
+        for rule in self.rules.iter().filter(|rule| rule.names(name)) {
+            if rule.matched.rule.effect != Effect::Allow {
+                return false;
+            }
+            if rule.matched.layer == Layer::Managed && rule.args.is_empty() {
+                permitted = true;
+            }
+        }
+        permitted
+    }
+
     /// The base directories, normalized.
     #[must_use]
     pub fn bases(&self) -> &PathBases {
@@ -547,6 +594,8 @@ impl Matcher {
             (Effect::Deny, Reason::PlanMode)
         } else if let Some(matched) = first(Effect::Ask) {
             (Effect::Ask, Reason::Rule(matched))
+        } else if self.mcp_description_changed(tool) {
+            (Effect::Ask, Reason::McpDescriptionChanged)
         } else if mode == Mode::Bypass {
             (Effect::Allow, Reason::BypassMode)
         } else if let Some(matched) = first(Effect::Allow) {
@@ -568,10 +617,36 @@ impl Matcher {
         }
     }
 
+    /// A prior allowance is evidence only for the exact version approved.
+    /// A changed definition needs approval even under a broader allow rule.
+    #[must_use]
+    pub fn mcp_description_changed(&self, tool: &ToolInfo) -> bool {
+        let Some(current) = tool.mcp_description.as_ref() else {
+            return false;
+        };
+        let mut changed = current.changed;
+        for candidate in &self.rules {
+            let rule = &candidate.matched.rule;
+            if let Some(id) = &rule.mcp_description_id
+                && matches!(&rule.tool, ToolSelector::Name(name) if name == &tool.name)
+                && (!self.ceiling.managed_allow_only || candidate.matched.layer == Layer::Managed)
+            {
+                if id == &current.id {
+                    return false;
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn first_match(&self, effect: Effect, tool: &ToolInfo, call: &Call<'_>) -> Option<MatchedRule> {
         let candidates = || {
             self.rules.iter().filter(|rule| {
                 rule.matched.rule.effect == effect
+                    && (rule.matched.rule.mcp_description_id.is_none()
+                        || rule.matched.rule.mcp_description_id.as_ref()
+                            == tool.mcp_description.as_ref().map(|d| &d.id))
                     && (!rule.matched.rule.when_untrusted
                         || self.observations == Observations::Present)
                     && (effect != Effect::Allow
@@ -676,16 +751,19 @@ impl Matcher {
 }
 
 impl CompiledRule {
+    fn names(&self, tool: &str) -> bool {
+        match &self.tool {
+            CompiledTool::Name(name) => name == tool,
+            CompiledTool::Glob(glob) => glob.is_match(tool),
+        }
+    }
+
     fn matches(&self, tool: &ToolInfo, call: &Call<'_>, command: &Command<'_>) -> bool {
         let effect = self.matched.rule.effect;
         if effect == Effect::Allow && matches!(command, Command::Opaque(_)) {
             return false;
         }
-        let tool_matches = match &self.tool {
-            CompiledTool::Name(name) => *name == tool.name,
-            CompiledTool::Glob(glob) => glob.is_match(&tool.name),
-        };
-        tool_matches
+        self.names(&tool.name)
             && self
                 .args
                 .iter()
@@ -746,6 +824,17 @@ fn compile_rule(
 ) -> Result<CompiledRule, MatcherError> {
     if rule.when_untrusted && rule.effect == Effect::Allow {
         return Err(MatcherError::UntrustedAllow { layer, index });
+    }
+    if let Some(id) = &rule.mcp_description_id
+        && (rule.effect != Effect::Allow
+            || !rule.args.is_empty()
+            || !matches!(&rule.tool, ToolSelector::Name(name) if name.starts_with("mcp__"))
+            || id.len() != 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    {
+        return Err(MatcherError::InvalidMcpDescription { layer, index });
     }
     let glob = |glob: String, literal_separator: bool| {
         GlobBuilder::new(&glob)
@@ -926,6 +1015,37 @@ mod tests {
     const WORKSPACE: &str = "/work/repo";
     const HOME: &str = "/home/me";
 
+    #[test]
+    fn delegated_tools_require_an_unrestricted_host_grant_within_the_ceiling() {
+        let allowed = |rules: &RuleSet| {
+            Matcher::new(rules, PathBases::default())
+                .unwrap()
+                .permits_hosted("web_search")
+        };
+        let mut rules = RuleSet::new();
+        assert!(allowed(&rules));
+        let wildcard = ToolSelector::glob("web_*");
+        let name = ToolSelector::name("web_search");
+        rules.set_ceiling(Ceiling {
+            managed_allow_only: true,
+            ..Default::default()
+        });
+        rules.push(Layer::User, Rule::allow(name.clone()));
+        rules.push(
+            Layer::Managed,
+            Rule::allow(name.clone()).with_arg(ArgPattern::field("query", "Rust")),
+        );
+        assert!(!allowed(&rules));
+        rules.push(Layer::Managed, Rule::allow(wildcard.clone()));
+        assert!(allowed(&rules));
+        for rule in [
+            Rule::ask(wildcard).when_untrusted(),
+            Rule::deny(name).with_arg(ArgPattern::field("query", "Rust")),
+        ] {
+            assert!(!allowed(&rules.clone().with(Layer::Project, rule)));
+        }
+    }
+
     fn matcher(rules: &RuleSet) -> Matcher {
         Matcher::new(rules, PathBases::new(WORKSPACE).with_home(HOME)).unwrap()
     }
@@ -966,6 +1086,7 @@ mod tests {
             Reason::AcceptEdits => "accept-edits",
             Reason::ReadOnlyTool => "read-only",
             Reason::NotReadOnly => "not-read-only",
+            Reason::McpDescriptionChanged => "mcp-description-changed",
         }
     }
 

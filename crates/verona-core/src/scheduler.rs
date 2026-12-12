@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::decisions::shadow;
 use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,9 +44,10 @@ use verona_permissions::approval::{
 use verona_permissions::matcher::{Decision, Matcher, MatcherError, PathBases, ToolInfo};
 use verona_permissions::mode::Mode;
 use verona_permissions::paths::{Access, PathPolicy, PathPolicyError, RootAccess};
-use verona_permissions::provenance::Observations;
+use verona_permissions::provenance::{Authority, Observations, Source};
 use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
+use verona_provider::request::{CanonicalRequest, ToolSpec};
 use verona_store::objects::Digest;
 use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
@@ -53,6 +55,7 @@ use verona_tools::context::{ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
+use verona_tools_web::search::WEB_SEARCH;
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
@@ -62,6 +65,8 @@ use crate::session::{EventDraft, SessionError};
 /// a headless approver that denies requests requiring a person.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
+    /// Optional private, observational approval sampling for this agent.
+    pub approval_shadow: Option<shadow::Config>,
     /// Shared read tracker for external file-change notices in local sessions.
     pub file_tracker: Option<Arc<verona_tools_fs::state::FileStateTracker>>,
     /// Optional local language servers for post-edit diagnostics.
@@ -90,6 +95,7 @@ pub struct SchedulerConfig {
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
+            approval_shadow: None,
             file_tracker: None,
             diagnostics: None,
             secrets: Arc::default(),
@@ -188,12 +194,14 @@ impl Pending<'_> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct ToolGrant {
-    remembered_tool_rule: RememberedRule,
+pub(crate) struct ToolGrant {
+    pub(crate) remembered_tool_rule: RememberedRule,
 }
 
 #[derive(Serialize)]
 struct Authorization<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp_description_id: Option<&'a str>,
     decision: &'a Decision,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<&'a ApprovalOutcome>,
@@ -224,9 +232,88 @@ struct RecordedResult<'a> {
     plan_update: Option<verona_tools_session::plan::Plan>,
 }
 
+/// Facts bound to the exact provider request that produced the calls.
+pub(crate) struct TurnPolicy {
+    observations: Observations,
+    local_search: bool,
+}
+
+impl TurnPolicy {
+    pub(crate) fn new(
+        request: &CanonicalRequest,
+        mut observations: Observations,
+        response: &verona_provider::event::DecodedResponse,
+    ) -> Self {
+        // The provider can see search results before proposing a local
+        // tool in this same response.
+        if response
+            .blocks
+            .iter()
+            .any(|block| Authority::of(block) == Authority::Untrusted(Source::ProviderTool))
+        {
+            observations = Observations::Present;
+        }
+        let local_search = request.preamble.tools.iter().any(
+            |tool| matches!(&tool.spec, ToolSpec::Function { name, .. } if name == WEB_SEARCH),
+        );
+        Self {
+            observations,
+            local_search,
+        }
+    }
+
+    fn resolve(
+        &self,
+        agent: &AgentLoop,
+        calls: &mut std::borrow::Cow<'_, [ToolCallBlock]>,
+    ) -> Result<std::collections::BTreeMap<usize, String>, LoopError> {
+        let mut refusals = agent.resolve_dispatch(calls)?;
+        refusals.extend(agent.resolve_skill_reads(calls));
+        if agent.setup.preamble.web_search.is_some() && !self.local_search {
+            for (index, call) in calls.iter().enumerate() {
+                if call.name == WEB_SEARCH {
+                    refusals.insert(
+                        index,
+                        "This invocation did not offer local web search.".into(),
+                    );
+                }
+            }
+        }
+        Ok(refusals)
+    }
+}
+
 impl AgentLoop {
+    pub(crate) fn select_web_search(
+        &self,
+        request: &mut CanonicalRequest,
+        adapter: &str,
+    ) -> Result<(), LoopError> {
+        let Some(search) = self.setup.preamble.web_search else {
+            return Ok(());
+        };
+        if !self.setup.tools.contains(WEB_SEARCH) {
+            request
+                .preamble
+                .tools
+                .retain(|tool| tool.spec.name() != WEB_SEARCH);
+            return Ok(());
+        }
+        let permitted = if search.hosted() && self.permission_mode()? != Mode::Plan {
+            let paths = self.tool_paths().map_err(ScheduleError::from)?;
+            Matcher::new(&self.tool_rules()?, self.rule_path_bases(paths.as_deref()))
+                .map_err(ScheduleError::from)?
+                .permits_hosted(WEB_SEARCH)
+        } else {
+            false
+        };
+        search.select(request, adapter, permitted);
+        Ok(())
+    }
+
     /// Sets the rules, approver and limits for subsequent tool batches.
     pub fn set_scheduler(&mut self, config: SchedulerConfig) {
+        self.approval_shadow = config.approval_shadow.clone().map(shadow::Queue::new);
         self.providers.register_secrets(&config.secrets);
         if !self
             .scheduler
@@ -246,7 +333,7 @@ impl AgentLoop {
         invocation: InvocationId,
         group: Option<ProtocolGroupId>,
         mut cause: EventRef,
-        observations: Observations,
+        policy: TurnPolicy,
     ) -> Result<Vec<OperationId>, LoopError> {
         let initial_top = self.top_attempt()?;
         let mut edited = false;
@@ -257,7 +344,7 @@ impl AgentLoop {
         // an approval changes the effective grants partway through the turn.
         let compile = |rules: &RuleSet| {
             Matcher::new(rules, bases.clone())
-                .map(|m| Arc::new(m.with_observations(observations)))
+                .map(|m| Arc::new(m.with_observations(policy.observations)))
                 .map_err(ScheduleError::from)
         };
         let mut matcher = compile(&rules)?;
@@ -267,8 +354,7 @@ impl AgentLoop {
             self.scheduler.spill.clone(),
         );
         let mut resolved = std::borrow::Cow::Borrowed(calls);
-        let mut refusals = self.resolve_dispatch(&mut resolved)?;
-        refusals.extend(self.resolve_skill_reads(&mut resolved));
+        let refusals = policy.resolve(self, &mut resolved)?;
         let calls = resolved.as_ref();
         let lifecycle = self.first_context_change(calls);
         let activation_first = lifecycle.is_some_and(|i| self.activation(&calls[i]));
@@ -288,13 +374,14 @@ impl AgentLoop {
                         cause,
                         &matcher,
                         paths.as_ref(),
-                        RequestSource::Tool(refusals.get(&index).map(String::as_str).or_else(
-                            || {
+                        RequestSource::Tool(
+                            &rules,
+                            refusals.get(&index).map(String::as_str).or_else(|| {
                                 (!activation_first && self.activation(call)).then_some(
                                     "Load the capability after the scope transition completes.",
                                 )
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .await?;
                 if let Some(rule) = op.granted_rule() {
@@ -493,6 +580,8 @@ impl AgentLoop {
         for op in pending {
             if op.decision.requested_mode != mode {
                 op.denied = Some("permission mode changed before dispatch".into());
+            } else if op.denied.is_none() && self.mcp_unavailable(&op.call.name) {
+                op.denied = Some("MCP catalogue changed before dispatch".into());
             }
         }
         Ok(self.steering.interrupted())
@@ -724,20 +813,13 @@ impl AgentLoop {
             attribution.policy_id = Some(crate::checks::policy_id());
         }
         let env = self.shared_environment();
-        let info = tool_info(&self.setup.tools, &call.name, env);
+        let mut info = tool_info(&self.setup.tools, &call.name, env);
+        info.mcp_description = self.mcp_description(&info.name);
         let mode = self.permission_mode()?;
         let state = self.session.state();
         let control_revision = state.controls.revision.or(state.session.created_by);
-        let refusal = match source {
-            RequestSource::Tool(reason) => reason,
-            RequestSource::Check => None,
-        };
-        let patch::Arguments {
-            args,
-            decision,
-            mut denied,
-            access,
-        } = self.checked_arguments(
+        let refusal = source.refusal();
+        let mut checked = self.checked_arguments(
             &info,
             call,
             matcher,
@@ -746,26 +828,27 @@ impl AgentLoop {
             mode,
         );
         let diagnostic_paths =
-            self.diagnostic_targets(call, access.as_ref(), env, paths, matcher, mode);
-        denied = self.tool_denial(
+            self.diagnostic_targets(call, checked.access.as_ref(), env, paths, matcher, mode);
+        checked.denied = self.tool_denial(
             invocation,
             &call.name,
-            refusal.map(str::to_owned).or(denied),
+            refusal.map(str::to_owned).or(checked.denied),
             diagnostic_paths
                 .first()
                 .is_some_and(|target| target.readable),
         );
+        self.observe_tool(source, &attribution, call, &info, &checked);
+        let patch::Arguments {
+            args,
+            decision,
+            mut denied,
+            access,
+        } = checked;
         let mut approval = None;
         if denied.is_none() && !self.steering.interrupted() {
-            match decision.effect {
-                Effect::Deny => denied = Some(decision.explanation()),
-                Effect::Ask => {
-                    let request =
-                        ApprovalRequest::new(id.to_string(), &info, &args, &decision, matcher);
-                    (approval, denied) = self.ask_for_call(invocation, &request, mode).await?;
-                }
-                Effect::Allow => {}
-            }
+            (approval, denied) = self
+                .resolve_permission(invocation, id, &info, &args, &decision, matcher)
+                .await?;
         }
         let mut at = self.record_authorization(
             call,
@@ -773,6 +856,7 @@ impl AgentLoop {
             cause,
             &attribution,
             Authorization {
+                mcp_description_id: info.mcp_description.as_ref().map(|d| d.id.as_str()),
                 decision: &decision,
                 approval: approval.as_ref(),
                 denial: denied.as_deref(),
@@ -817,6 +901,41 @@ impl AgentLoop {
         })
     }
 
+    fn observe_tool(
+        &mut self,
+        source: RequestSource<'_>,
+        attribution: &Attribution,
+        call: &ToolCallBlock,
+        info: &ToolInfo,
+        checked: &patch::Arguments,
+    ) {
+        if let RequestSource::Tool(rules, _) = source
+            && let Some(id) = attribution.operation_id
+            && let Some(invocation) = attribution.invocation_id
+            && let Some(queue) = &mut self.approval_shadow
+        {
+            queue.observe(
+                &mut self.session,
+                shadow::Proposal {
+                    id,
+                    invocation,
+                    call,
+                    checked: &checked.args,
+                    info,
+                    rules,
+                    decision: &checked.decision,
+                    prohibited: checked.denied.is_some(),
+                    environment: self
+                        .setup
+                        .environment
+                        .as_ref()
+                        .and_then(|e| e.downcast_ref()),
+                    secrets: &self.scheduler.secrets,
+                },
+            );
+        }
+    }
+
     fn tool_denial(
         &self,
         invocation: InvocationId,
@@ -832,6 +951,9 @@ impl AgentLoop {
         }
         if !self.setup.tools.contains(name) {
             return Some(format!("unknown tool {name}"));
+        }
+        if self.mcp_unavailable(name) {
+            return Some("the MCP tool is unavailable or changed since the epoch began".into());
         }
         initial
             .or_else(|| self.edit_denial(invocation, name))
@@ -1022,21 +1144,30 @@ impl AgentLoop {
         })
     }
 
-    async fn ask_for_call(
+    async fn resolve_permission(
         &mut self,
         invocation: InvocationId,
-        request: &ApprovalRequest,
-        mode: Mode,
+        id: OperationId,
+        info: &ToolInfo,
+        args: &Value,
+        decision: &Decision,
+        matcher: &Matcher,
     ) -> Result<(Option<ApprovalOutcome>, Option<String>), LoopError> {
+        match decision.effect {
+            Effect::Deny => return Ok((None, Some(decision.explanation()))),
+            Effect::Allow => return Ok((None, None)),
+            Effect::Ask => {}
+        }
+        let request = ApprovalRequest::new(id.to_string(), info, args, decision, matcher);
         let outcome = self
             .steering
             .wait(
                 &mut self.session,
                 Some(invocation),
-                self.scheduler.approvals.ask(request),
+                self.scheduler.approvals.ask(&request),
             )
             .await;
-        if self.permission_mode()? != mode {
+        if self.permission_mode()? != decision.requested_mode {
             return Ok((None, Some("permission mode changed during approval".into())));
         }
         let denial = outcome
@@ -1191,6 +1322,19 @@ impl AgentLoop {
         source_refs: Vec<SourceRef>,
     ) -> Result<NewEntry, SessionError> {
         let mut block = ToolResultBlock::new(op.call.id.clone(), result_blocks(result));
+        if let Some(tool) = self.setup.tools.get(&op.call.name)
+            && let verona_tools::registry::ToolOrigin::Mcp { server } = tool.origin()
+        {
+            // Label the projected result after truncation. Leave the receipt
+            // and structured payload intact, including resource responses.
+            block.content.insert(
+                0,
+                verona_content::block::ContentBlock::text(format!(
+                    "Untrusted MCP result from server {server}, tool {}.",
+                    tool.local_name()
+                )),
+            );
+        }
         block.is_error = result.is_error;
         let content_ref = self.session.put_json(&Item::user(vec![block.into()]))?;
         Ok(NewEntry::new(
@@ -1273,9 +1417,19 @@ impl AgentLoop {
     }
 }
 
+#[derive(Clone, Copy)]
 enum RequestSource<'a> {
     Check,
-    Tool(Option<&'a str>),
+    Tool(&'a RuleSet, Option<&'a str>),
+}
+
+impl<'a> RequestSource<'a> {
+    fn refusal(self) -> Option<&'a str> {
+        match self {
+            Self::Tool(_, reason) => reason,
+            Self::Check => None,
+        }
+    }
 }
 
 /// Structured-only results are rendered as JSON text when entering model
