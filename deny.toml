@@ -20,6 +20,7 @@ allow = [
 # These licenses are accepted for the named locked dependencies.
 exceptions = [
     { crate = "ar_archive_writer", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    { crate = "winx@0.36.5", allow = ["Apache-2.0 WITH LLVM-exception"] },
     { crate = "doctest-file@1.1.1", allow = ["0BSD"] },
     { crate = "recvmsg@1.0.0", allow = ["0BSD"] },
     { crate = "notify@9.0.0", allow = ["CC0-1.0"] },

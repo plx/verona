@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.98"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/plx/verona"
 publish = false
@@ -35,6 +35,10 @@ unused_workspace_dependencies = "allow"
 # 2026). Heavy dependencies (cloud SDKs, tree-sitter grammars, rmcp, Monty)
 # are added by the issues that need them, not here.
 [workspace.dependencies]
+# Host-side bindings to the isolated Monty worker (#210).
+monty-pool = "=1.7.0"
+monty-proto = "=1.7.0"
+monty-types = "=1.7.0"
 rmcp = { version = "=3.12.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 # Parsing and grammar bindings.
 ast-grep-core = "=0.51.3"

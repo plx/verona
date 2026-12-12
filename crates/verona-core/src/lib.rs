@@ -6,6 +6,7 @@
 pub mod api;
 pub mod budgets;
 pub mod capabilities;
+pub mod checkpoints;
 pub mod checks;
 mod commands;
 mod compaction;

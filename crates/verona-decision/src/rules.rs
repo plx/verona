@@ -65,7 +65,7 @@ impl RulesBackend {
         let section =
             config.section::<crate::local::DecisionSection<serde::de::IgnoredAny>>("decision")?;
         Ok(Self {
-            rules: section.map(|s| s.rules).unwrap_or_default(),
+            rules: section.map_or_default(|s| s.rules),
         })
     }
 
