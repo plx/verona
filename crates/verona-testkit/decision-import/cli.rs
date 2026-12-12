@@ -245,6 +245,73 @@ fn pairing_ignores_object_member_order_and_string_results_stay_ambiguous() {
 }
 
 #[test]
+fn a_managed_failure_can_emit_both_completion_events_in_either_order() {
+    let records = HOOKS.lines().collect::<Vec<_>>();
+    let unrelated = records[0];
+    let before = records[13];
+    let failed = records[14];
+    let ambiguous = before.replace(
+        r#""hook_event_name":"PreToolUse""#,
+        r#""hook_event_name":"PostToolUse","tool_response":"DEMO_PRIVATE_ERROR""#,
+    );
+    let mut exports = Vec::new();
+    for interrupt in [false, true] {
+        let failed = failed.replace("false", &interrupt.to_string());
+        for pair in [[&ambiguous, &failed], [&failed, &ambiguous]] {
+            let trial = Trial::new();
+            for event in [unrelated, pair[0], before, pair[1], pair[0], pair[1]] {
+                trial.capture(event);
+            }
+            let (corpus, report) = trial.checked(None);
+            assert_eq!(report["proposals"], 2);
+            assert_eq!(report["unknown_reviews"], 2);
+            assert_eq!(report["duplicates"], 2);
+            let outcome = if interrupt {
+                Outcome::Cancelled
+            } else {
+                Outcome::Failed
+            };
+            assert!(corpus.entries().any(|(c, _)| c.outcome == outcome));
+            exports.push(corpus);
+            // A structured success would contradict the observed failure.
+            trial.capture(&ambiguous.replace(r#""DEMO_PRIVATE_ERROR""#, "{}"));
+            assert!(!trial.export(None).status.success());
+        }
+        assert_eq!(exports.pop(), exports.pop());
+    }
+}
+
+#[test]
+fn interrupted_tail_preserves_previous_records_and_next_capture_recovers() {
+    let trial = Trial::new();
+    trial.capture(HOOKS.lines().next().unwrap());
+    let original = fs::read(&trial.log).unwrap();
+    let mut damaged = original.clone();
+    damaged.extend_from_slice(&original[..original.len() / 2]);
+    fs::write(&trial.log, &damaged).unwrap();
+    let (original_case, report) = trial.checked(None);
+    assert_eq!(report["interrupted_tail"], true);
+    assert_eq!(original_case.entries().len(), 1);
+    assert_eq!(fs::read(&trial.log).unwrap(), damaged);
+    trial.capture(HOOKS.lines().nth(2).unwrap());
+    let (next, report) = trial.checked(None);
+    assert_eq!(report["interrupted_tail"], false);
+    assert_eq!(next.entries().len(), 2);
+    assert!(fs::read(&trial.log).unwrap().starts_with(&original));
+    // An unrelated unterminated string and a corrupt committed record are
+    // outside the interrupted-append protocol.
+    for invalid in [b"unrelated".as_slice(), b"{\n"] {
+        let bad = [original.as_slice(), invalid].concat();
+        fs::write(&trial.log, &bad).unwrap();
+        assert!(!trial.export(None).status.success());
+        if !bad.ends_with(b"\n") {
+            trial.capture(HOOKS.lines().next().unwrap());
+            assert_eq!(fs::read(&trial.log).unwrap(), bad);
+        }
+    }
+}
+
+#[test]
 fn collection_is_silent_when_disabled_unavailable_or_given_unsupported_input() {
     let trial = Trial::new();
     let pre = HOOKS.lines().next().unwrap();

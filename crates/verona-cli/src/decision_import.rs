@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use clap::{Args, Subcommand};
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -61,7 +61,7 @@ fn collect(path: &Path) -> Result<()> {
         ensure!(metadata.is_file(), "expected a local observation file");
     }
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
+    options.create(true).read(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -76,12 +76,38 @@ fn collect(path: &Path) -> Result<()> {
             "expected a private file"
         );
     }
+    append(&mut file, row.len() as u64, |file| file.write_all(&row))
+}
+
+fn append(
+    file: &mut File,
+    size: u64,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<()> {
     file.lock()?;
+    let mut prior = file.metadata()?.len();
+    ensure!(prior <= FILE_LIMIT, "observation file full");
+    if prior != 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0];
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            file.rewind()?;
+            let records = limited(&mut *file, FILE_LIMIT)?;
+            prior = adapter::committed(&records)?.len() as u64;
+            file.set_len(prior)?;
+        }
+    }
     ensure!(
-        file.metadata()?.len().saturating_add(row.len() as u64) <= FILE_LIMIT,
+        prior.saturating_add(size) <= FILE_LIMIT,
         "observation file full"
     );
-    file.write_all(&row)?;
+    // Keep the exclusive lock through rollback. If a process exits before
+    // rollback, readers and the next writer recognize the unfinished tail.
+    if let Err(error) = write(file) {
+        file.set_len(prior)?;
+        return Err(error.into());
+    }
     Ok(())
 }
 
@@ -113,4 +139,23 @@ pub(crate) fn run(args: &ImportArgs, out: &mut impl Write) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_append_rolls_back_while_locked() {
+        let mut file = tempfile::tempfile().unwrap();
+        let original = b"committed\n";
+        file.write_all(original).unwrap();
+        let result = append(&mut file, 12, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::other("synthetic write failure"))
+        });
+        assert!(result.is_err());
+        file.rewind().unwrap();
+        assert_eq!(limited(file, MIB).unwrap(), original);
+    }
 }

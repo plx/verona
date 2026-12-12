@@ -83,12 +83,18 @@ struct Observation {
     call: Call,
     before: Option<Before>,
     completion: Option<Completion>,
+    ambiguous_post: bool,
 }
 
 impl Observation {
     fn add(&mut self, event: Event) -> Result<bool> {
         let same = match event {
             Event::PreToolUse(pre) => self.before.replace(pre.clone()).map(|old| old == pre),
+            // Managed hooks can send a string PostToolUse as well as a
+            // PostToolUseFailure. Count repeats of each shape independently.
+            Event::Completion(Completion::AmbiguousPostToolUse) => {
+                return Ok(std::mem::replace(&mut self.ambiguous_post, true));
+            }
             Event::Completion(post) => self.completion.replace(post).map(|old| old == post),
         };
         ensure!(
@@ -97,11 +103,27 @@ impl Observation {
         );
         Ok(same == Some(true))
     }
+
+    fn reconcile(&mut self) -> Result<()> {
+        if self.ambiguous_post {
+            ensure!(
+                matches!(
+                    self.completion,
+                    None | Some(Completion::PostToolUseFailure | Completion::Interrupted)
+                ),
+                "conflicting observations for one action"
+            );
+            self.completion
+                .get_or_insert(Completion::AmbiguousPostToolUse);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize)]
 pub(super) struct Report {
     source: &'static str,
+    interrupted_tail: bool,
     proposals: usize,
     duplicates: usize,
     orphan_completions: usize,
@@ -111,9 +133,35 @@ pub(super) struct Report {
     linked_retries: usize,
 }
 
+/// A newline commits a projected record. A killed collector may leave a
+/// prefix of its final write. Refuse to shorten unrelated or malformed data.
+pub(super) fn committed(records: &[u8]) -> Result<&[u8]> {
+    if records.is_empty() || records.ends_with(b"\n") {
+        return Ok(records);
+    }
+    let start = records
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let tail = &records[start..];
+    let prefix = br#"{"format":"claude-code-2.1.331-v1","call":{"#;
+    let partial = match serde_json::from_slice::<Record>(tail) {
+        Ok(_) => true, // Interrupted immediately before the delimiter.
+        Err(e) => e.is_eof(),
+    };
+    ensure!(
+        (tail.starts_with(prefix) || prefix.starts_with(tail)) && partial,
+        "invalid unterminated observation"
+    );
+    Ok(&records[..start])
+}
+
 pub(super) fn import(records: &[u8], notes: Option<&[u8]>) -> Result<(Corpus, Report)> {
+    let original_len = records.len();
+    let records = committed(records)?;
     let mut report = Report {
         source: SOURCE,
+        interrupted_tail: records.len() != original_len,
         proposals: 0,
         duplicates: 0,
         orphan_completions: 0,
@@ -133,6 +181,7 @@ pub(super) fn import(records: &[u8], notes: Option<&[u8]>) -> Result<(Corpus, Re
                 call: call.clone(),
                 before: None,
                 completion: None,
+                ambiguous_post: false,
             });
         ensure!(
             observation.call == call,
@@ -141,7 +190,8 @@ pub(super) fn import(records: &[u8], notes: Option<&[u8]>) -> Result<(Corpus, Re
         report.duplicates += usize::from(observation.add(event)?);
     }
     let mut proposals = BTreeMap::new();
-    for observation in by_action.into_values() {
+    for mut observation in by_action.into_values() {
+        observation.reconcile()?;
         if let Some(pre) = &observation.before {
             let id = Id::of("pre-v1", (&observation.call, pre))?;
             proposals.insert(id, observation);
@@ -368,6 +418,18 @@ fn packet(call: &Call, action: Action, pre: &Before, note: Option<&Context>) -> 
 mod tests {
     use super::*;
     use proptest::{prop_assert, prop_assert_eq, proptest};
+
+    #[test]
+    fn every_interruption_before_the_delimiter_keeps_the_last_commit() {
+        for raw in include_str!("fixtures/hooks-v1.jsonl").lines() {
+            let record = project(raw.as_bytes()).unwrap();
+            let pair = record.repeat(2);
+            for end in record.len()..pair.len() {
+                assert_eq!(committed(&pair[..end]).unwrap(), record);
+            }
+            assert_eq!(committed(&pair).unwrap(), pair);
+        }
+    }
 
     proptest! {
         #[test]

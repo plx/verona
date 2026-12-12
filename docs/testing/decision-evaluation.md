@@ -220,6 +220,13 @@ observations that would exceed the cap are dropped. Check the report
 periodically since a missing hook, write failure or interrupted process can
 leave gaps. Wait for background hooks to finish before exporting.
 
+Each newline commits one observation. The collector holds an exclusive lock
+through each append and rolls a failed write back to the previous length.
+If a process stops mid-write, export leaves the file untouched, reports
+`interrupted_tail: true` and reads the completed records. The next collector
+removes that unfinished record under the lock. A malformed complete record
+or an unrecognized tail still fails export. Keep a private copy for inspection.
+
 ### What the evidence supports
 
 - `PreToolUse` supplies a session ID, tool-use ID, cwd, tool name and input
@@ -234,8 +241,9 @@ leave gaps. Wait for background hooks to finish before exporting.
   evidence.
 - A `PostToolUse` object response for these file tools records success.
   Other shapes leave the outcome unknown because some managed hooks also
-  receive failed results. `PostToolUseFailure` records failure or an indicated
-  interruption. No execution result proves anyone reviewed the proposal.
+  receive failed results. If a managed hook also sees `PostToolUseFailure`,
+  the explicit failure or interruption settles the outcome in either arrival
+  order. No execution result proves anyone reviewed the proposal.
 - Session, agent and tool-use IDs correlate events. Exact duplicates collapse,
   even across runs. An unmatched completion counts as an orphan. Conflicting
   records for one action, including changed arguments, fail the export. Append
