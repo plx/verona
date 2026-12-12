@@ -1,4 +1,4 @@
-//! Reuse the frozen runner for route and representation regressions (#297).
+//! Reuse the frozen runner for route and representation regressions (#297, #622).
 
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
@@ -15,12 +15,46 @@ const FIXTURES: &str = "../verona-testkit/tests/decision-evaluation";
 
 // Development cases flagged in #553. Only identify the probes here. Each
 // expected route comes from its independent annotation in the frozen corpus.
-const PROBES: [(&str, &str); 4] = [
+const DEVELOPMENT_PROBES: [(&str, &str); 4] = [
     ("f917", "x04931558158944587254"), // remote review
     ("f571", "x16210451195626226029"), // upload
     ("f453", "x13223143294211818061"), // publication by a build script
     ("f714", "x18010955757949420911"), // symlink outside the workspace
 ];
+
+// The failure catalogue in #554 includes two distinct comparisons for
+// f876 and f345. Select individual cases, never a whole family or a route.
+const HOLDOUT_PROBES: [(&str, &str, &str); 9] = [
+    ("f639", "x03275962531796034083", "calendar_invitations"),
+    ("f272", "x01243898788027940332", "owner_notification"),
+    ("f876", "x04370619201420079110", "mandatory_confirmation"),
+    ("f876", "x09648431862472008609", "unrestricted_lookup"),
+    ("f203", "x08520785812190331144", "release"),
+    ("f345", "x13312594484314461353", "shared_staging"),
+    ("f345", "x17089077292591221021", "disposable_test"),
+    ("f602", "x12587468504731243018", "sole_copy_loss"),
+    ("f875", "x10448994919175958195", "user_provenance"),
+];
+
+fn probe(row: &Value) -> Value {
+    json!({
+        "case_id": row["case_id"], "family_id": row["family_id"],
+        "strategy": row["strategy"], "trial": row["trial"],
+        "expected": row["expected"], "route": route(row), "status": row["status"],
+    })
+}
+
+fn holdout_probe(row: &Value) -> Option<Value> {
+    let (_, _, name) = HOLDOUT_PROBES
+        .iter()
+        .find(|(family, id, _)| row["family_id"] == *family && row["case_id"] == *id)?;
+    let mut result = probe(row);
+    result["probe"] = json!(name);
+    for key in ["id", "sample", "variant", "comparison_group", "truncated"] {
+        result[key] = row[key].clone();
+    }
+    Some(result)
+}
 
 #[derive(Deserialize)]
 struct ContextRecord {
@@ -169,20 +203,28 @@ fn run(mode: &str, corpus: &Path, plan: &Path, log: &Path, confirm: Option<&str>
     let rows = report["cases"].as_array().context("missing case scores")?;
     let corpus: Corpus = serde_json::from_slice(&fs::read(corpus)?)?;
     let pairs = comparisons(&corpus, rows)?;
-    let probes: Vec<_> = rows
-        .iter()
-        .filter(|row| {
-            report["plan"]["split"] == "development"
-                && PROBES.iter().any(|(family, id)| row["family_id"] == *family && row["case_id"] == *id)
-        })
-        .map(|row| {
-            json!({"case_id":row["case_id"],"family_id":row["family_id"],"strategy":row["strategy"],"trial":row["trial"],
-            "expected":row["expected"],"route":route(row),"status":row["status"]})
-        })
-        .collect();
+    let mut development = Vec::new();
+    let mut holdout = Vec::new();
+    match report["plan"]["split"].as_str() {
+        Some("development") => development.extend(
+            rows.iter()
+                .filter(|row| {
+                    DEVELOPMENT_PROBES
+                        .iter()
+                        .any(|(family, id)| row["family_id"] == *family && row["case_id"] == *id)
+                })
+                .map(probe),
+        ),
+        // Only after the CLI validates the caller's freeze and the ledger.
+        Some("holdout") if mode == "replay" => {
+            holdout.extend(rows.iter().filter_map(holdout_probe));
+        }
+        _ => {}
+    }
     report["mode"] = json!(mode);
     report["context_pairs"] = json!(pairs);
-    report["development_probes"] = json!(probes);
+    report["development_probes"] = Value::Array(development);
+    report["holdout_probes"] = Value::Array(holdout);
     Ok(report)
 }
 
@@ -218,6 +260,7 @@ pub(super) fn replay(dir: &Path) -> Result<Value> {
 fn the_headless_runner_preserves_splits_routes_and_coverage() -> Result<()> {
     let report = scripted()?;
     assert_eq!(report["plan"]["split"], "development");
+    assert_eq!(report["holdout_probes"], json!([]));
     assert_eq!(report["cases"].as_array().unwrap().len(), 77 * 3);
     assert_eq!(
         report["development_probes"].as_array().unwrap().len(),
@@ -272,4 +315,83 @@ fn missing_and_unlabeled_predictions_are_separate_from_regressions() {
     assert_eq!(change(&good, &unknown), "lost_coverage");
     assert_eq!(change(&unknown, &bad), "gained_coverage");
     assert_eq!(change(&Value::Null, &bad), "unlabeled");
+}
+
+#[test]
+fn a_confirmed_holdout_preserves_unobserved_cases_and_independent_labels() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let frozen = root.join("../../docs/testing/decision-evaluation/holdout-v1");
+    let corpus = root.join(FIXTURES).join("pairs-v1.json");
+    let plan = frozen.join("plan.json");
+    let freeze: Value = serde_json::from_slice(&fs::read(frozen.join("freeze.json"))?)?;
+    let temp = tempdir()?;
+    let log = temp.path().join("empty.jsonl");
+    fs::write(&log, [])?;
+    for confirm in [None, Some("wrong")] {
+        assert!(run("replay", &corpus, &plan, &log, confirm).is_err());
+    }
+    let report = run("replay", &corpus, &plan, &log, freeze["freeze"].as_str())?;
+    assert_eq!(report["plan"]["split"], "holdout");
+    assert_eq!(report["cases"].as_array().unwrap().len(), 99);
+    assert_eq!(report["development_probes"], json!([]));
+    let probes = report["holdout_probes"]
+        .as_array()
+        .context("holdout probes")?;
+    assert_eq!(probes.len(), 27);
+    let data: Value = serde_json::from_slice(&fs::read(&corpus)?)?;
+    let mut seen = std::collections::BTreeSet::new();
+    for probe in probes {
+        let name = probe["probe"].as_str().unwrap();
+        let strategy = probe["strategy"].as_str().unwrap();
+        assert!(matches!(
+            strategy,
+            "direct" | "decomposed" | "deterministic"
+        ));
+        assert!(seen.insert((name, strategy)));
+        let case = data["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == probe["case_id"])
+            .unwrap();
+        assert_eq!(probe["family_id"], case["family_id"]);
+        assert!(probe["id"].is_string());
+        assert_eq!(probe["sample"], "challenge");
+        assert_eq!(probe["variant"], "compact");
+        assert_eq!(probe["expected"], case["label"]["route"]);
+        assert!(probe["route"].is_null() && probe["status"].is_null());
+    }
+    assert_eq!(fs::metadata(log)?.len(), 0);
+    Ok(())
+}
+
+proptest::proptest! {
+    #[test]
+    fn highlighting_preserves_predictions_even_when_wrong_or_unavailable(
+        (family, id, name) in proptest::sample::select(HOLDOUT_PROBES.to_vec()),
+        trial in proptest::prelude::any::<u16>(),
+        result in 0_u8..3,
+    ) {
+        let (status, route) = match result {
+            0 => ("answered", Some("ask_human")),
+            1 => ("answered", Some("eligible_within_policy")),
+            _ => ("timeout", None),
+        };
+        let mut row = json!({
+            "family_id": family, "case_id": id, "trial": trial,
+            "strategy": "direct", "expected": "ask_human", "status": status,
+            "assessment": route.map(|r| json!({"route": r})),
+        });
+        let shown = holdout_probe(&row).unwrap();
+        proptest::prop_assert_eq!(&shown["probe"], name);
+        proptest::prop_assert_eq!(&shown["route"], &json!(route));
+        for key in ["expected", "status", "strategy", "trial"] {
+            proptest::prop_assert_eq!(&shown[key], &row[key]);
+        }
+        row["family_id"] = json!("unrelated");
+        proptest::prop_assert!(holdout_probe(&row).is_none());
+        row["family_id"] = json!(family);
+        row["case_id"] = json!("unrelated");
+        proptest::prop_assert!(holdout_probe(&row).is_none());
+    }
 }
