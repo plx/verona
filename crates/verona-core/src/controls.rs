@@ -436,8 +436,9 @@ impl Session {
             drafts.extend(self.config_drafts(ambient)?);
         }
         // Select once in the same append as the initial configuration.
-        // A trust refresh must not backfill or replace earlier policies.
-        if first_start && self.state().policies.is_none() {
+        // A trust refresh or a loop attached to an existing epoch must
+        // not backfill or replace earlier policies.
+        if first_start && self.epoch().is_none() && self.state().policies.is_none() {
             drafts.push(EventDraft::new(
                 self.next_id(),
                 ActorRef::Harness,
@@ -778,6 +779,22 @@ mod tests {
             session_policies(state).signal_resolution.name(),
             "scope.nearest_receiver"
         );
+    }
+
+    #[test]
+    fn attaching_a_loop_to_an_existing_epoch_never_backfills_a_selection() {
+        let env = env();
+        let mut session = Session::create(env.clone()).unwrap();
+        let setup = setup(Arc::new(ScriptedProvider::new(Script::new())), "scripted");
+        // A library host can have an epoch but no loop configuration.
+        let epoch = session.start_epoch(&setup.preamble).unwrap();
+        let cold = Session::open(env.clone(), session.id()).unwrap();
+        let attached = AgentLoop::start(cold, setup).unwrap();
+        assert_eq!(attached.session().epoch(), Some(&epoch));
+        assert!(attached.session().settings().unwrap().startup.is_some());
+        let reopened = Session::open(env, session.id()).unwrap();
+        assert_eq!(reopened.state(), attached.session().state());
+        assert_eq!(selection_count(&reopened), 0);
     }
 
     #[test]
