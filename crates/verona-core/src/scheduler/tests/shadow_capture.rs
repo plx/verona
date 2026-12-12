@@ -15,6 +15,8 @@ use verona_decision::{
 };
 use verona_permissions::approval::RememberScope;
 
+mod snap;
+
 fn settings() -> shadow::Settings {
     shadow::Settings {
         revision: "fixture-v1".into(),
