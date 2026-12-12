@@ -52,6 +52,8 @@ Every request names a local file so Verona can select the workspace, language an
 
 For a position-based operation, Verona resolves the named declaration with the server's document outline or uses a unique whole-name match. To select a specific textual match, add `"occurrence": 2` for the second occurrence in source order. Lines and UTF-16 columns in the output start at one. End positions are exclusive.
 
+For call hierarchies, `path` and `range` locate each returned symbol. The ranges in `call_sites` belong to `caller_path`. An outgoing call can point to a callee declared in another file. If the caller has more than 200 sites for that call, `call_sites_truncated` is true.
+
 Verona checks the `lsp` and `read` rules for the requested file. It filters returned locations to readable workspace files and withholds an edit proposal if any of its targets are inaccessible. The tool returns untrusted evidence. It never executes a server command or applies the suggested changes. To use a proposal, have Verona make the change through its ordinary editing tools and permission checks.
 
 Source files must be UTF-8 and at most 2 MiB. Queries have a 30-second deadline. Lists report truncation beyond 200 items. Oversized edits and results above 128 KiB fail without returning a partial edit.

@@ -143,25 +143,31 @@ async fn hierarchy(
     params: Value,
     operation: Operation,
 ) -> Result<Value, ToolError> {
-    let mut items = ask::<request::CallHierarchyPrepare>(client, params)
+    let items = ask::<request::CallHierarchyPrepare>(client, params)
         .await?
         .unwrap_or_default();
-    if items.is_empty() {
-        return Ok(json!({"items":[],"truncated":false}));
-    }
-    if items.len() != 1 || scope.visible(&items[0].uri).is_none() {
-        return Err(ToolError::failed(
-            "The server did not return a unique accessible call hierarchy item.",
-        ));
-    }
-    let params = json!({"item":items.pop()});
+    let unavailable =
+        || ToolError::failed("The server did not return a unique accessible call hierarchy item.");
+    let prepared = match items.as_slice() {
+        [] => return Ok(json!({"items":[],"truncated":false})),
+        [item] => item,
+        _ => return Err(unavailable()),
+    };
+    let prepared_path = scope.visible(&prepared.uri).ok_or_else(unavailable)?;
+    let params = json!({"item":prepared});
+    let incoming = operation == Operation::IncomingCalls;
     let render = |item: CallHierarchyItem, sites: Vec<Range>| {
+        let path = scope.visible(&item.uri)?;
+        // LSP fromRanges always use the caller's document. For outgoing
+        // calls that is the prepared item, which can differ from the query.
+        let caller = if incoming { &path } else { &prepared_path };
         Some(json!({
-            "path":scope.visible(&item.uri)?, "name":item.name, "range":span(item.selection_range),
+            "path":path, "name":item.name, "range":span(item.selection_range),
+            "caller_path":caller, "call_sites_truncated":sites.len() > LIMIT,
             "call_sites":sites.into_iter().take(LIMIT).map(span).collect::<Vec<_>>()
         }))
     };
-    Ok(if operation == Operation::IncomingCalls {
+    Ok(if incoming {
         let entries = ask::<request::CallHierarchyIncomingCalls>(client, params)
             .await?
             .unwrap_or_default();

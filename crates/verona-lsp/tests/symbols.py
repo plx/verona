@@ -74,11 +74,15 @@ while (msg := receive()) is not None:
         else:
             send({"contents": {"kind": "markdown", "value": "A greeting."}})
     elif method == "textDocument/prepareCallHierarchy":
-        send([item])
+        target = f"{sibling}/prepared.sym" if "--redirect-caller" in sys.argv else uri
+        send([{**item, "uri": blocked if "--deny-caller" in sys.argv else target}])
     elif method in ("callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"):
         assert params["item"]["data"] == "keep-opaque"
         edge = "from" if method.endswith("incomingCalls") else "to"
-        send([{edge: {**item, "name": edge, "uri": other}, "fromRanges": [span(1, 0)]}])
+        site = span(2 if edge == "from" else 1, 0)
+        sites = [site] * (201 if "--many-sites" in sys.argv else 1)
+        send([{edge: {**item, "name": edge, "uri": other}, "fromRanges": sites},
+              {edge: {**item, "name": "hidden", "uri": blocked}, "fromRanges": [site]}])
     elif method == "textDocument/rename":
         target = blocked if params["newName"] == "forbidden" else other
         send({"changes": {uri: [{"range": selection, "newText": params["newName"]}],

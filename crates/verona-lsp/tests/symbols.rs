@@ -48,6 +48,7 @@ impl Fixture {
         let source = root.join("names #1.sym");
         fs::write(&source, SOURCE).expect("source");
         fs::write(root.join("other.sym"), "\n\ngreet()\n").expect("other");
+        fs::write(root.join("prepared.sym"), "def body():\ngreet()\n").expect("prepared caller");
         fs::write(root.join("denied.sym"), "hidden").expect("denied");
         let defs=serde_json::from_value(json!({"fixture":{
             "command":"python3","args":[concat!(env!("CARGO_MANIFEST_DIR"),"/tests/symbols.py"),mode],
@@ -123,13 +124,47 @@ async fn symbol_name_selects_the_declaration_and_filters_secondary_locations() {
         .query(json!({"operation":"workspace_symbols","symbol":"greet"}))
         .await;
     assert_eq!(workspace["items"].as_array().unwrap().len(), 1);
-    for (operation, edge) in [("incoming_calls", "from"), ("outgoing_calls", "to")] {
+}
+
+#[tokio::test]
+async fn call_sites_belong_to_the_caller_even_if_preparation_selected_a_different_file() {
+    let f = Fixture::new("--redirect-caller");
+    for (operation, edge, caller, line) in [
+        ("outgoing_calls", "to", "prepared.sym", 2),
+        ("incoming_calls", "from", "other.sym", 3),
+    ] {
         let hierarchy = f
             .query(json!({"operation":operation,"symbol":"greet"}))
             .await;
-        assert_eq!(hierarchy["items"][0]["name"], edge);
-        assert_eq!(hierarchy["items"][0]["path"], "other.sym");
+        let entry = &hierarchy["items"][0];
+        assert_eq!(hierarchy["items"].as_array().unwrap().len(), 1);
+        assert_eq!(entry["name"], edge);
+        assert_eq!(entry["path"], "other.sym");
+        assert_eq!(entry["caller_path"], caller);
+        assert_eq!(entry["call_sites_truncated"], false);
+        assert_eq!(
+            entry["call_sites"][0]["start"],
+            json!({"line":line,"column":1})
+        );
     }
+    let many = Fixture::new("--many-sites");
+    let calls = many
+        .query(json!({"operation":"outgoing_calls","symbol":"greet"}))
+        .await;
+    assert_eq!(calls["items"][0]["call_sites_truncated"], true);
+    assert_eq!(
+        calls["items"][0]["call_sites"].as_array().unwrap().len(),
+        200
+    );
+    let denied = Fixture::new("--deny-caller");
+    let args = json!({"operation":"outgoing_calls","symbol":"greet","path":"names #1.sym"});
+    assert!(
+        denied
+            .tools
+            .try_call(NAME, &denied.ctx, args)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
