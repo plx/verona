@@ -1,0 +1,79 @@
+{
+  "contract": "verona.provider-smoke.v1",
+  "provider": "anthropic",
+  "requested_model": "claude-haiku-5-5",
+  "source": {
+    "kind": "synthetic"
+  },
+  "cassette": {
+    "version": 1,
+    "interactions": [
+      {
+        "request": {
+          "method": "POST",
+          "path": "/v1/messages",
+          "headers": [
+            [
+              "anthropic-version",
+              "2026-10-21"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "accept",
+              "*/*"
+            ]
+          ],
+          "body": "{\"model\":\"claude-haiku-5-5\",\"max_tokens\":128,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Reply with the word red.\"}]}],\"stream\":true}"
+        },
+        "response": {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "text/event-stream"
+            ]
+          ],
+          "chunks": [
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-haiku-5-5\",\"stop_reason\":null,\"usage\":{\"input_tokens\":23,\"output_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "POST",
+          "path": "/v1/messages",
+          "headers": [
+            [
+              "anthropic-version",
+              "2026-10-21"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "accept",
+              "*/*"
+            ]
+          ],
+          "body": "{\"model\":\"claude-haiku-5-5\",\"max_tokens\":128,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Reply with the word blue.\"}]}],\"stream\":true}"
+        },
+        "response": {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "text/event-stream"
+            ]
+          ],
+          "chunks": [
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-haiku-5-5\",\"stop_reason\":null,\"usage\":{\"input_tokens\":23,\"output_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+          ]
+        }
+      }
+    ]
+  }
+}

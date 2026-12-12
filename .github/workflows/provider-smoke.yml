@@ -1,0 +1,90 @@
+name: Provider contract smoke
+
+on:
+  schedule:
+    - cron: '43 6 * * 3'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verona-provider-smoke
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: vars.VERONA_PROVIDER_SMOKE_ENABLED == 'true' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - name: Require a current provider-specific spending window
+        id: select
+        env:
+          ANTHROPIC: ${{ vars.VERONA_SMOKE_ANTHROPIC_UNTIL }}
+          OPENAI: ${{ vars.VERONA_SMOKE_OPENAI_UNTIL }}
+          GEMINI: ${{ vars.VERONA_SMOKE_GEMINI_UNTIL }}
+          SUBQ: ${{ vars.VERONA_SMOKE_SUBQ_UNTIL }}
+          JEV: ${{ vars.VERONA_SMOKE_JEV_UNTIL }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time
+          now = int(time.time())
+          selected = []
+          for name in ("ANTHROPIC", "OPENAI", "GEMINI", "SUBQ", "JEV"):
+              until = os.environ.get(name)
+              if not until:
+                  continue
+              if not until.isascii() or not until.isdecimal() or not 60 <= int(until) - now <= 518400:
+                  raise SystemExit(f"Invalid or expired approval for {name}")
+              selected.append({"provider": name.lower(), "key": f"VERONA_SMOKE_{name}_KEY", "until": until})
+          if not selected:
+              raise SystemExit("No provider has a spending window")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("matrix=" + json.dumps({"include": selected}), file=output)
+          PY
+
+  smoke:
+    needs: plan
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: Smoke (${{ matrix.provider }})
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Compile and verify the offline contracts without credentials
+        id: build
+        run: |
+          set -euo pipefail
+          binary="$(cargo test --locked -p verona-testkit --test provider_smoke --no-run --message-format=json |
+            jq -er 'select(.reason == "compiler-artifact" and .target.name == "provider_smoke" and .profile.test) | .executable | strings')"
+          test -x "$binary"
+          "$binary"
+          echo "binary=$binary" >> "$GITHUB_OUTPUT"
+      - name: Exercise two approved requests
+        working-directory: ${{ runner.temp }}
+        env:
+          SMOKE_TEST: ${{ steps.build.outputs.binary }}
+          VERONA_SMOKE_ENABLED: ${{ vars.VERONA_PROVIDER_SMOKE_ENABLED }}
+          VERONA_SMOKE_PROVIDER: ${{ matrix.provider }}
+          VERONA_SMOKE_UNTIL: ${{ matrix.until }}
+          VERONA_SMOKE_KEY: ${{ secrets[matrix.key] }}
+        run: |
+          set -euo pipefail
+          test ! -e provider-smoke.json
+          "$SMOKE_TEST" --ignored --exact schedule::live
+          test -s provider-smoke.json
+      - name: Retain the sanitized cassette for manual review
+        uses: actions/upload-artifact@v7
+        with:
+          name: provider-smoke-${{ matrix.provider }}
+          path: ${{ runner.temp }}/provider-smoke.json
+          if-no-files-found: error
+          retention-days: 7

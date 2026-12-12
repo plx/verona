@@ -29,6 +29,11 @@ http-body-util = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
+verona-decision = { workspace = true, features = ["replay"] }
+verona-provider-anthropic = { workspace = true }
+verona-provider-openai = { workspace = true }
+verona-provider-compat = { workspace = true }
 bolero = { workspace = true }
 verona-skills = { workspace = true }
 verona-syntax = { workspace = true, features = ["bash"] }

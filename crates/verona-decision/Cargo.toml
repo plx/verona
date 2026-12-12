@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Loopback clients with fixed dummy credentials for adapter replay (#298).
+replay = []
+
 [dependencies]
 blake3 = { workspace = true }
 futures = { workspace = true }
