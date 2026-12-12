@@ -7276,6 +7276,7 @@ dependencies = [
  "verona-tools-patch",
  "verona-tools-session",
  "verona-tools-web",
+ "wiremock",
 ]
 
 [[package]]
@@ -7351,14 +7352,18 @@ name = "verona-hooks"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures",
  "proptest",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",
  "verona-content",
  "verona-exec",
  "verona-model",
+ "verona-provider",
  "verona-tools",
+ "wiremock",
 ]
 
 [[package]]
