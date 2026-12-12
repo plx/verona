@@ -724,13 +724,18 @@ impl AgentLoop {
             }
         }
         let facts = scope_tools::shown_inputs(&self.session, invocation, command)?;
-        let action = call.propose(
+        let mut action = call.propose(
             &self.session,
             answer.as_ref(),
             standing,
             refusal.as_deref(),
             facts,
         )?;
+        if action.replaces_result
+            && let Some(skill) = &call.skill
+        {
+            self.grant_scoped_skill(skill, &mut action.events)?;
+        }
         self.settle(
             op,
             group,

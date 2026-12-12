@@ -11,10 +11,14 @@ const MARKER: &str = "Private guide instructions.";
 const EXTRA: &str = "Check each fixture carefully. ";
 
 fn install(f: &Fixture, extra: usize) -> Discovery {
+    install_skill(f, extra, "")
+}
+
+fn install_skill(f: &Fixture, extra: usize, metadata: &str) -> Discovery {
     let directory = f.0.join("skills");
     std::fs::create_dir_all(directory.join("guide")).expect("create package");
     let source = format!(
-        "---\nname: guide\ndescription: Test package\n---\n{MARKER}\n{}",
+        "---\nname: guide\ndescription: Test package\n{metadata}---\n{MARKER}\n{}",
         EXTRA.repeat(extra)
     );
     std::fs::write(directory.join("guide/SKILL.md"), source).expect("write guide");
@@ -223,9 +227,20 @@ async fn a_second_opening_in_the_same_response_stays_outside_the_first_scope() {
 
 #[tokio::test]
 async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
+    use verona_model::control::GrantScope;
     let f = Fixture::new();
+    let mut policy = permissions();
     let id = {
-        let skills = install(&f, 1);
+        let skills = install_skill(&f, 1, "allowed-tools: Read\n");
+        let mut config = verona_config::load::Loader::new()
+            .flag(format!(
+                "permissions.skill_grants=[{{manifest={},allow='Read'}}]",
+                json!(skills.skills[0].path)
+            ))
+            .load()
+            .unwrap();
+        config.set_workspace_trusted(true);
+        policy.skill_grants = verona_skills::grants::Policy::from_config(&config, &f.0).unwrap();
         let provider = ScriptedProvider::new(
             Script::new()
                 .turn(enter("guide"))
@@ -233,13 +248,18 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
         );
         let engine = f
             .builder_with_catalog(provider, true, &[], Some(&skills))
-            .permissions(permissions())
+            .permissions(policy.clone())
             .interactive_approvals()
             .build();
         let h = engine.open(start()).unwrap();
         h.submit(message(&h)).await.unwrap();
         approve_lifecycle(&h, &["scope_enter"]).await;
         h.wait_idle().await.unwrap();
+        let state = h.reader().state().unwrap();
+        let attempt_id = state.context.stack().unwrap().top().unwrap().attempt_id;
+        let grants = state.grants.active().collect::<Vec<_>>();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].scope, GrantScope::Attempt { attempt_id });
         h.id()
     };
     std::fs::remove_file(f.0.join("skills/guide/SKILL.md")).unwrap();
@@ -247,7 +267,7 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
         ScriptedProvider::new(Script::new().turn(finish()).turn(Turn::new().text("Done.")));
     let engine = f
         .configured_builder(provider.clone(), true)
-        .permissions(permissions())
+        .permissions(policy)
         .interactive_approvals()
         .build();
     let h = engine
@@ -267,6 +287,7 @@ async fn resume_preserves_the_opening_and_frozen_body_until_finish() {
     .unwrap();
     approve_lifecycle(&h, &["scope_finish"]).await;
     h.wait_idle().await.unwrap();
+    assert_eq!(h.reader().state().unwrap().grants.active().count(), 0);
     provider.assert_finished();
     let requests = provider.canonical_requests();
     assert!(Matcher::contains_text(MARKER).matches(&requests[0]));
