@@ -1,0 +1,71 @@
+{
+  "contract": "verona.provider-smoke.v1",
+  "provider": "gemini",
+  "requested_model": "gemini-3.5-flash-lite",
+  "source": {
+    "kind": "synthetic"
+  },
+  "cassette": {
+    "version": 1,
+    "interactions": [
+      {
+        "request": {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "accept",
+              "text/event-stream"
+            ]
+          ],
+          "body": "{\"contents\":[{\"parts\":[{\"text\":\"Reply with the word red.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":128}}"
+        },
+        "response": {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "text/event-stream"
+            ]
+          ],
+          "chunks": [
+            "data: {\"modelVersion\":\"gemini-3.5-flash-lite\",\"responseId\":\"turn\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"x\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":1,\"totalTokenCount\":13}}\n\n"
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "POST",
+          "path": "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "accept",
+              "text/event-stream"
+            ]
+          ],
+          "body": "{\"contents\":[{\"parts\":[{\"text\":\"Reply with the word blue.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":128}}"
+        },
+        "response": {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "text/event-stream"
+            ]
+          ],
+          "chunks": [
+            "data: {\"modelVersion\":\"gemini-3.5-flash-lite\",\"responseId\":\"turn\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"x\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":1,\"totalTokenCount\":13}}\n\n"
+          ]
+        }
+      }
+    ]
+  }
+}

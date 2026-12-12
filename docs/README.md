@@ -22,6 +22,7 @@
 | [Dependency audit](dependency-audit.md) | License allowlist, RustSec advisories, and checks for release dependencies | [Release tooling](https://github.com/plx/verona/issues/46) |
 | [Decision evaluation](testing/decision-evaluation.md) | Approval rubric, frozen evidence and grouped evaluation cases | [Decision evaluation](https://github.com/plx/verona/issues/546) |
 | [Prompt regressions](testing/prompt-regressions.md) | Score headless tasks and compare decision contexts offline | [Test kit](https://github.com/plx/verona/issues/44) |
+| [Provider smoke tests](testing/provider-smoke.md) | Approve a limited live check and review offline replay candidates | [Test kit](https://github.com/plx/verona/issues/44) |
 | [Harbor adapter](../bench/harbor/README.md) | Run Verona in Linux tasks and collect each trial's journal | [Benchmark adapter](https://github.com/plx/verona/issues/45) |
 | [Data model specification](spec/data-model.md) | Journal facts, context, scopes, invocations and immutable objects | [Session data model](https://github.com/plx/verona/issues/5) |
 | [Workspace references](workspace-references.md) | Attach file evidence to a checkpoint and report drift during rewind | [Session data model](https://github.com/plx/verona/issues/5) |
