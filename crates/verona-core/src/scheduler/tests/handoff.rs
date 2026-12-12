@@ -268,3 +268,35 @@ async fn interruption_or_a_repeated_plan_control_supersedes_a_pending_answer() {
         }
     }
 }
+
+#[tokio::test]
+async fn older_epochs_cannot_invoke_a_new_plan_handoff() {
+    let script = Script::new()
+        .turn(save())
+        .turn(submit())
+        .turn(Turn::new().text("done"));
+    let mut agent = agent_with_preamble(
+        script,
+        vec![Arc::new(PlanTool), Arc::new(SubmitPlan)],
+        None,
+        |prompt, tools| {
+            let mut preamble = RequestPreamble::assemble(prompt, tools);
+            preamble
+                .base
+                .tools
+                .retain(|entry| entry.spec.name() != SUBMIT_PLAN);
+            preamble
+        },
+    );
+    agent
+        .session_mut()
+        .set_control(Control::PermissionMode {
+            mode: PermissionMode::Plan,
+        })
+        .unwrap();
+    let review = answer(&mut agent, true);
+    let run = agent.run().await.unwrap();
+    assert_eq!(recorded(&agent, run.operations[1])["is_error"], true);
+    assert!(review.requests.lock().unwrap().is_empty());
+    assert_eq!(agent.permission_mode().unwrap(), Mode::Plan);
+}
