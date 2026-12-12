@@ -58,3 +58,6 @@ Logging:
 
       --log-file <PATH>
           Write logs to this file instead of standard error
+
+      --otel-traces-endpoint <URL>
+          Export live session metadata to this full OTLP/HTTP traces endpoint

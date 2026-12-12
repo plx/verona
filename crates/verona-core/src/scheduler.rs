@@ -309,12 +309,17 @@ impl TurnPolicy {
         }
     }
 
-    fn resolve(
+    async fn resolve(
         &self,
-        agent: &AgentLoop,
+        agent: &mut AgentLoop,
         calls: &mut std::borrow::Cow<'_, [ToolCallBlock]>,
+        invocation: InvocationId,
+        cause: EventRef,
     ) -> Result<std::collections::BTreeMap<usize, String>, LoopError> {
         let mut refusals = agent.resolve_dispatch(calls)?;
+        agent
+            .before_tool_hooks(calls, invocation, cause, &mut refusals)
+            .await?;
         refusals.extend(agent.resolve_skill_reads(calls));
         // No sibling proposed under read-only authority may run using
         // the new mode. Context transitions can reorder the final call.
@@ -406,13 +411,11 @@ impl AgentLoop {
                 .map_err(ScheduleError::from)
         };
         let mut matcher = compile(&rules)?;
-        let spiller = Spiller::new(
-            self.session.env().store.clone(),
-            Arc::new(HeuristicEstimator::default()),
-            self.scheduler.spill.clone(),
-        );
+        let spiller = self.result_spiller();
         let mut resolved = std::borrow::Cow::Borrowed(calls);
-        let refusals = policy.resolve(self, &mut resolved)?;
+        let refusals = policy
+            .resolve(self, &mut resolved, invocation, cause)
+            .await?;
         let calls = resolved.as_ref();
         let lifecycle = self.first_context_change(calls);
         let activation_first = lifecycle.is_some_and(|i| self.activation(&calls[i]));
@@ -492,6 +495,14 @@ impl AgentLoop {
             );
         }
         Ok(operations)
+    }
+
+    fn result_spiller(&self) -> Spiller {
+        Spiller::new(
+            self.session.env().store.clone(),
+            Arc::new(HeuristicEstimator::default()),
+            self.scheduler.spill.clone(),
+        )
     }
 
     fn settle_dispatched(
@@ -1129,7 +1140,17 @@ impl AgentLoop {
         mode: Mode,
         cause: EventRef,
     ) -> ToolContext {
-        let context = ToolContext::new(id.to_string());
+        let mut context = ToolContext::new(id.to_string());
+        if let Some(trace) = &self.session.trace
+            && let Some(tool) = self.setup.tools.get(name)
+            && matches!(
+                tool.origin(),
+                verona_tools::registry::ToolOrigin::Mcp { .. }
+            )
+            && let Some(parent) = trace.traceparent(id)
+        {
+            context = context.with_traceparent(parent);
+        }
         if self.questions.interactive()
             && self.has_frozen_builtin(verona_tools_session::ask_user::NAME)
             && let Some(tool) = self.setup.tools.get(name)

@@ -6,7 +6,7 @@ from pathlib import Path
 
 mode = sys.argv[1]
 capabilities = {"resources": {}, "prompts": {}}
-if mode == "mixed":
+if mode in ("mixed", "trace"):
     capabilities["tools"] = {}
 if Path("replace").exists():
     capabilities = {"tools": {}}
@@ -17,6 +17,11 @@ for line in sys.stdin:
     params = request.get("params", {})
     with Path("methods").open("a", encoding="utf-8") as output:
         print(method, file=output)
+    if mode == "trace" and method in ("tools/call", "resources/list", "resources/read"):
+        meta = params.get("_meta", {})
+        assert "baggage" not in meta and "tracestate" not in meta
+        with Path("parents").open("a", encoding="utf-8") as output:
+            print(meta.get("traceparent", "none"), file=output)
     if method == "server/discover":
         result = {
             "resultType": "complete", "supportedVersions": ["2026-07-28"],
@@ -83,6 +88,8 @@ for line in sys.stdin:
                 {"role": "user", "content": {"type": "text", "text": text}},
                 {"role": "assistant", "content": {"type": "image", "mimeType": "image/png", "data": "AA=="}},
             ]}
+    elif method == "tools/call" and mode == "trace":
+        result = {"content": [{"type": "text", "text": "private-output"}]}
     elif method == "tools/list":
         assert "tools" in capabilities
         name = "verona_read_resource" if Path("replace").exists() else "echo"
