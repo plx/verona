@@ -16,6 +16,28 @@ use verona_store::{
     schema::StoreOptions,
 };
 
+fn scope_agent(writer: Session, adapter: Arc<ScriptedProvider>, model: ModelConfig) -> AgentLoop {
+    let setup = LoopSetup {
+        adapter,
+        credentials: Credentials::None,
+        tools: Arc::new(ToolRegistry::new()),
+        preamble: RequestPreamble::default(),
+        environment: None,
+        config: LoopConfig::new(model).with_max_iterations(std::num::NonZeroUsize::MIN),
+    }
+    .with_scope_tools()
+    .expect("install scope tools");
+    let mut agent = AgentLoop::start(writer, setup).expect("start scope session");
+    let mut scheduler = SchedulerConfig::default();
+    for name in ["scope_enter", "scope_finish"] {
+        scheduler
+            .rules
+            .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
+    }
+    agent.set_scheduler(scheduler);
+    agent
+}
+
 #[tokio::test]
 async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() {
     let dir = tempfile::tempdir().unwrap();
@@ -50,24 +72,7 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
             .turn(Turn::new().tool_call("end", "scope_finish", json!({"narrative":"Verified."}))),
     ));
     let model = ModelConfig::new("demo");
-    let setup = LoopSetup {
-        adapter: provider.clone(),
-        credentials: Credentials::None,
-        tools: Arc::new(ToolRegistry::new()),
-        preamble: RequestPreamble::default(),
-        environment: None,
-        config: LoopConfig::new(model.clone()).with_max_iterations(std::num::NonZeroUsize::MIN),
-    }
-    .with_scope_tools()
-    .unwrap();
-    let mut agent = AgentLoop::start(writer, setup).unwrap();
-    let mut scheduler = SchedulerConfig::default();
-    for name in ["scope_enter", "scope_finish"] {
-        scheduler
-            .rules
-            .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
-    }
-    agent.set_scheduler(scheduler);
+    let mut agent = scope_agent(writer, provider.clone(), model.clone());
     agent.submit(&Item::text(Role::User, "Inspect")).unwrap();
     agent.run().await.unwrap();
     let reader = agent.session().reader();
