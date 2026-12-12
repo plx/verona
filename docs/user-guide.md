@@ -303,6 +303,8 @@ the tool list they started with.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
+The user-request position keeps the latest user message on the selected path. A later harness notice or message from another session leaves that position unchanged. If the path contains no user request, neither tool offers a cut by that name.
+
 When a scope tool cuts the live context, the journal records an estimate in
 `context.transition_committed`. The `cost.tokens_billed_again` field counts
 previously sent items that lose cache coverage, move with a carried
