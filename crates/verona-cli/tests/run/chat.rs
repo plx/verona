@@ -254,3 +254,156 @@ async fn a_streamed_refusal_reaches_the_client_and_cold_conversation_history() {
             .any(|m| m["role"] == "assistant" && m["content"] == "No thanks.")
     );
 }
+
+fn small_window(req: &wiremock::Request, turn: usize) -> ResponseTemplate {
+    let body: Value = req.body_json().expect("profiled chat body");
+    assert_eq!(body["max_tokens"], 512);
+    assert!(body.get("max_completion_tokens").is_none());
+    let declared = |name: &str| {
+        body["tools"]
+            .as_array()
+            .expect("declared tools")
+            .iter()
+            .any(|t| t["function"]["name"] == name)
+    };
+    assert!(declared("read") && declared("tool_search") && declared("call_tool"));
+    assert!(!declared("list") && !declared("grep"));
+    let rows = body["messages"].as_array().expect("conversation");
+    let result = |id: &str| {
+        rows.iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == id)
+            .expect("recorded result")["content"]
+            .as_str()
+            .expect("result text")
+    };
+    let call = |id: &str, name: &str, arguments: Value| {
+        frame(
+            &json!({"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]}),
+            Some("tool_calls"),
+        )
+    };
+    let response = match turn {
+        0 => frame(
+            &json!({"tool_calls":[{"type":"function","function":{"name":"read","arguments":"{\"path\":\"input.txt\"}"}}]}),
+            Some("tool_calls"),
+        ),
+        1 => {
+            assert!(result("local-reply-0").contains("local fixture"));
+            frame(&json!({"content":"Read locally."}), Some("stop"))
+        }
+        2 => call("find", "tool_search", json!({"query":"list"})),
+        3 => {
+            assert!(result("find").contains("list"));
+            call(
+                "list-1",
+                "call_tool",
+                json!({"name":"list","arguments":{"depth":1}}),
+            )
+        }
+        4 => {
+            assert!(result("list-1").contains("input.txt"));
+            frame(&json!({"content":"Listed."}), Some("stop"))
+        }
+        _ => panic!("unexpected dispatch"),
+    };
+    ResponseTemplate::new(200).set_body_raw(response + "data: [DONE]\n\n", "text/event-stream")
+}
+
+#[tokio::test]
+async fn discovery_is_explicit_and_the_profile_reaches_a_real_run() {
+    let f = Fixture::new();
+    let server = MockServer::start().await;
+    let base = format!("{}/v1", server.uri());
+    Mock::given(method("GET"))
+        .and(path("/api/ps"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[
+            {"model":"company/demo:tag","context_length":8192}
+        ]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let found = success(command(&f, "models").args([
+        "discover",
+        "--server",
+        "ollama",
+        "--base-url",
+        &base,
+        "--json",
+    ]))
+    .await;
+    assert_eq!(
+        found,
+        json!({"profile":"ollama","models":[{"id":"company/demo:tag","context_window":8192,"suggested_output_limit":2048}]})
+    );
+    let host = f.0.join("home/config/config.toml");
+    assert!(!host.exists());
+    config(&f, &server.uri(), "none", true);
+    let settings = std::fs::read_to_string(&host)
+        .unwrap()
+        .replace("/deploy/v1", "/v1")
+        .replace("auth=", "profile=\"ollama\"\nauth=")
+        .replace(
+            "context_window=256000\noutput_limit=4096",
+            "context_window=8192",
+        )
+        .replace("temperature=0.25", "max_output_tokens=512");
+    std::fs::write(&host, &settings).unwrap();
+    let resolved = success(command(&f, "models").args(["resolve", "main", "--json"])).await;
+    assert_eq!(resolved["provider"], "lab");
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |req: &wiremock::Request| {
+            small_window(req, turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        })
+        .expect(5)
+        .mount(&server)
+        .await;
+    std::fs::write(f.0.join("input.txt"), "local fixture").unwrap();
+    let run = success(command(&f, "run").args(["Read input.txt", "--output-format", "json"])).await;
+    assert_eq!(run["text"], "Read locally.");
+    // A fresh process should preserve the epoch's tool partition, even
+    // when a new session would now have the full preamble.
+    let id = run["session"].as_str().unwrap();
+    std::fs::write(
+        &host,
+        settings.replace("context_window=8192", "context_window=32768"),
+    )
+    .unwrap();
+    let resumed =
+        success(command(&f, "sessions").args(["resume", id, "--prompt", "List files.", "--json"]))
+            .await;
+    assert_eq!(resumed["text"], "Listed.");
+    // A window too small for even the fixed preamble must fail before POST.
+    std::fs::write(
+        &host,
+        settings.replace("context_window=8192", "context_window=1024"),
+    )
+    .unwrap();
+    let too_small = command(&f, "run").arg("Hello").output().await.unwrap();
+    assert!(!too_small.status.success());
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 6);
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.headers.contains_key("authorization"))
+    );
+    for invalid in [
+        settings.replace("profile=\"ollama\"", ""),
+        settings.replace("context_window=8192", "context_window=1"),
+        settings.replace(
+            "context_window=8192",
+            "context_window=8192\noutput_limit=8192",
+        ),
+        settings.replace(&base, "https://example.invalid/v1"),
+    ] {
+        std::fs::write(&host, invalid).unwrap();
+        let out = command(&f, "config")
+            .arg("validate")
+            .output()
+            .await
+            .unwrap();
+        assert!(!out.status.success());
+    }
+}
