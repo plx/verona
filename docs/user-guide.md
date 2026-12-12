@@ -251,6 +251,14 @@ Use the ordinary `read` tool with a path such as `skill://guide/references/check
 
 ## Work inside a scope
 
+Before the first epoch, the engine records a `policy.selected` event in
+each new session, including child sessions. It names the versioned policies
+for scope boundaries, approval, signal resolution, result projection,
+context pressure and capability loading. An after-edit check records a
+separate selection for its repair scope and headline projection. These
+records describe how Verona ran. They grant no permissions. Reopening a
+session preserves its recorded choices and leaves older history intact.
+
 Engine clients can call `LoopSetup::with_scope_tools` before creating a session to advertise scope operations to the model. Pass a setup with the same tools when reopening the session. Tool permission rules and the session's lifecycle approval mode both apply. Under manual approval the client must answer the lifecycle request.
 
 When the advertised `scope_enter` schema includes `skill`, a single call
@@ -294,6 +302,15 @@ repair checks keep their own completion criteria. Older sessions retain
 the tool list they started with.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
+
+When a scope tool cuts the live context, the journal records an estimate in
+`context.transition_committed`. The `cost.tokens_billed_again` field counts
+previously sent items that lose cache coverage, move with a carried
+correction or reappear in a selected native trace. The optional
+`cost.bound_content_dropped` list identifies original entries whose
+provider-bound content leaves the live path. A zero estimate is explicit.
+Older events can lack an estimate entirely. Use `verona usage` for
+provider-reported token counts.
 
 ### Continue under hard context pressure
 
@@ -562,8 +579,17 @@ From the project that owns the session, use the context view to see the current 
 
 ```sh
 verona inspect context
+verona inspect scopes
 verona inspect scopes --json
 ```
+
+The scopes view shows each attempt’s goal or brief, its narrative and the
+available result projections. The context view shows the projection selected
+for that revision. Both commands display plain scope text on a single line,
+escaping control characters. Mixed content and unrecognized fields stay
+visible in their stored form. Add `--json` to retain the original scope
+strings, including serialized content items. Context estimates still use
+the recorded projection.
 
 These views default to the most recently used session in the project. Supply `--session` to choose another session or `-C` to locate the project from another directory. The example commands assume `verona` is on your `PATH`. For a local build, use `./target/debug/verona`.
 
