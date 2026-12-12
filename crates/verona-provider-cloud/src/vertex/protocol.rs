@@ -41,27 +41,51 @@ pub(super) fn prepare(
 
     // Vertex puts the publisher model in the path and the API version
     // inside the Messages body. The remaining JSON pointers are unchanged.
-    let mut prepared = lower::lower(request)?;
+    let mut prepared = lower::lower_with_manual_tools(request)?;
     let mut body: Map<String, Value> =
         serde_json::from_slice(&prepared.body).map_err(|e| encode(&e))?;
     if body.contains_key("anthropic_version") || body.contains_key("anthropic_beta") {
         return Err(unsupported("reserved Vertex Messages field"));
+    }
+    for message in body["messages"].as_array().into_iter().flatten() {
+        check_content(&message["content"])?;
     }
     body.remove("model");
     body.insert("anthropic_version".into(), Value::from(API_VERSION));
     prepared
         .headers
         .retain(|(key, _)| key != "anthropic-version");
-    if prepared
-        .headers
-        .iter()
-        .any(|(key, value)| key != "anthropic-beta" || http::HeaderValue::from_str(value).is_err())
-    {
+    if prepared.headers.iter().any(|(key, value)| {
+        key != "anthropic-beta"
+            || http::HeaderValue::from_str(value).is_err()
+            || value
+                .split(',')
+                .any(|v| v.trim().starts_with("inline-tools-"))
+    }) {
         return Err(unsupported("invalid Vertex Messages header"));
     }
     prepared.body = serde_json::to_vec(&body).map_err(|e| encode(&e))?.into();
     prepared.adapter = adapter;
     Ok(prepared)
+}
+
+// Inspect only content positions. Tool arguments and schemas are user data,
+// even when they happen to have fields named type or source.
+fn check_content(content: &Value) -> Result<(), LowerError> {
+    for block in content.as_array().into_iter().flatten() {
+        match block["type"].as_str() {
+            Some("image" | "document")
+                if matches!(block["source"]["type"].as_str(), Some("url" | "file")) =>
+            {
+                return Err(unsupported(
+                    "Vertex Claude requires inline images and documents",
+                ));
+            }
+            Some("tool_result") => check_content(&block["content"])?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn invalid() -> ProviderError {

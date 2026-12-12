@@ -13,14 +13,14 @@ use proptest::prelude::*;
 use serde_json::{Value, json};
 use tokio::process::Command;
 use verona_content::{
-    block::{ContentBlock, ToolResultBlock},
+    block::{ContentBlock, DocumentBlock, ImageBlock, MediaSource, ToolCallBlock, ToolResultBlock},
     item::{Item, Role},
 };
 use verona_provider::{
     adapter::{Change, Secret},
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::ProxyConfig,
-    request::{Provenance, RequestItem, ToolDefinition},
+    request::{Provenance, RequestItem, ToolDefinition, ToolLoad},
 };
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -574,4 +574,145 @@ async fn transient_sdk_errors_remain_retryable_without_automatic_dispatch() {
         assert!(!format!("{error:?}").contains("test-only"));
     }
     assert_eq!(server.received_requests().await.expect("requests").len(), 0);
+}
+
+fn tool_turn(request: &mut CanonicalRequest, name: &str, block: ContentBlock) {
+    request.items.push(RequestItem::new(
+        "call",
+        Item::assistant(vec![ToolCallBlock::new("lookup", name, json!({})).into()]),
+    ));
+    request.items.push(RequestItem::new(
+        "tool-result",
+        Item::user(vec![ToolResultBlock::new("lookup", vec![block]).into()]),
+    ));
+}
+
+#[tokio::test]
+async fn google_managed_claude_loads_manuals_and_keeps_ordinary_system_messages() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    let mut request = question("claude-opus-5-5");
+    request.preamble.tools.push(ToolDefinition::function(
+        ToolLoad::SEARCH_SOURCE,
+        ToolLoad::SEARCH,
+        "find a tool",
+        json!({"type":"object"}),
+    ));
+    tool_turn(&mut request, ToolLoad::SEARCH, ContentBlock::text("found"));
+    let load = ToolLoad {
+        call_id: "lookup".into(),
+        name: "mcp__local__weather".into(),
+        description: "Forecast".into(),
+        input_schema: json!({"type":"object"}),
+    };
+    let mut entry = RequestItem::new("definition", load.manual());
+    entry.tool_load = Some(load);
+    request.items.push(entry);
+    let direct = lower::lower(&request).expect("first-party inline tool");
+    assert!(
+        direct
+            .headers
+            .iter()
+            .any(|(_, v)| v.contains("inline-tools"))
+    );
+    let (prepared, body) = prepare(&client, &request);
+    assert_eq!(prepared.headers.len(), 0);
+    assert!(!body.to_string().contains("tool_addition"));
+    let source = "definition".into();
+    let mapping = prepared.source_map.locate(&source).next().expect("manual");
+    let manual = &body.pointer(&mapping.pointer).expect("source")["text"];
+    assert!(
+        manual
+            .as_str()
+            .is_some_and(|s| s.contains("call_tool") && s.contains("mcp__local__weather"))
+    );
+    request.items.push(RequestItem::new(
+        "notice",
+        Item::text(Role::System, "A system update"),
+    ));
+    let (_, body) = prepare(&client, &request);
+    assert_eq!(
+        body["messages"]
+            .as_array()
+            .expect("messages")
+            .last()
+            .expect("system")["role"],
+        "system"
+    );
+    request
+        .extras
+        .entry("anthropic".into())
+        .or_default()
+        .insert("betas".into(), json!(["a-beta", "inline-tools-2026-09-15"]));
+    assert!(matches!(
+        client.lower(&request),
+        Err(LowerError::Unsupported { .. })
+    ));
+}
+
+#[tokio::test]
+async fn google_managed_claude_requires_inline_media_in_messages_and_results() {
+    let server = MockServer::start().await;
+    let credentials = Rotating::default();
+    let client = local(&server, credentials.clone());
+    let document = |source| {
+        ContentBlock::Document(DocumentBlock {
+            source,
+            title: None,
+            context: None,
+            enable_citations: false,
+        })
+    };
+    for source in [
+        MediaSource::Url {
+            url: "https://example.org/sample".into(),
+        },
+        MediaSource::File {
+            provider: "anthropic".into(),
+            file_id: "file-example".into(),
+        },
+    ] {
+        for block in [
+            ContentBlock::Image(ImageBlock {
+                source: source.clone(),
+            }),
+            document(source.clone()),
+        ] {
+            for nested in [true, false] {
+                let mut request = question(CLAUDE);
+                if nested {
+                    tool_turn(&mut request, "read", block.clone());
+                } else {
+                    request.items[0].item.content.push(block.clone());
+                }
+                lower::lower(&request).expect("valid first-party media");
+                assert!(
+                    matches!(client.lower(&request), Err(LowerError::Unsupported { .. })),
+                    "source {source:?}, nested {nested}"
+                );
+            }
+        }
+    }
+    let mut request = question(CLAUDE);
+    tool_turn(
+        &mut request,
+        "read",
+        document(MediaSource::Text {
+            media_type: "text/plain".into(),
+            text: "inline".into(),
+        }),
+    );
+    let (_, body) = prepare(&client, &request);
+    assert_eq!(
+        body["messages"][2]["content"][0]["content"][0]["source"]["data"],
+        "inline"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("no dispatch")
+            .is_empty()
+    );
+    assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
 }

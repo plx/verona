@@ -29,6 +29,14 @@ Enable the `vertex` feature on `verona-provider-cloud`. The
 | `claude-…`, including dated `@YYYYMMDD` IDs | [Messages on Vertex](https://platform.claude.com/docs/en/build-with-claude/claude-on-vertex-ai) via `streamRawPredict` | The URL names the model. The body carries `anthropic_version` and `stream: true`. Use the usual `anthropic` extras for supported beta flags. |
 | `gemini-…` | [GenerateContent](https://cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/projects.locations.publishers.models/streamGenerateContent) via `streamGenerateContent?alt=sse` | Google native parts carry calls, results and thought signatures. Replaying a copied answer or switching models omits bound signatures. |
 
+On [Google-managed Claude](https://platform.claude.com/docs/en/build-with-claude/claude-models-on-google-cloud/google-managed),
+send inline media. Preparation rejects remote image and document URLs and
+Files API references, including inside tool results. Loaded tools use the
+portable `call_tool` manual. Ordinary mid-conversation system messages
+remain available on supported models. Do not request the
+[`inline-tools` beta](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages)
+on this route.
+
 The adapter selects a protocol from the ID. This does not establish model
 availability in any region. Keep canonical history, including original
 bindings, across turns. The transport limits credential lookup to 30
