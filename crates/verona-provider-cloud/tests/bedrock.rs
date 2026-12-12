@@ -1,0 +1,252 @@
+//! Replay synthetic Bedrock Messages exchanges via the official Rust SDK (#222).
+
+use aws_sdk_bedrockruntime::{
+    Config,
+    config::{Credentials as AwsCredentials, Region},
+};
+use aws_smithy_eventstream::frame::write_message_to;
+use aws_smithy_types::event_stream::{Header, HeaderValue, Message};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
+use futures::StreamExt;
+use serde_json::{Value, json};
+use verona_content::item::{Item, Role};
+use verona_provider::{
+    adapter::{CancelToken, Credentials, ProviderAdapter, ProviderStream, Secret},
+    error::ProviderError,
+    event::{ProviderEvent, ResponseAccumulator, StopReason},
+    request::{CanonicalRequest, RequestItem},
+};
+use verona_provider_cloud::bedrock::Bedrock;
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+const PROFILE: &str = "us.anthropic.claude-sonnet-4-6";
+
+fn fixture() -> Value {
+    serde_json::from_str(include_str!("bedrock/messages.json")).expect("decode exchange")
+}
+
+fn client(url: &str) -> Bedrock {
+    let config = Config::builder()
+        .behavior_version_latest()
+        .region(Region::new("us-east-1"))
+        .endpoint_url(url)
+        .credentials_provider(AwsCredentials::new(
+            "fixture-id",
+            "fixture-secret",
+            Some("fixture-session".into()),
+            None,
+            "fixture",
+        ))
+        .build();
+    Bedrock::from_config(&config)
+}
+
+fn request(model: &str) -> CanonicalRequest {
+    let mut request = CanonicalRequest::new(model);
+    request.output.max_output_tokens = Some(128);
+    request.items.push(RequestItem::new(
+        "input",
+        Item::text(Role::User, "Say hello."),
+    ));
+    request
+        .extras
+        .entry("anthropic".into())
+        .or_default()
+        .insert(
+            "betas".into(),
+            json!(["context-1m-2025-08-07", "interleaved-thinking-2025-05-14"]),
+        );
+    request
+}
+
+fn header(key: &str, value: &str) -> Header {
+    Header::new(key.to_owned(), HeaderValue::String(value.to_owned().into()))
+}
+
+fn response(events: &[Value]) -> ResponseTemplate {
+    let mut body = Vec::new();
+    for event in events {
+        let payload = serde_json::to_vec_pretty(event).expect("encode message");
+        let message = Message::new(
+            serde_json::to_vec(&json!({"bytes":BASE64_STANDARD.encode(payload)}))
+                .expect("encode event envelope"),
+        )
+        .add_header(header(":message-type", "event"))
+        .add_header(header(":event-type", "chunk"))
+        .add_header(header(":content-type", "application/json"));
+        write_message_to(&message, &mut body).expect("encode AWS frame");
+    }
+    ResponseTemplate::new(200)
+        .insert_header("x-amzn-requestid", "request-1")
+        .insert_header("x-amzn-bedrock-content-type", "application/json")
+        .set_body_raw(body, "application/vnd.amazon.eventstream")
+}
+
+async fn server(reply: ResponseTemplate) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(reply)
+        .expect(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+fn stream(client: &Bedrock, cancel: CancelToken) -> ProviderStream {
+    let prepared = client.lower(&request(PROFILE)).expect("prepare replay");
+    client.stream(prepared, Credentials::None, cancel)
+}
+
+#[tokio::test]
+async fn replays_a_signed_messages_exchange_with_exact_prepared_bytes() {
+    let exchange = fixture();
+    let server = server(response(exchange["events"].as_array().unwrap())).await;
+    let adapter = client(&server.uri());
+    let input = request(PROFILE);
+    let prepared = adapter.lower(&input).unwrap();
+    assert_eq!(prepared, adapter.lower(&input).unwrap());
+    assert_eq!(prepared.adapter.id, "bedrock");
+    assert_eq!(prepared.headers, Vec::<(String, String)>::new());
+    assert_eq!(prepared.model.as_str(), exchange["deployment"]);
+    let expected: Value = serde_json::from_slice(&prepared.body).unwrap();
+    assert_eq!(expected, exchange["request"]);
+    let first_party = verona_provider_anthropic::lower::lower(&input).unwrap();
+    assert_eq!(first_party.source_map, prepared.source_map);
+    assert_eq!(first_party.transformations, prepared.transformations);
+    assert!(!format!("{adapter:?}{prepared:?}").contains("fixture-secret"));
+
+    let body = prepared.body.clone();
+    let mut frames = adapter.stream(prepared, Credentials::None, CancelToken::new());
+    let mut observed = ResponseAccumulator::new();
+    while let Some(frame) = frames.next().await {
+        observed.apply(&frame.unwrap()).unwrap();
+    }
+    let result = observed.finish();
+    assert_eq!(result.response_id.as_deref(), Some("fixture-1"));
+    assert_eq!(result.stop, Some(StopReason::EndTurn));
+    assert_eq!(result.usage.total_input_tokens(), 24);
+    assert_eq!(result.usage.output_tokens, Some(3));
+    assert!(
+        serde_json::to_string(&result.blocks)
+            .unwrap()
+            .contains("Hello!")
+    );
+
+    let requests = server.received_requests().await.unwrap();
+    let request = &requests[0];
+    assert_eq!(request.body, body);
+    assert_eq!(
+        request.url.path(),
+        format!("/model/{PROFILE}/invoke-with-response-stream")
+    );
+    assert_eq!(request.headers["content-type"], "application/json");
+    assert_eq!(request.headers["x-amz-security-token"], "fixture-session");
+    assert!(
+        request.headers["authorization"]
+            .to_str()
+            .unwrap()
+            .starts_with("AWS4-HMAC-SHA256 ")
+    );
+    assert!(!request.headers.contains_key("x-api-key"));
+}
+
+#[tokio::test]
+async fn refuses_an_unknown_model_reserved_fields_and_non_sdk_credentials_before_dispatch() {
+    let server = MockServer::start().await;
+    let client = client(&server.uri());
+    assert!(client.lower(&request("unknown")).is_err());
+    for field in ["anthropic_version", "anthropic_beta"] {
+        let mut input = request(PROFILE);
+        input
+            .extras
+            .get_mut("anthropic")
+            .unwrap()
+            .insert(field.into(), json!("wrong"));
+        assert!(client.lower(&input).is_err());
+    }
+    let prepared = client.lower(&request("claude-opus-4-6")).unwrap();
+    assert_eq!(prepared.model.as_str(), "anthropic.claude-opus-4-6-v1");
+    let mut frames = client.stream(
+        prepared,
+        Credentials::ApiKey(Secret::new("fixture-token")),
+        CancelToken::new(),
+    );
+    assert!(matches!(
+        frames.next().await,
+        Some(Err(ProviderError::Auth(_)))
+    ));
+    assert!(frames.next().await.is_none());
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let mut frames = stream(&client, cancel);
+    assert!(matches!(
+        frames.next().await,
+        Some(Err(ProviderError::Cancelled))
+    ));
+    assert!(frames.next().await.is_none());
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn service_failures_are_classified_once_without_leaking_signed_requests() {
+    for (status, code) in [
+        (403, "AccessDeniedException"),
+        (429, "ThrottlingException"),
+        (400, "ValidationException"),
+        (503, "ServiceUnavailableException"),
+    ] {
+        let reply = ResponseTemplate::new(status)
+            .insert_header("x-amzn-requestid", "failed-1")
+            .insert_header("x-amzn-errortype", code)
+            .insert_header("retry-after", "7")
+            .set_body_json(json!({"message":"prompt is too long: fixture-private"}));
+        let server = server(reply).await;
+        let mut frames = stream(&client(&server.uri()), CancelToken::new());
+        let failure = frames.next().await.unwrap().unwrap_err();
+        assert!(frames.next().await.is_none());
+        let detail = failure.detail().unwrap();
+        assert_eq!(detail.request_id.as_deref(), Some("failed-1"));
+        assert_eq!(detail.status, Some(status));
+        assert_eq!(detail.code.as_deref(), Some(code));
+        assert!(!format!("{failure:?}").contains("fixture-"));
+        match status {
+            403 => assert!(matches!(failure, ProviderError::Auth(_))),
+            429 => {
+                assert!(matches!(failure, ProviderError::RateLimited { .. }));
+                assert_eq!(failure.retry_after().unwrap().as_secs(), 7);
+            }
+            400 => assert!(matches!(failure, ProviderError::ContextTooLong(_))),
+            503 => assert!(matches!(failure, ProviderError::Overloaded { .. })),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn interruption_keeps_only_the_events_already_decoded() {
+    for cancelled in [true, false] {
+        let events = fixture();
+        let server = server(response(&events["events"].as_array().unwrap()[..3])).await;
+        let cancel = CancelToken::new();
+        let mut frames = stream(&client(&server.uri()), cancel.clone());
+        let mut observed = ResponseAccumulator::new();
+        let failure = loop {
+            match frames.next().await.expect("incomplete stream fails") {
+                Ok(event) => {
+                    observed.apply(&event).unwrap();
+                    if cancelled && matches!(event, ProviderEvent::BlockDelta { .. }) {
+                        cancel.cancel();
+                    }
+                }
+                Err(failure) => break failure,
+            }
+        };
+        let ProviderError::StreamInterrupted { cause, decoded } = failure else {
+            panic!("expected a partial result");
+        };
+        assert_eq!(*decoded, observed.snapshot());
+        assert_eq!(decoded.incomplete, [0]);
+        assert_eq!(matches!(*cause, ProviderError::Cancelled), cancelled);
+        assert!(frames.next().await.is_none());
+    }
+}

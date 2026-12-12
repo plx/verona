@@ -35,6 +35,12 @@ unused_workspace_dependencies = "allow"
 # 2026). Heavy dependencies (cloud SDKs, tree-sitter grammars, rmcp, Monty)
 # are added by the issues that need them, not here.
 [workspace.dependencies]
+# Optional Bedrock transport and matching SDK event stream codec (#222).
+aws-config = "=1.14.0"
+aws-sdk-bedrockruntime = "=1.159.0"
+aws-smithy-eventstream = "=0.61.6"
+aws-smithy-types = "=1.10.0"
+
 # Host-side bindings to the isolated Monty worker (#210).
 monty-pool = "=1.7.0"
 monty-proto = "=1.7.0"

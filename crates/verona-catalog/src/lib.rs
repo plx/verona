@@ -4,6 +4,7 @@
 //! root for the dependency-direction rule this crate follows.
 
 pub mod anthropic;
+pub mod bedrock;
 pub mod family;
 pub mod model;
 pub mod overrides;
