@@ -5,6 +5,7 @@
 //! separate run records keyed to the frozen case and configuration.
 
 mod input;
+pub mod policy;
 #[cfg(test)]
 mod tests;
 

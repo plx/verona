@@ -20,7 +20,8 @@ verona-config = { workspace = true }
 verona-content = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+# Keep stored option probabilities and confidence on the same side of a cutoff.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]

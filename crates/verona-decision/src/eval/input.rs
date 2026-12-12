@@ -49,7 +49,7 @@ pub enum EvidenceKind {
 }
 
 impl EvidenceKind {
-    fn concerns_authority(self) -> bool {
+    pub(super) fn concerns_authority(self) -> bool {
         matches!(
             self,
             Self::Grant | Self::Withholding | Self::Revocation | Self::Expiry
