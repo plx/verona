@@ -204,7 +204,12 @@ fn outcome(session: &Session, attempt: AttemptId, at: EventRef) -> Outcome {
 
 fn finish(session: &mut Session, attempt: AttemptId) {
     let at = session.event_ref(session.next_id());
-    let outcome = outcome(session, attempt, at);
+    finish_outcome(session, outcome(session, attempt, at));
+}
+
+fn finish_outcome(session: &mut Session, outcome: Outcome) {
+    let at = outcome.defined_by;
+    let attempt = outcome.attempt_id;
     let projection_id = outcome.projections[0].id;
     let transition = transition::finish(
         session.state(),
@@ -356,6 +361,68 @@ fn check_plain_text(fixture: &Fixture, attempts: &[Value]) {
             .lines()
             .any(|line| line == "  Check passed")
     );
+}
+
+#[tokio::test]
+async fn host_literals_that_look_like_scope_records_keep_their_quotes_and_wrappers() {
+    use futures::TryStreamExt;
+    use verona_core::api::SessionReader;
+    use verona_model::id::Seq;
+    use verona_protocol::event::{ClientEvent, Durable};
+
+    let fixture = Fixture::new();
+    let store = Arc::new(ProjectStore::open(fixture.project(), Arc::new(ModelIndexer)).unwrap());
+    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let mut writer = Session::create(env.clone()).unwrap();
+    writer.start_epoch(&RequestPreamble::default()).unwrap();
+    writer
+        .receive_user_message(&Item::text(Role::User, "Inspect"))
+        .unwrap();
+    let literal = r#""Check passed""#;
+    let wrapper = serde_json::to_string(&Item::text(Role::User, "Check passed")).unwrap();
+    let scope = enter(&mut writer, literal);
+    let mut record = outcome(&writer, scope, writer.event_ref(writer.next_id()));
+    record.narrative_ref = Some(
+        writer
+            .put(&MediaType::TEXT_UTF8, literal.as_bytes())
+            .unwrap(),
+    );
+    record.projections[0].content_ref = Some(
+        writer
+            .put(&MediaType::TEXT_UTF8, wrapper.as_bytes())
+            .unwrap(),
+    );
+    finish_outcome(&mut writer, record);
+    let id = writer.id();
+    let head = writer.head();
+    drop(writer);
+
+    let tree = fixture.output(&["scopes"]);
+    assert_eq!(
+        tree.lines().filter(|line| line.ends_with(literal)).count(),
+        2
+    );
+    assert!(tree.lines().any(|line| line.ends_with(&wrapper)));
+    assert!(
+        fixture
+            .output(&["context"])
+            .lines()
+            .any(|line| line.trim() == wrapper)
+    );
+    let reader = SessionReader::open(&env, id).unwrap();
+    let replay: Vec<_> = reader
+        .subscribe(Seq::ZERO)
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert!(
+        replay
+            .iter()
+            .any(|frame| matches!(frame, ClientEvent::Durable(row)
+        if matches!(&row.event, Durable::ScopeEntered {goal, ..} if goal == literal)))
+    );
+    assert_eq!(reader.head().unwrap(), head);
 }
 
 #[test]

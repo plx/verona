@@ -699,17 +699,20 @@ async fn after_edit_check_opens_a_repair_scope_and_inspects_its_passing_headline
     assert_check_journal(&rows, attempt);
 }
 
-fn session_events(fixture: &Fixture, session: &str) -> Vec<RawEvent> {
+fn project_store(fixture: &Fixture) -> verona_store::layout::ProjectStore {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
-    use verona_model::id::Seq;
-    use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
+    use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
     let layout = StorageLayout::under_home(fixture.0.join("home"));
     let project =
         layout.project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project"));
-    let store =
-        ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store");
-    store
+    ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store")
+}
+
+fn session_events(fixture: &Fixture, session: &str) -> Vec<RawEvent> {
+    use verona_model::id::Seq;
+    use verona_store::journal::Journal;
+    project_store(fixture)
         .read_events(&session.parse().expect("fixture session"), Seq::ZERO)
         .expect("recorded events")
 }

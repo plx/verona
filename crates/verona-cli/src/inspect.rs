@@ -14,11 +14,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_content::item::Item;
+use verona_core::api::model_scope_goal;
 use verona_core::prepare::{FrozenModelConfig, RequestCosts};
 use verona_model::{
     entry::{ContextEntry, EntryBody},
-    id::{AttemptId, InvocationId, ObjectRef, RevisionId, SessionId},
+    id::{AttemptId, InvocationId, ObjectRef, ProjectionId, RevisionId, SessionId},
     invocation::InvocationRecord,
+    outcome::{Outcome, Projection},
+    refs::{ActorRef, SourceRef},
     scope::ScopeAttempt,
     state::SessionState,
 };
@@ -260,11 +263,11 @@ impl ScopeText {
         })
     }
 
-    fn render(self, json_output: bool) -> String {
+    fn render(self, json_output: bool, model_written: impl FnOnce() -> bool) -> String {
         if json_output {
             return self.raw;
         }
-        let text = if self.media_type == MediaType::JSON {
+        let text = if self.media_type == MediaType::JSON || model_written() {
             decoded_scope_text(&self.raw).unwrap_or(self.raw)
         } else {
             self.raw
@@ -280,6 +283,16 @@ impl ScopeText {
         }
         line
     }
+}
+
+// The model scope tools write the narrative and first-hand projections
+// together. Later projections can have their own producer and encoding.
+fn model_projection(outcome: &Outcome, projection: &Projection) -> bool {
+    projection.first_hand
+        && projection.defined_by == outcome.defined_by
+        && matches!((&projection.authored_by, outcome.source_refs.as_slice()),
+            (ActorRef::Model { invocation_id: Some(author) },
+             [SourceRef::Invocation { invocation_id }]) if author == invocation_id)
 }
 
 fn decoded_scope_text(raw: &str) -> Option<String> {
@@ -430,17 +443,23 @@ fn context_row<'a>(
             projection_id,
             ..
         } => {
-            let projection = state
+            let outcome = state
                 .context
                 .outcome(*outcome_id)
-                .and_then(|o| o.projections.iter().find(|p| p.id == *projection_id))
+                .with_context(|| format!("missing outcome {outcome_id}"))?;
+            let projection = outcome
+                .projections
+                .iter()
+                .find(|p| p.id == *projection_id)
                 .with_context(|| format!("missing outcome projection {projection_id}"))?;
             match projection.content_ref {
                 Some(r) => {
                     let text = ScopeText::read(objects, r)?;
                     (
                         estimator.count_text(&text.raw).tokens,
-                        Some(Value::String(text.render(json_output))),
+                        Some(Value::String(text.render(json_output, || {
+                            model_projection(outcome, projection)
+                        }))),
                     )
                 }
                 None => (0, None),
@@ -545,6 +564,37 @@ fn show_context(
     Ok(())
 }
 
+fn outcome_text(
+    objects: &Path,
+    outcome: Option<&Outcome>,
+    json_output: bool,
+) -> Result<(Option<String>, BTreeMap<ProjectionId, String>)> {
+    let Some(outcome) = outcome else {
+        return Ok((None, BTreeMap::new()));
+    };
+    let narrative = outcome
+        .narrative_ref
+        .map(|reference| ScopeText::read(objects, reference))
+        .transpose()?
+        .map(|text| {
+            text.render(json_output, || {
+                outcome
+                    .projections
+                    .iter()
+                    .any(|p| model_projection(outcome, p))
+            })
+        });
+    let mut renderings = BTreeMap::new();
+    for projection in &outcome.projections {
+        if let Some(reference) = projection.content_ref {
+            let content = ScopeText::read(objects, reference)?
+                .render(json_output, || model_projection(outcome, projection));
+            renderings.insert(projection.id, content);
+        }
+    }
+    Ok((narrative, renderings))
+}
+
 fn show_scopes(
     out: &mut impl Write,
     json_output: bool,
@@ -552,7 +602,6 @@ fn show_scopes(
     state: &SessionState,
     objects: &Path,
 ) -> Result<()> {
-    let text = |reference| ScopeText::read(objects, reference).map(|t| t.render(json_output));
     let mut children = BTreeMap::<Option<AttemptId>, Vec<&ScopeAttempt>>::new();
     for attempt in state.attempts.attempts() {
         children
@@ -573,7 +622,8 @@ fn show_scopes(
             .scopes
             .get(attempt.scope_id)
             .context("missing scope for attempt")?;
-        let goal = text(scope.shown_goal_ref())?;
+        let goal = ScopeText::read(objects, scope.shown_goal_ref())?
+            .render(json_output, || model_scope_goal(state, scope));
         let closure = state.context.closure(attempt.id);
         let outcome = closure
             .and_then(|c| c.outcome_id)
@@ -584,16 +634,7 @@ fn show_scopes(
                     .with_context(|| format!("missing outcome {id}"))
             })
             .transpose()?;
-        let narrative = outcome
-            .and_then(|o| o.narrative_ref)
-            .map(text)
-            .transpose()?;
-        let mut renderings = BTreeMap::new();
-        for projection in outcome.into_iter().flat_map(|o| &o.projections) {
-            if let Some(reference) = projection.content_ref {
-                renderings.insert(projection.id, text(reference)?);
-            }
-        }
+        let (narrative, renderings) = outcome_text(objects, outcome, json_output)?;
         if json_output {
             rows.push(json!({
                 "depth": depth,
@@ -658,12 +699,15 @@ mod scope_text_tests {
     use proptest::prelude::*;
     use verona_content::item::Role;
 
-    fn render(raw: &str, media_type: MediaType, json_output: bool) -> String {
+    fn stored(raw: &str, media_type: MediaType) -> ScopeText {
         ScopeText {
             raw: raw.to_owned(),
             media_type,
         }
-        .render(json_output)
+    }
+
+    fn render(raw: &str, media_type: MediaType, json_output: bool) -> String {
+        stored(raw, media_type).render(json_output, || false)
     }
 
     #[test]
@@ -681,6 +725,10 @@ mod scope_text_tests {
         mixed["content"][1] = json!({"type":"future","text":"keep"});
         for unknown in [extra.to_string(), mixed.to_string(), "{bad".to_owned()] {
             assert_eq!(render(&unknown, MediaType::JSON, false), unknown);
+            assert_eq!(
+                stored(&unknown, MediaType::TEXT_UTF8).render(false, || true),
+                unknown
+            );
         }
     }
 
@@ -694,6 +742,8 @@ mod scope_text_tests {
             prop_assert_eq!(render(&text, MediaType::TEXT_UTF8, true), text);
             for raw in [literal, projection] {
                 prop_assert_eq!(render(&raw, MediaType::JSON, false), line.as_str());
+                prop_assert_eq!(stored(&raw, MediaType::TEXT_UTF8).render(false, || true), line.as_str());
+                prop_assert_eq!(stored(&raw, MediaType::TEXT_UTF8).render(true, || true), raw.as_str());
                 prop_assert_eq!(render(&raw, MediaType::JSON, true), raw);
             }
         }

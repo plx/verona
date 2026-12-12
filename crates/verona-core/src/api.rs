@@ -12,6 +12,9 @@ use verona_model::{
     apply::{AnyEvent, ApplyError},
     event::{DecodeError, RawEvent},
     id::{ObjectRef, Seq, SessionId},
+    proposal::{ProposalKind, ProposalSurface},
+    refs::ActorRef,
+    scope::Scope,
     state::SessionState,
 };
 use verona_protocol::event::ClientEvent;
@@ -27,6 +30,29 @@ mod transcript;
 mod usage;
 pub use preview::{ContextPreview, PreviewError};
 pub(crate) use usage::invocation_usage;
+
+/// Whether a model scope tool wrote this goal and its optional brief as
+/// JSON strings (#683). Identical bytes can already have a plain-text media
+/// type. Check the scope's original declaration, including on a later retry.
+#[must_use]
+pub fn model_scope_goal(state: &SessionState, scope: &Scope) -> bool {
+    matches!(
+        scope.goal_authority(),
+        ActorRef::Model {
+            invocation_id: Some(_)
+        }
+    ) && state
+        .context
+        .proposal_committed_at(*scope.defined_by())
+        .is_some_and(|proposal| {
+            proposal.surface == ProposalSurface::ToolCall
+                && matches!(
+                    proposal.kind,
+                    ProposalKind::Enter | ProposalKind::Succeed | ProposalKind::Fold
+                )
+                && &proposal.proposed_by == scope.goal_authority()
+        })
+}
 
 /// A durable frontier or a preview belonging to that frontier. Both pass
 /// through the same channel on the writer's thread in commit order.

@@ -12,7 +12,7 @@ use verona_store::{
     catalog::ModelIndexer,
     journal::{Appended, Journal, JournalError, NewEvent, StoredEvent, WithinAppend},
     layout::{OBJECTS_DIR, ProjectStore},
-    objects::FsObjectStore,
+    objects::{FsObjectStore, MediaType},
     schema::StoreOptions,
 };
 
@@ -34,12 +34,18 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
             }),
         )])
         .unwrap();
+    // The scope tool will reuse these bytes for a JSON brief. Only the
+    // outer quotes are storage syntax. The inner pair is part of the brief.
+    let brief = r#""Report""#;
+    let brief_ref = writer
+        .put(&MediaType::TEXT_UTF8, &serde_json::to_vec(brief).unwrap())
+        .unwrap();
     let provider = Arc::new(ScriptedProvider::new(
         Script::new()
             .turn(Turn::new().tool_call(
                 "start",
                 "scope_enter",
-                json!({"goal":"Check the report."}),
+                json!({"goal":"Check the report.", "brief":brief}),
             ))
             .turn(Turn::new().tool_call("end", "scope_finish", json!({"narrative":"Verified."}))),
     ));
@@ -101,7 +107,30 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
     assert_eq!(cold.events(at, end).unwrap(), closed);
     assert_eq!(cold.state_at(at).unwrap(), open);
     assert_eq!(cold.state().unwrap(), finished);
+    assert_eq!(
+        cold.object(brief_ref).unwrap().meta.media_type,
+        MediaType::TEXT_UTF8
+    );
+    assert_eq!(replayed_goals(&cold).await, [brief]);
     assert_eq!(cold.head().unwrap(), end);
+}
+
+async fn replayed_goals(reader: &SessionReader) -> Vec<String> {
+    let rows: Vec<_> = reader
+        .subscribe(Seq::ZERO)
+        .expect("open cold transcript")
+        .try_collect()
+        .await
+        .expect("read cold transcript");
+    rows.into_iter()
+        .filter_map(|event| match event {
+            ClientEvent::Durable(row) => match row.event {
+                Durable::ScopeEntered { goal, .. } => Some(goal),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
