@@ -286,6 +286,8 @@ Cut handles belong to the requesting operation. The engine checks the selected p
 
 ### Continue under hard context pressure
 
+During a live session, Verona reuses up to 4,096 token counts for unchanged text. This in-memory cache stores only content digests, tokenizer families and counts. Each request still uses the selected model’s budget and current usage calibration. Reopening a session starts with an empty count cache. The byte-length fallback counts directly.
+
 Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. Attempt-scoped grants expire at their original boundary.
 
 The journal records the pressure measurement, policy version, estimated rebill and entry IDs behind each summary. Use `verona inspect --session <id> diff revisions <before> <after>` to see which entries an authored summary replaced. An input too large to carry, or a compaction role that cannot produce a fitting text handoff, stops the turn and leaves the previous working context available.
@@ -408,18 +410,66 @@ In default, accept-edits and bypass modes, each permitted command runs under
 `/bin/sh -c` with the **entire working directory selected at session startup**
 as its single writable root. A tool's `cwd` selects a subdirectory, without
 moving that boundary. The worker can read standard system binaries and
-libraries. It sets `PATH=/usr/bin:/bin` and skips login environment loading.
+libraries, plus the system TLS configuration file `/etc/ssl/openssl.cnf`
+when present. It sets `PATH=/usr/bin:/bin` and skips login environment loading.
 Keep secrets, the worker and private session data outside the writable tree.
 Use a dedicated workspace without shared hard links or mounted data.
 
 This setting covers the local shell tool. Hooks, MCP servers, language
 servers and other programs launched by the host have separate trust controls.
-The worker requests nono's network block. There is no domain proxy.
-Treat this as filesystem confinement, with no general network or process
-isolation guarantee.
+The worker blocks direct IP sockets by default. Linux also requires seccomp
+for this restriction. Reinstall the matching worker when upgrading to the
+version with proxy support. The startup probe rejects older workers.
+
+### Allow a domain for one shell command
+
+To let a command retrieve public HTTPS content, add exact lowercase DNS
+names to your personal sandbox settings. The workspace must leave `/tmp`
+outside its writable root so the host can keep the socket private.
+Begin a new session to expose the optional `egress` argument. An existing
+epoch keeps its recorded tool schema.
+
+```toml
+[sandbox.network]
+"docs.rs" = "allow"
+"www.rust-lang.org" = "ask"
+"internal.example" = "deny"
+```
+
+An unlisted name is denied. Rules cover exactly one domain, including when
+the shell permission mode is bypass. The ordinary command permission still
+applies. An `ask` from either layer requires an interactive answer covering
+both the command and the domain. A timeout, headless fallback or change of
+controls during the review gives no access. Approval expires with the call.
+
+The following shell tool input requests the first domain.
+
+```json
+{
+  "command": "curl -qfsS --unix-socket \"$VERONA_PROXY\" http://docs.rs/",
+  "egress": "docs.rs"
+}
+```
+
+The local HTTP request travels over a temporary Unix socket. The host
+forwards only the GET or HEAD method, path and query to the approved domain
+over HTTPS on port 443. It pins the resolved addresses and refuses private
+and special-purpose addresses. It drops client headers, refuses redirects
+and tunnels, and returns the status and up to 1 MiB of response data.
+A larger response fails. Each command gets at most 16 serial connections,
+one request per connection and 10 seconds per connection. Without
+`egress`, the command gets no proxy. Use a client with Unix socket support.
+
+An approved host can receive information in a URL. Only approve a command
+whose data you intend to send. Treat results as untrusted. The proxy does
+not isolate local IPC or other processes running under the same account.
+In particular, the Linux network filter leaves Unix sockets available.
+Use an isolated environment if the workspace or machine exposes local
+services that can act on the command's behalf.
 
 Run `bash crates/verona-sandbox/tests/check.sh` to exercise the installed
-OS policy with a temporary test workspace and a local model fixture.
+OS policy with a temporary test workspace, system curl, a local model and a
+loopback origin fixture.
 The [comparison](../crates/verona-sandbox/tests/comparison/README.md)
 records the platform tests and the rationale for building nono separately.
 
@@ -442,6 +492,7 @@ An unsuccessful shell command that reports “Permission denied” or
 “Operation not permitted” can trigger a question in an interactive session,
 such as a client connected to `verona serve --stdio`. These diagnostics are
 only hints. The command cannot choose or change the proposed directory.
+A command that requested `egress` never receives a write retry.
 
 Read the command, working directory and proposed grant before answering.
 **The entire command runs again.** The first attempt may already have made
@@ -613,6 +664,27 @@ An open `verona_store::layout::ProjectStore` can rename an idle session with `re
 With an open `verona_store::layout::ProjectStore`, call `store.search(&ArchiveQuery::new("migration plan"))` to search a literal phrase across that project's sessions. Import `ArchiveQuery` from `verona_store::search`. Set its `session`, `project`, or `scope` field to narrow the search. A scope search includes descendant attempts and work covered by a retroactive fold, even after an attempt has closed.
 
 The default limit is 50 hits, newest first. Each hit has a snippet and the event reference for the original message, context entry, note, outcome, or export. If a restore is still copying referenced objects, the result's `incomplete_events` count tells you how many events may have missing text. Run the same query after the objects arrive to pick them up.
+
+## Read local session traces
+
+For a line of JSON on each completed invocation and operation, enable
+info logging and choose a log file. The CLI defaults to warnings.
+
+```sh
+verona run --log-level info --log-format json --log-file trace.jsonl "Review the README."
+```
+
+Filter for `target` equal to `verona_telemetry::span`. The `spans` array
+starts with the session ID and includes any enclosing attempts. The
+current `span` has the invocation or operation ID and an `outcome` of
+`ok`, `error` or `cancelled`. Invocations include provider, model and any
+reported token counts. Input includes cache reads and writes. For tools,
+`span.name` is `operation` and `span.operation_name` is the registered tool
+name. Unrecognized operations use `unknown`.
+
+The same metadata appears in text logs. These events exclude prompts,
+model responses, arguments, results and raw errors. Resuming a session
+logs new work only. Local logs work without a collector.
 
 ## Export session traces
 

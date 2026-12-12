@@ -1,6 +1,6 @@
-//! Opt-in journal projection to OpenTelemetry `GenAI` spans (#263).
+//! Project live commits to local tracing and optional OpenTelemetry (#263, #631).
 //!
-//! There is no global subscriber. The SDK receives only selected metadata
+//! Both sinks receive the same selected metadata
 //! from successful commits on this writer, never a replay of old inferences.
 //! Operations and their originating chat invocations share the enclosing
 //! attempt as parent. A tool-owned auxiliary inference nests in its operation.
@@ -8,6 +8,8 @@
 
 mod events;
 mod fields;
+#[cfg(test)]
+mod local_tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -31,6 +33,7 @@ use verona_model::{
     scope::ScopeAttempt,
 };
 
+use crate::span::{self, OperationKind, Outcome};
 pub use events::Batch;
 use events::Change;
 
@@ -89,30 +92,34 @@ impl Exporter {
         Ok(Self(provider))
     }
 
-    /// Start a writer for the current live part of this session. Only names in
-    /// the host's tool registry can enter tool spans.
+    /// Start an export-only writer. [`Writer::for_session`] also observes
+    /// the local logging subscriber.
     #[must_use]
     pub fn writer<'a>(&self, id: SessionId, tools: impl Iterator<Item = &'a str>) -> Writer {
-        let tracer = self.0.tracer("verona");
-        let session = start(
-            &tracer,
-            &Context::new(),
-            "invoke_agent verona".into(),
-            SpanKind::Internal,
-            [
-                KeyValue::new("gen_ai.operation.name", "invoke_agent"),
-                KeyValue::new("gen_ai.agent.name", "verona"),
-                conversation(id),
-            ],
-        );
-        Writer {
-            id,
-            tracer,
-            session,
-            tools: tools.map(str::to_owned).collect(),
-            attempts: BTreeMap::new(),
-            calls: BTreeMap::new(),
-            operations: BTreeMap::new(),
+        Writer::new(Some(self), id, tools, tracing::Span::none())
+    }
+}
+
+/// One lifecycle and one set of object reads regardless of enabled sinks.
+#[derive(Debug)]
+struct Active {
+    local: tracing::Span,
+    remote: Option<Context>,
+}
+
+impl Active {
+    fn local_child(&self, create: impl FnOnce() -> tracing::Span) -> tracing::Span {
+        span::within(&self.local, create).unwrap_or_else(tracing::Span::none)
+    }
+
+    fn finish(&self, outcome: Outcome) {
+        span::finished(&self.local, outcome);
+        self.end_export(outcome.as_str());
+    }
+
+    fn end_export(&self, outcome: &'static str) {
+        if let Some(cx) = &self.remote {
+            end(cx, outcome);
         }
     }
 }
@@ -121,39 +128,134 @@ impl Exporter {
 #[derive(Debug)]
 pub struct Writer {
     id: SessionId,
-    tracer: SdkTracer,
-    session: Context,
+    tracer: Option<SdkTracer>,
+    session: Active,
     tools: BTreeSet<String>,
-    attempts: BTreeMap<AttemptId, Context>,
-    calls: BTreeMap<InvocationId, Context>,
-    operations: BTreeMap<OperationId, Context>,
+    attempts: BTreeMap<AttemptId, Active>,
+    calls: BTreeMap<InvocationId, Active>,
+    operations: BTreeMap<OperationId, Active>,
 }
 
 impl Writer {
+    /// Observe new commits with the current local tracing subscriber and
+    /// optional exporter. Only registered tool names enter either sink.
+    /// When both sinks are off, the engine skips projection and object reads.
+    #[must_use]
+    pub fn for_session<'a>(
+        exporter: Option<&Exporter>,
+        id: SessionId,
+        tools: impl Iterator<Item = &'a str>,
+    ) -> Option<Self> {
+        let local = span::session_span(id);
+        (exporter.is_some() || !local.is_disabled()).then(|| Self::new(exporter, id, tools, local))
+    }
+
+    fn new<'a>(
+        exporter: Option<&Exporter>,
+        id: SessionId,
+        tools: impl Iterator<Item = &'a str>,
+        local: tracing::Span,
+    ) -> Self {
+        let tracer = exporter.map(|e| e.0.tracer("verona"));
+        let remote = tracer.as_ref().map(|tracer| {
+            start(
+                tracer,
+                &Context::new(),
+                "invoke_agent verona".into(),
+                SpanKind::Internal,
+                [
+                    KeyValue::new("gen_ai.operation.name", "invoke_agent"),
+                    KeyValue::new("gen_ai.agent.name", "verona"),
+                    conversation(id),
+                ],
+            )
+        });
+        Self {
+            id,
+            tracer,
+            session: Active { local, remote },
+            tools: tools.map(str::to_owned).collect(),
+            attempts: BTreeMap::new(),
+            calls: BTreeMap::new(),
+            operations: BTreeMap::new(),
+        }
+    }
+
+    fn remote_child(
+        &self,
+        parent: &Active,
+        create: impl FnOnce(&SdkTracer, &Context) -> Context,
+    ) -> Option<Context> {
+        Some(create(self.tracer.as_ref()?, parent.remote.as_ref()?))
+    }
+
     /// Recreate the enclosing span of an attempt still open on resume, from
     /// the outermost to the innermost. Does not replay its earlier work.
     pub fn resume(&mut self, attempt: &ScopeAttempt) {
         self.open(attempt.id, attempt.scope_id, attempt.parent_attempt_id);
     }
 
-    fn parent(&self, attempt: Option<AttemptId>) -> &Context {
+    fn parent(&self, attempt: Option<AttemptId>) -> &Active {
         attempt
             .and_then(|id| self.attempts.get(&id))
             .unwrap_or(&self.session)
     }
 
     fn open(&mut self, id: AttemptId, scope: ScopeId, parent: Option<AttemptId>) {
-        let cx = start(
-            &self.tracer,
-            self.parent(parent),
-            "attempt".into(),
-            SpanKind::Internal,
-            [
-                KeyValue::new("verona.attempt.id", id.to_string()),
-                KeyValue::new("verona.scope.id", scope.to_string()),
-            ],
-        );
-        self.attempts.insert(id, cx);
+        let parent = self.parent(parent);
+        let local = parent.local_child(|| span::attempt_span(id, scope));
+        let remote = self.remote_child(parent, |tracer, cx| {
+            start(
+                tracer,
+                cx,
+                "attempt".into(),
+                SpanKind::Internal,
+                [
+                    KeyValue::new("verona.attempt.id", id.to_string()),
+                    KeyValue::new("verona.scope.id", scope.to_string()),
+                ],
+            )
+        });
+        self.attempts.insert(id, Active { local, remote });
+    }
+
+    fn request(
+        &mut self,
+        id: OperationId,
+        attempt: Option<AttemptId>,
+        invocation: Option<InvocationId>,
+        name: Option<String>,
+    ) {
+        let name = name.filter(|n| self.tools.contains(n));
+        let kind = if name.is_some() {
+            OperationKind::Tool
+        } else {
+            OperationKind::Other
+        };
+        let name = name.unwrap_or_else(|| "unknown".into());
+        let parent = self.parent(attempt);
+        let local = parent.local_child(|| span::operation_span(id, kind, &name));
+        let remote = self.remote_child(parent, |tracer, parent| {
+            let cx = start(
+                tracer,
+                parent,
+                format!("execute_tool {name}"),
+                SpanKind::Internal,
+                [
+                    conversation(self.id),
+                    KeyValue::new("verona.operation.id", id.to_string()),
+                    KeyValue::new("gen_ai.operation.name", "execute_tool"),
+                    KeyValue::new("gen_ai.tool.name", name),
+                    KeyValue::new("gen_ai.agent.name", "verona"),
+                ],
+            );
+            if let Some(id) = invocation {
+                cx.span()
+                    .set_attribute(KeyValue::new("verona.invocation.id", id.to_string()));
+            }
+            cx
+        });
+        self.operations.insert(id, Active { local, remote });
     }
 
     /// Apply one committed batch. Object reads are best effort. An unavailable
@@ -163,7 +265,7 @@ impl Writer {
             match change {
                 Change::Open(id, scope, parent) => self.open(id, scope, parent),
                 Change::Close(id) => {
-                    if let Some(cx) = self.attempts.remove(&id) {
+                    if let Some(cx) = self.attempts.remove(&id).and_then(|active| active.remote) {
                         cx.span().end();
                     }
                 }
@@ -177,28 +279,31 @@ impl Writer {
                     let parent = operation
                         .and_then(|op| self.operations.get(&op))
                         .unwrap_or_else(|| self.parent(attempt));
-                    let cx = start(
-                        &self.tracer,
-                        parent,
-                        format!("chat {model}"),
-                        SpanKind::Client,
-                        [
-                            conversation(self.id),
-                            KeyValue::new("verona.invocation.id", id.to_string()),
-                            KeyValue::new("gen_ai.operation.name", "chat"),
-                            KeyValue::new("gen_ai.provider.name", provider),
-                            KeyValue::new("gen_ai.request.model", model),
-                        ],
-                    );
-                    self.calls.insert(id, cx);
+                    let local = parent.local_child(|| span::invocation_span(id, &provider, &model));
+                    let remote = self.remote_child(parent, |tracer, cx| {
+                        start(
+                            tracer,
+                            cx,
+                            format!("chat {model}"),
+                            SpanKind::Client,
+                            [
+                                conversation(self.id),
+                                KeyValue::new("verona.invocation.id", id.to_string()),
+                                KeyValue::new("gen_ai.operation.name", "chat"),
+                                KeyValue::new("gen_ai.provider.name", provider),
+                                KeyValue::new("gen_ai.request.model", model),
+                            ],
+                        )
+                    });
+                    self.calls.insert(id, Active { local, remote });
                 }
                 Change::Received(id, output) => {
                     if let Some(cx) = self.calls.remove(&id) {
                         if let Some(output) = output {
                             fields::counts(&cx, &get, output);
-                            end(&cx, "ok");
+                            cx.finish(Outcome::Ok);
                         } else {
-                            end(&cx, "error");
+                            cx.finish(Outcome::Error);
                         }
                     }
                 }
@@ -207,39 +312,17 @@ impl Writer {
                     request,
                     attempt,
                     invocation,
-                } => {
-                    let name = fields::tool(&get, request)
-                        .filter(|n| self.tools.contains(n))
-                        .unwrap_or_else(|| "unknown".into());
-                    let cx = start(
-                        &self.tracer,
-                        self.parent(attempt),
-                        format!("execute_tool {name}"),
-                        SpanKind::Internal,
-                        [
-                            conversation(self.id),
-                            KeyValue::new("verona.operation.id", id.to_string()),
-                            KeyValue::new("gen_ai.operation.name", "execute_tool"),
-                            KeyValue::new("gen_ai.tool.name", name),
-                            KeyValue::new("gen_ai.agent.name", "verona"),
-                        ],
-                    );
-                    if let Some(id) = invocation {
-                        cx.span()
-                            .set_attribute(KeyValue::new("verona.invocation.id", id.to_string()));
-                    }
-                    self.operations.insert(id, cx);
-                }
+                } => self.request(id, attempt, invocation, fields::tool(&get, request)),
                 Change::Settled(id, outcome) => {
                     if let Some(cx) = self.operations.remove(&id) {
-                        end(&cx, outcome);
+                        cx.finish(outcome);
                     }
                 }
                 Change::Transfer(id, recipient) => {
                     if recipient != self.id
                         && let Some(cx) = self.operations.remove(&id)
                     {
-                        end(&cx, "transferred");
+                        cx.end_export("transferred");
                     }
                 }
             }
@@ -250,7 +333,7 @@ impl Writer {
     /// baggage, user-supplied headers, or a different operation's context.
     #[must_use]
     pub fn traceparent(&self, operation: OperationId) -> Option<String> {
-        let cx = self.operations.get(&operation)?;
+        let cx = self.operations.get(&operation)?.remote.as_ref()?;
         let mut carrier = HashMap::new();
         TraceContextPropagator::new().inject_context(cx, &mut carrier);
         carrier.remove("traceparent")
@@ -265,9 +348,11 @@ impl Drop for Writer {
             .chain(self.operations.values())
             .chain(self.attempts.values())
         {
-            end(open, "detached");
+            open.end_export("detached");
         }
-        self.session.span().end();
+        if let Some(cx) = &self.session.remote {
+            cx.span().end();
+        }
     }
 }
 

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{fs, os::unix::fs::symlink};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
-fn enabled() -> String {
+pub(super) fn enabled() -> String {
     let path = std::env::var("VERONA_TEST_NONO").expect("path to verona-nono");
     format!(
         "[sandbox]\nenabled=true\nworker={}\n{ALLOW}",
@@ -14,7 +14,7 @@ fn enabled() -> String {
 }
 const ALLOW: &str = "[[permissions.rules]]\neffect = 'allow'\ntool = { name = 'shell' }\n";
 
-async fn provider(args: Value) -> MockServer {
+pub(super) async fn provider(args: Value) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(move |req: &wiremock::Request| {
@@ -35,7 +35,7 @@ async fn provider(args: Value) -> MockServer {
     server
 }
 
-fn fixture(config: &str) -> Fixture {
+pub(super) fn fixture(config: &str) -> Fixture {
     let f = Fixture::new();
     fs::create_dir_all(f.0.join("home/config")).expect("create host config");
     fs::write(f.0.join("home/config/config.toml"), config).expect("write host settings");
@@ -158,6 +158,8 @@ async fn disabled_keeps_the_existing_shell_and_invalid_configuration_never_falls
         "enabled=true",
         "enabled=true\nworker='relative'",
         "enabled=true\nworker='/bin/echo'",
+        "network.'docs.example'='allow'",
+        "enabled=true\nworker='/bin/sh'\nnetwork.'*.example'='allow'",
     ] {
         fs::write(
             f.0.join("home/config/config.toml"),
@@ -197,4 +199,174 @@ async fn sandbox_preserves_the_process_manager_deadline() {
         block["content"].to_string().contains("Timed out"),
         "{block}"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated verona-nono worker and curl"]
+async fn domain_policy_applies_even_in_bypass_and_proxy_lives_only_during_the_command() {
+    let origin = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("control"))
+        .mount(&origin)
+        .await;
+    let direct = format!("curl -qsS --noproxy '*' --max-time 3 {}", origin.uri());
+    let control = shell(&fixture(ALLOW), "default", json!({"command":direct})).await;
+    assert!(
+        control["content"].to_string().contains("control"),
+        "{control}"
+    );
+    let f = fixture(&format!(
+        "{}\n[sandbox.network]\n'docs.example'='allow'\n'review.example'='ask'\n",
+        enabled()
+    ));
+    let denied = shell(&f, "bypass", json!({"command":direct})).await;
+    assert_eq!(denied["is_error"], true, "{denied}");
+    for (domain, expected) in [
+        ("elsewhere.example", "denied for this domain"),
+        ("review.example", "needs an explicit answer"),
+    ] {
+        let block = shell(
+            &f,
+            "bypass",
+            json!({"command":"touch unexpected","egress":domain}),
+        )
+        .await;
+        assert_eq!(block["is_error"], true, "{block}");
+        assert!(block["content"].to_string().contains(expected), "{block}");
+        assert!(!f.0.join("project/unexpected").exists());
+    }
+    let command = format!(
+        r#"
+        test -n "$VERONA_PROXY" || exit 2
+        printf '%s' "$VERONA_PROXY" > lease
+        if {direct}; then exit 3; fi
+        curl -qsS --max-time 3 --unix-socket "$VERONA_PROXY" --write-out 'status=%{{http_code}}' http://elsewhere.example/
+    "#
+    );
+    fs::write(f.0.join("project/check"), command).unwrap();
+    let result = shell(
+        &f,
+        "default",
+        json!({"command":"/bin/sh check", "egress":"docs.example"}),
+    )
+    .await;
+    assert!(!result["is_error"].as_bool().unwrap_or(false), "{result}");
+    assert!(
+        result["content"].to_string().contains("status=403"),
+        "{result}"
+    );
+    let path = fs::read_to_string(f.0.join("project/lease")).unwrap();
+    assert!(!std::path::Path::new(&path).exists());
+    assert_eq!(origin.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated verona-nono worker"]
+async fn a_timeout_releases_the_socket_and_an_offline_call_has_no_endpoint() {
+    let f = fixture(&format!(
+        "{}\n[sandbox.network]\n'docs.example'='allow'\n",
+        enabled()
+    ));
+    let root = f.0.join("project");
+    fs::write(
+        root.join("capture"),
+        r#"printf '%s' "$VERONA_PROXY" > captured; sleep 60"#,
+    )
+    .unwrap();
+    let block = shell(
+        &f,
+        "default",
+        json!({"command":"/bin/sh capture","egress":"docs.example","timeout_ms":1000}),
+    )
+    .await;
+    assert!(
+        block["content"].to_string().contains("Timed out"),
+        "{block}"
+    );
+    let captured = fs::read_to_string(root.join("captured")).unwrap();
+    assert!(!captured.is_empty() && !std::path::Path::new(&captured).exists());
+    fs::write(
+        root.join("capture"),
+        r#"printf '%s' "$VERONA_PROXY" > captured"#,
+    )
+    .unwrap();
+    let block = shell(&f, "default", json!({"command":"/bin/sh capture"})).await;
+    assert!(!block["is_error"].as_bool().unwrap_or(false), "{block}");
+    assert_eq!(fs::read(root.join("captured")).unwrap(), b"");
+}
+
+#[tokio::test]
+#[ignore = "requires the isolated verona-nono worker"]
+async fn shadow_freezes_the_domain_rule_before_the_approval_answer() {
+    let mut revisions = std::collections::BTreeSet::new();
+    for (rule, restriction) in [("ask", "human"), ("deny", "deny"), ("allow", "none")] {
+        let f = fixture(&format!(
+            r#"{}
+[sandbox.network]
+"docs.example" = "{rule}"
+"unrelated.example" = "allow"
+
+[decision.shadow]
+revision = "domains"
+sample = "challenge"
+max_requests = 1
+concurrency = 1
+timeout_ms = 2000
+min_probability = 0.98
+min_confidence = 0.95
+
+[[decision.rules]]
+question = "."
+section = "Pre-action evidence"
+state = "docs.example"
+option = "deny"
+confidence = 1.0
+"#,
+            enabled()
+        ));
+        let server = provider(json!({"command":"touch ran", "egress":"docs.example"})).await;
+        let directory = f.0.join("project");
+        let output = f
+            .command(&server.uri())
+            .current_dir(&directory)
+            .args([
+                "--permission-mode",
+                "bypass",
+                "Test the domain.",
+                "-o",
+                "json",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let session: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let inspect = f
+            .subcommand(&server.uri(), "inspect")
+            .current_dir(&directory)
+            .args([
+                "approval-shadow",
+                "--session",
+                session["session"].as_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(inspect.status.success(), "{inspect:?}");
+        let groups: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+        let input = &groups[0]["evaluation"]["corpus"]["cases"][0]["input"];
+        assert_eq!(input["restriction"], restriction, "{input}");
+        assert!(revisions.insert(input["policy_revision"].as_str().unwrap().to_owned()));
+        let facts = input["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["source"] == "control" && v["kind"] == "context")
+            .unwrap();
+        let policy: Value = serde_json::from_str(facts["text"].as_str().unwrap()).unwrap();
+        assert_eq!(policy["network_rule"], rule);
+        assert!(!input.to_string().contains("unrelated.example"));
+        assert_eq!(directory.join("ran").exists(), rule == "allow");
+    }
 }
