@@ -111,6 +111,8 @@ enabled = false
 
 An omitted allowlist includes every local tool, an empty allowlist includes none, and the denylist takes precedence. In this example the model sees `mcp__notes__search`. The registry applies conservative permission hints to every configured server.
 
+For a working stdio example, [try Serena on a sample C++ project](testing/serena.md). The recipe measures the added declarations and the results of three symbol queries without a live model.
+
 When a server advertises MCP resources, the same filters govern two additional local tool names, `verona_list_resources` and `verona_read_resource`. Add both to `enabled_tools` to include them alongside an explicit selection of server tools. To block reads, disable `verona_read_resource` even if listing is disabled. A caller can supply a known URI directly.
 
 For example, `mcp__notes__verona_list_resources` takes `{}` for the first page. If the result has a `nextCursor`, pass its exact value as `cursor` for the next page. Call `mcp__notes__verona_read_resource` with `{"uri":"notes://project/today"}` to return the server’s ordered text and base64 blob parts. Verona sends the URI to that server and never opens it locally. Each page or complete read is limited to 256 KiB of compact JSON. An oversized response fails without returning partial data. Verona reserves these two names in every MCP namespace and rejects a server tool that uses either one.
