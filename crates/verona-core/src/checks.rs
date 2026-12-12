@@ -6,11 +6,10 @@
 
 use crate::controls::{SettingsError, read_object};
 use crate::r#loop::LoopError;
-use crate::prepare::{FrozenModelConfig, PrepareInput, RequestCosts, build_request};
 use crate::scope_tools::{artifacts, materialize::StoreMaterializer, separate_decision};
 use crate::session::{EventDraft, Session};
 use serde_json::{Value, json};
-use verona_content::block::{ContentBlock, ToolCallBlock};
+use verona_content::block::ToolCallBlock;
 use verona_content::item::{Item, Role};
 use verona_model::apply::Payload;
 use verona_model::control::ApprovalMode;
@@ -18,18 +17,16 @@ use verona_model::entry::EntryBody;
 use verona_model::id::{AttemptId, ObjectRef, OperationId, PolicyId};
 use verona_model::outcome::{ContractCheck, ContractResult, Elided, Outcome, Projection, Rung};
 use verona_model::policy::{PolicySet, TransitionCost};
-use verona_model::pressure::TokenCosts;
 use verona_model::proposal::{
     Decision, InformedBy, Proposal, ProposalKind, ProposalSurface, Verdict,
 };
-use verona_model::refs::{ActorRef, EntryRef, EventRef, SourceRef};
+use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::revision::{Trigger, TriggerKind};
 use verona_model::scope::{ClosureDisposition, Declaration, Scope, ScopeDraft};
 use verona_model::state::SessionState;
 use verona_model::transition::{
     Append, ContextTransition, Enter, Finish, LifecycleDecision, NewEntry, append, enter, finish,
 };
-use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::result::ToolResult;
 
 pub(crate) fn changed_file(call: &ToolCallBlock, result: &ToolResult) -> bool {
@@ -483,102 +480,7 @@ impl Evidence<'_> {
             &rules,
             &s.env().ids.as_ref(),
         )?;
-        tx.cost = Some(self.cost(&tx)?);
+        crate::scope_tools::cost::record(s, self.state, &mut tx)?;
         Ok(tx)
-    }
-
-    fn cost(&self, tx: &ContextTransition) -> Result<TransitionCost, LoopError> {
-        let s = self.s;
-        let mut cost = TransitionCost::default();
-        let live = self
-            .state
-            .context
-            .head()
-            .expect("closing scope has a live path");
-        let prefix = live
-            .prefix_through(tx.revision.basis)
-            .expect("validated cut");
-        for entry in live.after(&prefix).expect("prefix of live path") {
-            if let EntryBody::Content { content_ref, .. } = entry.body
-                && !entry.base.is_copy()
-            {
-                let item: Item = read_object(s, content_ref)?;
-                if item.content.iter().any(ContentBlock::is_provider_bound) {
-                    cost.bound_content_dropped.push(EntryRef {
-                        session_id: s.id(),
-                        entry_id: entry.id(),
-                    });
-                }
-            }
-        }
-        let latest = self
-            .state
-            .invocations
-            .records()
-            .filter(|record| record.model_received() && record.input.epoch_id == live.epoch_id())
-            .max_by_key(|record| record.input.observed_through_seq);
-        let Some(input) = latest.map(|record| &record.input) else {
-            return Ok(cost);
-        };
-        let context = &self.state.context;
-        let original = context
-            .revision(input.context_revision_id)
-            .and_then(|revision| context.tree()?.path_to(revision.head))
-            .ok_or(LoopError::EmptyContext)?;
-        let marks = input.cache_marks.as_deref().unwrap_or_default();
-        // When the last recorded breakpoint disappears, retained entries
-        // after the previous surviving mark are sent at uncached cost.
-        if marks.iter().any(|mark| !prefix.contains(mark.entry_id)) {
-            let saved = marks
-                .iter()
-                .rev()
-                .find(|mark| prefix.contains(mark.entry_id))
-                .map(|mark| mark.entry_id);
-            let retained_mark = prefix.prefix_through(saved).expect("surviving mark");
-            let frozen: FrozenModelConfig = read_object(s, input.model_config_ref)?;
-            let preamble = read_object(s, input.preamble_ref)?;
-            let built = build_request(
-                &PrepareInput {
-                    session_id: s.id(),
-                    invocation_id: input.invocation_id,
-                    context_revision_id: input.context_revision_id,
-                    observed_through_seq: input.observed_through_seq,
-                    control_revision_ref: &input.control_revision_ref,
-                    epoch: s.epoch().ok_or(LoopError::NoEpoch)?,
-                    preamble: &preamble,
-                    path: &original,
-                    config: &frozen.config,
-                },
-                &StoreMaterializer::new(s.store())
-                    .with_state(self.state)
-                    .with_adapter(&input.adapter_id),
-            )?;
-            let costs = RequestCosts::count(&built.request, &HeuristicEstimator::default());
-            cost.tokens_billed_again = prefix
-                .after(&retained_mark)
-                .expect("surviving prefix")
-                .into_iter()
-                .map(|e| costs.entry_tokens(e))
-                .fold(0, u64::saturating_add);
-        }
-        for entry in &tx.entries {
-            if entry
-                .base
-                .derived_from
-                .iter()
-                .any(|source| original.contains(source.entry_id))
-                && let EntryBody::Content { content_ref, .. } = entry.body
-            {
-                let mut item: Item = read_object(s, content_ref)?;
-                item.content.retain(|block| !block.is_provider_bound());
-                cost.tokens_billed_again =
-                    cost.tokens_billed_again
-                        .saturating_add(RequestCosts::item_tokens(
-                            &item,
-                            &HeuristicEstimator::default(),
-                        ));
-            }
-        }
-        Ok(cost)
     }
 }

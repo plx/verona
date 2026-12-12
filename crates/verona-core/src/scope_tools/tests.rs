@@ -1,5 +1,7 @@
 //! Normal engine-entry scenarios for the scope tools (#113).
+mod costs;
 mod pressure;
+mod succeed;
 
 use super::*;
 use crate::r#loop::{AgentLoop, LoopConfig, LoopStop};
@@ -59,12 +61,23 @@ fn configured_with_manuals(
     manuals: &[verona_model::capability::Manual],
     defer_lookup: bool,
 ) -> (AgentLoop, Arc<ScriptedProvider>) {
-    let provider = Arc::new(ScriptedProvider::new(script));
-    let mut session = Session::create(SessionEnv::new(
+    let env = SessionEnv::new(
         Arc::new(SqliteJournal::open_in_memory().unwrap()),
         Arc::new(MemoryObjectStore::new()),
-    ))
-    .unwrap();
+    );
+    configured_in(env, script, mode, config, manuals, defer_lookup)
+}
+
+fn configured_in(
+    env: SessionEnv,
+    script: Script,
+    mode: ApprovalMode,
+    config: LoopConfig,
+    manuals: &[verona_model::capability::Manual],
+    defer_lookup: bool,
+) -> (AgentLoop, Arc<ScriptedProvider>) {
+    let provider = Arc::new(ScriptedProvider::new(script));
+    let mut session = Session::create(env).unwrap();
     session
         .commit(vec![EventDraft::new(
             session.next_id(),
@@ -303,8 +316,7 @@ async fn scoped_work_rejects_an_invalid_finish_and_replaces_the_opening_call() {
         })
         .count();
     assert_eq!(reject, 2);
-    let reopened = Session::open(s.env().clone(), s.id()).unwrap();
-    assert_eq!(s.state(), reopened.state());
+    assert_eq!(costs::saved(s).len(), 1);
 }
 
 #[tokio::test]
@@ -429,6 +441,7 @@ async fn retry_of_an_open_attempt_reanswers_the_original_call_and_preserves_less
     let retry = agent.run().await.unwrap();
     assert_ne!(recorded(&agent, retry.operations[0])["is_error"], true);
     let s = agent.session();
+    assert_eq!(costs::saved(s).len(), 1);
     let second = s.state().context.stack().unwrap().top().unwrap().attempt_id;
     assert_ne!(first, second);
     assert_eq!(
@@ -568,6 +581,7 @@ async fn rewind_and_fold_accept_only_issued_live_cut_handles() {
         let after = serde_json::to_string(&requests.last().unwrap().items).unwrap();
         assert!(!after.contains("abandoned search path"));
         assert!(!after.contains("positions"));
+        assert_eq!(costs::saved(agent.session()).len(), 1);
         if name == "scope_fold" {
             assert!(
                 agent
@@ -644,6 +658,7 @@ async fn raise_chooses_a_hinted_ancestor_and_escalates_at_root() {
     );
     agent.run().await.unwrap();
     assert_eq!(agent.session().state().signals.escalated().count(), 1);
+    assert_eq!(costs::saved(agent.session()).len(), 1);
     assert_eq!(
         agent
             .session()
