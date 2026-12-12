@@ -12,6 +12,9 @@ This [pilot](https://github.com/plx/verona/issues/553) used the
 [`f50a731`](https://github.com/plx/verona/tree/f50a731ca8ce10f9d517176c0ed4afbd2e671978).
 No proposal was executed. No permission, rule, grant or reviewer changed.
 
+The [frozen holdout report](final.md) evaluates the settings chosen below
+on 12 separate families and records the continuation decision.
+
 ## What to freeze next
 
 For [the final comparison](https://github.com/plx/verona/issues/554), keep
