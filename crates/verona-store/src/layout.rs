@@ -2,7 +2,7 @@
 //! store and a catalog that the project's sessions share (spec 3.7).
 //!
 //! Owned by #355: Storage layout: a journal per session, a catalog and object
-//! store per project.
+//! store per project. Bounded history reads follow the same layout (#661).
 //!
 //! ```text
 //! <project dir>/
@@ -35,7 +35,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use verona_model::id::SessionId;
+use verona_model::{event::RawEvent, id::SessionId};
 
 use crate::catalog::{Catalog, CatalogError, CatalogIndexer, CatalogSource};
 use crate::journal::{
@@ -380,6 +380,18 @@ impl Journal for ProjectStore {
         }
     }
 
+    fn read_events_through(
+        &self,
+        session: &SessionId,
+        after: Seq,
+        through: Seq,
+    ) -> Result<Vec<RawEvent>, JournalError> {
+        match self.existing_session(session)? {
+            Some(journal) => journal.read_events_through(session, after, through),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Appends in the session's own database, creating it if needed, then
     /// updates the catalog in a separate transaction.
     ///
@@ -681,6 +693,12 @@ mod tests {
         let id: SessionId = SequentialIdGen::new().next_id();
         assert_eq!(store.head(&id.to_string()).expect("head"), Seq::ZERO);
         assert_eq!(store.read(&id.to_string(), Seq::ZERO).expect("read"), []);
+        assert_eq!(
+            store
+                .read_events_through(&id, Seq::ZERO, Seq::new(1))
+                .expect("bounded read"),
+            []
+        );
         assert!(!store.session_path(&id).exists());
         assert_eq!(store.session_ids().expect("ids"), []);
     }

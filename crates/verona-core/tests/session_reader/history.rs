@@ -1,0 +1,253 @@
+//! Reads pinned to a session's journal position (#661).
+
+use super::*;
+use verona_core::{api::ApiError, scheduler::SchedulerConfig, session::EventDraft};
+use verona_model::{
+    apply::Payload,
+    control::{ApprovalMode, ControlChange, DecisionKind},
+    refs::ActorRef,
+};
+use verona_permissions::rule::{Layer, Rule, ToolSelector};
+use verona_store::{
+    catalog::ModelIndexer,
+    journal::{Appended, Journal, JournalError, NewEvent, StoredEvent, WithinAppend},
+    layout::{OBJECTS_DIR, ProjectStore},
+    objects::FsObjectStore,
+    schema::StoreOptions,
+};
+
+#[tokio::test]
+async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(ProjectStore::open(dir.path(), Arc::new(ModelIndexer)).unwrap());
+    let mut writer =
+        Session::create(SessionEnv::new(store.clone(), store.objects().clone())).unwrap();
+    let id = writer.id();
+    let db = store.session_path(&id);
+    writer
+        .commit(vec![EventDraft::new(
+            writer.next_id(),
+            ActorRef::User,
+            Payload::ControlChanged(ControlChange::ApprovalMode {
+                decision: DecisionKind::LifecycleProposal,
+                mode: ApprovalMode::AcceptAll,
+            }),
+        )])
+        .unwrap();
+    let provider = Arc::new(ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().tool_call(
+                "start",
+                "scope_enter",
+                json!({"goal":"Check the report."}),
+            ))
+            .turn(Turn::new().tool_call("end", "scope_finish", json!({"narrative":"Verified."}))),
+    ));
+    let model = ModelConfig::new("demo");
+    let setup = LoopSetup {
+        adapter: provider.clone(),
+        credentials: Credentials::None,
+        tools: Arc::new(ToolRegistry::new()),
+        preamble: RequestPreamble::default(),
+        environment: None,
+        config: LoopConfig::new(model.clone()).with_max_iterations(std::num::NonZeroUsize::MIN),
+    }
+    .with_scope_tools()
+    .unwrap();
+    let mut agent = AgentLoop::start(writer, setup).unwrap();
+    let mut scheduler = SchedulerConfig::default();
+    for name in ["scope_enter", "scope_finish"] {
+        scheduler
+            .rules
+            .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
+    }
+    agent.set_scheduler(scheduler);
+    agent.submit(&Item::text(Role::User, "Inspect")).unwrap();
+    agent.run().await.unwrap();
+    let reader = agent.session().reader();
+    let view = reader.preview(&model, provider.as_ref()).unwrap();
+    let at = view.as_of_seq;
+    let open = agent.session().state().clone();
+    assert_eq!(open.context.stack().unwrap().len(), 1);
+    assert_eq!(open.invocations.records().count(), 1);
+    agent.run().await.unwrap();
+    agent
+        .session_mut()
+        .set_control(Control::PermissionMode {
+            mode: PermissionMode::Plan,
+        })
+        .unwrap();
+    provider.assert_finished();
+    let finished = agent.session().state().clone();
+    let end = agent.session().head();
+    assert!(finished.context.stack().unwrap().is_empty());
+    assert_eq!(finished.invocations.records().count(), 2);
+    assert_eq!(reader.state_at(at).unwrap(), open);
+    assert_eq!(reader.state_at(end).unwrap(), finished);
+    let closed = reader.events(at, end).unwrap();
+    assert!(
+        closed
+            .iter()
+            .any(|e| e.kind.as_str() == "context.transition_committed")
+    );
+    assert_eq!(reader.head().unwrap(), end);
+    drop((reader, agent, store));
+
+    let env = SessionEnv::new(
+        Arc::new(SqliteJournal::open_read_only(&db, &StoreOptions::default()).unwrap()),
+        Arc::new(FsObjectStore::existing(dir.path().join(OBJECTS_DIR))),
+    );
+    let cold = SessionReader::open(&env, id).unwrap();
+    assert_eq!(cold.events(at, end).unwrap(), closed);
+    assert_eq!(cold.state_at(at).unwrap(), open);
+    assert_eq!(cold.state().unwrap(), finished);
+    assert_eq!(cold.head().unwrap(), end);
+}
+
+#[test]
+fn a_damaged_later_payload_does_not_change_a_valid_prefix() {
+    let (env, agent) = session(Script::new());
+    let s = agent.session();
+    let reader = s.reader();
+    let at = s.head();
+    let mut future = env
+        .journal
+        .read_events(&s.id(), Seq::ZERO)
+        .unwrap()
+        .pop()
+        .unwrap();
+    future.id = s.next_id();
+    future.seq = at.next().unwrap();
+    future.schema_version = u32::MAX;
+    future
+        .unknown_fields
+        .insert("future_field".into(), json!({"retained":true}));
+    let newer = NewEvent::from_stored(&future.to_stored().unwrap());
+    let mut damaged = newer.clone();
+    damaged.id = s.next_id::<verona_model::id::EventId>().to_string();
+    damaged.payload = b"unfinished".to_vec();
+    env.journal
+        .append(&s.id().to_string(), at, &[newer, damaged])
+        .unwrap();
+    let end = reader.head().unwrap();
+    assert!(matches!(reader.events(at, end),
+            Err(ApiError::Journal(JournalError::CorruptRow { seq, .. })) if seq == end));
+    assert_eq!(reader.state_at(at).unwrap(), *s.state());
+    assert_eq!(reader.events(at, future.seq).unwrap(), [future]);
+}
+
+#[test]
+fn empty_ranges_are_distinct_from_unavailable_positions() {
+    let (_, agent) = session(Script::new());
+    let r = agent.session().reader();
+    let head = r.head().unwrap();
+    for at in [Seq::ZERO, head] {
+        assert_eq!(r.events(at, at).unwrap(), []);
+    }
+    assert!(matches!(
+        r.state_at(Seq::ZERO),
+        Err(ApiError::Unavailable { .. })
+    ));
+    assert!(matches!(
+        r.events(head, Seq::ZERO),
+        Err(ApiError::ReversedRange { .. })
+    ));
+    for future in [head.next().unwrap(), Seq::new(u64::MAX)] {
+        assert!(matches!(
+            r.events(future, future),
+            Err(ApiError::Unavailable { .. })
+        ));
+        assert!(matches!(
+            r.state_at(future),
+            Err(ApiError::Unavailable { .. })
+        ));
+    }
+    assert_eq!(r.state_at(head).unwrap(), r.state().unwrap());
+}
+
+// Exercise the default range implementation for third-party journals. A
+// different thread commits between checking the head and reading the rows.
+struct Advancing(SessionEnv);
+
+impl Journal for Advancing {
+    fn head(&self, session: &str) -> Result<Seq, JournalError> {
+        self.0.journal.head(session)
+    }
+
+    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+        let env = self.0.clone();
+        let id = session.parse().expect("reader session ID");
+        std::thread::spawn(move || {
+            let mut writer = Session::open(env, id).expect("reopen writer");
+            writer
+                .set_control(Control::Role {
+                    role: "later".into(),
+                })
+                .expect("advance the writer");
+        })
+        .join()
+        .expect("competing writer");
+        self.0.journal.read(session, after)
+    }
+
+    fn append_with(
+        &self,
+        _: &str,
+        _: Seq,
+        _: &[NewEvent],
+        _: &mut WithinAppend<'_>,
+    ) -> Result<Appended, JournalError> {
+        panic!("a historical query must never append")
+    }
+}
+
+#[test]
+fn a_concurrent_change_cannot_move_the_selected_position() {
+    let (env, agent) = session(Script::new());
+    let id = agent.session().id();
+    let expected = agent.session().state().clone();
+    let at = agent.session().head();
+    drop(agent);
+    let objects = Arc::new(MemoryObjectStore::new());
+    let read_env = SessionEnv::new(Arc::new(Advancing(env.clone())), objects.clone());
+    let reader = SessionReader::open(&read_env, id).unwrap();
+    assert_eq!(reader.state_at(at).unwrap(), expected);
+    assert_eq!(reader.head().unwrap(), at.next().unwrap());
+    assert_ne!(
+        SessionReader::open(&env, id).unwrap().state().unwrap(),
+        expected
+    );
+    assert_eq!(objects.len(), 0);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #[test]
+    fn selected_ranges_match_the_writers_saved_history(
+        actions in proptest::collection::vec(proptest::bool::ANY, 1..10),
+        start in 0_usize..32, end in 0_usize..32,
+    ) {
+        let (env, mut agent) = session(Script::new());
+        let writer = agent.session_mut();
+        let reader = writer.reader();
+        let mut saved = vec![(writer.head(), writer.state().clone())];
+        for (i, message) in actions.into_iter().enumerate() {
+            if message {
+                writer.receive_user_message(&Item::text(Role::User, format!("message {i}"))).unwrap();
+            } else {
+                writer.set_control(Control::Role { role: format!("role-{i}") }).unwrap();
+            }
+            saved.push((writer.head(), writer.state().clone()));
+        }
+        let history = env.journal.read_events(&writer.id(), Seq::ZERO).unwrap();
+        let a = start % (history.len() + 1);
+        let b = end % (history.len() + 1);
+        let (lo, hi) = (a.min(b), a.max(b));
+        let read = reader.events(Seq::new(lo as u64), Seq::new(hi as u64)).unwrap();
+        proptest::prop_assert_eq!(read.as_slice(), &history[lo..hi]);
+        for (at, expected) in saved {
+            proptest::prop_assert_eq!(reader.state_at(at).unwrap(), expected);
+        }
+        proptest::prop_assert_eq!(reader.head().unwrap(), writer.head());
+    }
+}

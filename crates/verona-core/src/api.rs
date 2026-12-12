@@ -1,4 +1,4 @@
-//! Session reads and journal-backed client subscriptions (#116, #396).
+//! Session reads and journal-backed client subscriptions (#116, #396, #661).
 //!
 //! A reader can catch up on a closed writer or follow an active session.
 //! Sequence numbers always refer to the journal, including facts that do
@@ -42,6 +42,22 @@ pub enum ApiError {
     /// The session does not exist.
     #[error("session {0} has no events")]
     Missing(SessionId),
+    /// The requested position does not identify a committed event in this session.
+    #[error("session {session} has no event at sequence {through}")]
+    Unavailable {
+        /// The session the reader follows.
+        session: SessionId,
+        /// The unavailable journal position.
+        through: Seq,
+    },
+    /// The lower bound of a journal range exceeds its upper bound.
+    #[error("cannot read events after {after} through the earlier sequence {through}")]
+    ReversedRange {
+        /// The exclusive lower bound.
+        after: Seq,
+        /// The inclusive upper bound.
+        through: Seq,
+    },
     /// The journal could not be read.
     #[error(transparent)]
     Journal(#[from] JournalError),
@@ -132,12 +148,77 @@ impl SessionReader {
         self.state_observing(|_| {})
     }
 
-    fn state_observing(
-        &self,
+    /// Reconstructs the session through the named event, inclusive.
+    ///
+    /// Use a previously observed position, such as [`ContextPreview::as_of_seq`],
+    /// to inspect the controls, scopes and invocations that existed at that
+    /// point even after the writer has advanced. This never resumes the session.
+    ///
+    /// # Errors
+    ///
+    /// When `through` is zero, is unavailable or the prefix cannot be reduced.
+    pub fn state_at(&self, through: Seq) -> Result<SessionState, ApiError> {
+        if through == Seq::ZERO {
+            return Err(self.unavailable(through));
+        }
+        Self::reduce(self.events(Seq::ZERO, through)?, |_| {})
+    }
+
+    /// Reads the journal in sequence order, excluding `after` and including
+    /// `through`. Use [`Seq::ZERO`] to start before the first event.
+    ///
+    /// Includes durable facts with no corresponding [`ClientEvent`] and
+    /// preserves unknown versions. Live previews are absent. Equal positions
+    /// within the journal give an empty result.
+    ///
+    /// # Errors
+    ///
+    /// When the range is reversed, extends past the journal head, or a
+    /// selected envelope cannot be read.
+    pub fn events(&self, after: Seq, through: Seq) -> Result<Vec<RawEvent>, ApiError> {
+        if after > through {
+            return Err(ApiError::ReversedRange { after, through });
+        }
+        if through > self.head()? {
+            return Err(self.unavailable(through));
+        }
+        if after == through {
+            return Ok(Vec::new());
+        }
+        let rows = self
+            .journal
+            .read_events_through(&self.session, after, through)?;
+        let mut position = after;
+        for row in &rows {
+            let expected = position.next().ok_or_else(|| self.unavailable(through))?;
+            if expected != row.seq || row.session_id != self.session || row.seq > through {
+                return Err(self.unavailable(expected));
+            }
+            position = expected;
+        }
+        if position != through {
+            return Err(self.unavailable(through));
+        }
+        Ok(rows)
+    }
+
+    fn unavailable(&self, through: Seq) -> ApiError {
+        ApiError::Unavailable {
+            session: self.session,
+            through,
+        }
+    }
+
+    fn state_observing(&self, observe: impl FnMut(&AnyEvent)) -> Result<SessionState, ApiError> {
+        Self::reduce(self.journal.read_events(&self.session, Seq::ZERO)?, observe)
+    }
+
+    fn reduce(
+        rows: Vec<RawEvent>,
         mut observe: impl FnMut(&AnyEvent),
     ) -> Result<SessionState, ApiError> {
         let mut state = SessionState::default();
-        for row in self.journal.read_events(&self.session, Seq::ZERO)? {
+        for row in rows {
             let event = AnyEvent::from_raw(row)?;
             state.apply(&event)?;
             observe(&event);
