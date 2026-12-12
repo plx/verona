@@ -58,6 +58,13 @@ fn isolated<T: Send>(task: impl Future<Output = Result<T>> + Send) -> Result<T> 
 }
 
 async fn open(runtime: &MontyRuntime, limits: Limits) -> Result<(Pool, Checkout)> {
+    let declarations = runtime.stubs.as_ref().map(|stubs| stubs.declarations());
+    if declarations
+        .as_ref()
+        .is_some_and(|s| s.len() > limits.memory_bytes)
+    {
+        return Err(RuntimeError::Limit(Resource::Memory));
+    }
     let mut config = PoolConfig::subprocess(&runtime.executable);
     config.min_processes = 0;
     config.max_processes = 1;
@@ -65,6 +72,8 @@ async fn open(runtime: &MontyRuntime, limits: Limits) -> Result<(Pool, Checkout)
     config.max_decode_bytes = limits.memory_bytes;
     let pool = Pool::new(config).await.map_err(error)?;
     let repl = ReplConfig {
+        type_check: declarations.is_some(),
+        type_check_stubs: declarations,
         limits: Some(ResourceLimits {
             max_memory: Some(limits.memory_bytes),
             max_feed_duration: Some(limits.execution_time),
@@ -217,9 +226,13 @@ async fn drive(
                 state.issued += 1;
                 budget.charge(function_name.len().saturating_add(size_of::<Call>()))?;
                 let arguments = budget.arguments(&args)?;
+                let name = match &runtime.stubs {
+                    Some(stubs) => stubs.checked_name(&function_name, &arguments)?.to_owned(),
+                    None => function_name,
+                };
                 state.pending.push_back(Call {
                     id: call_id,
-                    name: function_name,
+                    name,
                     arguments,
                 });
                 // Register a future without invoking anything. Continue only

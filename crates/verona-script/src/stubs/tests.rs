@@ -197,6 +197,21 @@ fn only_local_refs_and_quoted_schema_values_enter_the_checker() {
         ToolStubs::from_registry(&registry).unwrap_err().tool,
         "read"
     );
+    let mut invalid_output = ToolRegistry::new();
+    invalid_output
+        .register(
+            ToolOrigin::Builtin,
+            Arc::new(Example {
+                name: "lookup",
+                input: json!({"type":"object"}),
+                output: Some(json!({"type":"not_a_type"})),
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        ToolStubs::from_registry(&invalid_output).unwrap_err().tool,
+        "lookup"
+    );
     let key = "value\")\nasync def other(): ...";
     let tree = build(json!({"properties":{(key):{"const":key}},"required":[key]}));
     let source = tree.declarations();
@@ -330,4 +345,154 @@ fn a_model_can_navigate_one_page_at_a_time_without_loading_unrelated_definitions
         None
     );
     assert!(serde_json::from_value::<Query>(json!({"kind":"tool","name":"read"})).is_err());
+}
+
+mod worker {
+    use super::*;
+    use crate::{HostReply, Limits, Runtime, Step, monty::MontyRuntime};
+    use std::{env, time::Duration};
+
+    const LIMITS: Limits = Limits {
+        memory_bytes: 32 * 1024 * 1024,
+        execution_time: Duration::from_secs(5),
+        recursion_depth: 100,
+        host_calls: 4,
+    };
+
+    fn runtime() -> MontyRuntime {
+        let path = env::var_os("VERONA_TEST_MONTY").expect("run tests/worker/check.py");
+        MontyRuntime::new(path, [12; 32]).unwrap()
+    }
+
+    fn fixture(minimum: u32) -> ToolStubs {
+        let mut registry = ToolRegistry::new();
+        let schema = json!({
+            "type":"object",
+            "properties":{"path":{"type":"string", "minLength":minimum},"lines":{"type":"integer"}},
+            "required":["path"],
+            "additionalProperties":false
+        });
+        registry
+            .register(ToolOrigin::Builtin, example("read", schema.clone()))
+            .unwrap();
+        registry
+            .register(ToolOrigin::mcp("docs"), example("read-file", schema))
+            .unwrap();
+        ToolStubs::from_registry(&registry).unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Monty worker"]
+    fn a_late_type_error_prevents_even_the_first_valid_call() {
+        let runtime = runtime().with_stubs(fixture(1));
+        // The first call would suspend before the bad statement. Checking
+        // only when each host call arrives would expose it to the host.
+        let first = "await tool_read(path='first')";
+        for invalid in [
+            "await tool_read(path=123)",
+            "await tool_read(lines=4)",
+            "await tool_read(path='ok', lines='4')",
+            "await tool_read(path=await tool_read(path='answer'))",
+        ] {
+            let result = runtime.start(&format!("{first}\n{invalid}"), LIMITS);
+            let Err(RuntimeError::Script(error)) = result else {
+                panic!("expected a preflight diagnostic, got {result:?}")
+            };
+            assert!(error.contains("tool_read"), "{error}");
+        }
+        let dynamic = runtime.start("await tool_read(path='')", LIMITS);
+        assert!(
+            matches!(dynamic, Err(RuntimeError::Script(ref msg)) if msg.contains("path")),
+            "{dynamic:?}"
+        );
+        let unknown = runtime.start("await unlisted()", LIMITS);
+        assert!(
+            matches!(unknown, Err(RuntimeError::Script(_))),
+            "{unknown:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Monty worker"]
+    fn typed_gather_exposes_only_the_qualified_calls_in_the_selected_registry() {
+        let typed = runtime().with_stubs(fixture(1));
+        let code = "import asyncio\nawait asyncio.gather(tool_read(path='a'), tool_read(path='b'))";
+        let Step::Suspended(batch) = typed.start(code, LIMITS).unwrap() else {
+            panic!("expected a pair of host requests")
+        };
+        let calls = batch.calls();
+        assert_eq!(calls.len(), 2);
+        for (call, path) in calls.iter().zip(["a", "b"]) {
+            assert_eq!(call.name, "read");
+            assert_eq!(call.arguments, &json!({"path":path}));
+        }
+        let Step::Suspended(last) = batch.resume(HostReply::Value(json!(true))).unwrap() else {
+            panic!("one reply outstanding")
+        };
+        let Step::Complete(result) = last.resume(HostReply::Value(json!(false))).unwrap() else {
+            panic!("pair complete")
+        };
+        assert_eq!(result, json!([true, false]));
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Monty worker"]
+    fn typed_snapshots_require_the_same_schema_and_restore_the_qualified_call() {
+        let stubs = fixture(1);
+        let remote = stubs.get(&ToolOrigin::mcp("docs"), "read-file").unwrap();
+        let source = format!(
+            "ok = await {}(path='doc', lines=5)\nawait tool_read(path='next') if ok else False",
+            remote.function
+        );
+        let typed = runtime().with_stubs(stubs);
+        let Step::Suspended(call) = typed.start(&source, LIMITS).unwrap() else {
+            panic!("expected host call")
+        };
+        assert_eq!(call.call().name, "mcp__docs__read-file");
+        assert_eq!(call.call().arguments, &json!({"path":"doc","lines":5}));
+        let snapshot = call.snapshot().unwrap().unwrap();
+        drop(call);
+        for other in [runtime(), runtime().with_stubs(fixture(2))] {
+            assert!(matches!(
+                other.restore(&snapshot, LIMITS),
+                Err(RuntimeError::InvalidSnapshot)
+            ));
+        }
+        let reopened = runtime()
+            .with_stubs(fixture(1))
+            .restore(&snapshot, LIMITS)
+            .unwrap();
+        let Step::Suspended(next) = reopened.resume(HostReply::Value(json!(true))).unwrap() else {
+            panic!("second typed host call")
+        };
+        assert_eq!(next.call().name, "read");
+        assert!(
+            matches!(next.resume(HostReply::Value(json!(true))).unwrap(), Step::Complete(answer) if answer == json!(true))
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Monty worker"]
+    fn a_dictionary_preserves_non_keyword_fields_and_checks_nested_types() {
+        let schema = json!({
+            "type":"object",
+            "properties":{
+                "from":{"type":"object", "properties":{"text":{"type":"string"}},"required":["text"]},
+                "file-mode":{"enum":["read","write"]}
+            },
+            "required":["from","file-mode"]
+        });
+        let typed = runtime().with_stubs(build(schema));
+        let valid = "await tool_read({'from':{'text':'example'},'file-mode':'read'})";
+        let Step::Suspended(pending) = typed.start(valid, LIMITS).unwrap() else {
+            panic!("typed dictionary")
+        };
+        assert_eq!(
+            pending.call().arguments,
+            &json!({"from":{"text":"example"},"file-mode":"read"})
+        );
+        let bad = valid.replace("'example'", "123");
+        let result = typed.start(&format!("{valid}\n{bad}"), LIMITS);
+        assert!(matches!(result, Err(RuntimeError::Script(_))), "{result:?}");
+    }
 }

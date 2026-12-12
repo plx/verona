@@ -64,6 +64,9 @@ pub struct ToolStubs {
     // unique. Using the actual origin avoids parsing ambiguous separators.
     tree: BTreeMap<ToolOrigin, BTreeMap<String, String>>,
     functions: BTreeMap<String, Stub>,
+    // Bind a suspended typed script to the same host tool definitions.
+    // The declarations alone omit constraints such as minLength.
+    pub(crate) binding: blake3::Hash,
 }
 
 /// An input or output schema could not be prepared for a typed script.
@@ -87,6 +90,7 @@ impl ToolStubs {
     pub fn from_registry(registry: &ToolRegistry) -> Result<Self, StubError> {
         let mut tree = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut functions = BTreeMap::new();
+        let mut binding = blake3::Hasher::new();
         for registered in registry.iter() {
             let definition = registered.definition();
             let function = identifier(&definition.name);
@@ -95,7 +99,20 @@ impl ToolStubs {
                 source,
             };
             let schema = CompiledSchema::compile(&definition.input_schema).map_err(error)?;
+            if let Some(output) = &definition.output_schema {
+                CompiledSchema::compile(output).map_err(error)?;
+            }
             let declaration = render::declaration(&function, definition).map_err(error)?;
+            serde_json::to_writer(
+                &mut binding,
+                &(
+                    registered.origin(),
+                    registered.local_name(),
+                    definition,
+                    &declaration,
+                ),
+            )
+            .map_err(|e| error(SchemaError::Invalid(e.to_string())))?;
             tree.entry(registered.origin().clone())
                 .or_default()
                 .insert(registered.local_name().to_owned(), function.clone());
@@ -110,7 +127,11 @@ impl ToolStubs {
                 },
             );
         }
-        Ok(Self { tree, functions })
+        Ok(Self {
+            tree,
+            functions,
+            binding: binding.finalize(),
+        })
     }
 
     /// Return one JSON page for a model, or `None` for an unknown path.

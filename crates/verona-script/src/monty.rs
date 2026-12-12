@@ -17,6 +17,7 @@ use std::{
     fmt,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 use monty_types::MONTY_VERSION;
@@ -25,6 +26,7 @@ use serde_json::Value;
 
 use crate::{
     HostCall, HostReply, Limits, Resource, Runtime, RuntimeError, Snapshot, Step, Suspension,
+    stubs::ToolStubs,
 };
 
 type Result<T> = std::result::Result<T, RuntimeError>;
@@ -35,6 +37,7 @@ type Result<T> = std::result::Result<T, RuntimeError>;
 pub struct MontyRuntime {
     executable: PathBuf,
     key: [u8; 32],
+    stubs: Option<Arc<ToolStubs>>,
 }
 
 impl fmt::Debug for MontyRuntime {
@@ -75,7 +78,18 @@ impl MontyRuntime {
         Ok(Self {
             executable: path.to_owned(),
             key,
+            stubs: None,
         })
+    }
+
+    /// Check scripts against these host-selected tools before execution.
+    /// Suspended calls carry their qualified tool name. The host must
+    /// still check permission and dispatch through the ordinary tool path.
+    /// Restoring a typed snapshot requires the same tool definitions.
+    #[must_use]
+    pub fn with_stubs(mut self, stubs: ToolStubs) -> Self {
+        self.stubs = Some(Arc::new(stubs));
+        self
     }
 }
 
