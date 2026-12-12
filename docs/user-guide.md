@@ -178,6 +178,15 @@ Use the ordinary `read` tool with a path such as `skill://guide/references/check
 
 Engine clients can call `LoopSetup::with_scope_tools` before creating a session to advertise scope operations to the model. Pass a setup with the same tools when reopening the session. Tool permission rules and the session's lifecycle approval mode both apply. Under manual approval the client must answer the lifecycle request.
 
+When the advertised `scope_enter` schema includes `skill`, a single call
+can open a scope and load a skill for just that task. For example, send
+`{"goal":"Check the migration and report incompatible changes.","skill":"guide"}`.
+Both `scope_enter` and `load_skill` permission checks apply. The frozen
+manual appears after the opening acknowledgment. On successful finish,
+the parent sees the result in place of that work. An unknown skill or a
+skill already active outside the new scope is rejected. To keep a skill
+for the current region, use `load_skill` as usual.
+
 Call `scope_enter` with a goal that includes its success criteria. An optional brief appears with the short attempt handle, and an optional JSON Schema specifies the structured outcome. Ordinary work then accumulates under that attempt. Call `scope_finish` with the narrative or structured result the parent needs. If the result fails the contract, the tool explains the mismatch and the attempt stays open. On success, the selected result replaces the attempt's region in subsequent model requests. Earlier requests and the full attempt remain available in the inspector.
 
 When a scope result selects a trace, subsequent requests show its archived calls and observations in their original order. The trace also shows any stated facts and how many entries and failed operations were elided. The source map links native items to their original entries. Copied provider-bound reasoning is omitted. A trace that would split a tool round or repeat an earlier call ID uses its cached rendering when one exists. A later call leaves earlier trace placements intact.
@@ -288,6 +297,38 @@ printf '%s\n' 'Summarize the remaining work.' | verona sessions resume --latest 
 ```
 
 A resumed turn uses the existing session ID, recorded controls, model settings, attachments and history. It runs in the directory selected with `-C`, or the current directory. The current host supplies transports, credentials and tool execution. `--latest` chooses the most recently used active session. Sealed sessions remain available to inspect. The command accepts a prompt through `--prompt` or standard input and uses the same text and JSON result formats and turn exit codes as `verona run`.
+
+## Run shell tools in a container or micro-VM from Rust
+
+On Unix, a host application can pass a `verona_exec::mounted::MountedEnvironment` to the usual tools. Select a trusted, preloaded Linux image with `/bin/sh` and `/usr/bin/env`. Install the local runtime separately. The standard CLI still uses the local environment.
+
+```rust
+use std::sync::Arc;
+use verona_exec::mounted::{MountedEnvironment, Runtime};
+use verona_exec::shell_tool::SharedEnvironment;
+use verona_tools::context::{EnvironmentHandle, ToolContext};
+
+let runtime = Runtime::Docker {
+    executable: "/usr/local/bin/docker".into(),
+    socket: "/var/run/docker.sock".into(),
+    user: None,
+};
+let env: SharedEnvironment = Arc::new(
+    MountedEnvironment::new("/work/project", runtime, "alpine:3.20")?
+);
+let context = ToolContext::new("operation-1")
+    .with_environment(EnvironmentHandle::new(env));
+```
+
+For a micro-VM, select `Runtime::Microsandbox { executable, home }` with the absolute `msb` path and an existing private `MSB_HOME` containing the image. On macOS, use a short home path to leave room for Unix socket names. For Docker, use the local daemon socket path without a URL prefix. Keep executables, sockets and runtime state outside the workspace. When the host configures custom provider credential aliases, pass the resulting `SecretEnvironment` to `with_secret_environment`.
+
+Each command gets a fresh guest with external networking and image pulls disabled. Verona mounts the entire workspace **read-write** at its canonical path. A guest can change any mounted file, including hidden files. Use a dedicated project directory with no sensitive files or host sockets. The root must be a UTF-8 directory other than `/` and cannot contain commas, colons, double quotes or line breaks. Host file tools and guests see the same writes immediately. Only mounted files persist between commands. Concurrent commands share these files, so use separate worktrees for independent edits.
+
+Docker uses the calling process's effective UID and GID by default so commands can edit caller-owned files and create files with matching ownership on Linux. Use a workspace writable by those IDs. For [Docker user namespace mappings](https://docs.docker.com/engine/security/rootless/uid-gid-mapping/), set `user: Some((uid, gid))` to the numeric guest IDs that map to the intended host user. For example, rootless Docker maps guest `0:0` to the daemon user's IDs. Choose this in trusted host configuration.
+
+Startup counts toward the command timeout. Verona finishes any pending guest creation before removing it and waits for removal on cancellation. If removal fails, Verona retries the removal once. For Docker, a fresh check can also confirm that the guest is gone after a lost reply. An unconfirmed cleanup reports the guest name. Cleanup can therefore take longer than the timeout. Dropping the call requests cleanup on the running Tokio runtime. Keep it alive to finish. An unavailable runtime fails the call. No command falls back to the host.
+
+The [end-to-end tests](../crates/verona-tools-fs/tests/mounted.rs) use Docker CLI 29.8.2 or [microsandbox 0.9.0-rc.2](https://github.com/superradcompany/microsandbox/releases/tag/v0.9.0-rc.2) and a local `alpine:3.20` image in each runtime. For Docker, set `VERONA_TEST_DOCKER` and `VERONA_TEST_DOCKER_SOCKET`. To use a preloaded Alpine digest like the one in Linux CI, also set `VERONA_TEST_DOCKER_IMAGE` to the image reference. For microsandbox, set `VERONA_TEST_MSB` and `VERONA_TEST_MSB_HOME`. Run both with `cargo test --locked -p verona-tools-fs --test mounted -- --ignored --test-threads=1`. Append the test name `docker` or `microsandbox` to exercise one runtime.
 
 ## Changes to files you have read
 

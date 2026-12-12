@@ -32,7 +32,7 @@ use async_trait::async_trait;
 use globset::{GlobBuilder, GlobMatcher};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use verona_exec::env::{EnvError, Environment, EnvironmentKind, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind};
 use verona_tools::context::{CancellationToken, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ToolError, ToolResult};
@@ -98,8 +98,8 @@ impl Default for GlobConfig {
 
 /// Finds files whose paths match a glob pattern.
 ///
-/// The call context must carry an `Arc<dyn Environment>` for a local
-/// environment, because the walk reads the local file system directly to
+/// The call context must carry an `Arc<dyn Environment>` with host files
+/// because the walk reads the local file system directly to
 /// apply ignore rules as it goes.
 #[derive(Clone, Debug, Default)]
 pub struct GlobTool {
@@ -480,15 +480,16 @@ pub(crate) fn limit_arg(
     }
 }
 
-/// The call's execution environment, which must be local.
+/// The workspace must support direct host file walks.
 pub(crate) fn environment(ctx: &ToolContext) -> Result<Arc<dyn Environment>, ToolError> {
     let env = ctx.environment_as::<Arc<dyn Environment>>()?;
-    match env.kind() {
-        EnvironmentKind::Local => Ok(Arc::clone(env)),
-        other => Err(ToolError::failed(format!(
-            "This tool walks the local file system, and the current environment is {other}."
-        ))),
+    if !env.has_host_files() {
+        return Err(ToolError::failed(format!(
+            "This tool walks the local file system, and the current environment is {}.",
+            env.kind()
+        )));
     }
+    Ok(Arc::clone(env))
 }
 
 /// Resolves the directory a call walks, checking that it is within the

@@ -369,7 +369,9 @@ in the skill prevents the entire request from taking effect. Use
 The table applies to the selected manifest at that path. Project and local
 files cannot authorize a grant. A skill in a checkout also requires
 [workspace trust](#workspace-trust). Verona checks the frozen manifest when
-`load_skill` succeeds. A slash command listing a manual as a capability
+`load_skill` succeeds or `scope_enter` opens a scope with the `skill` option.
+In the latter case, the grant belongs to the new scope.
+A slash command listing a manual as a capability
 grants no additional skill permissions. The allowance applies to subsequent
 calls from the agent while that exact activation remains in
 context. Closing its scope ends the grant. A top-level activation can last

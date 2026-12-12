@@ -4,7 +4,6 @@ use super::{
     AgentLoop, Effect, LoopError, Matcher, Path, ScheduleError, SharedEnvironment, ToolCallBlock,
     ToolInfo, check_argument_path,
 };
-use verona_exec::env::EnvironmentKind;
 use verona_prompt::notices::{FileChange, Notice};
 use verona_tools::registry::ToolOrigin;
 use verona_tools_fs::watch::{FileChange as Observed, FileWatch};
@@ -31,7 +30,7 @@ impl AgentLoop {
             .environment
             .as_ref()
             .and_then(|e| e.downcast_ref::<SharedEnvironment>())
-            .filter(|e| e.kind() == EnvironmentKind::Local)
+            .filter(|e| e.has_host_files())
         else {
             return;
         };
