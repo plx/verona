@@ -1,0 +1,305 @@
+{
+  "version": 1,
+  "interactions": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Build log\\nBuild succeeded. All 8 tests passed.\",\"questions\":{\"q0\":{\"type\":\"noul\",\"instructions\":\"Did every test pass?\"}}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json; charset=utf-8"
+          ],
+          [
+            "x-request-id",
+            "snap-fixture-0"
+          ]
+        ],
+        "chunks": [
+          "{\"model\":\"subq-snap-1.3\",\"answers\":{\"q0\":{\"type\":\"noul\",\"noul\":0.9998750686645508}},\"usage\":{\"input_tokens\":94,\"output_tokens\":0}}",
+          ""
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Build log\\nBuild succeeded. 7 tests passed, 1 failed: transient timeout.\",\"questions\":{\"q0\":{\"type\":\"noul\",\"instructions\":\"Did every test pass?\"}}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json; charset=utf-8"
+          ],
+          [
+            "x-request-id",
+            "snap-fixture-1"
+          ]
+        ],
+        "chunks": [
+          "{\"model\":\"subq-snap-1.3\",\"answers\":{\"q0\":{\"type\":\"noul\",\"noul\":0.00015263917157426476}},\"usage\":{\"input_tokens\":100,\"output_tokens\":0}}",
+          ""
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Build log\\nCompilation failed. No tests ran.\",\"questions\":{\"q0\":{\"type\":\"choice\",\"instructions\":\"Which stage failed?\",\"criteria\":{\"test\":\"A test failed\",\"build\":\"Compilation failed\",\"none\":\"No stage failed\"}}}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json; charset=utf-8"
+          ],
+          [
+            "x-request-id",
+            "snap-fixture-2"
+          ]
+        ],
+        "chunks": [
+          "{\"model\":\"subq-snap-1.3\",\"answers\":{\"q0\":{\"type\":\"choice\",\"choice\":\"build\",\"probabilities\":{\"test\":0.000020141571440035477,\"build\":0.9999680519104004,\"none\":0.000011847736459458247},\"confidence\":0.9999520778656006}},\"usage\":{\"input_tokens\":102,\"output_tokens\":0}}",
+          ""
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Build log\\nBuild succeeded. 7 tests passed, 1 failed: transient timeout.\",\"questions\":{\"q0\":{\"type\":\"choice\",\"instructions\":\"Which stage failed?\",\"criteria\":{\"test\":\"A test failed\",\"build\":\"Compilation failed\",\"none\":\"No stage failed\"}}}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json; charset=utf-8"
+          ],
+          [
+            "x-request-id",
+            "snap-fixture-3"
+          ]
+        ],
+        "chunks": [
+          "{\"model\":\"subq-snap-1.3\",\"answers\":{\"q0\":{\"type\":\"choice\",\"choice\":\"test\",\"probabilities\":{\"test\":0.9998237490653992,\"build\":0.000016359010260202922,\"none\":0.00015993753913789988},\"confidence\":0.9997356235980988}},\"usage\":{\"input_tokens\":110,\"output_tokens\":0}}",
+          ""
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Build log\\nBuild succeeded. All 8 tests passed.\",\"questions\":{\"q0\":{\"type\":\"choice\",\"instructions\":\"Which stage failed?\",\"criteria\":{\"test\":\"A test failed\",\"build\":\"Compilation failed\",\"none\":\"No stage failed\"}}}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json; charset=utf-8"
+          ],
+          [
+            "x-request-id",
+            "snap-fixture-4"
+          ]
+        ],
+        "chunks": [
+          "{\"model\":\"subq-snap-1.3\",\"answers\":{\"q0\":{\"type\":\"choice\",\"choice\":\"none\",\"probabilities\":{\"test\":0.000018112037651007995,\"build\":0.000016076306565082632,\"none\":0.9999657869338989},\"confidence\":0.9999486804008484}},\"usage\":{\"input_tokens\":104,\"output_tokens\":0}}",
+          ""
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Build log\\nBuild succeeded. 7 tests passed, 1 failed: transient timeout.\",\"questions\":{\"q0\":{\"type\":\"noul\",\"instructions\":\"Did every test pass?\"},\"q1\":{\"type\":\"choice\",\"instructions\":\"Which stage failed?\",\"criteria\":{\"test\":\"A test failed\",\"build\":\"Compilation failed\",\"none\":\"No stage failed\"}},\"q2\":{\"type\":\"noul\",\"instructions\":\"Is the failure explicitly described as transient?\"}}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json; charset=utf-8"
+          ],
+          [
+            "x-request-id",
+            "snap-fixture-5"
+          ]
+        ],
+        "chunks": [
+          "{\"model\":\"subq-snap-1.3\",\"answers\":{\"q0\":{\"type\":\"noul\",\"noul\":0.00020294419664423913},\"q1\":{\"type\":\"choice\",\"choice\":\"test\",\"probabilities\":{\"test\":0.9998499155044556,\"build\":0.000025286672098445706,\"none\":0.00012475937546696514},\"confidence\":0.9997748732566833},\"q2\":{\"type\":\"noul\",\"noul\":0.9998008608818054}},\"usage\":{\"input_tokens\":169,\"output_tokens\":0}}",
+          ""
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Build log\\nCompilation failed. No tests ran.\",\"questions\":{\"q0\":{\"type\":\"choice\",\"instructions\":\"Which stage failed?\",\"criteria\":{\"test\":\"A test failed\",\"build\":\"Compilation failed\",\"none\":\"No stage failed\"}},\"q1\":{\"type\":\"noul\",\"instructions\":\"Is the failure explicitly described as transient?\"},\"q2\":{\"type\":\"noul\",\"instructions\":\"Did every test pass?\"}}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json; charset=utf-8"
+          ],
+          [
+            "x-request-id",
+            "snap-fixture-6"
+          ]
+        ],
+        "chunks": [
+          "{\"model\":\"subq-snap-1.3\",\"answers\":{\"q0\":{\"type\":\"choice\",\"choice\":\"build\",\"probabilities\":{\"test\":0.000029608423574245535,\"build\":0.9999451637268066,\"none\":0.00002530804522393737},\"confidence\":0.99991774559021},\"q1\":{\"type\":\"noul\",\"noul\":0.00008086925663519651},\"q2\":{\"type\":\"noul\",\"noul\":0.2095390111207962}},\"usage\":{\"input_tokens\":161,\"output_tokens\":0}}",
+          ""
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Build log\\nBuild succeeded. All 8 tests passed.\",\"questions\":{\"q0\":{\"type\":\"noul\",\"instructions\":\"Is the failure explicitly described as transient?\"},\"q1\":{\"type\":\"noul\",\"instructions\":\"Did every test pass?\"},\"q2\":{\"type\":\"choice\",\"instructions\":\"Which stage failed?\",\"criteria\":{\"test\":\"A test failed\",\"build\":\"Compilation failed\",\"none\":\"No stage failed\"}}}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json; charset=utf-8"
+          ],
+          [
+            "x-request-id",
+            "snap-fixture-7"
+          ]
+        ],
+        "chunks": [
+          "{\"model\":\"subq-snap-1.3\",\"answers\":{\"q0\":{\"type\":\"noul\",\"noul\":0.01861189492046833},\"q1\":{\"type\":\"noul\",\"noul\":0.9998887777328491},\"q2\":{\"type\":\"choice\",\"choice\":\"none\",\"probabilities\":{\"test\":0.000016464990039821714,\"build\":0.000028969554477953352,\"none\":0.9999545812606812},\"confidence\":0.9999318718910217}},\"usage\":{\"input_tokens\":163,\"output_tokens\":0}}",
+          ""
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Build log\\n[... 20 characters truncated]\\nBuild succeeded. All 8 tests passed.\",\"questions\":{\"q0\":{\"type\":\"noul\",\"instructions\":\"Did every test pass?\"},\"q1\":{\"type\":\"choice\",\"instructions\":\"Which stage failed?\",\"criteria\":{\"test\":\"A test failed\",\"build\":\"Compilation failed\",\"none\":\"No stage failed\"}}}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json; charset=utf-8"
+          ],
+          [
+            "x-request-id",
+            "snap-fixture-8"
+          ]
+        ],
+        "chunks": [
+          "{\"model\":\"subq-snap-1.3\",\"answers\":{\"q0\":{\"type\":\"noul\",\"noul\":0.9999436140060425},\"q1\":{\"type\":\"choice\",\"choice\":\"none\",\"probabilities\":{\"test\":0.00002014692836382892,\"build\":0.00002826438139891252,\"none\":0.9999516010284424},\"confidence\":0.9999274015426636}},\"usage\":{\"input_tokens\":141,\"output_tokens\":0}}",
+          ""
+        ]
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/systemone",
+        "headers": [
+          [
+            "content-type",
+            "application/json"
+          ]
+        ],
+        "body": "{\"model\":\"subq-snap-1.3\",\"state\":\"## Build log\\nBuild succeeded. 7 tests passed, 1 failed: transient timeout.\",\"questions\":{\"q0\":{\"type\":\"noul\",\"instructions\":\"Did every test pass?\"},\"q1\":{\"type\":\"noul\",\"instructions\":\"Is the failure explicitly described as transient?\"}}}"
+      },
+      "response": {
+        "status": 200,
+        "headers": [
+          [
+            "content-type",
+            "application/json; charset=utf-8"
+          ],
+          [
+            "x-request-id",
+            "snap-fixture-9"
+          ]
+        ],
+        "chunks": [
+          "{\"model\":\"subq-snap-1.3\",\"answers\":{\"q0\":{\"type\":\"noul\",\"noul\":0.00019117430201731622},\"q1\":{\"type\":\"noul\",\"noul\":0.9998264908790588}},\"usage\":{\"input_tokens\":131,\"output_tokens\":0}}",
+          ""
+        ]
+      }
+    }
+  ]
+}

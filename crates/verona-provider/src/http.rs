@@ -277,7 +277,25 @@ impl HttpClient {
     /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
     /// for example an unparsable proxy URL or user agent.
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
-        let mut builder = reqwest::Client::builder()
+        Self::build(config, reqwest::Client::builder())
+    }
+
+    /// Build a client that never follows redirects or silently retries sends.
+    /// Use this for pinned destinations with a caller-managed attempt budget.
+    ///
+    /// # Errors
+    /// As for [`Self::new`].
+    pub fn single_request(config: HttpConfig) -> Result<Self, HttpError> {
+        Self::build(
+            config,
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never()),
+        )
+    }
+
+    fn build(config: HttpConfig, builder: reqwest::ClientBuilder) -> Result<Self, HttpError> {
+        let mut builder = builder
             .tls_backend_rustls()
             .connect_timeout(config.connect_timeout)
             .user_agent(config.user_agent.clone());

@@ -10,7 +10,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
-use verona_config::{layer::Layer, load::Config};
+use verona_config::load::Config;
 use verona_provider::{
     adapter::Credentials,
     http::{HttpClient, HttpConfig, HttpError},
@@ -29,11 +29,12 @@ const DEFAULT_TEMPLATE: &str = "STATE:\n{{ state }}\n\nQUESTION: {{ question }}\
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, bound(deserialize = "L: Deserialize<'de>"))]
-pub(super) struct DecisionSection<L> {
+#[serde(deny_unknown_fields)]
+pub(super) struct DecisionSection<L, S = serde::de::IgnoredAny> {
     #[serde(default)]
     pub(super) rules: Vec<crate::rules::Rule>,
     local: Option<L>,
+    pub(super) subq: Option<S>,
 }
 
 /// Host settings for one served model or model family.
@@ -140,15 +141,7 @@ impl LocalBackend {
     /// # Errors
     /// Reports invalid host settings or an unavailable HTTP transport.
     pub fn from_config(config: &Config) -> Result<Option<Self>, LocalError> {
-        let host = Config::from_layers(
-            config.schema().clone(),
-            config
-                .layers()
-                .iter()
-                .filter(|l| !matches!(l.layer(), Layer::Project | Layer::Local))
-                .cloned()
-                .collect(),
-        )?;
+        let host = config.host_settings()?;
         let local = host
             .section::<DecisionSection<LocalConfig>>("decision")?
             .and_then(|s| s.local);
