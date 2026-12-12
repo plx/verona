@@ -61,6 +61,13 @@ pub const CHECKS: SectionSpec = SectionSpec {
     summary: "Check commands to run after file edits.",
 };
 
+/// Configured lifecycle handlers.
+pub const HOOKS: SectionSpec = SectionSpec {
+    name: "hooks",
+    owner: "verona-hooks",
+    summary: "Lifecycle handlers and their execution limits.",
+};
+
 /// Offline rules for typed decision questions.
 pub const DECISION: SectionSpec = SectionSpec {
     name: "decision",
@@ -115,6 +122,7 @@ pub const BUILTIN_SECTIONS: &[SectionSpec] = &[
     },
     ASK_USER,
     CHECKS,
+    HOOKS,
     DECISION,
     LSP,
     INSTRUCTIONS,
@@ -246,6 +254,8 @@ pub struct TopLevel {
     pub budgets: Table,
     /// The `checks` section.
     pub checks: Table,
+    /// The `hooks` section.
+    pub hooks: Table,
     /// The `decision` section.
     pub decision: Table,
     /// The `lsp` section.
@@ -274,17 +284,17 @@ mod tests {
 
     #[test]
     fn registering_a_section_makes_it_known() {
-        let hooks = SectionSpec {
-            name: "hooks",
-            owner: "verona-hooks",
-            summary: "Hooks.",
+        let extra = SectionSpec {
+            name: "extra",
+            owner: "external",
+            summary: "Test extension.",
         };
-        let schema = Schema::builtin().with_section(hooks);
-        assert!(schema.is_known("hooks"));
+        let schema = Schema::builtin().with_section(extra);
+        assert!(schema.is_known("extra"));
         assert!(schema.is_known("roles"));
         assert!(!Schema::empty().is_known("roles"));
         assert_eq!(
-            schema.clone().with_section(hooks).sections().len(),
+            schema.clone().with_section(extra).sections().len(),
             schema.sections().len()
         );
     }

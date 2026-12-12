@@ -262,10 +262,18 @@ pub trait Handler: Send + Sync {
     async fn run(&self, request: &Request) -> Result<Outcome, String>;
 }
 
+#[derive(Clone)]
+struct Registration {
+    point: Point,
+    name: String,
+    handler: Arc<dyn Handler>,
+    filter: Option<crate::config::Selector>,
+}
+
 /// Ordered host registrations. No hooks are discovered or installed implicitly.
 #[derive(Clone)]
 pub struct Registry {
-    handlers: Vec<(Point, String, Arc<dyn Handler>)>,
+    handlers: Vec<Registration>,
     max_continuations: u32,
 }
 
@@ -281,7 +289,7 @@ impl Default for Registry {
 impl std::fmt::Debug for Registry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
-            .entries(self.handlers.iter().map(|(point, name, _)| (point, name)))
+            .entries(self.handlers.iter().map(|r| (r.point, &r.name)))
             .finish()
     }
 }
@@ -314,19 +322,56 @@ impl Registry {
         name: impl Into<String>,
         handler: Arc<dyn Handler>,
     ) -> Result<(), &'static str> {
-        let name = name.into();
+        self.register_when(point, name.into(), handler, None)
+    }
+
+    pub(crate) fn register_when(
+        &mut self,
+        point: Point,
+        name: String,
+        handler: Arc<dyn Handler>,
+        filter: Option<crate::config::Selector>,
+    ) -> Result<(), &'static str> {
         if name.trim().is_empty() || self.matching(point).any(|(n, _)| n == name) {
             return Err("expected a unique nonempty handler name at this hook point");
         }
-        self.handlers.push((point, name, handler));
+        self.handlers.push(Registration {
+            point,
+            name,
+            handler,
+            filter,
+        });
         Ok(())
     }
 
-    /// Handlers at this point in registration order.
+    /// No registrations at any point.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.handlers.is_empty()
+    }
+
+    /// All subscriptions at this point, before applying event filters.
     pub fn matching(&self, point: Point) -> impl Iterator<Item = (&str, &Arc<dyn Handler>)> {
         self.handlers
             .iter()
-            .filter_map(move |(p, name, handler)| (*p == point).then_some((name.as_str(), handler)))
+            .filter_map(move |r| (r.point == point).then_some((r.name.as_str(), &r.handler)))
+    }
+
+    /// Handlers to invoke, in registration order. Select before recording
+    /// operations so a nonmatching Claude hook leaves no synthetic receipt.
+    #[must_use]
+    pub fn for_event(&self, event: &Event) -> Vec<(&str, &Arc<dyn Handler>)> {
+        let mut selected = std::collections::BTreeSet::new();
+        self.handlers
+            .iter()
+            .filter(|r| {
+                r.point == event.point()
+                    && r.filter
+                        .as_ref()
+                        .is_none_or(|f| f.select(event, &mut selected))
+            })
+            .map(|r| (r.name.as_str(), &r.handler))
+            .collect()
     }
 }
 

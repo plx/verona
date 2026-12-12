@@ -14,6 +14,9 @@ mod gemini;
 #[path = "run/git.rs"]
 mod git;
 #[cfg(unix)]
+#[path = "run/hooks.rs"]
+mod hooks;
+#[cfg(unix)]
 #[path = "run/login_environment.rs"]
 mod login_environment;
 #[path = "run/lsp_symbols.rs"]
