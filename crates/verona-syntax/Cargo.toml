@@ -9,12 +9,14 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-default = ["bash", "python", "rust"]
+default = ["bash", "structural"]
+structural = ["dep:ast-grep-core", "python", "rust"]
 bash = ["dep:tree-sitter-bash"]
 python = ["dep:tree-sitter-python"]
 rust = ["dep:tree-sitter-rust"]
 
 [dependencies]
+ast-grep-core = { workspace = true, optional = true }
 tree-sitter = { workspace = true }
 tree-sitter-bash = { workspace = true, optional = true }
 tree-sitter-python = { workspace = true, optional = true }

@@ -44,9 +44,10 @@ use verona_permissions::approval::{
 use verona_permissions::matcher::{Decision, Matcher, MatcherError, PathBases, ToolInfo};
 use verona_permissions::mode::Mode;
 use verona_permissions::paths::{Access, PathPolicy, PathPolicyError, RootAccess};
-use verona_permissions::provenance::Observations;
+use verona_permissions::provenance::{Authority, Observations, Source};
 use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
+use verona_provider::request::{CanonicalRequest, ToolSpec};
 use verona_store::objects::Digest;
 use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
@@ -54,6 +55,7 @@ use verona_tools::context::{ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
+use verona_tools_web::search::WEB_SEARCH;
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
@@ -227,7 +229,85 @@ struct RecordedResult<'a> {
     plan_update: Option<verona_tools_session::plan::Plan>,
 }
 
+/// Facts bound to the exact provider request that produced the calls.
+pub(crate) struct TurnPolicy {
+    observations: Observations,
+    local_search: bool,
+}
+
+impl TurnPolicy {
+    pub(crate) fn new(
+        request: &CanonicalRequest,
+        mut observations: Observations,
+        response: &verona_provider::event::DecodedResponse,
+    ) -> Self {
+        // The provider can see search results before proposing a local
+        // tool in this same response.
+        if response
+            .blocks
+            .iter()
+            .any(|block| Authority::of(block) == Authority::Untrusted(Source::ProviderTool))
+        {
+            observations = Observations::Present;
+        }
+        let local_search = request.preamble.tools.iter().any(
+            |tool| matches!(&tool.spec, ToolSpec::Function { name, .. } if name == WEB_SEARCH),
+        );
+        Self {
+            observations,
+            local_search,
+        }
+    }
+
+    fn resolve(
+        &self,
+        agent: &AgentLoop,
+        calls: &mut std::borrow::Cow<'_, [ToolCallBlock]>,
+    ) -> Result<std::collections::BTreeMap<usize, String>, LoopError> {
+        let mut refusals = agent.resolve_dispatch(calls)?;
+        refusals.extend(agent.resolve_skill_reads(calls));
+        if agent.setup.preamble.web_search.is_some() && !self.local_search {
+            for (index, call) in calls.iter().enumerate() {
+                if call.name == WEB_SEARCH {
+                    refusals.insert(
+                        index,
+                        "This invocation did not offer local web search.".into(),
+                    );
+                }
+            }
+        }
+        Ok(refusals)
+    }
+}
+
 impl AgentLoop {
+    pub(crate) fn select_web_search(
+        &self,
+        request: &mut CanonicalRequest,
+        adapter: &str,
+    ) -> Result<(), LoopError> {
+        let Some(search) = self.setup.preamble.web_search else {
+            return Ok(());
+        };
+        if !self.setup.tools.contains(WEB_SEARCH) {
+            request
+                .preamble
+                .tools
+                .retain(|tool| tool.spec.name() != WEB_SEARCH);
+            return Ok(());
+        }
+        let permitted = if search.hosted() && self.permission_mode()? != Mode::Plan {
+            let paths = self.tool_paths().map_err(ScheduleError::from)?;
+            Matcher::new(&self.tool_rules()?, self.rule_path_bases(paths.as_deref()))
+                .map_err(ScheduleError::from)?
+                .permits_hosted(WEB_SEARCH)
+        } else {
+            false
+        };
+        search.select(request, adapter, permitted);
+        Ok(())
+    }
+
     /// Sets the rules, approver and limits for subsequent tool batches.
     pub fn set_scheduler(&mut self, config: SchedulerConfig) {
         self.providers.register_secrets(&config.secrets);
@@ -250,7 +330,7 @@ impl AgentLoop {
         invocation: InvocationId,
         group: Option<ProtocolGroupId>,
         mut cause: EventRef,
-        observations: Observations,
+        policy: TurnPolicy,
     ) -> Result<Vec<OperationId>, LoopError> {
         let initial_top = self.top_attempt()?;
         let mut edited = false;
@@ -261,7 +341,7 @@ impl AgentLoop {
         // an approval changes the effective grants partway through the turn.
         let compile = |rules: &RuleSet| {
             Matcher::new(rules, bases.clone())
-                .map(|m| Arc::new(m.with_observations(observations)))
+                .map(|m| Arc::new(m.with_observations(policy.observations)))
                 .map_err(ScheduleError::from)
         };
         let mut matcher = compile(&rules)?;
@@ -271,8 +351,7 @@ impl AgentLoop {
             self.scheduler.spill.clone(),
         );
         let mut resolved = std::borrow::Cow::Borrowed(calls);
-        let mut refusals = self.resolve_dispatch(&mut resolved)?;
-        refusals.extend(self.resolve_skill_reads(&mut resolved));
+        let refusals = policy.resolve(self, &mut resolved)?;
         let calls = resolved.as_ref();
         let lifecycle = self.first_context_change(calls);
         let activation_first = lifecycle.is_some_and(|i| self.activation(&calls[i]));

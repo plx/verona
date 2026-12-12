@@ -85,7 +85,7 @@ use crate::controls::{SessionSettings, SettingsError, read_object};
 use crate::interrupt::RunInput;
 use crate::prepare::{
     CachePlacement, ModelConfig, PrepareError, PrepareInput, PreparedInvocation, RequestPreamble,
-    prepare_resolved,
+    build_request, freeze_selection,
 };
 use crate::roles::{RecordedResolution, RoleError, RoleProvider, RoleProviders, model_config};
 use crate::scheduler::{ScheduleError, SchedulerConfig};
@@ -529,7 +529,13 @@ impl AgentLoop {
             catalog_ref,
         )?;
         if let Some(epoch) = session.epoch() {
+            let configured = setup.preamble.web_search;
             setup.preamble = read_object(&session, epoch.preamble_ref)?;
+            // A changed or revoked route cannot inherit permission from the
+            // old epoch. Leave its original prefix intact in the store.
+            if configured != setup.preamble.web_search {
+                Arc::make_mut(&mut setup.tools).unregister(verona_tools_web::search::WEB_SEARCH);
+            }
         } else if let Some(contract) = contract {
             setup.preamble.base.system.push(contract.instruction());
         }
@@ -686,7 +692,7 @@ impl AgentLoop {
             }
             self.queue_file_changes().await?;
             self.session.include_queued_messages()?;
-            let Some((input, output, attempt, observations)) = self
+            let Some((input, output, attempt, policy)) = self
                 .invoke_with_retry(invocations, operations, limit)
                 .await?
             else {
@@ -712,7 +718,7 @@ impl AgentLoop {
                         invocation_id,
                         accepted.group,
                         accepted.at,
-                        observations,
+                        policy,
                     )
                     .await?,
                 );
@@ -798,9 +804,8 @@ impl AgentLoop {
         settings: &SessionSettings,
         compaction: Option<&crate::compaction::Pending>,
     ) -> Result<(PreparedInvocation, RoleProvider), LoopError> {
-        if let Some(active) = self
-            .session
-            .state()
+        let state = self.session.state();
+        if let Some(active) = state
             .invocations
             .records()
             .find(|record| is_active(record.status))
@@ -883,11 +888,16 @@ impl AgentLoop {
             )?;
             return Ok((prepared, provider));
         }
-        let prepared = prepare_resolved(
+        let mut selection = build_request(
             &input,
             &StoreMaterializer::new(session.store())
                 .with_state(state)
                 .with_adapter(&adapter_id),
+        )?;
+        self.select_web_search(&mut selection.request, &adapter_id)?;
+        let prepared = freeze_selection(
+            &input,
+            selection,
             &placement,
             &*provider.adapter,
             session.store(),

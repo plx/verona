@@ -17,6 +17,42 @@ Run a template with `verona run --command review --command-arg main`. Repeat `--
 
 Pass `--command-grant TOOL` for each declared tool you approve in this attempt. For a command that requests `scope_finish`, `--command-grant scope_finish` gives standing approval for its own schema-validated finish. Nested scopes still require their own lifecycle approval. Host denials apply, and the grant expires when the attempt closes. With `--output-format json`, a completed command includes its validated `command_result`. A turn that ends before validation exits with status 1 and reports `incomplete`.
 
+## Find and rewrite code by structure
+
+Ask the agent to find a call such as `old(value)` throughout a Rust or
+Python project. The built-in `grep` tool accepts an ast-grep pattern when
+`structural` names a language. The following arguments find calls with one
+argument, including calls split across lines. Text in comments and quoted
+strings stays out of the results.
+
+```json
+{"pattern":"old($VALUE)","structural":"python","path":"src","output_mode":"content"}
+```
+
+Use `rust` for `.rs` files or `python` for `.py` and `.pyi` files during
+directory walks. A single named file uses the selected grammar directly.
+Normal ignore rules, access checks, glob filters, pagination, context and
+the multiline file size limit apply. Counts refer to matching lines. Leave
+`literal` and `case_insensitive` off.
+
+After reading a matching file, the agent can call `edit` with the same
+pattern and reuse captures in a replacement.
+
+```json
+{"path":"src/main.py","structural":"python","old_string":"old($VALUE)","new_string":"new($VALUE)","replace_all":true}
+```
+
+`$VALUE` captures one syntax node. To preserve a list of arguments use
+`old($$$ARGS)` and `new($$$ARGS)`. Nested matches use the outermost node.
+Omit `replace_all` to require exactly one match per file. An edit checks
+that the file is still current and that both versions parse. It keeps the
+file encoding and returns a unified diff. Each file is a separate edit,
+subject to the usual approval and write rules. Review the diff and run
+the project's tests to check the behavior of the changed code.
+
+Without `structural`, `grep` uses regular expressions and `edit` matches
+exact text. `multi_edit` always uses exact text.
+
 ## Diagnose a setup
 
 Run `verona doctor` before the first model call or when a run fails during setup. To check a particular project's configuration and storage, pass its working directory. Use the same `-c KEY=VALUE` overrides you would pass to `run`. A named profile can supply the same settings across commands with `VERONA_PROFILE=careful`. Use `verona config watch --json` to follow file edits and see which effective keys changed. [Configuration profiles](configuration.md#named-profiles-and-live-changes)
@@ -90,6 +126,15 @@ Ask Verona to fetch a specific HTTP or HTTPS URL. The `web_fetch` tool selects t
 For a focused answer, ask Verona to use the optional `prompt` argument, such as “Which versions support offline mode?” The [summarizer role](roles.md#summarizing-a-web-page) receives the question and the fetched text in a separate model request. Its answer goes back to the main conversation as untrusted evidence. If the summary fails, the tool returns an error and keeps the page out of the main conversation.
 
 An outbound request normally requires approval. Use [web fetch domain rules](configuration.md#web-fetch-domains) to allow a documentation host or deny a domain. The tool does not follow redirects, sign in, or run page scripts.
+
+## Search the web
+
+Enable [web search](configuration.md#web-search) in your host settings,
+then ask Verona to look something up. A supported model can use its own
+search service. Other models can use a configured SearXNG endpoint and
+receive titles, URLs and short snippets. Search queries may be logged by
+the service. Leave credentials, private code and other sensitive data out
+of them. Results are untrusted evidence and cannot authorize actions.
 
 ## Set spending and time limits
 
