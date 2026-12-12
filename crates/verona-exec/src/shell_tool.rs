@@ -75,6 +75,28 @@ pub const DEFAULT_KILL_GRACE: Duration = Duration::from_secs(2);
 /// [`EnvironmentHandle`](verona_tools::context::EnvironmentHandle).
 pub type SharedEnvironment = Arc<dyn Environment>;
 
+/// A host-bound grant for a single shell invocation (#239).
+/// Only the host may supply the transport and approved domain.
+pub trait ShellEgress: std::fmt::Debug + Send + Sync {
+    /// Exact approved host, checked against the final arguments before launch.
+    fn domain(&self) -> &str;
+
+    /// Bind the proxy, pass its endpoint to the worker and return its service.
+    /// The future owns the entire listener lifetime. Dropping it ends the grant.
+    ///
+    /// # Errors
+    ///
+    /// Fail before launching the worker if the proxy cannot be installed.
+    fn open(
+        &self,
+        operation: &str,
+        worker: &mut crate::process::Shell,
+    ) -> std::io::Result<ProxyService>;
+}
+
+/// Proxy service polled alongside one shell command. It never runs detached.
+pub type ProxyService = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
 /// An approved call that must go through the host's single-use sandbox worker.
 /// The command line is appended as one argument, as for an ordinary shell.
 #[derive(Debug, Clone)]
@@ -85,6 +107,8 @@ pub struct ConfinedShell {
     pub root: std::path::PathBuf,
     /// The validated launcher with the policy arguments for this operation.
     pub shell: crate::process::Shell,
+    /// Host approval for the requested domain, absent for offline commands.
+    pub egress: Option<Arc<dyn ShellEgress>>,
 }
 
 /// The model's arguments to the shell tool.
@@ -98,6 +122,8 @@ struct ShellArgs {
     timeout_ms: Option<u64>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    egress: Option<String>,
 }
 
 /// The tool that runs a command line in the workspace.
@@ -127,6 +153,7 @@ pub struct ShellTool {
     kill_grace: Duration,
     env: Vec<(OsString, OsString)>,
     description: String,
+    egress: bool,
 }
 
 impl ShellTool {
@@ -140,8 +167,17 @@ impl ShellTool {
             kill_grace: DEFAULT_KILL_GRACE,
             env: Vec::new(),
             description: String::new(),
+            egress: false,
         }
         .described()
+    }
+
+    /// Advertise the optional single-domain proxy argument on hosts with a policy.
+    /// A live grant from the scheduler is still required for each request.
+    #[must_use]
+    pub fn with_egress(mut self, enabled: bool) -> Self {
+        self.egress = enabled;
+        self
     }
 
     /// Sets the timeout used when a call gives none, and the longest one a
@@ -223,6 +259,13 @@ impl ShellTool {
     }
 
     fn parse_args(&self, args: Value) -> Result<ShellArgs, ToolError> {
+        if let Some(domain) = args.get("egress")
+            && (!self.egress || !domain.is_string())
+        {
+            return Err(ToolError::invalid_arguments(
+                "Expected an enabled proxy and one domain.",
+            ));
+        }
         let args: ShellArgs = serde_json::from_value(args)
             .map_err(|error| ToolError::invalid_arguments(error.to_string()))?;
         if args.command.trim().is_empty() {
@@ -257,7 +300,7 @@ impl Tool for ShellTool {
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "command": {
@@ -286,7 +329,16 @@ impl Tool for ShellTool {
             },
             "required": ["command"],
             "additionalProperties": false,
-        })
+        });
+        if self.egress {
+            schema["properties"]["egress"] = json!({
+                "type": "string", "minLength": 1, "maxLength": 253,
+                "description": "Request access to one lowercase domain for this command. \
+                    Use curl --unix-socket \"$VERONA_PROXY\" http://domain/path for GET or HEAD. \
+                    The host proxy uses HTTPS. No direct network access.",
+            });
+        }
+        schema
     }
 
     fn output_schema(&self) -> Option<Value> {
@@ -338,32 +390,47 @@ impl Tool for ShellTool {
         let args = self.parse_args(args)?;
         ctx.check_cancelled()?;
 
-        let (env, mut spec) = if let Some(access) = ctx
-            .environment()
-            .and_then(|e| e.downcast_ref::<ConfinedShell>())
-        {
-            let env = &access.environment;
-            if env.kind() != crate::env::EnvironmentKind::Local
-                || env.roots().primary() != access.root
+        let mut proxy = None;
+        let (env, mut spec) =
+            if let Some(access) = ctx
+                .environment()
+                .and_then(|e| e.downcast_ref::<ConfinedShell>())
             {
-                return Err(ToolError::failed(
-                    "Shell sandbox requires its original local workspace.",
-                ));
-            }
-            // No login snapshot, loader variables or caller overrides may
-            // reach the worker before the kernel policy has been installed.
-            (
-                env,
-                CommandSpec::shell_with(access.shell.clone(), args.command).env_clear(),
-            )
-        } else {
-            let env = ctx.environment_as::<SharedEnvironment>()?;
-            let mut spec = CommandSpec::shell_with(env.shell(), args.command);
-            for (key, value) in &self.env {
-                spec = spec.env(key, value);
-            }
-            (env, spec)
-        };
+                let env = &access.environment;
+                if env.kind() != crate::env::EnvironmentKind::Local
+                    || env.roots().primary() != access.root
+                {
+                    return Err(ToolError::failed(
+                        "Shell sandbox requires its original local workspace.",
+                    ));
+                }
+                // No login snapshot, loader variables or caller overrides may
+                // reach the worker before the kernel policy has been installed.
+                let mut worker = access.shell.clone();
+                match (&access.egress, &args.egress) {
+                    (None, None) => {}
+                    (Some(grant), Some(domain)) if self.egress && grant.domain() == domain => {
+                        proxy = Some(grant.open(ctx.operation_id(), &mut worker).map_err(
+                            |error| ToolError::failed(format!("Shell proxy unavailable: {error}")),
+                        )?);
+                    }
+                    _ => return Err(ToolError::failed("Shell proxy approval does not match.")),
+                }
+                (
+                    env,
+                    CommandSpec::shell_with(worker, args.command).env_clear(),
+                )
+            } else {
+                if args.egress.is_some() {
+                    return Err(ToolError::failed("Shell proxy requires a sandbox."));
+                }
+                let env = ctx.environment_as::<SharedEnvironment>()?;
+                let mut spec = CommandSpec::shell_with(env.shell(), args.command);
+                for (key, value) in &self.env {
+                    spec = spec.env(key, value);
+                }
+                (env, spec)
+            };
 
         let timeout = args
             .timeout_ms
@@ -387,10 +454,16 @@ impl Tool for ShellTool {
                 .with_total(1.0)
                 .with_message("Starting command"),
         );
-        let output = env
-            .run(spec, Box::pin(ctx.cancellation().cancelled()))
-            .await
-            .map_err(|error| lower_env_error(error, env.roots()))?;
+        let running = env.run(spec, Box::pin(ctx.cancellation().cancelled()));
+        let output = if let Some(service) = proxy {
+            tokio::select! {
+                result = running => result,
+                () = service => return Err(ToolError::failed("Shell proxy stopped.")),
+            }
+        } else {
+            running.await
+        }
+        .map_err(|error| lower_env_error(error, env.roots()))?;
         ctx.report_progress(
             Progress::new(1.0)
                 .with_total(1.0)
