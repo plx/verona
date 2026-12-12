@@ -1,6 +1,6 @@
 //! Preserve native part boundaries, call IDs and bound signatures (#158).
 
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -80,7 +80,11 @@ fn function_response(result: &ToolResultBlock, name: &str) -> Result<Value, Lowe
 #[derive(Default)]
 struct History {
     rows: Vec<Row>,
-    pending: VecDeque<(String, String)>,
+    // Settlement order may differ from the signed assistant's call order.
+    // Each call reserves one slot in the next user row, including when
+    // Google omitted an ID and the adapter assigned one locally.
+    pending: BTreeMap<String, (usize, String)>,
+    replies: Vec<Value>,
 }
 
 impl History {
@@ -95,23 +99,33 @@ impl History {
                 {
                     return Err(unsupported("invalid Gemini function call"));
                 }
-                self.pending.push_back((call.id.clone(), call.name.clone()));
+                self.pending
+                    .insert(call.id.clone(), (self.replies.len(), call.name.clone()));
+                self.replies.push(Value::Null);
                 Ok(crate::gemini::function_call(call))
-            }
-            ContentBlock::ToolResult(result) => {
-                let Some((_, name)) = self.pending.pop_front_if(|(id, _)| *id == result.call_id)
-                else {
-                    return Err(unsupported(
-                        "Gemini function results must follow call order",
-                    ));
-                };
-                function_response(result, &name)
             }
             _ if role != Role::Assistant && !self.pending.is_empty() => {
                 Err(unsupported("expected Gemini function results"))
             }
             _ => ordinary(block),
         }
+    }
+
+    fn reply(&mut self, result: &ToolResultBlock) -> Result<(String, bool), LowerError> {
+        let received = self.replies.len() - self.pending.len();
+        let (index, name) = self
+            .pending
+            .remove(&result.call_id)
+            .ok_or_else(|| unsupported("unexpected Gemini function result"))?;
+        self.replies[index] = function_response(result, &name)?;
+        let row = self.rows.len();
+        if self.pending.is_empty() {
+            self.rows.push(Row {
+                role: "user",
+                parts: std::mem::take(&mut self.replies),
+            });
+        }
+        Ok((format!("/contents/{row}/parts/{index}"), received != index))
     }
 
     fn push(&mut self, role: Role, part: Value) -> String {
@@ -210,6 +224,24 @@ impl History {
                 evidence.note(source, at, Change::OmittedBound);
                 previous = None;
                 continue;
+            }
+            if let ContentBlock::ToolResult(result) = block {
+                let (pointer, reordered) = self.reply(result)?;
+                if reordered {
+                    evidence.note(
+                        source,
+                        at,
+                        Change::Converted {
+                            reason: "paired Gemini function result in model call order".into(),
+                        },
+                    );
+                }
+                evidence.map.push(pointer, source.clone(), at);
+                previous = None;
+                continue;
+            }
+            if self.pending.len() != self.replies.len() {
+                return Err(unsupported("interleaved Gemini function results"));
             }
             let pointer = if let ContentBlock::Reasoning(thought) = block {
                 if thought.binding.is_none() {

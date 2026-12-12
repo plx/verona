@@ -58,6 +58,40 @@ proptest! {
         let fragmented=futures::executor::block_on(decode(chunks)).expect("valid fragments");
         prop_assert_eq!(fragmented,all);
     }
+
+    #[test]
+    fn any_result_order_pairs_calls_and_source_pointers(
+        priority in prop::collection::vec(any::<u8>(), 1..20)
+    ) {
+        let mut request = CanonicalRequest::new("gemini-4-carbon");
+        request.items.push(RequestItem::new("start", Item::text(Role::User, "Read all.")));
+        let calls = (0..priority.len()).map(|i| {
+            ToolCallBlock::new(format!("c-{i}"), format!("read_{i}"), json!({})).into()
+        }).collect();
+        request.items.push(RequestItem::new("calls", Item::assistant(calls)));
+        let mut order: Vec<_> = (0..priority.len()).collect();
+        order.sort_by_key(|&i| priority[i]);
+        for &i in &order {
+            let result = ToolResultBlock::new(
+                format!("c-{i}"), vec![ContentBlock::text(format!("out-{i}"))]
+            );
+            request.items.push(RequestItem::new(format!("r-{i}"), Item::user(vec![result.into()])));
+        }
+        let frozen = GeminiClient::new().unwrap().lower(&request).unwrap();
+        let body: Value = serde_json::from_slice(&frozen.body).unwrap();
+        prop_assert!(frozen.unaccounted_sources(&request).is_empty());
+        for (pos, &i) in order.iter().enumerate() {
+            let source = &request.items[pos + 2].source;
+            let mapping = frozen.source_map.mappings().iter()
+                .find(|m| &m.source == source)
+                .unwrap();
+            prop_assert_eq!(&mapping.pointer, &format!("/contents/2/parts/{i}"));
+            let response = &body.pointer(&mapping.pointer).unwrap()["functionResponse"];
+            prop_assert_eq!(&response["name"], &format!("read_{i}"));
+            prop_assert_eq!(&response["id"], &format!("c-{i}"));
+            prop_assert_eq!(&response["response"]["output"], &format!("out-{i}"));
+        }
+    }
 }
 
 async fn one_frame(body: serde_json::Value) -> Result<DecodedResponse, ProviderError> {
@@ -145,6 +179,10 @@ async fn parallel_calls_keep_the_first_signature_and_omit_generated_pairing_ids_
         ])
     );
     assert!(!body.to_string().contains(GENERATED_ID));
+    request.items.swap(2, 3);
+    let reversed = adapter.lower(&request).unwrap();
+    assert_eq!(result.body, reversed.body);
+    assert_eq!(reversed.transformations.len(), 2);
     let mut changed = request.clone();
     if let ContentBlock::ToolCall(call) = &mut changed.items[1].item.content[0] {
         call.arguments["path"] = "another file".into();

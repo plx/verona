@@ -2,8 +2,8 @@
 
 use super::*;
 
-const READ: &str = concat!(
-    include_str!("../../../verona-provider-compat/tests/fixtures/gemini/read.sse"),
+const PARALLEL: &str = concat!(
+    include_str!("../../../verona-provider-compat/tests/fixtures/gemini/parallel.sse"),
     "\n"
 );
 const ANSWER: &str = concat!(
@@ -29,7 +29,7 @@ fn parts(body: &Value) -> Vec<&Value> {
 }
 
 #[tokio::test]
-async fn google_role_returns_the_file_and_original_signature_to_gemini() {
+async fn google_role_keeps_signed_call_order_when_the_scheduler_settles_the_read_first() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1beta/models/gemini-4-carbon:streamGenerateContent"))
@@ -39,7 +39,7 @@ async fn google_role_returns_the_file_and_original_signature_to_gemini() {
             let stream = if body["contents"].to_string().contains("functionResponse") {
                 ANSWER
             } else {
-                READ
+                PARALLEL
             };
             ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
         })
@@ -47,9 +47,20 @@ async fn google_role_returns_the_file_and_original_signature_to_gemini() {
         .mount(&server)
         .await;
     let project = Fixture::new();
+    let skill = project.0.join(".verona/skills/guide");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: guide\ndescription: Read greetings.\n---\nIdentify the local greeting.\n",
+    )
+    .unwrap();
     std::fs::write(project.0.join("greeting.txt"), "a local greeting").unwrap();
     let result = google(&project, &server, "run")
-        .args(["Read greeting.txt.", "--output-format", "text"])
+        .args([
+            "Load guide and read greeting.txt.",
+            "--output-format",
+            "text",
+        ])
         .output()
         .await
         .unwrap();
@@ -82,6 +93,10 @@ async fn google_role_returns_the_file_and_original_signature_to_gemini() {
     let sent = server.received_requests().await.unwrap();
     let second: Value = sent[1].body_json().unwrap();
     let resumed: Value = sent[2].body_json().unwrap();
+    assert_parallel_round(&second, &resumed);
+}
+
+fn assert_parallel_round(second: &Value, resumed: &Value) {
     assert_eq!(
         second["generationConfig"]["thinkingConfig"]["thinkingLevel"],
         "high"
@@ -89,28 +104,47 @@ async fn google_role_returns_the_file_and_original_signature_to_gemini() {
     assert!(
         second["tools"][0]["functionDeclarations"]
             .as_array()
-            .unwrap()
+            .expect("native Gemini function declarations")
             .iter()
             .any(|f| f["name"] == "read")
     );
-    let history = parts(&second);
-    let call = history
+    let history = parts(second);
+    // An activation is settled after ordinary reads even when it came
+    // first in the model output. Its generated pairing ID stays local.
+    let calls: Vec<_> = history
         .iter()
-        .find(|part| part["functionCall"]["name"] == "read")
-        .unwrap();
+        .copied()
+        .filter(|p| p.get("functionCall").is_some())
+        .collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["functionCall"]["name"], "load_skill");
+    assert_eq!(calls[0]["thoughtSignature"], "c2lnbmF0dXJlLTE=");
+    let call = calls[1];
     assert_eq!(call["functionCall"]["id"], "read-01");
-    assert_eq!(call["thoughtSignature"], "c2lnbmF0dXJlLTE=");
-    let reply = history
+    assert!(call.get("thoughtSignature").is_none());
+    let replies: Vec<_> = history
         .iter()
-        .find(|part| part["functionResponse"]["id"] == "read-01")
-        .unwrap();
+        .copied()
+        .filter(|p| p.get("functionResponse").is_some())
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["functionResponse"]["name"], "load_skill");
+    assert!(replies[0]["functionResponse"].get("id").is_none());
+    assert!(
+        second["contents"]
+            .to_string()
+            .contains("Identify the local greeting.")
+    );
+    let reply = replies[1];
+    assert_eq!(reply["functionResponse"]["id"], "read-01");
     assert!(
         reply["functionResponse"]["response"]
             .to_string()
             .contains("a local greeting")
     );
-    let reopened = parts(&resumed);
-    assert!(reopened.contains(call) && reopened.contains(reply));
+    let reopened = parts(resumed);
+    assert!(reopened.windows(2).any(|pair| pair == calls));
+    assert!(reopened.windows(2).any(|pair| pair == replies));
     assert!(reopened.contains(&&json!({"text":"","thoughtSignature":"c2lnbmF0dXJlLTI="})));
 }
 
