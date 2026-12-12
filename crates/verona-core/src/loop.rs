@@ -682,7 +682,7 @@ impl AgentLoop {
             }
             self.queue_file_changes().await?;
             self.session.include_queued_messages()?;
-            let Some((input, output, attempt)) = self
+            let Some((input, output, attempt, observations)) = self
                 .invoke_with_retry(invocations, operations, limit)
                 .await?
             else {
@@ -707,6 +707,7 @@ impl AgentLoop {
                         invocation_id,
                         accepted.group,
                         accepted.at,
+                        observations,
                     )
                     .await?,
                 );

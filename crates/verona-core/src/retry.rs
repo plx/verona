@@ -12,6 +12,7 @@ use verona_model::apply::Payload;
 use verona_model::id::{InvocationId, ObjectRef, OperationId};
 use verona_model::invocation::{InvocationInput, InvocationProgress, InvocationProgressed};
 use verona_model::refs::{ActorRef, EventRef};
+use verona_permissions::provenance::Observations;
 use verona_provider::adapter::{AdapterInfo, LoweredRequest};
 use verona_provider::error::ProviderError;
 use verona_provider::event::DecodedResponse;
@@ -169,7 +170,7 @@ impl StreamFailure {
     }
 }
 
-type TurnOutput = (InvocationInput, ReceivedOutput, EventRef);
+pub(crate) type TurnOutput = (InvocationInput, ReceivedOutput, EventRef, Observations);
 
 enum AttemptResult {
     Output(Box<TurnOutput>),
@@ -186,7 +187,7 @@ impl AgentLoop {
         invocations: &mut Vec<InvocationId>,
         operations: &mut Vec<OperationId>,
         limit: usize,
-    ) -> Result<Option<(InvocationInput, ReceivedOutput, EventRef)>, LoopError> {
+    ) -> Result<Option<TurnOutput>, LoopError> {
         let mut pending: Option<Box<crate::compaction::Pending>> = None;
         let mut rebuilt = false;
         while invocations.len() < limit {
@@ -195,13 +196,13 @@ impl AgentLoop {
                 .await?
             {
                 AttemptResult::Output(out) => {
-                    let (input, output, at) = *out;
+                    let (input, output, at, observations) = *out;
                     if let Some(plan) = pending.take() {
                         self.finish_compaction(&plan, &input, &output, at)?;
                         self.family.permit = None;
                         rebuilt = true;
                     } else {
-                        return Ok(Some((input, output, at)));
+                        return Ok(Some((input, output, at, observations)));
                     }
                 }
                 AttemptResult::Pressure(plan) if !rebuilt => {
@@ -273,6 +274,7 @@ impl AgentLoop {
                 return Ok(AttemptResult::Pressure(Box::new(plan)));
             }
             let invocation = prepared.input.invocation_id;
+            let observations = prepared.observations(&self.session);
             let intent =
                 self.record_prepared(&prepared, &choice, previous.take().map(|(event, _)| event))?;
             invocations.push(invocation);
@@ -288,7 +290,7 @@ impl AgentLoop {
                 .await?;
             let failure = match result {
                 Ok(response) => {
-                    let received = (prepared.input, response, observed);
+                    let received = (prepared.input, response, observed, observations);
                     return Ok(AttemptResult::Output(Box::new(received)));
                 }
                 Err(failure) => failure,

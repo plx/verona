@@ -7,6 +7,11 @@
 //!
 //! # Decision order
 //!
+//! [Conditional rules](crate::rule::Rule::when_untrusted) participate only
+//! when the selected request contains untrusted evidence. They can ask or
+//! deny. [Bind the observations](Matcher::with_observations) once per
+//! request so every proposed call sees the same input.
+//!
 //! The first step that applies settles the call.
 //!
 //! 1. If the mode is [`Mode::Bypass`] and the managed [`Ceiling`] disables
@@ -70,6 +75,7 @@ use serde_json::Value;
 use verona_syntax::shell::{self, CommandLine, SimpleCommand};
 
 use crate::mode::Mode;
+use crate::provenance::Observations;
 use crate::rule::{
     ArgPattern, Ceiling, Effect, Layer, PathAnchor, PathPattern, Rule, RuleSet, ToolSelector,
 };
@@ -170,6 +176,16 @@ impl PathBases {
 /// Why a [`RuleSet`] could not be compiled.
 #[derive(Debug, thiserror::Error)]
 pub enum MatcherError {
+    /// Observing untrusted data can only add restrictions.
+    #[error(
+        "rule {index} of the {layer} rules cannot allow a call based on untrusted observations"
+    )]
+    UntrustedAllow {
+        /// The rule's layer.
+        layer: Layer,
+        /// The rule's index within its layer.
+        index: usize,
+    },
     /// A tool-name or path glob does not parse.
     #[error("rule {index} of the {layer} rules has an invalid glob `{glob}`: {source}")]
     InvalidGlob {
@@ -339,6 +355,7 @@ pub struct Matcher {
     rules: Vec<CompiledRule>,
     ceiling: Ceiling,
     bases: PathBases,
+    observations: Observations,
 }
 
 #[derive(Debug, Clone)]
@@ -456,7 +473,8 @@ impl Matcher {
     ///
     /// Returns an error when a glob does not parse, when a path pattern
     /// needs a base directory that `bases` does not set, or when a base or an
-    /// absolute pattern is not absolute, or when a rule fails one of its examples.
+    /// absolute pattern is not absolute, when a rule fails one of its examples,
+    /// or when an allowance depends on untrusted observations.
     pub fn new(rules: &RuleSet, bases: PathBases) -> Result<Self, MatcherError> {
         let bases = PathBases {
             workspace: normalize_base(bases.workspace, PathAnchor::Workspace)?,
@@ -470,11 +488,20 @@ impl Matcher {
             rules: compiled,
             ceiling: rules.ceiling(),
             bases,
+            observations: Observations::Absent,
         };
         for rule in &matcher.rules {
             matcher.check_examples(rule)?;
         }
         Ok(matcher)
+    }
+
+    /// Bind conditional ask and deny rules to the invoking model's selected
+    /// inputs. The default matcher evaluates a call without observations.
+    #[must_use]
+    pub fn with_observations(mut self, observations: Observations) -> Self {
+        self.observations = observations;
+        self
     }
 
     /// The managed ceiling the rules were compiled with.
@@ -536,6 +563,8 @@ impl Matcher {
         let candidates = || {
             self.rules.iter().filter(|rule| {
                 rule.matched.rule.effect == effect
+                    && (!rule.matched.rule.when_untrusted
+                        || self.observations == Observations::Present)
                     && (effect != Effect::Allow
                         || !self.ceiling.managed_allow_only
                         || rule.matched.layer == Layer::Managed)
@@ -705,6 +734,9 @@ fn compile_rule(
     rule: &Rule,
     bases: &PathBases,
 ) -> Result<CompiledRule, MatcherError> {
+    if rule.when_untrusted && rule.effect == Effect::Allow {
+        return Err(MatcherError::UntrustedAllow { layer, index });
+    }
     let glob = |glob: String, literal_separator: bool| {
         GlobBuilder::new(&glob)
             .literal_separator(literal_separator)

@@ -78,6 +78,7 @@ use verona_model::pressure::{
 };
 use verona_model::refs::{EntryRef, EventRef, SourceRef};
 use verona_model::tree::{Path, StackError};
+use verona_permissions::provenance::Observations;
 use verona_prompt::system::SystemPrompt;
 use verona_provider::adapter::{Capabilities, Change, LoweredRequest, ProviderAdapter};
 use verona_provider::error::LowerError;
@@ -118,7 +119,7 @@ pub fn entry_of(source: &ProviderSourceRef) -> Option<EntryId> {
 /// It is fixed for the life of an epoch. Its stored form, the JSON of the
 /// base [`Preamble`] and its family alternatives, is the object named by
 /// the epoch's `preamble_ref`. [`prepare`] verifies this reference.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestPreamble {
     /// Ordered base system blocks and tool definitions.
     #[serde(flatten)]
@@ -142,6 +143,16 @@ pub struct RequestPreamble {
     /// Snapshotted outside the provider-visible base preamble (#246).
     #[serde(default, skip_serializing_if = "DeferredTools::is_empty")]
     deferred_tools: DeferredTools,
+    // Earlier epochs must keep their exact tool-result prefixes for signed
+    // provider content (§4.5). This affects display only, never permission.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) label_tool_results: bool,
+}
+
+impl Default for RequestPreamble {
+    fn default() -> Self {
+        Preamble::default().into()
+    }
 }
 
 impl From<Preamble> for RequestPreamble {
@@ -153,6 +164,7 @@ impl From<Preamble> for RequestPreamble {
             editing: None,
             skill_catalog_ref: None,
             deferred_tools: DeferredTools::default(),
+            label_tool_results: true,
         }
     }
 }
@@ -232,6 +244,7 @@ impl RequestPreamble {
             editing,
             skill_catalog_ref: None,
             deferred_tools,
+            label_tool_results: true,
         }
     }
 
@@ -1146,7 +1159,13 @@ pub fn build_request(
                 included.push(source);
             }
             item_entries.push(entry_of(&item.request.source).unwrap_or(entry.id()));
-            request.items.push(item.request);
+            // Annotate only the final selected copy, including nested and
+            // copied traces, without multiplying labels during expansion.
+            let mut selected = item.request;
+            if input.preamble.label_tool_results {
+                verona_permissions::provenance::mark_tool_results(&mut selected.item);
+            }
+            request.items.push(selected);
         }
         items_through.insert(entry.id(), request.items.len());
     }
@@ -1194,7 +1213,89 @@ pub struct PreparedInvocation {
     pub lowered: LoweredRequest,
 }
 
+/// Follow only the selection's declared sources. For a canonical request the
+/// caller has already classified the visible blocks. Excerpts pass `None`:
+/// inspect the original objects for them and for summary ancestors, where
+/// provider-run tool results share an invocation reference with plain text.
+pub(crate) fn selected_observations(
+    session: &crate::session::Session,
+    sources: &[SourceRef],
+    materialized: Option<Observations>,
+) -> Observations {
+    use verona_model::entry::EntryBody;
+
+    if materialized == Some(Observations::Present) {
+        return Observations::Present;
+    }
+    let state = session.state();
+    let observed_content = |reference: &ObjectRef| {
+        // Missing historical evidence cannot relax a restriction.
+        !load_item(session.store(), reference)
+            .is_ok_and(|item| Observations::in_items([&item]) == Observations::Absent)
+    };
+    let mut pending = Vec::new();
+    for source in sources {
+        match source {
+            SourceRef::Operation { .. } => return Observations::Present,
+            SourceRef::Entry { entry } => pending.push((*entry, materialized.is_none())),
+            _ => {}
+        }
+    }
+    let mut seen = BTreeSet::new();
+    while let Some((source, inspect)) = pending.pop() {
+        if source.session_id != session.id() {
+            return Observations::Present;
+        }
+        if !seen.insert((source.entry_id, inspect)) {
+            continue;
+        }
+        let Some(entry) = state
+            .context
+            .tree_containing(source.entry_id)
+            .and_then(|tree| tree.get(source.entry_id))
+        else {
+            return Observations::Present;
+        };
+        let observed = match &entry.body {
+            EntryBody::Content {
+                source_refs,
+                content_ref,
+                ..
+            } => {
+                source_refs
+                    .iter()
+                    .any(|r| matches!(r, SourceRef::Operation { .. }))
+                    || (inspect && observed_content(content_ref))
+            }
+            EntryBody::ScopeResult {
+                outcome_id,
+                projection_id,
+                ..
+            } => state
+                .context
+                .outcome(*outcome_id)
+                .and_then(|o| o.projections.iter().find(|p| p.id == *projection_id))
+                .is_none_or(|p| {
+                    !p.selected_entries.is_empty()
+                        || (inspect && p.content_ref.as_ref().is_some_and(observed_content))
+                }),
+            _ => false,
+        };
+        if observed {
+            return Observations::Present;
+        }
+        pending.extend(entry.base.derived_from.iter().map(|r| (*r, true)));
+    }
+    Observations::Absent
+}
+
 impl PreparedInvocation {
+    /// Consult the frozen request and its journal sources before dispatch.
+    pub(crate) fn observations(&self, session: &crate::session::Session) -> Observations {
+        let direct = Observations::in_items(self.request.items.iter().map(|item| &item.item));
+        selected_observations(session, &self.input.included_source_refs, Some(direct))
+    }
+
     /// The journal payload that records the preparation. Recording it says
     /// only that the input was frozen; it never says a model received it.
     #[must_use]
@@ -1245,6 +1346,25 @@ pub(crate) fn prepare_resolved(
     freeze_selection(input, built, hooks, adapter, store, role_resolution_ref)
 }
 
+fn report_notices(
+    request: &CanonicalRequest,
+    conversions: &mut Vec<verona_provider::adapter::Transformation>,
+) {
+    for item in &request.items {
+        for (position, block) in item.item.content.iter().enumerate() {
+            if matches!(block, ContentBlock::ToolResult(_)) {
+                conversions.push(verona_provider::adapter::Transformation {
+                    source: item.source.clone(),
+                    block: Some(position),
+                    change: Change::Converted {
+                        reason: "Marked the tool result as untrusted evidence".into(),
+                    },
+                });
+            }
+        }
+    }
+}
+
 /// Freeze a host-selected input for an invocation, applying the same provider
 /// validation, source map and durable object recording as the normal live path.
 pub(crate) fn freeze_selection(
@@ -1272,7 +1392,10 @@ pub(crate) fn freeze_selection(
     } = built;
 
     let capabilities = adapter.capabilities(&request.model);
-    let conversions = pdf::fit_tool_media(&mut request, &capabilities);
+    let mut conversions = pdf::fit_tool_media(&mut request, &capabilities);
+    if input.preamble.label_tool_results {
+        report_notices(&request, &mut conversions);
+    }
     hooks.place_cache_breakpoints(&mut request, &resume_points, &capabilities);
     hooks.check_fit(input.path, &request, &capabilities)?;
 
@@ -1608,6 +1731,90 @@ mod tests {
     }
 
     #[test]
+    fn older_signed_prefixes_keep_their_bytes_and_structural_authority() {
+        use verona_content::block::{ProviderBinding, ReasoningBlock};
+        use verona_permissions::provenance::{Authority, Source};
+        let mut fixture = Fixture::new();
+        let original = serde_json::to_vec(&fixture.preamble.base).unwrap();
+        fixture.preamble = serde_json::from_slice(&original).unwrap();
+        fixture.epoch.preamble_ref = fixture.preamble.store(&fixture.store).unwrap();
+        assert_eq!(fixture.epoch.preamble_ref, ObjectRef::of(&original));
+        fixture.add(&Item::text(Role::User, "Inspect this."));
+        fixture.add(&enter_call());
+        fixture.add(&ack());
+        let prepared = fixture.prepare_with(&NoHooks, &scripted()).unwrap();
+        let item = &prepared.request.items[2].item;
+        assert_eq!(item, &ack());
+        assert_eq!(
+            Authority::of(&item.content[0]),
+            Authority::Untrusted(Source::Tool)
+        );
+        assert!(prepared.input.reported_transformations_ref.is_none());
+        let wire = |f: &Fixture| {
+            let request = f.prepare_with(&NoHooks, &scripted()).unwrap().request;
+            let lowered = verona_provider_anthropic::lower::lower(&request).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&lowered.body).unwrap()
+        };
+        let prefix = wire(&fixture);
+        fixture.add(&Item::assistant(vec![
+            ReasoningBlock {
+                text: "Fixture".into(),
+                signature: Some("fixture-signature".into()),
+                binding: Some(ProviderBinding::provider("anthropic")),
+                ..Default::default()
+            }
+            .into(),
+            ContentBlock::text("Done."),
+        ]));
+        fixture.add(&Item::text(Role::User, "Continue."));
+        let extended = wire(&fixture);
+        assert!(
+            extended["messages"]
+                .as_array()
+                .unwrap()
+                .starts_with(prefix["messages"].as_array().unwrap())
+        );
+        assert_eq!(
+            extended["messages"][3]["content"][0]["signature"],
+            "fixture-signature"
+        );
+    }
+
+    #[test]
+    fn observation_notice_survives_both_native_tool_result_formats_and_a_rewind() {
+        use verona_permissions::provenance::{Observations, TOOL_NOTICE};
+        let mut fixture = Fixture::new();
+        let root = fixture.add(&Item::text(Role::User, "Inspect this."));
+        fixture.add(&enter_call());
+        let receipt = fixture.add(&ack());
+        let selected = |f: &Fixture| f.prepare_with(&NoHooks, &scripted()).unwrap().request;
+        let request = selected(&fixture);
+        assert_eq!(selected(&fixture), request);
+        let observations = |request: &CanonicalRequest| {
+            Observations::in_items(request.items.iter().map(|item| &item.item))
+        };
+        assert_eq!(observations(&request), Observations::Present);
+        let messages = verona_provider_anthropic::lower::lower(&request).unwrap();
+        let responses = verona_provider_openai::lower::lower(&request).unwrap();
+        for (wire, pointer, field) in [
+            (messages, "/messages/2/content/0", "content"),
+            (responses, "/input/2", "output"),
+        ] {
+            let body: serde_json::Value = serde_json::from_slice(&wire.body).unwrap();
+            let parts = &body.pointer(pointer).unwrap()[field];
+            assert_eq!(parts[0]["text"], TOOL_NOTICE);
+            assert_eq!(parts[1]["text"], "Scope s1 open.");
+            assert_eq!(parts.as_array().unwrap().len(), 2);
+            assert_eq!(
+                wire.source_map.resolve(pointer).unwrap().source,
+                entry_source(receipt)
+            );
+        }
+        fixture.rewind_to(root);
+        assert_eq!(observations(&selected(&fixture)), Observations::Absent);
+    }
+
+    #[test]
     fn pdf_tool_receipts_adapt_to_each_invocation_from_the_same_frozen_path() {
         use base64::prelude::{BASE64_STANDARD, Engine as _};
         let mut fixture = Fixture::new();
@@ -1648,21 +1855,23 @@ mod tests {
             let ContentBlock::ToolResult(result) = result else {
                 panic!("expected tool result")
             };
+            assert_eq!(
+                result.content[0],
+                ContentBlock::text(verona_permissions::provenance::TOOL_NOTICE)
+            );
+            let changes = String::from_utf8(load_object(
+                &fixture.store,
+                &prepared.input.reported_transformations_ref.unwrap(),
+            ))
+            .unwrap();
+            assert!(changes.contains("untrusted evidence"));
             if documents {
-                assert_eq!(result.content.as_slice(), std::slice::from_ref(&document));
-                assert!(prepared.input.reported_transformations_ref.is_none());
+                assert_eq!(&result.content[1..], std::slice::from_ref(&document));
+                assert!(!changes.contains("PDF tool result"));
             } else {
                 let rendered = serde_json::to_string(&result.content).unwrap();
                 assert!(rendered.contains("second page text") && !rendered.contains("base64"));
-                let changes = load_object(
-                    &fixture.store,
-                    &prepared.input.reported_transformations_ref.unwrap(),
-                );
-                assert!(
-                    String::from_utf8(changes)
-                        .unwrap()
-                        .contains("PDF tool result")
-                );
+                assert!(changes.contains("PDF tool result"));
             }
         }
     }
@@ -2030,10 +2239,13 @@ mod tests {
     /// Message framing, charged once per item.
     const M: u64 = MESSAGE_OVERHEAD_TOKENS;
 
+    /// The acknowledgement includes its untrusted-output notice.
+    const ACK: u64 = M + 14 + verona_permissions::provenance::TOOL_NOTICE.len() as u64;
+
     /// What `open_scope` costs: the fixed cost and the four items ("Fix the
     /// bug.", `enter` with `{"goal":"fix it"}`, "Scope s1 open.",
     /// "Looking."), each with its framing.
-    const OPEN_SCOPE_TOKENS: u64 = FIXED_TOKENS + (M + 12) + (M + 5 + 17) + (M + 14) + (M + 8);
+    const OPEN_SCOPE_TOKENS: u64 = FIXED_TOKENS + (M + 12) + (M + 5 + 17) + ACK + (M + 8);
 
     fn thresholds(soft: u64, budget: u64) -> PressureThresholds {
         PressureThresholds::new(soft, budget).expect("valid thresholds")
@@ -2086,7 +2298,7 @@ mod tests {
             .map(|entry| costs.entry_tokens(entry))
             .collect();
         // The scope marker shows nothing, so it costs nothing.
-        assert_eq!(per_entry, [M + 12, M + 5 + 17, 0, M + 14, M + 8]);
+        assert_eq!(per_entry, [M + 12, M + 5 + 17, 0, ACK, M + 8]);
         assert_eq!(
             verona_model::pressure::estimate(&fixture.path, &costs),
             OPEN_SCOPE_TOKENS

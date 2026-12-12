@@ -5,6 +5,19 @@ use super::{
     Fixture, Mock, MockServer, ResponseTemplate, Value, json, method, response, response_with,
 };
 
+fn observed_parts(result: &Value) -> Vec<Value> {
+    let (notice, parts) = result["content"]
+        .as_array()
+        .expect("result content array")
+        .split_first()
+        .expect("tool observation notice");
+    assert_eq!(
+        notice,
+        &json!({"type":"text","text":verona_permissions::provenance::TOOL_NOTICE})
+    );
+    parts.to_vec()
+}
+
 #[tokio::test]
 async fn read_sends_only_the_requested_pdf_page_as_a_document() {
     let server = MockServer::start().await;
@@ -95,7 +108,7 @@ async fn read_result(server: &MockServer, fixture: &Fixture, arguments: Value) -
         .flat_map(|item| item["content"].as_array().into_iter().flatten())
         .find(|b| b["type"] == "tool_result" && b["tool_use_id"] == "document-call")
         .expect("native tool result");
-    result["content"].as_array().expect("mixed result").clone()
+    observed_parts(result)
 }
 
 #[tokio::test]
@@ -191,14 +204,14 @@ async fn reading_101_pages_keeps_the_newest_window_native_on_a_200k_model() {
     let requests = server.received_requests().await.unwrap();
     let result = |index: usize, id: &str| {
         let body: Value = requests[index].body_json().unwrap();
-        body["messages"]
+        let result = body["messages"]
             .as_array()
             .unwrap()
             .iter()
             .flat_map(|m| m["content"].as_array().into_iter().flatten())
             .find(|p| p["tool_use_id"] == id)
-            .unwrap()["content"]
-            .clone()
+            .unwrap();
+        observed_parts(result)
     };
     let first = result(1, "first-window");
     assert_eq!(first[1]["type"], "document");

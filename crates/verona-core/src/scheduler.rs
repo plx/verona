@@ -43,6 +43,7 @@ use verona_permissions::approval::{
 use verona_permissions::matcher::{Decision, Matcher, MatcherError, PathBases, ToolInfo};
 use verona_permissions::mode::Mode;
 use verona_permissions::paths::{Access, PathPolicy, PathPolicyError, RootAccess};
+use verona_permissions::provenance::Observations;
 use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
 use verona_store::objects::Digest;
@@ -245,14 +246,21 @@ impl AgentLoop {
         invocation: InvocationId,
         group: Option<ProtocolGroupId>,
         mut cause: EventRef,
+        observations: Observations,
     ) -> Result<Vec<OperationId>, LoopError> {
         let initial_top = self.top_attempt()?;
         let mut edited = false;
         let paths = self.tool_paths().map_err(ScheduleError::from)?;
         let bases = self.rule_path_bases(paths.as_deref());
         let mut rules = self.tool_rules()?;
-        let mut matcher =
-            Arc::new(Matcher::new(&rules, bases.clone()).map_err(ScheduleError::from)?);
+        // All calls in this response saw the same frozen input, even after
+        // an approval changes the effective grants partway through the turn.
+        let compile = |rules: &RuleSet| {
+            Matcher::new(rules, bases.clone())
+                .map(|m| Arc::new(m.with_observations(observations)))
+                .map_err(ScheduleError::from)
+        };
+        let mut matcher = compile(&rules)?;
         let spiller = Spiller::new(
             self.session.env().store.clone(),
             Arc::new(HeuristicEstimator::default()),
@@ -291,8 +299,7 @@ impl AgentLoop {
                     .await?;
                 if let Some(rule) = op.granted_rule() {
                     rule.apply(&mut rules);
-                    matcher =
-                        Arc::new(Matcher::new(&rules, bases.clone()).map_err(ScheduleError::from)?);
+                    matcher = compile(&rules)?;
                 }
                 self.prepare_spill_reader(&mut op, &spiller)?;
                 operations[index] = Some(op.id);

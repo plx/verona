@@ -6376,6 +6376,7 @@ dependencies = [
  "tokio",
  "toml_edit 0.25.21+spec-1.1.0",
  "verona-config",
+ "verona-content",
  "verona-syntax",
 ]
 
