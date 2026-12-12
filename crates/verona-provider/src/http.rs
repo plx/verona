@@ -286,9 +286,16 @@ impl HttpClient {
     /// # Errors
     /// As for [`Self::new`].
     pub fn single_request(config: HttpConfig) -> Result<Self, HttpError> {
+        Self::single_request_with(config, reqwest::Client::builder())
+    }
+
+    pub(super) fn single_request_with(
+        config: HttpConfig,
+        builder: reqwest::ClientBuilder,
+    ) -> Result<Self, HttpError> {
         Self::build(
             config,
-            reqwest::Client::builder()
+            builder
                 .redirect(reqwest::redirect::Policy::none())
                 .retry(reqwest::retry::never()),
         )

@@ -1,0 +1,450 @@
+//! Wire-level checks for the shared WebSocket transport (#154).
+
+use super::*;
+use crate::{
+    error::EventSequenceError,
+    event::{ProviderEvent, StopReason},
+    http::{ProxyConfig, USER_AGENT},
+};
+use futures::TryStreamExt;
+use proptest::prelude::*;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::{TcpListener, TcpStream},
+    time::{advance, pause, timeout},
+};
+use tokio_tungstenite::{
+    accept_hdr_async,
+    tungstenite::{
+        handshake::server::{Request, Response},
+        protocol::frame::{
+            CloseFrame, Frame, FrameHeader,
+            coding::{Data, OpCode},
+        },
+    },
+};
+
+const PAYLOAD: &str = r#"{"type":"response.create","text":"λ"}"#;
+
+fn client() -> WsClient {
+    WsClient::new(HttpConfig {
+        proxy: ProxyConfig::Disabled,
+        first_byte_timeout: Some(Duration::from_secs(60)),
+        idle_timeout: Some(Duration::from_secs(10)),
+        ..HttpConfig::default()
+    })
+    .expect("client")
+}
+
+async fn bind() -> (TcpListener, Url) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!(
+        "ws://{}/events?test=yes",
+        listener.local_addr().expect("address")
+    );
+    (listener, Url::parse(&url).expect("fixture URL"))
+}
+
+async fn pair() -> (WsResponse, WebSocketStream<TcpStream>, CancelToken) {
+    let (listener, url) = bind().await;
+    let cancel = CancelToken::new();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-fixture", "yes".parse().expect("fixture header"));
+    let client = client();
+    let send = client.send(url, headers, PAYLOAD.into(), cancel.clone());
+    let accept = async {
+        let (tcp, _) = listener.accept().await.expect("accept");
+        let mut socket = accept_hdr_async(tcp, |request: &Request, mut response: Response| {
+            assert_eq!(
+                request.uri().path_and_query().expect("target").as_str(),
+                "/events?test=yes"
+            );
+            assert_eq!(request.headers()[header::USER_AGENT], USER_AGENT);
+            assert_eq!(request.headers()["x-fixture"], "yes");
+            response
+                .headers_mut()
+                .insert("request-id", "fixture".parse().expect("id"));
+            Ok(response)
+        })
+        .await
+        .expect("handshake");
+        assert_eq!(
+            socket.next().await.transpose().expect("read"),
+            Some(Message::text(PAYLOAD))
+        );
+        socket
+    };
+    let (response, peer) = tokio::join!(send, accept);
+    let response = response.expect("send");
+    assert_eq!(response.request_id(), Some("fixture"));
+    (response, peer, cancel)
+}
+
+#[tokio::test]
+async fn fragments_control_frames_and_multiline_messages_keep_application_boundaries() {
+    let (response, mut peer, _) = pair().await;
+    let mut events = response.into_events();
+    let serve = async {
+        let first = Frame::message(vec![0xce], OpCode::Data(Data::Text), false);
+        let last = Frame::message(vec![0xbb], OpCode::Data(Data::Continue), true);
+        peer.send(Message::Frame(first)).await.expect("fragment");
+        peer.send(Message::Ping("hi".into())).await.expect("ping");
+        assert_eq!(
+            peer.next().await.transpose().expect("pong"),
+            Some(Message::Pong("hi".into()))
+        );
+        peer.send(Message::Frame(last)).await.expect("continuation");
+        peer.send(Message::Pong("hello".into()))
+            .await
+            .expect("pong");
+        peer.send(Message::binary("data: second\n\nevent: third"))
+            .await
+            .expect("binary");
+        peer.close(None).await.expect("close");
+    };
+    let read = async {
+        for data in ["λ", "data: second\n\nevent: third"] {
+            assert_eq!(
+                events.try_next().await.expect("event"),
+                Some(SseEvent {
+                    event: "message".into(),
+                    data: data.into(),
+                    id: String::new(),
+                })
+            );
+        }
+        assert!(events.next().await.is_none());
+    };
+    timeout(Duration::from_secs(10), async { tokio::join!(serve, read) })
+        .await
+        .expect("exchange");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn utf8_payloads_round_trip_at_every_fragment_boundary(
+        data in ".{0,96}", split in any::<usize>(), binary in any::<bool>()
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let received = runtime.block_on(async {
+            let (response, mut peer, _) = pair().await;
+            let (head, tail) = data.as_bytes().split_at(split % (data.len() + 1));
+            let kind = if binary { Data::Binary } else { Data::Text };
+            for (chunk, opcode, last) in [(head, kind, false), (tail, Data::Continue, true)] {
+                let frame = Frame::message(chunk.to_vec(), OpCode::Data(opcode), last);
+                peer.send(Message::Frame(frame)).await.expect("fragment");
+            }
+            response.into_events().try_next().await.expect("read").expect("one message").data
+        });
+        prop_assert_eq!(received, data);
+    }
+}
+
+#[tokio::test]
+async fn timeout_includes_upgrade_and_first_application_data() {
+    let (listener, url) = bind().await;
+    let client = client();
+    let send = client.send(url, HeaderMap::new(), PAYLOAD.into(), CancelToken::new());
+    let hold = async {
+        let (peer, _) = listener.accept().await.expect("peer");
+        pause();
+        advance(Duration::from_secs(61)).await;
+        peer
+    };
+    let (result, _peer) = tokio::join!(send, hold);
+    let error = result.expect_err("upgrade timeout");
+    assert_eq!(error, network("WebSocket upgrade timed out", None));
+
+    tokio::time::resume();
+    let (response, mut peer, _) = pair().await;
+    peer.send(Message::Ping("hi".into())).await.expect("ping");
+    let mut events = response.into_events();
+    pause();
+    let mut next = events.next();
+    assert!(futures::poll!(&mut next).is_pending());
+    advance(Duration::from_secs(61)).await;
+    assert_eq!(
+        next.await,
+        Some(Err(network(
+            "first WebSocket message timed out",
+            Some("fixture")
+        )))
+    );
+    assert!(events.next().await.is_none());
+}
+
+#[tokio::test]
+async fn idle_timeout_restarts_after_data_and_terminates_once() {
+    let (response, mut peer, _) = pair().await;
+    let mut events = response.into_events();
+    // Each delivered message starts a new idle interval. Consume actual
+    // network I/O with the clock running, then advance the pending timer.
+    for text in ["one", "two"] {
+        peer.send(Message::text(text)).await.expect("send");
+        assert_eq!(
+            events.try_next().await.expect("event").expect("data").data,
+            text
+        );
+        pause();
+        advance(Duration::from_secs(6)).await;
+        tokio::time::resume();
+    }
+    pause();
+    let mut next = events.next();
+    assert!(futures::poll!(&mut next).is_pending());
+    advance(Duration::from_secs(9)).await;
+    assert!(futures::poll!(&mut next).is_pending());
+    advance(Duration::from_secs(2)).await;
+    assert_eq!(
+        next.await,
+        Some(Err(network("WebSocket stream stalled", Some("fixture"))))
+    );
+    assert!(events.next().await.is_none());
+}
+
+#[tokio::test]
+async fn cancellation_stops_pending_upgrade_or_receive_without_retry() {
+    let (listener, url) = bind().await;
+    let cancel = CancelToken::new();
+    let client = client();
+    let send = client.send(
+        url.clone(),
+        HeaderMap::new(),
+        PAYLOAD.into(),
+        cancel.clone(),
+    );
+    let stop = async {
+        let (peer, _) = listener.accept().await.expect("peer");
+        cancel.cancel();
+        peer
+    };
+    let (response, _peer) = tokio::join!(send, stop);
+    assert_eq!(response.expect_err("upgrade"), ProviderError::Cancelled);
+    let already_cancelled = client
+        .send(url, HeaderMap::new(), PAYLOAD.into(), cancel)
+        .await;
+    assert_eq!(
+        already_cancelled.expect_err("preflight"),
+        ProviderError::Cancelled
+    );
+
+    let (response, _peer, cancel) = pair().await;
+    let mut events = response.into_events();
+    let mut next = events.next();
+    assert!(futures::poll!(&mut next).is_pending());
+    cancel.cancel();
+    assert_eq!(next.await, Some(Err(ProviderError::Cancelled)));
+    assert!(events.next().await.is_none());
+}
+
+async fn reject(reply: &str) -> ProviderError {
+    let (listener, url) = bind().await;
+    let client = client();
+    let send = client.send(url, HeaderMap::new(), PAYLOAD.into(), CancelToken::new());
+    let serve = async {
+        let (peer, _) = listener.accept().await.expect("accept");
+        let mut reader = BufReader::new(peer);
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                reader.read_line(&mut line).await.expect("read handshake"),
+                0
+            );
+            if line == "\r\n" {
+                break;
+            }
+        }
+        reader
+            .get_mut()
+            .write_all(reply.as_bytes())
+            .await
+            .expect("reply");
+    };
+    let (result, ()) = tokio::join!(send, serve);
+    result.expect_err("rejected")
+}
+
+#[tokio::test]
+async fn invalid_handshake_and_provider_status_do_not_echo_bodies_or_follow_redirects() {
+    let invalid = reject("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: wrong\r\n\r\n").await;
+    assert_eq!(invalid, network("invalid WebSocket handshake", None));
+
+    let quota = reject("HTTP/1.1 429 Too Many Requests\r\nX-Request-Id: r1\r\nRetry-After: 13\r\nContent-Length: 7\r\n\r\nprivate").await;
+    assert!(matches!(quota, ProviderError::RateLimited { .. }));
+    assert_eq!(quota.retry_after(), Some(Duration::from_secs(13)));
+    assert_eq!(
+        quota.detail().expect("status").request_id.as_deref(),
+        Some("r1")
+    );
+    assert!(!format!("{quota:?}").contains("private"));
+
+    let redirect = reject("HTTP/1.1 307 Temporary Redirect\r\nLocation: /again\r\n\r\n").await;
+    assert_eq!(redirect.detail().expect("status").status, Some(307));
+    assert!(!redirect.is_retryable());
+}
+
+#[tokio::test]
+async fn invalid_arguments_fail_before_dispatch() {
+    let client = client();
+    for address in [
+        "http://localhost/",
+        "ws://localhost/#test",
+        "wss://name@localhost",
+    ] {
+        let url = Url::parse(address).expect("url");
+        let result = client
+            .send(url, HeaderMap::new(), PAYLOAD.into(), CancelToken::new())
+            .await;
+        assert!(matches!(result, Err(ProviderError::InvalidRequest(_))));
+    }
+    for name in [
+        header::HOST,
+        header::CONNECTION,
+        header::UPGRADE,
+        header::SEC_WEBSOCKET_PROTOCOL,
+        header::SEC_WEBSOCKET_KEY,
+        header::CONTENT_LENGTH,
+        header::TRANSFER_ENCODING,
+    ] {
+        let mut headers = HeaderMap::new();
+        headers.insert(name, "conflict".parse().expect("fixture header"));
+        let result = client
+            .send(
+                Url::parse("ws://localhost/").expect("url"),
+                headers,
+                PAYLOAD.into(),
+                CancelToken::new(),
+            )
+            .await;
+        assert!(matches!(result, Err(ProviderError::InvalidRequest(_))));
+    }
+}
+
+#[tokio::test]
+async fn oversized_message_is_rejected_before_waiting_for_its_body() {
+    let (response, mut peer, _) = pair().await;
+    let mut header = Vec::new();
+    FrameHeader {
+        opcode: OpCode::Data(Data::Binary),
+        ..FrameHeader::default()
+    }
+    .format(MAX_MESSAGE_BYTES as u64 + 1, &mut header)
+    .expect("frame header");
+    peer.get_mut()
+        .write_all(&header)
+        .await
+        .expect("write header");
+    let mut events = response.into_events();
+    let result = timeout(Duration::from_secs(5), events.try_next())
+        .await
+        .expect("no body required");
+    assert_eq!(
+        result,
+        Err(network("WebSocket read failed", Some("fixture")))
+    );
+    assert!(events.next().await.is_none());
+}
+
+#[tokio::test]
+async fn invalid_data_and_abnormal_close_end_the_stream_with_one_error() {
+    for message in [
+        Message::binary(vec![0xff]),
+        Message::Close(Some(CloseFrame {
+            code: CloseCode::Error,
+            reason: "private".into(),
+        })),
+    ] {
+        let (response, mut peer, _) = pair().await;
+        peer.send(message).await.expect("write");
+        let mut events = response.into_events();
+        let err = events.try_next().await.expect_err("malformed or closed");
+        assert!(matches!(err, ProviderError::Network(_)));
+        assert_eq!(
+            err.detail().expect("error").request_id.as_deref(),
+            Some("fixture")
+        );
+        assert!(!format!("{err:?}").contains("private"));
+        assert!(events.next().await.is_none());
+    }
+}
+
+#[derive(Default)]
+struct Decoder {
+    finished: bool,
+}
+
+impl SseDecoder for Decoder {
+    fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>> {
+        let event = match frame.data.as_str() {
+            "start" => ProviderEvent::ResponseStart {
+                response_id: Some("call".into()),
+                model: None,
+            },
+            "stop" => {
+                self.finished = true;
+                ProviderEvent::Stop {
+                    reason: StopReason::EndTurn,
+                }
+            }
+            _ => return Err(network("bad data", None)),
+        };
+        Ok(vec![event])
+    }
+    fn is_finished(&self) -> bool {
+        self.finished
+    }
+    fn finish(&mut self) -> Result<()> {
+        self.finished
+            .then_some(())
+            .ok_or_else(|| network("incomplete", None))
+    }
+    fn sequence_error(&self, _: EventSequenceError) -> ProviderError {
+        network("bad sequence", None)
+    }
+}
+
+#[tokio::test]
+async fn shared_decoder_stops_at_the_terminal_event_while_the_socket_is_open() {
+    let (response, mut peer, _) = pair().await;
+    let mut decoded = response.decode(Decoder::default());
+    peer.send(Message::text("start")).await.expect("start");
+    peer.send(Message::text("stop")).await.expect("stop");
+    let first = decoded.try_next().await.expect("start");
+    assert!(matches!(first, Some(ProviderEvent::ResponseStart { .. })));
+    assert_eq!(
+        decoded.try_next().await.expect("stop"),
+        Some(ProviderEvent::Stop {
+            reason: StopReason::EndTurn
+        })
+    );
+    assert!(decoded.next().await.is_none());
+}
+
+#[tokio::test]
+async fn decoder_keeps_partial_output_on_cancellation_or_early_close() {
+    for cancelled in [true, false] {
+        let (response, mut peer, cancel) = pair().await;
+        let mut decoded = response.decode(Decoder::default());
+        peer.send(Message::text("start")).await.expect("start");
+        assert!(decoded.try_next().await.expect("read").is_some());
+        let expected = if cancelled {
+            cancel.cancel();
+            ProviderError::Cancelled
+        } else {
+            peer.close(None).await.expect("close");
+            network("incomplete", None)
+        };
+        let Some(Err(ProviderError::StreamInterrupted {
+            cause,
+            decoded: partial,
+        })) = decoded.next().await
+        else {
+            panic!("expected interruption");
+        };
+        assert_eq!(*cause, expected);
+        assert_eq!(partial.response_id.as_deref(), Some("call"));
+        assert!(decoded.next().await.is_none());
+    }
+}
