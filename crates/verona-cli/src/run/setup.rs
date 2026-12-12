@@ -85,8 +85,9 @@ async fn builder(
         .context("resolved transport is unavailable")?;
     let secrets = provider_logging(&providers, logging)?;
     let lsp = verona_lsp::registry::Registry::from_config(&config)?;
+    let symbols = verona_lsp::symbols::SymbolTool::configured(&lsp, &cwd)?;
     let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
-    let (mut tools, files) = tools(diagnostics.as_deref())?;
+    let (mut tools, files) = tools(diagnostics.as_deref(), symbols)?;
     let instructions = settings::instruction_settings(&config, &host)?;
     mount_mcp(
         &mut tools,
@@ -375,6 +376,7 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
 
 fn tools(
     diagnostics: Option<&verona_core::diagnostics::DiagnosticFeedback>,
+    symbols: Option<verona_lsp::symbols::SymbolTool>,
 ) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
     let files = Arc::new(FileStateTracker::new());
     let mut registry = ToolRegistry::new();
@@ -395,6 +397,9 @@ fn tools(
     ];
     for tool in builtins {
         registry.register(ToolOrigin::Builtin, tool)?;
+    }
+    if let Some(symbols) = symbols {
+        registry.register(ToolOrigin::Builtin, Arc::new(symbols))?;
     }
     if diagnostics.is_some_and(verona_core::diagnostics::DiagnosticFeedback::on_request) {
         registry.register(
