@@ -6293,6 +6293,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "verona-commands",
  "verona-config",
  "verona-credentials",
  "verona-tools",

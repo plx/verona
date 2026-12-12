@@ -1,5 +1,8 @@
 //! Real child processes and loopback HTTP exercise both MCP protocol eras (#206).
 
+#[path = "source/resources.rs"]
+mod resources;
+
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
@@ -54,10 +57,16 @@ async fn metadata_uses_remote_hints_only_for_host_trusted_sources() {
 }
 
 fn stdio(dir: &Path, era: &str) -> Endpoint {
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/server.py");
+    stdio_fixture(dir, "server.py", era)
+}
+
+fn stdio_fixture(dir: &Path, file: &str, mode: &str) -> Endpoint {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(file);
     Endpoint::Stdio {
         program: "python3".into(),
-        args: vec![script.into(), OsString::from(era)],
+        args: vec![script.into(), OsString::from(mode)],
         cwd: dir.into(),
         secrets: verona_credentials::environment::SecretEnvironment::default(),
     }
