@@ -101,6 +101,32 @@ pub(crate) struct Dispatch {
     pub(crate) invocation: InvocationId,
     pub(crate) operation: Option<OperationId>,
     pub(crate) intent: EventRef,
+    pub(crate) deadline: ToolDeadline,
+}
+
+/// The same monotonic deadline bounds all waits owned by one tool,
+/// including provider retries. Ordinary model dispatches have no tool timer.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ToolDeadline(Option<tokio::time::Instant>);
+
+impl ToolDeadline {
+    pub(crate) fn new(start: tokio::time::Instant, limit: std::time::Duration) -> Self {
+        Self(start.checked_add(limit))
+    }
+
+    pub(crate) fn elapsed(self) -> bool {
+        self.0.is_some_and(|at| tokio::time::Instant::now() >= at)
+    }
+
+    pub(crate) async fn wait<T>(self, work: impl Future<Output = T>) -> Option<T> {
+        let Some(at) = self.0 else {
+            return Some(work.await);
+        };
+        if self.elapsed() {
+            return None;
+        }
+        tokio::time::timeout_at(at, work).await.ok()
+    }
 }
 
 /// Where the loop is (#105).
@@ -305,6 +331,9 @@ impl LoopError {
 /// Why a model response could not be accepted.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum InvocationFailure {
+    /// The operation that requested this invocation exhausted its execution allowance.
+    #[error("the tool execution deadline elapsed")]
+    ToolTimeout,
     /// The provider reported an error.
     #[error("{0}")]
     Provider(ProviderError),
@@ -314,6 +343,16 @@ pub enum InvocationFailure {
     /// The stream ended before the response was complete.
     #[error("the response ended before it was complete")]
     Incomplete,
+}
+
+impl InvocationFailure {
+    pub(crate) fn stopped(interrupted: bool) -> Self {
+        if interrupted {
+            Self::Provider(ProviderError::Cancelled)
+        } else {
+            Self::ToolTimeout
+        }
+    }
 }
 
 /// The object an `invocation.failed` event's `error_ref` names.
@@ -379,6 +418,7 @@ impl FailureRecord {
                 Some((**decoded).clone())
             }
             InvocationFailure::Provider(_)
+            | InvocationFailure::ToolTimeout
             | InvocationFailure::Sequence(_)
             | InvocationFailure::Incomplete => partial,
         };
@@ -981,6 +1021,7 @@ impl AgentLoop {
             invocation: invocation_id,
             operation,
             intent: self.session.event_ref(intent_id),
+            deadline: ToolDeadline::default(),
         })
     }
 
@@ -1028,10 +1069,15 @@ impl AgentLoop {
         provider: &RoleProvider,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
         let invocation = dispatch.invocation;
-        let credentials = self
-            .stream_credentials(invocation, provider_id, provider)
+        let credentials = dispatch
+            .deadline
+            .wait(self.stream_credentials(invocation, provider_id, provider))
             .await
+            .ok_or_else(|| StreamFailure::new(InvocationFailure::ToolTimeout, None))?
             .map_err(|error| StreamFailure::new(InvocationFailure::Provider(error), None))?;
+        if dispatch.deadline.elapsed() {
+            return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
+        }
         let cancel = CancelToken::new();
         let mut events = provider
             .adapter
@@ -1042,14 +1088,18 @@ impl AgentLoop {
                 let snapshot = accumulator.snapshot();
                 (snapshot != DecodedResponse::default()).then_some(snapshot)
             };
-            let Some(event) = self
-                .steering
-                .wait(&mut self.session, Some(invocation), events.next())
+            let Some(event) = dispatch
+                .deadline
+                .wait(
+                    self.steering
+                        .wait(&mut self.session, Some(invocation), events.next()),
+                )
                 .await
+                .flatten()
             else {
                 cancel.cancel();
                 return Err(StreamFailure::new(
-                    InvocationFailure::Provider(ProviderError::Cancelled),
+                    InvocationFailure::stopped(self.steering.interrupted()),
                     decoded(&accumulator),
                 ));
             };

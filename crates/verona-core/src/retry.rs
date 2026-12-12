@@ -121,10 +121,13 @@ struct FailedTransport {
 }
 
 impl FailedTransport {
-    fn interrupted(session: &crate::session::Session) -> Result<Box<Self>, LoopError> {
-        let reason = InvocationFailure::Provider(ProviderError::Cancelled);
+    fn stopped(
+        session: &crate::session::Session,
+        interrupted: bool,
+    ) -> Result<Box<Self>, LoopError> {
+        let reason = InvocationFailure::stopped(interrupted);
         let mut record = FailureRecord::of(&reason, None);
-        record.interrupted = true;
+        record.interrupted = interrupted;
         Ok(Box::new(Self {
             reason,
             error_ref: session.put_json(&record)?,
@@ -510,17 +513,16 @@ impl AgentLoop {
                 };
                 return Ok((observed, Err(Box::new(failed))));
             };
-            if self
-                .steering
-                .wait(
-                    &mut self.session,
-                    Some(invocation),
-                    tokio::time::sleep(delay),
-                )
-                .await
-                .is_none()
+            let delayed = self.steering.wait(
+                &mut self.session,
+                Some(invocation),
+                tokio::time::sleep(delay),
+            );
+            if dispatch.deadline.wait(delayed).await.flatten().is_none()
+                || dispatch.deadline.elapsed()
             {
-                return Ok((observed, Err(FailedTransport::interrupted(&self.session)?)));
+                let failure = FailedTransport::stopped(&self.session, self.steering.interrupted())?;
+                return Ok((observed, Err(failure)));
             }
             dispatch.intent =
                 self.progress(dispatch, observed, InvocationProgress::DispatchIntended)?;

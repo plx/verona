@@ -204,6 +204,9 @@ pub(crate) fn completed(stop: &event::StopReason) -> InvocationOutcome {
 }
 
 pub(crate) fn failure_info(failure: &InvocationFailure) -> ErrorInfo {
+    if matches!(failure, InvocationFailure::ToolTimeout) {
+        return ErrorInfo::new(ErrorKind::Internal, failure.to_string());
+    }
     let mut info = ErrorInfo::new(ErrorKind::Provider, failure.to_string());
     if let InvocationFailure::Provider(provider) = failure {
         let mut cause = provider;
