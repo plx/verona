@@ -418,6 +418,7 @@ pub struct AgentLoop {
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
+    pub(crate) approval_shadow: Option<crate::decisions::shadow::Queue>,
     pub(crate) file_watch: Option<verona_tools_fs::watch::FileWatch>,
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
@@ -564,6 +565,7 @@ impl AgentLoop {
             cache_plan: None,
             events: InvocationEvents::new(),
             scheduler,
+            approval_shadow: None,
             file_watch: None,
             steering: RunInput::default(),
             questions: Arc::default(),
@@ -632,6 +634,12 @@ impl AgentLoop {
             .iterate(&mut invocations, &mut operations, &mut structured_output)
             .await;
         self.family.permit = None;
+        if let Some(queue) = &mut self.approval_shadow {
+            if self.steering.interrupted() {
+                queue.cancel();
+            }
+            queue.poll(&mut self.session);
+        }
         let stop = match (
             self.steering.budget_stop.take(),
             self.steering.timer_failure.take(),

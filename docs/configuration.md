@@ -321,6 +321,10 @@ their input and output. Keep those bundles private.
 
 ## Offline decision rules
 
+To measure proposed tool actions without affecting permissions, see
+[private approval observation](testing/decision-evaluation.md#observe-a-session).
+Only host settings can enable `[decision.shadow]`. The CLI uses local rules.
+
 The `verona-decision` rules backend answers typed questions from the retained state of a decision point. Configure the rules in priority order. The first rule whose regular expressions match the question instructions and a state section, and whose option is among the question's labels, selects that option. An optional `section` restricts the state match to an exact section title. Matches stay within one section. Regular expressions search for substrings by default. Use `^` and `$` to match the entire input.
 
 ```toml

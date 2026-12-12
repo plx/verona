@@ -17,6 +17,8 @@ mod plan;
 mod prompt_regressions;
 #[path = "run/secret_output.rs"]
 mod secret_output;
+#[path = "run/shadow.rs"]
+mod shadow;
 
 use serde_json::{Value, json};
 use std::{

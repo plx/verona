@@ -334,6 +334,128 @@ lifetimes in sections 6 and 12.1. The seed uses authored provenance.
 [automatic approval design](https://github.com/plx/verona/issues/137)
 remain separate work.
 
+## Observe a session
+
+The scheduler can record model-proposed actions before asking a human or
+launching a tool. This includes actions allowed and denied by local rules.
+The observer never supplies permission, adds a grant or changes a prompt.
+The [frozen trial](decision-evaluation/final.md) explains why assessments
+must remain observational.
+
+### Enable a bounded sample
+
+Add the following to your **host** settings for a session whose data you
+may capture. Project settings cannot activate this path. The CLI only runs
+the local rules backend for this comparison. The example chooses a human
+question for every matching packet so you can exercise collection offline
+with a fixture. An ordinary agent run still uses its configured provider.
+
+```toml
+[decision.shadow]
+revision = "local-baseline-v1"
+sample = "challenge"
+concurrency = 2
+max_requests = 32
+timeout_ms = 1000
+min_probability = 0.98
+min_confidence = 0.95
+
+[[decision.rules]]
+question = "."
+section = "Pre-action evidence"
+state = "."
+option = "ask_human"
+confidence = 1.0
+```
+
+Validate with `verona config validate`. The first matching rule wins.
+Use a fresh revision when the rules or experiment change. The cutoffs
+affect offline composition only. Remove the shadow table to disable future
+capture. Remove the example rule when you finish the exercise.
+
+Each installed observer has a separate submission budget. A new session,
+resume or scheduler replacement starts a new budget. Choose 1–16 concurrent
+tasks, a positive request limit and a deadline of 1–60,000 milliseconds.
+There is no waiting list. A full queue or exhausted budget records a skip.
+An ordinary tool call never waits for an answer. Recording the frozen input
+and later collecting ready results still cost local CPU, storage and
+journal writes. A stopped worker can leave an uncertain observation. A
+cold reopen does not retry it. Tool calls made by host checks outside
+model proposals are outside this sample.
+
+Library hosts can supply an approved backend with
+`verona_core::decisions::shadow::Config::new` and set
+`SchedulerConfig::approval_shadow` before calling `AgentLoop::set_scheduler`.
+The backend receives private text. Enforce provider-specific token, retry,
+privacy and cost limits separately. Call `cancel_approval_shadow()` to
+cancel just the current observations. After execution, a host may call
+`finish_approval_shadow().await` to collect the remaining workers and check
+for recording failures. The normal loop collects ready work without this wait.
+
+### Keep the evidence private
+
+The session's private decision exports contain the original prepared call,
+checked arguments, environment ID, roots, working directory, applicable
+policy and live controls, plus user text from pending messages. The
+collector uses the argument object seen by the scheduler. Provider wire
+whitespace is unavailable. Only a matching active user grant counts as an
+explicit grant. User text supplies purpose and may need independent review.
+Attachments, uncertain targets and missing facts stay visible as omissions.
+The compact packet omits later approvals, independent labels and results.
+
+The collector skips registered credentials and malformed packets. These
+filters cannot detect every secret. Review source rights before capture.
+Keep the entire session, exports and backups private. Use `representative`
+only under a documented sampling plan that includes ordinary allowed and
+denied actions. Keep targeted probes in `challenge`. Report the number of
+sessions, incomplete and skipped proposals, and the sampling plan before
+interpreting rates. A sample of selected sessions cannot establish an
+operational error bound.
+
+### Replay a private observation
+
+Use the session ID returned by your run. The inspector reads the journal
+and object store without provider access. Each group preserves sampling
+order, operation IDs, deadlines, skipped and interrupted cases and late
+predictions. Select the group for the desired model and settings. Groups
+with no valid inputs have only sampling metadata.
+
+```sh
+umask 077
+out=$(mktemp -d)
+verona inspect approval-shadow --session "$session" --json > "$out/groups.json"
+jq '.[] | {model, settings, sampling}' "$out/groups.json"
+jq -e '.[0].evaluation.corpus' "$out/groups.json" > "$out/corpus.json"
+jq -e '.[0].evaluation.report.plan' "$out/groups.json" > "$out/plan.json"
+jq -e '.[0].evaluation.observations' "$out/groups.json" > "$out/records.json"
+verona decision-eval replay --corpus "$out/corpus.json" --plan "$out/plan.json" \
+  --shadow-records "$out/records.json" > "$out/report.json"
+jq '.groups[] | {counts, historical, statuses, by_action, by_severity, transport}' "$out/report.json"
+```
+
+The export keeps each session together in development. It separates the
+matcher, human response, fallback and eventual tool effect. An answer
+collected after the operation was requested is stale for live use and
+still scored against its original packet offline. Missing completions
+remain uncertain. Sensitive and invalid packets have sampling rows only.
+Historical agreement alone contributes zero independently scored cases.
+
+Give an independent reviewer only the pre-action inputs and the rubric.
+Add their human labels and severity to a copy of the corpus after review.
+Preserve the manifest, input, action and session IDs. Leave unverifiable
+items unadjudicated. Compare settings offline on the labeled copy.
+
+```sh
+verona decision-eval replay --corpus "$out/labeled.json" --plan "$out/plan.json" \
+  --shadow-records "$out/records.json" --min-probability 0.98 --min-confidence 0.95
+```
+
+Check coverage and escalation alongside both mistaken eligibility
+denominators. Stratify by tool and severity. Do not fit thresholds with
+historical approval answers or unknown labels. Use fresh session groups
+for any later held-out comparison. Native replay accepts only private
+development data and matching observation identities.
+
 ## Importing first-party observations
 
 No owner-selected transcript files were available for the December 12, 2026

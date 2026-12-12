@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::decisions::shadow;
 use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -60,6 +61,8 @@ use crate::session::{EventDraft, SessionError};
 /// a headless approver that denies requests requiring a person.
 #[derive(Debug, Clone)]
 pub struct SchedulerConfig {
+    /// Optional private, observational approval sampling for this agent.
+    pub approval_shadow: Option<shadow::Config>,
     /// Shared read tracker for external file-change notices in local sessions.
     pub file_tracker: Option<Arc<verona_tools_fs::state::FileStateTracker>>,
     /// Optional local language servers for post-edit diagnostics.
@@ -88,6 +91,7 @@ pub struct SchedulerConfig {
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
+            approval_shadow: None,
             file_tracker: None,
             diagnostics: None,
             secrets: Arc::default(),
@@ -186,8 +190,8 @@ impl Pending<'_> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct ToolGrant {
-    remembered_tool_rule: RememberedRule,
+pub(crate) struct ToolGrant {
+    pub(crate) remembered_tool_rule: RememberedRule,
 }
 
 #[derive(Serialize)]
@@ -225,6 +229,7 @@ struct RecordedResult<'a> {
 impl AgentLoop {
     /// Sets the rules, approver and limits for subsequent tool batches.
     pub fn set_scheduler(&mut self, config: SchedulerConfig) {
+        self.approval_shadow = config.approval_shadow.clone().map(shadow::Queue::new);
         self.providers.register_secrets(&config.secrets);
         if !self
             .scheduler
@@ -278,13 +283,14 @@ impl AgentLoop {
                         cause,
                         &matcher,
                         paths.as_ref(),
-                        RequestSource::Tool(refusals.get(&index).map(String::as_str).or_else(
-                            || {
+                        RequestSource::Tool(
+                            &rules,
+                            refusals.get(&index).map(String::as_str).or_else(|| {
                                 (!skill_first && self.native_skill(call)).then_some(
                                     "Load the skill after the scope transition completes.",
                                 )
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .await?;
                 if let Some(rule) = op.granted_rule() {
@@ -743,6 +749,7 @@ impl AgentLoop {
                 .first()
                 .is_some_and(|target| target.readable),
         );
+        self.observe_tool(source, &attribution, call, &info, &args, &decision);
         let mut approval = None;
         if denied.is_none() && !self.steering.interrupted() {
             match decision.effect {
@@ -803,6 +810,41 @@ impl AgentLoop {
             context,
             diagnostic_paths,
         })
+    }
+
+    fn observe_tool(
+        &mut self,
+        source: RequestSource<'_>,
+        attribution: &Attribution,
+        call: &ToolCallBlock,
+        info: &ToolInfo,
+        args: &Value,
+        decision: &Decision,
+    ) {
+        if let RequestSource::Tool(rules, _) = source
+            && let Some(id) = attribution.operation_id
+            && let Some(invocation) = attribution.invocation_id
+            && let Some(queue) = &mut self.approval_shadow
+        {
+            queue.observe(
+                &mut self.session,
+                shadow::Proposal {
+                    id,
+                    invocation,
+                    call,
+                    checked: args,
+                    info,
+                    rules,
+                    decision,
+                    environment: self
+                        .setup
+                        .environment
+                        .as_ref()
+                        .and_then(|e| e.downcast_ref()),
+                    secrets: &self.scheduler.secrets,
+                },
+            );
+        }
     }
 
     fn tool_denial(
@@ -1261,16 +1303,17 @@ impl AgentLoop {
     }
 }
 
+#[derive(Clone, Copy)]
 enum RequestSource<'a> {
     Check,
-    Tool(Option<&'a str>),
+    Tool(&'a RuleSet, Option<&'a str>),
 }
 
 impl<'a> RequestSource<'a> {
     fn refusal(self, preamble: &crate::prepare::RequestPreamble, name: &str) -> Option<&'a str> {
         match self {
             Self::Check => None,
-            Self::Tool(reason) => reason.or_else(|| {
+            Self::Tool(_, reason) => reason.or_else(|| {
                 preamble
                     .deferred_tools()
                     .get(name)

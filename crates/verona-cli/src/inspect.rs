@@ -53,6 +53,8 @@ pub(crate) struct InspectArgs {
 
 #[derive(Debug, Subcommand)]
 enum View {
+    /// Export private approval samples and the offline report. Requires --session and --json.
+    ApprovalShadow,
     /// Show the current Git branch, commit and working tree changes.
     Git,
     /// Show the exact frozen provider request and where its parts came from.
@@ -73,6 +75,12 @@ enum View {
 }
 
 pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
+    if matches!(args.view, View::ApprovalShadow) {
+        ensure!(
+            args.session.is_some() && args.json,
+            "private approval samples require --session and --json"
+        );
+    }
     let cwd = args.cwd.as_deref().unwrap_or(Path::new("."));
     if matches!(args.view, View::Git) {
         ensure!(
@@ -117,6 +125,24 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
     let objects = project.join(OBJECTS_DIR);
     match args.view {
         View::Git => unreachable!("live Git inspection runs before opening a session"),
+        View::ApprovalShadow => {
+            use std::sync::Arc;
+            use verona_core::{
+                decisions::shadow,
+                session::{Session, SessionEnv},
+            };
+            use verona_store::journal::SqliteJournal;
+            let journal = SqliteJournal::open_read_only(
+                &project.join(session_file(first)),
+                &StoreOptions::default(),
+            )?;
+            let env = SessionEnv::new(
+                Arc::new(journal),
+                Arc::new(FsObjectStore::existing(objects)),
+            );
+            let session = Session::open(env, *first)?;
+            write_json(out, &shadow::export(&session)?)
+        }
         View::Invocation { id } => {
             let (session, record) = lookup_invocation(project, &sessions, id)?;
             show_invocation(out, args.json, session, &record, &objects)

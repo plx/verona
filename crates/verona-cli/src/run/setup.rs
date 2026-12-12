@@ -134,6 +134,7 @@ async fn builder(
     let assignment = assignment(&paths, &cwd)?;
     let (opening, structured) = opening(recorded, args, selection.provider.as_str());
     let scheduler = SchedulerConfig {
+        approval_shadow: verona_core::decisions::shadow::Config::local_rules(&host)?,
         file_tracker: Some(files),
         diagnostics,
         secrets,
