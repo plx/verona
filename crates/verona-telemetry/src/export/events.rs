@@ -1,4 +1,6 @@
-//! Select only lifecycle fields, before the writer consumes the drafts (#263).
+//! Select only lifecycle fields before the writer consumes the drafts (#263, #631).
+
+use crate::span::Outcome;
 
 use verona_model::{
     apply::Payload,
@@ -30,7 +32,7 @@ pub(super) enum Change {
         attempt: Option<AttemptId>,
         invocation: Option<InvocationId>,
     },
-    Settled(OperationId, &'static str),
+    Settled(OperationId, Outcome),
     Transfer(OperationId, SessionId),
 }
 
@@ -88,9 +90,9 @@ impl Batch {
                     invocation: op.origin_invocation_id,
                 }
             }
-            Payload::OperationCompleted(op) => Change::Settled(op.operation_id, "ok"),
-            Payload::OperationFailed(op) => Change::Settled(op.operation_id, "error"),
-            Payload::OperationCancelled(op) => Change::Settled(op.operation_id, "cancelled"),
+            Payload::OperationCompleted(op) => Change::Settled(op.operation_id, Outcome::Ok),
+            Payload::OperationFailed(op) => Change::Settled(op.operation_id, Outcome::Error),
+            Payload::OperationCancelled(op) => Change::Settled(op.operation_id, Outcome::Cancelled),
             _ => return,
         };
         self.0.push(change);
