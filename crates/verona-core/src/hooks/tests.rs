@@ -1,0 +1,435 @@
+//! Real agent-loop hook behavior and cold replay (#261).
+
+use super::*;
+use crate::{
+    controls::read_object,
+    r#loop::{LoopConfig, LoopSetup},
+    prepare::{ModelConfig, RequestPreamble},
+    session::{Session, SessionEnv},
+};
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use verona_content::item::{Item, Role};
+use verona_hooks::{Handler, Outcome, Request};
+use verona_model::{
+    control::{ApprovalMode, ControlChange, DecisionKind},
+    operation::OperationState,
+};
+use verona_permissions::rule::{ArgPattern, Layer, Rule, ToolSelector};
+use verona_prompt::system::SystemPrompt;
+use verona_provider::adapter::Credentials;
+use verona_store::{journal::SqliteJournal, objects::MemoryObjectStore};
+use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
+use verona_tools::{
+    context::ToolContext,
+    meta::ToolMeta,
+    registry::{ToolOrigin, ToolRegistry},
+    result::{ToolError, ToolResult},
+    tool::Tool,
+};
+
+#[derive(Default)]
+struct Trace {
+    seen: Mutex<Vec<Request>>,
+    calls: Mutex<Vec<Value>>,
+    waiting: tokio::sync::Notify,
+}
+
+impl Trace {
+    fn hooks(self: &Arc<Self>, bindings: &[(Point, &str)]) -> Registry {
+        let mut registry = Registry::default();
+        for &(point, name) in bindings {
+            registry
+                .register(point, name, self.clone())
+                .expect("register hook");
+        }
+        registry
+    }
+    fn points(&self) -> Vec<Point> {
+        self.seen
+            .lock()
+            .expect("observations")
+            .iter()
+            .map(|request| request.event.point())
+            .collect()
+    }
+}
+
+#[async_trait]
+impl Handler for Trace {
+    async fn run(&self, request: &Request) -> Result<Outcome, String> {
+        self.seen
+            .lock()
+            .expect("observations")
+            .push(request.clone());
+        match request.handler.as_str() {
+            "block" => Ok(Outcome::Block {
+                reason: "Report the fixture outcome first.".into(),
+            }),
+            "edit" => Ok(Outcome::ModifyInput {
+                input: serde_json::Map::from_iter([("label".to_owned(), json!("revised"))]),
+            }),
+            "context" => Ok(Outcome::AddContext {
+                text: "Fixture note from the hook.".into(),
+            }),
+            "failure" => Err("local handler unavailable".into()),
+            "timeout" => {
+                self.waiting.notify_one();
+                std::future::pending().await
+            }
+            "panic" => panic!("fixture handler failed"),
+            _ => Ok(Outcome::Continue {}),
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for Trace {
+    fn name(&self) -> &'static str {
+        "probe"
+    }
+    fn description(&self) -> &'static str {
+        "Record a fixture call."
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object"})
+    }
+    fn meta(&self) -> ToolMeta {
+        ToolMeta::read_only()
+    }
+    async fn call(&self, _: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
+        self.calls.lock().expect("tool trace").push(args);
+        Ok(ToolResult::text("probe completed"))
+    }
+}
+
+fn setup(trace: &Arc<Trace>, script: Script) -> LoopSetup {
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(ToolOrigin::Builtin, trace.clone())
+        .expect("probe");
+    LoopSetup {
+        adapter: Arc::new(ScriptedProvider::new(script)),
+        credentials: Credentials::None,
+        preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools),
+        tools: Arc::new(tools),
+        environment: None,
+        config: LoopConfig::new(ModelConfig::new("scripted")),
+    }
+    .with_scope_tools()
+    .expect("scope tools")
+}
+
+async fn agent(trace: &Arc<Trace>, script: Script, bindings: &[(Point, &str)]) -> AgentLoop {
+    let env = SessionEnv::new(
+        Arc::new(SqliteJournal::open_in_memory().expect("journal")),
+        Arc::new(MemoryObjectStore::new()),
+    );
+    let mut agent = AgentLoop::start(Session::create(env).expect("session"), setup(trace, script))
+        .expect("start");
+    agent
+        .install_hooks(trace.hooks(bindings))
+        .await
+        .expect("install");
+    agent
+        .submit(&Item::text(Role::User, "Check the fixture."))
+        .expect("submit");
+    agent
+}
+
+fn call() -> Turn {
+    Turn::new().tool_call("one", "probe", json!({"label":"original"}))
+}
+
+#[tokio::test]
+async fn blocked_call_reaches_the_model_with_its_reason_and_no_tool_effect() {
+    let trace = Arc::new(Trace::default());
+    let script = Script::new().turn(call()).turn(
+        Turn::new()
+            .expect(Matcher::tool_result("one"))
+            .expect(Matcher::contains_text("Report the fixture outcome first."))
+            .expect(Matcher::contains_text("Fixture note from the hook."))
+            .text("done"),
+    );
+    let bindings = [
+        (Point::SessionStart, "start"),
+        (Point::UserMessage, "context"),
+        (Point::BeforeTool, "block"),
+        (Point::BeforeTool, "not reached"),
+        (Point::AfterTool, "after"),
+        (Point::Stop, "stop"),
+        (Point::SessionEnd, "failure"),
+        (Point::SessionEnd, "cleanup"),
+    ];
+    let mut agent = agent(&trace, script, &bindings).await;
+    assert!(agent.install_hooks(Registry::default()).await.is_err());
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    let state = agent.session().state();
+    let frozen = &state.invocations.get(outcome.invocations[0]).unwrap().input;
+    let context_op = state
+        .operations
+        .records()
+        .find(|op| {
+            read_object::<Request>(agent.session(), op.request_ref)
+                .is_ok_and(|r| r.handler == "context")
+        })
+        .unwrap();
+    assert!(
+        frozen
+            .included_source_refs
+            .contains(&verona_model::refs::SourceRef::Operation {
+                operation_id: context_op.id,
+            })
+    );
+    assert_eq!(
+        crate::prepare::selected_observations(agent.session(), &frozen.included_source_refs, None),
+        verona_permissions::provenance::Observations::Present
+    );
+    assert!(trace.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        trace.points(),
+        [
+            Point::SessionStart,
+            Point::UserMessage,
+            Point::BeforeTool,
+            Point::AfterTool,
+            Point::Stop
+        ]
+    );
+    assert!(
+        matches!(&trace.seen.lock().unwrap()[3].event, Event::AfterTool {
+        state: OperationState::Failed, result: Some(result), ..
+    } if result.is_error)
+    );
+    let id = agent.session().id();
+    let env = agent.session().env().clone();
+    let before = agent.into_session();
+    let reopened = Session::open(env.clone(), id).unwrap();
+    assert_eq!(before.state(), reopened.state());
+    let mut resumed = AgentLoop::start(reopened, setup(&trace, Script::new())).unwrap();
+    resumed.install_hooks(trace.hooks(&bindings)).await.unwrap();
+    assert_eq!(trace.points().len(), 5);
+    resumed.end_session().await.unwrap();
+    resumed.end_session().await.unwrap();
+    let cold = Session::open(env, id).unwrap();
+    assert_eq!(cold.state(), resumed.session().state());
+    assert!(cold.state().session.is_sealed());
+    assert_eq!(trace.points()[5..], [Point::SessionEnd, Point::SessionEnd]);
+    let records: Vec<_> = cold
+        .state()
+        .operations
+        .records()
+        .filter(|op| op.origin_invocation_id.is_none())
+        .collect();
+    assert_eq!(records.len(), 7);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.state == OperationState::Failed)
+            .count(),
+        1
+    );
+    for record in records {
+        let request: Request = read_object(&cold, record.request_ref).unwrap();
+        assert!(trace.seen.lock().unwrap().contains(&request));
+        assert!(record.result_ref.is_some());
+    }
+}
+
+#[tokio::test]
+async fn resuming_between_end_delivery_and_sealing_does_not_repeat_cleanup() {
+    let trace = Arc::new(Trace::default());
+    let subscriptions = [(Point::SessionEnd, "cleanup")];
+    let mut original = agent(
+        &trace,
+        Script::new().turn(Turn::new().text("done")),
+        &subscriptions,
+    )
+    .await;
+    original.run().await.unwrap();
+    // Interrupt the host precisely between the two journal appends in
+    // end_session. The handler's outcome is durable, but the seal is not.
+    original.notify(None, &mut Event::SessionEnd).await.unwrap();
+    let session = original.into_session();
+    let reopened = Session::open(session.env().clone(), session.id()).unwrap();
+    let mut resumed = AgentLoop::start(reopened, setup(&trace, Script::new())).unwrap();
+    resumed
+        .install_hooks(trace.hooks(&subscriptions))
+        .await
+        .unwrap();
+    resumed.end_session().await.unwrap();
+    assert_eq!(trace.points(), [Point::SessionEnd]);
+    assert!(resumed.session().state().session.is_sealed());
+}
+
+#[tokio::test]
+async fn stale_writer_cannot_deliver_hooks_or_mark_another_writers_input_observed() {
+    let trace = Arc::new(Trace::default());
+    let mut agent = agent(
+        &trace,
+        Script::new().turn(Turn::new().text("done")),
+        &[(Point::UserMessage, "input")],
+    )
+    .await;
+    let mut other = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+    other
+        .receive_user_message(&Item::text(Role::User, "Newer input"))
+        .unwrap();
+    let err = agent.run().await.unwrap_err();
+    assert!(err.is_head_conflict());
+    assert_eq!(trace.points(), Vec::<Point>::new());
+    agent.session_mut().catch_up().unwrap();
+    agent.run().await.unwrap();
+    assert_eq!(trace.points(), [Point::UserMessage, Point::UserMessage]);
+}
+
+#[tokio::test]
+async fn edits_reach_later_handlers_and_still_require_normal_authorization() {
+    for denied in [false, true] {
+        let trace = Arc::new(Trace::default());
+        let script = Script::new()
+            .turn(call())
+            .turn(Turn::new().expect(Matcher::tool_result("one")).text("done"));
+        let mut agent = agent(
+            &trace,
+            script,
+            &[(Point::BeforeTool, "edit"), (Point::BeforeTool, "inspect")],
+        )
+        .await;
+        if denied {
+            agent.scheduler.rules.push(
+                Layer::Session,
+                Rule::deny(ToolSelector::name("probe"))
+                    .with_arg(ArgPattern::field("label", "revised")),
+            );
+        }
+        let outcome = agent.run().await.unwrap();
+        let op = agent
+            .session()
+            .state()
+            .operations
+            .get(outcome.operations[0])
+            .unwrap();
+        assert_eq!(op.state == OperationState::Failed, denied);
+        let events = trace.seen.lock().unwrap();
+        for (i, label) in ["original", "revised"].iter().enumerate() {
+            let Event::BeforeTool { call, .. } = &events[i].event else {
+                panic!("unexpected point")
+            };
+            assert_eq!(call.arguments["label"], *label);
+        }
+        let calls = trace.calls.lock().unwrap();
+        if denied {
+            assert!(calls.is_empty());
+        } else {
+            assert_eq!(*calls, [json!({"label":"revised"})]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn interruption_settles_the_in_flight_handler_and_never_dispatches_the_tool() {
+    let trace = Arc::new(Trace::default());
+    let script = Script::new().turn(call());
+    let mut agent = agent(
+        &trace,
+        script,
+        &[(Point::BeforeTool, "timeout"), (Point::Stop, "stop")],
+    )
+    .await;
+    let steering = agent.steering();
+    let (run, _) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(agent.run(), async {
+            trace.waiting.notified().await;
+            steering.interrupt(None).await.unwrap()
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(run.unwrap().stop, LoopStop::Interrupted);
+    assert_eq!(trace.points(), [Point::BeforeTool, Point::Stop]);
+    assert!(trace.calls.lock().unwrap().is_empty());
+    assert!(
+        agent.session().state().operations.records().any(|op| {
+            op.origin_invocation_id.is_none() && op.state == OperationState::Cancelled
+        })
+    );
+    assert!(
+        agent
+            .session()
+            .state()
+            .operations
+            .outstanding()
+            .next()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn failures_do_not_dispatch_the_proposal_or_change_the_final_stop() {
+    for handler in ["failure", "timeout", "panic"] {
+        let trace = Arc::new(Trace::default());
+        let script = Script::new().turn(call()).turn(
+            Turn::new()
+                .expect(Matcher::contains_text("failed before dispatch"))
+                .text("done"),
+        );
+        let mut agent = agent(
+            &trace,
+            script,
+            &[(Point::BeforeTool, handler), (Point::Stop, "block")],
+        )
+        .await;
+        agent.scheduler.timeout = std::time::Duration::from_millis(50);
+        assert_eq!(agent.run().await.unwrap().stop, LoopStop::EndTurn);
+        assert!(trace.calls.lock().unwrap().is_empty());
+        assert_eq!(trace.points(), [Point::BeforeTool, Point::Stop]);
+        assert!(
+            agent
+                .session()
+                .state()
+                .operations
+                .records()
+                .all(|r| r.state == OperationState::Failed)
+        );
+    }
+}
+
+#[tokio::test]
+async fn transitions_deliver_each_scope_attempt_once_in_order() {
+    let trace = Arc::new(Trace::default());
+    let script = Script::new()
+        .turn(Turn::new().tool_call("open", "scope_enter", json!({"goal":"Inspect fixture"})))
+        .turn(Turn::new().tool_call("close", "scope_finish", json!({"narrative":"Verified"})))
+        .turn(Turn::new().text("done"));
+    let mut agent = agent(
+        &trace,
+        script,
+        &[(Point::ScopeEnter, "enter"), (Point::ScopeClose, "close")],
+    )
+    .await;
+    for name in ["scope_enter", "scope_finish"] {
+        agent
+            .scheduler
+            .rules
+            .push(Layer::Session, Rule::allow(ToolSelector::name(name)));
+    }
+    agent
+        .session
+        .commit(vec![EventDraft::new(
+            agent.session.next_id(),
+            ActorRef::User,
+            Payload::ControlChanged(ControlChange::ApprovalMode {
+                decision: DecisionKind::LifecycleProposal,
+                mode: ApprovalMode::AcceptAll,
+            }),
+        )])
+        .unwrap();
+    agent.run().await.unwrap();
+    assert_eq!(trace.points(), [Point::ScopeEnter, Point::ScopeClose]);
+    let events = trace.seen.lock().unwrap();
+    assert!(matches!((&events[0].event, &events[1].event),
+        (Event::ScopeEnter { attempt_id:a,.. }, Event::ScopeClose { attempt_id:b,.. }) if a==b));
+}

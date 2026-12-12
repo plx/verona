@@ -13,6 +13,7 @@ mod compaction;
 pub mod controls;
 pub mod decisions;
 pub mod diagnostics;
+mod hooks;
 mod inputs;
 pub mod interrupt;
 pub mod r#loop;

@@ -262,12 +262,17 @@ impl TurnPolicy {
         }
     }
 
-    fn resolve(
+    async fn resolve(
         &self,
-        agent: &AgentLoop,
+        agent: &mut AgentLoop,
         calls: &mut std::borrow::Cow<'_, [ToolCallBlock]>,
+        invocation: InvocationId,
+        cause: EventRef,
     ) -> Result<std::collections::BTreeMap<usize, String>, LoopError> {
         let mut refusals = agent.resolve_dispatch(calls)?;
+        agent
+            .before_tool_hooks(calls, invocation, cause, &mut refusals)
+            .await?;
         refusals.extend(agent.resolve_skill_reads(calls));
         if agent.setup.preamble.web_search.is_some() && !self.local_search {
             for (index, call) in calls.iter().enumerate() {
@@ -348,13 +353,11 @@ impl AgentLoop {
                 .map_err(ScheduleError::from)
         };
         let mut matcher = compile(&rules)?;
-        let spiller = Spiller::new(
-            self.session.env().store.clone(),
-            Arc::new(HeuristicEstimator::default()),
-            self.scheduler.spill.clone(),
-        );
+        let spiller = self.result_spiller();
         let mut resolved = std::borrow::Cow::Borrowed(calls);
-        let refusals = policy.resolve(self, &mut resolved)?;
+        let refusals = policy
+            .resolve(self, &mut resolved, invocation, cause)
+            .await?;
         let calls = resolved.as_ref();
         let lifecycle = self.first_context_change(calls);
         let activation_first = lifecycle.is_some_and(|i| self.activation(&calls[i]));
@@ -434,6 +437,14 @@ impl AgentLoop {
             );
         }
         Ok(operations)
+    }
+
+    fn result_spiller(&self) -> Spiller {
+        Spiller::new(
+            self.session.env().store.clone(),
+            Arc::new(HeuristicEstimator::default()),
+            self.scheduler.spill.clone(),
+        )
     }
 
     fn settle_dispatched(

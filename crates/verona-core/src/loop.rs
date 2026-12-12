@@ -217,6 +217,9 @@ pub struct RunOutcome {
 /// Why a run stopped with an error. The loop is idle again.
 #[derive(Debug, thiserror::Error)]
 pub enum LoopError {
+    /// The requested hook lifecycle change conflicts with the session state.
+    #[error("cannot change the session lifecycle: {0}")]
+    HookLifecycle(&'static str),
     /// The context cannot be compacted into a valid, fitting continuation.
     #[error("could not compact working context: {0}")]
     Compaction(String),
@@ -416,6 +419,7 @@ struct Accepted {
 #[derive(Debug)]
 pub struct AgentLoop {
     catalogs: Arc<ToolRegistry>,
+    pub(crate) hooks: crate::hooks::Hooks,
     pub(crate) skill_catalog: Option<Arc<verona_skills::snapshot::Snapshot>>,
     pub(crate) session: Session,
     pub(crate) setup: LoopSetup,
@@ -497,6 +501,7 @@ impl AgentLoop {
         ambient: Option<&Config>,
         mut providers: RoleProviders,
     ) -> Result<Self, LoopError> {
+        let hooks = crate::hooks::Hooks::new(session.epoch().is_none());
         let primary = setup.adapter.info().id;
         if providers.get(&primary.as_str().into()).is_none() {
             providers.register(primary, setup.adapter.clone(), setup.credentials.clone());
@@ -573,6 +578,7 @@ impl AgentLoop {
         providers.register_secrets(&scheduler.secrets);
         Ok(Self {
             catalogs,
+            hooks,
             skill_catalog,
             session,
             setup,
@@ -672,11 +678,13 @@ impl AgentLoop {
         if let Err(LoopError::Role(error)) = &stop {
             self.events.role_error(&self.session, error);
         }
+        let stop = stop?;
+        self.observe_stop(&stop).await?;
         Ok(RunOutcome {
-            stop: stop?,
-            structured_output,
+            stop,
             invocations,
             operations,
+            structured_output,
         })
     }
 
@@ -699,6 +707,7 @@ impl AgentLoop {
                 return Ok(LoopStop::Interrupted);
             }
             self.queue_file_changes().await?;
+            self.observe_hook_events().await?;
             self.session.include_queued_messages()?;
             let Some((input, output, attempt, policy)) = self
                 .invoke_with_retry(invocations, operations, limit)
