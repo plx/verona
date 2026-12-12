@@ -457,6 +457,66 @@ async fn only_a_frozen_vertex_request_with_google_authorization_can_send() {
 }
 
 #[tokio::test]
+async fn vertex_context_limits_are_distinct_from_other_bad_requests_and_never_echo_input() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    let cases = [
+        (
+            CLAUDE,
+            json!({"type":"error","error":{"type":"invalid_request_error",
+            "message":"Prompt is too long: 1000001 tokens > 1000000 maximum. private text"}}),
+            true,
+        ),
+        (
+            GEMINI,
+            json!({"error":{"code":400,"status":"INVALID_ARGUMENT",
+            "message":"The input token count (200) exceeds the maximum number of tokens allowed (100). private text"}}),
+            true,
+        ),
+        (
+            CLAUDE,
+            json!({"error":{"code":400,"status":"INVALID_ARGUMENT",
+            "message":"Request exceeds the model's input token limit. private text"}}),
+            true,
+        ),
+        (
+            GEMINI,
+            json!({"error":{"code":400,"status":"INVALID_ARGUMENT",
+            "message":"Output token count exceeds limit. private text","details":[{"note":"prompt is too long"}]}}),
+            false,
+        ),
+        (
+            CLAUDE,
+            json!({"error":{"type":"invalid_request_error",
+            "message":"Invalid tool. private text"}}),
+            false,
+        ),
+    ];
+    for (model, body, context) in cases {
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .insert_header("request-id", "req-context")
+                    .set_body_json(body),
+            )
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (prepared, _) = prepare(&client, &question(model));
+        let err = send(&client, prepared).await.expect_err("bad request");
+        assert!(!format!("{err:?}").contains("private text"));
+        let detail = match err {
+            ProviderError::ContextTooLong(d) if context => d,
+            ProviderError::InvalidRequest(d) if !context => d,
+            other => panic!("unexpected {model} error {other:?}"),
+        };
+        assert_eq!(detail.status, Some(400));
+        assert_eq!(detail.request_id.as_deref(), Some("req-context"));
+    }
+}
+
+#[tokio::test]
 async fn failures_preserve_retry_information_without_echoing_or_retrying() {
     let server = MockServer::start().await;
     let client = local(&server, Rotating::default());

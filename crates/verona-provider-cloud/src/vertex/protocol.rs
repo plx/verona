@@ -92,6 +92,21 @@ pub(super) fn invalid() -> ProviderError {
     ProviderError::InvalidRequest(ErrorDetail::new("invalid frozen Vertex request"))
 }
 
+// Both publisher envelopes put the diagnostic in error.message. Avoid
+// scanning echoed input in other fields or treating every 400 as overflow.
+fn exceeds_context(body: &str) -> bool {
+    let Ok(envelope) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    let Some(message) = envelope["error"]["message"].as_str() else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    message.contains(verona_provider_anthropic::error::PROMPT_TOO_LONG)
+        || (message.contains("exceed")
+            && (message.contains("input token count") || message.contains("input token limit")))
+}
+
 // A gateway error can quote the entire request. Retain the classification,
 // request ID, status and retry hint without retaining the raw response body.
 pub(super) fn http(error: HttpError) -> ProviderError {
@@ -114,6 +129,7 @@ pub(super) fn http(error: HttpError) -> ProviderError {
     };
     let retry_after = status.retry_after;
     match code {
+        400 if exceeds_context(&status.body) => ProviderError::ContextTooLong(detail),
         401 | 403 => ProviderError::Auth(detail),
         408 | 504 => ProviderError::Network(detail),
         413 => ProviderError::ContextTooLong(detail),
