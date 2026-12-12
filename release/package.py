@@ -31,6 +31,15 @@ def verify(condition, message):
         raise ValueError(message)
 
 
+def verify_checksums(path, checksums):
+    # dist 0.34 adds empty lines. macOS shasum --strict rejects them even
+    # when every digest matches. Validate the entire inventory first.
+    records = [line for line in path.read_text().splitlines() if line]
+    expected = [f"{checksums[name]} *{name}" for name in sorted(checksums)]
+    verify(sorted(records) == sorted(expected), f"Bad checksum inventory in {path.name}")
+    path.write_text("\n".join(expected) + "\n")
+
+
 def build(target_dir, kind, host=None):
     command = [
         "dist", "build", "--tag", TAG, "--artifacts", kind,
@@ -52,8 +61,7 @@ def check_archive(output, triple, preview=False, native=False):
     file = output / f"{name}.tar.xz"
     with file.open("rb") as stream:
         checksum = hashlib.file_digest(stream, "sha256").hexdigest()
-    sidecar = file.with_suffix(".xz.sha256").read_text().strip()
-    verify(sidecar == f"{checksum} *{file.name}", f"Bad checksum for {file.name}")
+    verify_checksums(file.with_suffix(".xz.sha256"), {file.name: checksum})
     expected = {f"{name}/{path.name}": path for path in FILES}
     expected[f"{name}/verona"] = None
     with tarfile.open(file, "r|xz") as archive:
@@ -108,9 +116,8 @@ def verify_installers(output, checksums, preview=False):
     pairs = re.findall(r'url "([^"]+)"\s+sha256 "(\w+)"', formula.read_text())
     expected = {f"{DOWNLOAD}/{name}": checksum for name, checksum in checksums.items()}
     verify(dict(pairs) == expected, "Incorrect Homebrew URLs or checksums")
-    summary = (output / "sha256.sum").read_text().splitlines()
+    verify_checksums(output / "sha256.sum", checksums)
     for name, digest in checksums.items():
-        verify(f"{digest} *{name}" in summary, f"Missing checksum for {name}")
         verify(name in installer, f"Missing installer entry for {name}")
         if not preview:
             verify(digest in installer, f"Missing installer checksum for {name}")

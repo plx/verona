@@ -49,6 +49,26 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, missing):
                 package.check_archive(self.root, "fixture", preview=True)
 
+    def test_dist_blank_lines_do_not_break_strict_digest_checks(self):
+        archive = self.archive()
+        sidecar = archive.with_suffix(".xz.sha256")
+        expected = sidecar.read_bytes()
+        sidecar.write_bytes(expected + b"\n")
+        package.check_archive(self.root, "fixture", preview=True)
+        self.assertEqual(sidecar.read_bytes(), expected)
+
+    def test_combined_checksums_require_every_archive_once(self):
+        path = self.root / "sha256.sum"
+        checksums = {"arm": "a", "intel": "i"}
+        for bad in ["a *arm\n", "a *arm\ni *intel\ni *intel\n", "a *arm\ni *other\n"]:
+            path.write_text(bad)
+            with self.assertRaisesRegex(ValueError, "Bad checksum"):
+                package.verify_checksums(path, checksums)
+            self.assertEqual(path.read_text(), bad)
+        path.write_text("i *intel\n\na *arm\n\n")
+        package.verify_checksums(path, checksums)
+        self.assertEqual(path.read_text(), "a *arm\ni *intel\n")
+
     def test_missing_license_for_new_upstream_revision_fails(self):
         data = {"name": "sample", "repository": "https://github.com/example/sample"}
         record = {"id": "MIT", "source_path": None, "text": "generic template"}

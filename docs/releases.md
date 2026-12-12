@@ -22,7 +22,7 @@ For a manual or offline install, download the matching archive and its
 from the table below.
 
 ```sh
-shasum -a 256 --check verona-cli-aarch64-apple-darwin.tar.xz.sha256
+shasum -a 256 --strict --check verona-cli-aarch64-apple-darwin.tar.xz.sha256
 tar -xf verona-cli-aarch64-apple-darwin.tar.xz
 ./verona-cli-aarch64-apple-darwin/verona --help
 ```
