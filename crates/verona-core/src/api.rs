@@ -22,9 +22,11 @@ use verona_store::{
 
 use crate::session::{Session, SessionEnv};
 
+mod invocation;
 mod preview;
 mod transcript;
 mod usage;
+pub use invocation::FrozenInvocation;
 pub use preview::{ContextPreview, PreviewError};
 pub(crate) use usage::invocation_usage;
 

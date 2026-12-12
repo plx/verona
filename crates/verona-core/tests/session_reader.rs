@@ -3,6 +3,8 @@
 
 #[path = "session_reader/history.rs"]
 mod history;
+#[path = "session_reader/invocation.rs"]
+mod invocation;
 #[path = "session_reader/preview.rs"]
 mod preview;
 

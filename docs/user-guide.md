@@ -608,9 +608,36 @@ tool round can prevent rendering. The read uses fresh cache placement and
 leaves hosted search delegation off. It does not run tools, check a live
 budget, send a request or store a new invocation.
 
-Treat the body and its source map as private session data. For a past
-invocation, use `verona inspect invocation` to read the frozen bytes and
-dispatch status.
+Treat the body and its source map as private session data.
+
+### Read an archived request from Rust
+
+For a past invocation, use `verona inspect invocation` or pass the
+invocation ID and a committed journal position to `SessionReader::invocation_at`.
+
+```rust
+let through = reader.head()?;
+if let Some(frozen) = reader.invocation_at(id, through)? {
+    let status = frozen.record.status;
+    let received = frozen.record.model_received();
+    let bytes = &frozen.request;
+    let sources = frozen.source_map.as_ref();
+}
+```
+
+The reader returns the original bytes without rendering or sending a
+request. They can contain non-UTF-8 data. The source map is optional.
+A prepared request alone gives no evidence of model receipt.
+
+`frozen.as_of_seq` is the position you chose for inspecting dispatch
+status and output references. `frozen.record.input.observed_through_seq`
+is the position the engine observed when it built the input. To read a
+recorded output, pass its reference to `reader.object`.
+
+A valid position before preparation or an unknown ID gives `None`.
+Invalid positions, missing request bytes and missing or unreadable
+referenced maps return errors. Treat archived inputs as private session
+data.
 
 ### Inspect history from Rust
 
