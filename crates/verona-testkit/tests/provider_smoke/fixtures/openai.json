@@ -1,0 +1,71 @@
+{
+  "contract": "verona.provider-smoke.v1",
+  "provider": "openai",
+  "requested_model": "gpt-5.4-nano-2026-03-17",
+  "source": {
+    "kind": "synthetic"
+  },
+  "cassette": {
+    "version": 1,
+    "interactions": [
+      {
+        "request": {
+          "method": "POST",
+          "path": "/v1/responses",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "accept",
+              "text/event-stream"
+            ]
+          ],
+          "body": "{\"model\":\"gpt-5.4-nano-2026-03-17\",\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"content\":[{\"text\":\"Reply with the word red.\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"}],\"max_output_tokens\":128,\"reasoning\":{\"effort\":\"none\"}}"
+        },
+        "response": {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "text/event-stream"
+            ]
+          ],
+          "chunks": [
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture\",\"object\":\"response\",\"model\":\"gpt-5.4-nano-2026-03-17\",\"status\":\"in_progress\",\"output\":[]},\"sequence_number\":0}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg_fixture\",\"status\":\"in_progress\",\"content\":[]},\"sequence_number\":1}\n\ndata: {\"type\":\"response.content_part.added\",\"output_index\":0,\"item_id\":\"msg_fixture\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\",\"annotations\":[]},\"sequence_number\":2}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_fixture\",\"content_index\":0,\"delta\":\"x\",\"sequence_number\":3}\n\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"item_id\":\"msg_fixture\",\"content_index\":0,\"text\":\"x\",\"sequence_number\":4}\n\ndata: {\"type\":\"response.content_part.done\",\"output_index\":0,\"item_id\":\"msg_fixture\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"x\",\"annotations\":[]},\"sequence_number\":5}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg_fixture\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"x\",\"annotations\":[]}]},\"sequence_number\":6}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"object\":\"response\",\"model\":\"gpt-5.4-nano-2026-03-17\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg_fixture\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"x\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}},\"sequence_number\":7}\n\n"
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "POST",
+          "path": "/v1/responses",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "accept",
+              "text/event-stream"
+            ]
+          ],
+          "body": "{\"model\":\"gpt-5.4-nano-2026-03-17\",\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"content\":[{\"text\":\"Reply with the word blue.\",\"type\":\"input_text\"}],\"role\":\"user\",\"type\":\"message\"}],\"max_output_tokens\":128,\"reasoning\":{\"effort\":\"none\"}}"
+        },
+        "response": {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "text/event-stream"
+            ]
+          ],
+          "chunks": [
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture\",\"object\":\"response\",\"model\":\"gpt-5.4-nano-2026-03-17\",\"status\":\"in_progress\",\"output\":[]},\"sequence_number\":0}\n\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg_fixture\",\"status\":\"in_progress\",\"content\":[]},\"sequence_number\":1}\n\ndata: {\"type\":\"response.content_part.added\",\"output_index\":0,\"item_id\":\"msg_fixture\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\",\"annotations\":[]},\"sequence_number\":2}\n\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_fixture\",\"content_index\":0,\"delta\":\"x\",\"sequence_number\":3}\n\ndata: {\"type\":\"response.output_text.done\",\"output_index\":0,\"item_id\":\"msg_fixture\",\"content_index\":0,\"text\":\"x\",\"sequence_number\":4}\n\ndata: {\"type\":\"response.content_part.done\",\"output_index\":0,\"item_id\":\"msg_fixture\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"x\",\"annotations\":[]},\"sequence_number\":5}\n\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg_fixture\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"x\",\"annotations\":[]}]},\"sequence_number\":6}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"object\":\"response\",\"model\":\"gpt-5.4-nano-2026-03-17\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"id\":\"msg_fixture\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"x\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}},\"sequence_number\":7}\n\n"
+          ]
+        }
+      }
+    ]
+  }
+}

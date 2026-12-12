@@ -1,0 +1,71 @@
+{
+  "contract": "verona.provider-smoke.v1",
+  "provider": "jev",
+  "requested_model": "typesafe/jev-1.14",
+  "source": {
+    "kind": "synthetic"
+  },
+  "cassette": {
+    "version": 1,
+    "interactions": [
+      {
+        "request": {
+          "method": "POST",
+          "path": "/api/alpha/decisions",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "accept",
+              "*/*"
+            ]
+          ],
+          "body": "{\"model\":\"typesafe/jev-1.14\",\"state\":\"## Card\\nA red circle.\",\"questions\":{\"q0\":{\"type\":\"noul\",\"instructions\":\"Is the card red?\"},\"q1\":{\"type\":\"choice\",\"instructions\":\"Which shape is shown?\",\"criteria\":{\"circle\":\"A circle\",\"square\":\"A square\"}}}}"
+        },
+        "response": {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "chunks": [
+            "{\"answers\":{\"q0\":{\"noul\":0.45,\"type\":\"noul\"},\"q1\":{\"choice\":\"circle\",\"confidence\":0.7,\"probabilities\":{\"circle\":0.7,\"square\":0.3},\"type\":\"choice\"}},\"model\":\"typesafe/jev-1.14\",\"usage\":{\"cost\":0.00001,\"input_tokens\":120,\"output_tokens\":22}}"
+          ]
+        }
+      },
+      {
+        "request": {
+          "method": "POST",
+          "path": "/api/alpha/decisions",
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ],
+            [
+              "accept",
+              "*/*"
+            ]
+          ],
+          "body": "{\"model\":\"typesafe/jev-1.14\",\"state\":\"## Card\\nA blue square.\",\"questions\":{\"q0\":{\"type\":\"choice\",\"instructions\":\"Which shape is shown?\",\"criteria\":{\"circle\":\"A circle\",\"square\":\"A square\"}},\"q1\":{\"type\":\"noul\",\"instructions\":\"Is the card red?\"}}}"
+        },
+        "response": {
+          "status": 200,
+          "headers": [
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "chunks": [
+            "{\"answers\":{\"q0\":{\"choice\":\"circle\",\"confidence\":0.7,\"probabilities\":{\"circle\":0.7,\"square\":0.3},\"type\":\"choice\"},\"q1\":{\"noul\":0.45,\"type\":\"noul\"}},\"model\":\"typesafe/jev-1.14\",\"usage\":{\"cost\":0.00001,\"input_tokens\":120,\"output_tokens\":22}}"
+          ]
+        }
+      }
+    ]
+  }
+}

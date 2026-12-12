@@ -105,6 +105,19 @@ impl JevBackend {
         })
     }
 
+    /// Replay against a local cassette on the IPv4 loopback interface (#298).
+    /// Always uses a dummy credential and bypasses environment proxies.
+    ///
+    /// # Errors
+    /// Returns an error if the replay transport cannot be constructed.
+    #[cfg(feature = "replay")]
+    pub fn for_replay(port: u16) -> Result<Self, JevError> {
+        let mut client = Self::new(JevConfig::default(), ApiKey::new("replay-only"))?;
+        (client.http, client.endpoint) =
+            crate::system_one::replay(ENDPOINT, port).map_err(|_| JevError::Http)?;
+        Ok(client)
+    }
+
     /// Resolve OpenRouter credentials only when the host enables Jev.
     /// Construct outside async work because credential helpers can block.
     ///
