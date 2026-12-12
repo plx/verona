@@ -16,6 +16,7 @@ mod roles;
 pub mod shadow;
 #[cfg(test)]
 mod tests;
+pub mod turn;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -272,7 +273,7 @@ impl Registry {
         subject: &Subject,
         question: DecisionQuestion,
     ) -> Result<Prepared, Error> {
-        self.prepare_for(session, point, subject, question, None)
+        self.prepare_for(session, point, subject, question, None, None)
     }
 
     fn prepare_for(
@@ -282,6 +283,7 @@ impl Registry {
         subject: &Subject,
         question: DecisionQuestion,
         capture: Option<Box<shadow::Capture>>,
+        secrets: Option<&verona_telemetry::init::SecretList>,
     ) -> Result<Prepared, Error> {
         let (key, (config, binding)) = self
             .points
@@ -301,7 +303,7 @@ impl Registry {
             )
         } else {
             (
-                Context::capture(session, subject, config.max_chars)?,
+                Context::capture(session, subject, config.max_chars, secrets)?,
                 "live-context-v1",
             )
         };

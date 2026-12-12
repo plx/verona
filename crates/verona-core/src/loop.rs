@@ -421,6 +421,7 @@ pub struct AgentLoop {
     pub(crate) setup: LoopSetup,
     pub(crate) scheduler: SchedulerConfig,
     pub(crate) approval_shadow: Option<crate::decisions::shadow::Queue>,
+    pub(crate) turn_shadow: Option<crate::decisions::turn::Queue>,
     pub(crate) file_watch: Option<verona_tools_fs::watch::FileWatch>,
     pub(crate) providers: RoleProviders,
     pub(crate) steering: RunInput,
@@ -583,6 +584,7 @@ impl AgentLoop {
             events: InvocationEvents::new(),
             scheduler,
             approval_shadow: None,
+            turn_shadow: None,
             file_watch: None,
             steering: RunInput::default(),
             questions: Arc::default(),
@@ -657,6 +659,9 @@ impl AgentLoop {
             }
             queue.poll(&mut self.session);
         }
+        if let Some(queue) = &mut self.turn_shadow {
+            queue.poll(&mut self.session, self.steering.interrupted());
+        }
         let stop = match (
             self.steering.budget_stop.take(),
             self.steering.timer_failure.take(),
@@ -700,6 +705,9 @@ impl AgentLoop {
             }
             self.queue_file_changes().await?;
             self.session.include_queued_messages()?;
+            if let Some(queue) = &mut self.turn_shadow {
+                queue.route(&mut self.session, &self.scheduler.secrets);
+            }
             let Some((input, output, attempt, policy)) = self
                 .invoke_with_retry(invocations, operations, limit)
                 .await?
@@ -763,7 +771,12 @@ impl AgentLoop {
             }
             match response.stop {
                 Some(StopReason::EndTurn) if pending => {}
-                Some(StopReason::EndTurn) => return Ok(LoopStop::EndTurn),
+                Some(StopReason::EndTurn) => {
+                    if let Some(queue) = &mut self.turn_shadow {
+                        queue.stop(&mut self.session, invocation_id, &self.scheduler.secrets);
+                    }
+                    return Ok(LoopStop::EndTurn);
+                }
                 Some(StopReason::Pause) => {}
                 Some(reason) => return Ok(LoopStop::Stopped(reason)),
                 None => return Ok(LoopStop::Stopped(StopReason::Other("none".into()))),

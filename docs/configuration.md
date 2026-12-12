@@ -464,6 +464,60 @@ confidence = 0.9
 
 The configured confidence is between zero and one and is evaluated by the decision point's existing threshold policy. If no rule applies, the consultation escalates. A higher configuration layer can replace the rules array. This backend is available to consumers of the decision API.
 
+## Observe routing and completion
+
+Library hosts can measure two steps in `AgentLoop`. Both are off by
+default. The CLI does not install either observer. Configure either point
+or both in a host file.
+
+```toml
+[roles.lite]
+kind = "llm"
+
+[roles.expert]
+kind = "llm"
+
+[decision.points.routing]
+policy_id = "pol_route.next@1"
+policy = { mode = "cascade", threshold = 0.9 }
+backend = "rules"
+prompt_version = "route-v1"
+timeout_ms = 5000
+shadow = true
+
+[decision.points.stop_check]
+policy_id = "pol_stop.check@1"
+policy = { mode = "guard", threshold = 0.9 }
+backend = "rules"
+prompt_version = "stop-v1"
+timeout_ms = 5000
+shadow = true
+```
+
+Build the [local rules](#offline-decision-rules) backend from host
+settings and pass it to `verona_core::decisions::turn::Config::from_config`.
+For routing, supply `Some(Routes { routine: "lite".into(), hard: "expert".into() })`.
+These must be distinct host language roles. For a stop check alone, pass
+`None`. Both points require `shadow = true`. A decision role can replace
+the direct backend only if its entire fallback chain uses decision roles.
+Only provide backends allowed to receive the private selected transcript.
+
+Pass explicit per-point limits, for example `Limits { concurrency: 1,
+max_requests: 20 }`. Install a returned configuration with
+`agent.with_turn_shadow(config)`. Before each model step the routing
+question offers `routine` and `hard`, with the candidate roles in the
+option descriptions. Only an accepted final end-turn response triggers
+the yes/no completion check. A pause, queued continuation or output
+correction does not count as completion.
+
+The loop keeps its model and stopping behavior regardless of the answers.
+After execution, `agent.finish_turn_shadow().await` drains pending work
+and reports recording failures separately. Read each linked
+`observation.response` from `decisions::records` for offline comparison.
+Results may already be stale as the loop advances. Count skips, timeouts
+and incomplete evidence separately from answers. Neither point contributes
+to the approval dataset or returns actionable advice.
+
 ## Instruction files and imports
 
 Verona reads user instructions first, then project instructions from the repository root to the working directory. In a directory containing both files, `AGENTS.md` precedes `CLAUDE.md` by default. Set `precedence = "agents_last"` to place `AGENTS.md` last. The same order applies when Verona loads instructions for a newly touched directory.
