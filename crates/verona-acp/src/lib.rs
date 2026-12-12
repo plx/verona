@@ -1,21 +1,20 @@
 //! Agent Client Protocol v1 adapter for a configured Verona project (#287).
 
 mod events;
+mod mcp;
 mod prompt;
 
 mod wire;
 
 use async_trait::async_trait;
 use futures::StreamExt;
+pub use mcp::McpServers;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, atomic::AtomicBool},
 };
 use verona_model::id::{IdGen, RevisionId, Seq, SessionId, SystemIdGen};
 use verona_protocol::{
@@ -45,8 +44,7 @@ pub enum StopReason {
 #[serde(rename_all = "camelCase")]
 struct Open {
     cwd: PathBuf,
-    #[serde(default)]
-    mcp_servers: Vec<Value>,
+    mcp_servers: Option<Vec<Value>>,
     #[serde(default)]
     additional_directories: Vec<PathBuf>,
     system_prompt: Option<Value>,
@@ -65,6 +63,23 @@ pub struct Position {
 /// Project services needed alongside the session command and event interface.
 #[async_trait]
 pub trait SessionHost: WireEngine + 'static {
+    /// Open with session-local MCP servers after checking checkout trust.
+    /// Hosts must explicitly opt in to launching editor-supplied executables.
+    ///
+    /// # Errors
+    /// Returns a rejection if launch is not permitted or the session cannot open.
+    async fn open_with_mcp(
+        &self,
+        _command: ClientCommand,
+        _cwd: &Path,
+        _servers: &McpServers,
+    ) -> std::result::Result<Self::Session, ErrorInfo> {
+        Err(ErrorInfo::new(
+            ErrorKind::InvalidCommand,
+            "this host does not accept client MCP servers",
+        ))
+    }
+
     /// Reads the durable frontier and selected context revision together.
     ///
     /// # Errors
@@ -108,6 +123,7 @@ pub trait SessionHost: WireEngine + 'static {
 
 struct Attached<S> {
     handle: S,
+    servers: McpServers,
     active_prompt: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
 }
 
@@ -115,6 +131,7 @@ struct Project<H: SessionHost> {
     host: Arc<H>,
     cwd: PathBuf,
     initialized: AtomicBool,
+    loads: tokio::sync::Mutex<()>,
     sessions: Mutex<BTreeMap<SessionId, Arc<Attached<H::Session>>>>,
 }
 
@@ -128,90 +145,95 @@ pub async fn serve_stdio<H: SessionHost>(host: Arc<H>, cwd: &Path) -> std::io::R
         host,
         cwd: cwd.canonicalize()?,
         initialized: AtomicBool::new(false),
+        loads: tokio::sync::Mutex::new(()),
         sessions: Mutex::new(BTreeMap::new()),
     });
     wire::serve(project, tokio::io::stdin(), tokio::io::stdout()).await
 }
 
 impl<H: SessionHost> Project<H> {
-    fn new_session(&self, request: &Open) -> Result<Value> {
-        self.validate_open(
-            &request.cwd,
-            !request.mcp_servers.is_empty(),
-            !request.additional_directories.is_empty(),
-            request.system_prompt.is_some(),
-        )?;
-        let handle = self
-            .host
-            .open(command(Command::StartSession {
-                cwd: Some(self.cwd.clone()),
-                controls: vec![],
-            }))
-            .map_err(|r| engine_error(r.error))?;
-        let id = handle.id();
-        self.attach(handle);
-        Ok(json!({"sessionId":id}))
-    }
-
-    async fn load_session(&self, request: Open, peer: &Peer) -> Result<Value> {
-        self.validate_open(
-            &request.cwd,
-            !request.mcp_servers.is_empty(),
-            !request.additional_directories.is_empty(),
-            request.system_prompt.is_some(),
-        )?;
-        let id = session_id(
-            request
-                .session_id
-                .as_deref()
-                .ok_or_else(|| invalid("missing sessionId"))?,
-        )?;
-        let handle = self
-            .host
-            .open(command(Command::ResumeSession { session: id }))
-            .map_err(|r| engine_error(r.error))?;
-        let mut events = events::Events::default();
-        self.replay(peer, id, &mut events, true).await?;
-        let position = self.host.position(&handle).map_err(engine_error)?;
-        send_revision(peer, id, position.revision).await?;
-        self.attach(handle);
-        Ok(json!({}))
-    }
-
-    fn validate_open(
-        &self,
-        cwd: &Path,
-        mcp: bool,
-        extra_dirs: bool,
-        system_prompt: bool,
-    ) -> Result<()> {
-        if !self.initialized.load(Ordering::Acquire) {
-            return Err(invalid("initialize the connection first"));
-        }
-        if !cwd.is_absolute() || cwd.canonicalize().ok().as_ref() != Some(&self.cwd) {
+    async fn open_session(&self, request: Open, load: bool, peer: &Peer) -> Result<Value> {
+        if !request.cwd.is_absolute() || request.cwd.canonicalize().ok().as_ref() != Some(&self.cwd)
+        {
             return Err(invalid(
                 "session cwd must match the configured Verona workspace",
             ));
         }
-        if mcp || extra_dirs || system_prompt {
+        if !request.additional_directories.is_empty() || request.system_prompt.is_some() {
             return Err(invalid(
-                "this host accepts sessions with its configured tools, working directory and system prompt",
+                "this host accepts sessions with its configured working directory and system prompt",
             ));
         }
-        Ok(())
-    }
-
-    fn attach(&self, handle: H::Session) {
+        let servers = McpServers::parse(request.mcp_servers.unwrap_or_default())?;
+        // Serialize loads so two requests cannot race to install different
+        // executables for the same durable session.
+        let _guard = if load {
+            Some(self.loads.lock().await)
+        } else {
+            None
+        };
+        let action = if load {
+            let session = session_id(
+                request
+                    .session_id
+                    .as_deref()
+                    .ok_or_else(|| invalid("missing sessionId"))?,
+            )?;
+            Command::ResumeSession { session }
+        } else {
+            Command::StartSession {
+                cwd: Some(self.cwd.clone()),
+                controls: vec![],
+            }
+        };
+        let attached = action.session().and_then(|id| {
+            self.sessions
+                .lock()
+                .expect("session handles")
+                .get(&id)
+                .cloned()
+        });
+        if attached
+            .as_ref()
+            .is_some_and(|active| active.servers != servers)
+        {
+            return Err(invalid(
+                "cannot change client MCP servers on an attached session",
+            ));
+        }
+        let handle = if attached.is_none() && !servers.is_empty() {
+            self.host
+                .open_with_mcp(command(action), &self.cwd, &servers)
+                .await
+                .map_err(engine_error)?
+        } else {
+            self.host
+                .open(command(action))
+                .map_err(|r| engine_error(r.error))?
+        };
+        let id = handle.id();
+        if load {
+            let mut events = events::Events::default();
+            self.replay(peer, id, &mut events, true).await?;
+            let position = self.host.position(&handle).map_err(engine_error)?;
+            send_revision(peer, id, position.revision).await?;
+        }
         self.sessions
             .lock()
             .expect("session handles")
-            .entry(handle.id())
+            .entry(id)
             .or_insert_with(|| {
                 Arc::new(Attached {
                     handle,
+                    servers,
                     active_prompt: Arc::default(),
                 })
             });
+        Ok(if load {
+            json!({})
+        } else {
+            json!({"sessionId":id})
+        })
     }
 
     fn get(&self, id: &str) -> Result<Arc<Attached<H::Session>>> {

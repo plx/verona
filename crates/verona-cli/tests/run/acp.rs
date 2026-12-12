@@ -1,5 +1,8 @@
 //! Editor protocol exercised through the installed CLI invocation (#287).
+#[path = "acp_mcp.rs"]
+mod mcp;
 use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response, response_with};
+use mcp::{assert_client_tools, mcp_fixture, trust};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use tokio::{
@@ -16,6 +19,24 @@ struct Editor {
 }
 
 impl Editor {
+    async fn rejected(&mut self, id: u32, method: &str, params: Value) -> String {
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await;
+        let line = timeout(Duration::from_secs(10), self.lines.next_line())
+            .await
+            .expect("rejection deadline")
+            .expect("read reply")
+            .expect("agent closed");
+        let reply: Value = serde_json::from_str(&line).expect("ACP error frame");
+        assert_eq!(reply["id"], id, "{reply}");
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+        assert!(!line.contains("editor-only-value"));
+        reply["error"]["message"]
+            .as_str()
+            .expect("error message")
+            .to_owned()
+    }
+
     fn start(fixture: &Fixture, url: &str) -> Self {
         let mut child = fixture
             .subcommand(url, "serve")
@@ -276,11 +297,15 @@ async fn pinned_official_editor() {
     let provider = write_provider(2).await;
     let fixture = Fixture::new();
     policy(&fixture.0);
+    trust(&fixture, "--yes").await;
     let client = std::env::var_os("VERONA_ACP_TEST_CLIENT").expect("path to pinned ACP SDK client");
     let mut command = fixture.process(&provider.uri(), &client);
     let output = timeout(
         Duration::from_secs(30),
-        command.arg(env!("CARGO_BIN_EXE_verona")).output(),
+        command
+            .arg(env!("CARGO_BIN_EXE_verona"))
+            .arg(mcp_fixture())
+            .output(),
     )
     .await
     .expect("official editor deadline")
@@ -294,6 +319,9 @@ async fn pinned_official_editor() {
         std::fs::read_to_string(fixture.0.join("hello.txt")).unwrap(),
         "hello\n"
     );
+    for request in provider.received_requests().await.unwrap() {
+        assert_client_tools(&request, true);
+    }
 }
 
 #[tokio::test]

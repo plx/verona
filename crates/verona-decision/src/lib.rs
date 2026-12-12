@@ -5,6 +5,7 @@
 
 pub mod answer;
 pub mod backend;
+pub mod eval;
 pub mod jev;
 pub mod local;
 pub mod mode;

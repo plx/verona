@@ -1,12 +1,73 @@
 //! Project-specific journal reads and terminal outcomes for the ACP launcher (#287).
 use super::{Engine, ErrorInfo, ErrorKind, Host, SessionHandle, Subscribe, Subscription};
 use async_trait::async_trait;
-use verona_acp::{Position, SessionHost, StopReason};
+use std::{path::Path, time::Duration};
+use verona_acp::{McpServers, Position, SessionHost, StopReason};
 use verona_core::r#loop::LoopStop;
+use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
 use verona_provider::event::StopReason as ProviderStop;
+
+impl Host {
+    fn client_mcp_environment(
+        &self,
+        cwd: &Path,
+        servers: &McpServers,
+    ) -> anyhow::Result<SecretEnvironment> {
+        let layout = super::StorageLayout::from_env()?;
+        let (config, host) = crate::settings::load(cwd, &layout, &self.args.config)?;
+        anyhow::ensure!(
+            config.workspace_trusted(),
+            "client MCP servers require checkout approval with verona trust"
+        );
+        let allowed = config.execution_settings()?;
+        let configured = allowed
+            .values()
+            .get("mcp")
+            .and_then(|mcp| mcp.get("servers"));
+        anyhow::ensure!(
+            !servers
+                .names()
+                .any(|name| configured.is_some_and(|entries| entries.get(name).is_some())),
+            "client MCP server conflicts with Verona configuration"
+        );
+        let credentials = host
+            .section::<CredentialsConfig>("credentials")
+            .map_err(|_| anyhow::anyhow!("invalid host credential settings"))?
+            .unwrap_or_default();
+        Ok(SecretEnvironment::from_config(&credentials))
+    }
+}
 
 #[async_trait]
 impl SessionHost for Host {
+    async fn open_with_mcp(
+        &self,
+        command: super::ClientCommand,
+        cwd: &Path,
+        servers: &McpServers,
+    ) -> Result<SessionHandle, ErrorInfo> {
+        const DEADLINE: Duration = Duration::from_secs(30);
+        let secrets = self
+            .client_mcp_environment(cwd, servers)
+            .map_err(|e| ErrorInfo::new(ErrorKind::InvalidCommand, e.to_string()))?;
+        let engine = self.engine()?;
+        if servers.names().any(|name| engine.has_mcp_server(name)) {
+            return Err(ErrorInfo::new(
+                ErrorKind::InvalidCommand,
+                "client MCP server conflicts with a configured server",
+            ));
+        }
+        tokio::time::timeout(DEADLINE, async {
+            let sources = servers.connect(cwd, &secrets, DEADLINE).await?;
+            engine
+                .open_with_client_mcp(command, sources)
+                .await
+                .map_err(|r| r.error)
+        })
+        .await
+        .map_err(|_| ErrorInfo::new(ErrorKind::Internal, "client MCP startup timed out"))?
+    }
+
     fn position(&self, session: &SessionHandle) -> Result<Position, ErrorInfo> {
         let state = session
             .reader()

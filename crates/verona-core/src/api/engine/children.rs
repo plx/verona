@@ -610,10 +610,13 @@ impl Engine {
             }
 
             drop(sessions);
-            return self.open_inner(&ClientCommand::new(
-                format!("child-resume/{id}"),
-                Command::ResumeSession { session: id },
-            ));
+            return self.open_inner(
+                &ClientCommand::new(
+                    format!("child-resume/{id}"),
+                    Command::ResumeSession { session: id },
+                ),
+                None,
+            );
         }
         let create = ClientCommand::new(
             format!("child-create/{id}"),
@@ -622,7 +625,7 @@ impl Engine {
                 controls: vec![],
             },
         );
-        let (agent, lease) = self.create(&env, &create, Some(reservation))?;
+        let (agent, lease) = self.create(&env, &create, Some(reservation), None)?;
         Ok(self.attach(&mut sessions, agent, lease))
     }
 }
