@@ -1,9 +1,11 @@
-//! The exact pressure and outstanding work shown before a finishing decision (#113).
+//! The exact pressure and outstanding work shown before a finishing decision (#113, #621).
 
 use verona_content::item::{Item, Role};
 use verona_model::apply::Payload;
 use verona_model::entry::EntryBody;
 use verona_model::id::{AttemptId, InvocationId, ObjectRef};
+use verona_model::invocation::InvocationInput;
+use verona_model::pressure::{PressureMeasured, PressureTier};
 use verona_model::proposal::InformedBy;
 use verona_model::refs::{ActorRef, SourceRef};
 use verona_model::transition::{Append, NewEntry, append};
@@ -15,11 +17,13 @@ use crate::r#loop::LoopError;
 use crate::session::{EventDraft, Session};
 
 const NOTICE_SOURCE: &[u8] = b"Verona scope finishing decision inputs v1";
+const PRESSURE_SOURCE: &[u8] = b"Verona scope finishing pressure v1";
 
-fn latest(path: &Path, attempt: AttemptId) -> Option<ObjectRef> {
+fn latest(path: &Path, attempt: AttemptId) -> Option<(ObjectRef, ObjectRef)> {
     let marker = ObjectRef::of(NOTICE_SOURCE);
     path.iter_rev().find_map(|entry| {
         let EntryBody::Content {
+            content_ref,
             source_refs,
             origin_attempt_id: Some(origin),
             ..
@@ -32,16 +36,22 @@ fn latest(path: &Path, attempt: AttemptId) -> Option<ObjectRef> {
                 SourceRef::Object { object: tag },
                 SourceRef::Object { object: inputs },
                 ..,
-            ] if *origin == attempt && *tag == marker => Some(*inputs),
+            ] if *origin == attempt && *tag == marker => Some((*content_ref, *inputs)),
             _ => None,
         }
     })
 }
 
-pub(crate) fn show_inputs(session: &mut Session) -> Result<(), LoopError> {
+/// Stage an entry only when the visible facts change. The request, including
+/// this entry, must still be measured before publishing the notice.
+pub(crate) fn notice(
+    session: &Session,
+    tier: Option<PressureTier>,
+    refresh: bool,
+) -> Result<Option<EventDraft>, LoopError> {
     let state = session.state();
     let Some(top) = state.context.stack()?.top().copied() else {
-        return Ok(());
+        return Ok(None);
     };
     let mut outstanding: Vec<_> = state
         .operations
@@ -50,17 +60,10 @@ pub(crate) fn show_inputs(session: &mut Session) -> Result<(), LoopError> {
         .collect();
     outstanding.sort();
     let inputs = InformedBy {
-        pressure: state.pressure_event,
+        pressure: None,
         outstanding_operations: outstanding,
     };
-    let reference = session.put_json(&inputs)?;
-    let path = state.context.head().ok_or(LoopError::NoEpoch)?;
-    if latest(path, top.attempt_id) == Some(reference) {
-        return Ok(());
-    }
-    let pressure = state
-        .pressure
-        .map_or("unmeasured".to_owned(), |p| p.tier.as_str().to_owned());
+    let pressure = tier.map_or("unmeasured", PressureTier::as_str);
     let operations = if inputs.outstanding_operations.is_empty() {
         "none".to_owned()
     } else {
@@ -77,12 +80,17 @@ pub(crate) fn show_inputs(session: &mut Session) -> Result<(), LoopError> {
             "Current scope status. Context pressure: {pressure}. Outstanding operations: {operations}."
         ),
     );
+    let content_ref = session.put_json(&item)?;
+    let path = state.context.head().ok_or(LoopError::NoEpoch)?;
+    if !refresh && latest(path, top.attempt_id).is_some_and(|(content, _)| content == content_ref) {
+        return Ok(None);
+    }
+    let reference = session.put_json(&inputs)?;
     let marker = session.put(&verona_store::objects::MediaType::TEXT_UTF8, NOTICE_SOURCE)?;
     let mut sources = vec![
         SourceRef::Object { object: marker },
         SourceRef::Object { object: reference },
     ];
-    sources.extend(inputs.pressure.map(|event| SourceRef::Event { event }));
     sources.extend(
         inputs
             .outstanding_operations
@@ -98,7 +106,7 @@ pub(crate) fn show_inputs(session: &mut Session) -> Result<(), LoopError> {
             added: vec![NewEntry::new(
                 session.next_id(),
                 EntryBody::Content {
-                    content_ref: session.put_json(&item)?,
+                    content_ref,
                     source_refs: sources,
                     origin_attempt_id: Some(top.attempt_id),
                     protocol_group_id: None,
@@ -107,11 +115,44 @@ pub(crate) fn show_inputs(session: &mut Session) -> Result<(), LoopError> {
             defined_by: session.event_ref(id),
         },
     )?;
-    session.commit(vec![EventDraft::new(
+    Ok(Some(EventDraft::new(
         id,
         ActorRef::Harness,
         Payload::ContextTransitionCommitted(Box::new(tx)),
-    )])?;
+    )))
+}
+
+/// A repeated tier needs no additional context entry. Keep its fresh
+/// measurement on the frozen invocation, even across a model switch.
+pub(crate) fn commit_inputs(
+    session: &mut Session,
+    input: &mut InvocationInput,
+    notice: Option<EventDraft>,
+    pressure: Option<PressureMeasured>,
+) -> Result<(), LoopError> {
+    let mut drafts = Vec::from_iter(notice);
+    if let Some(measured) = pressure {
+        let marker = session.put(
+            &verona_store::objects::MediaType::TEXT_UTF8,
+            PRESSURE_SOURCE,
+        )?;
+        let id = session.next_id();
+        drafts.push(EventDraft::new(
+            id,
+            ActorRef::Harness,
+            Payload::PressureMeasured(measured),
+        ));
+        input.included_source_refs.extend([
+            SourceRef::Object { object: marker },
+            SourceRef::Event {
+                event: session.event_ref(id),
+            },
+        ]);
+    }
+    if !drafts.is_empty() {
+        session.commit(drafts)?;
+        input.observed_through_seq = session.head();
+    }
     Ok(())
 }
 
@@ -127,14 +168,26 @@ pub(crate) fn shown_inputs(
     let Some(attempt) = state.context.stack()?.top().map(|f| f.attempt_id) else {
         return Ok(None);
     };
+    let Some(record) = state.invocations.get(invocation) else {
+        return Ok(None);
+    };
     let snapshot = state
-        .invocations
-        .get(invocation)
-        .and_then(|record| state.context.revision(record.input.context_revision_id))
+        .context
+        .revision(record.input.context_revision_id)
         .and_then(|revision| state.context.tree()?.path_to(revision.head));
-    snapshot
-        .as_ref()
-        .and_then(|path| latest(path, attempt))
-        .map(|object| read_object(s, object).map_err(Into::into))
-        .transpose()
+    let Some((_, object)) = snapshot.as_ref().and_then(|path| latest(path, attempt)) else {
+        return Ok(None);
+    };
+    let mut facts: InformedBy = read_object(s, object)?;
+    // Older inputs carried their evidence only on the context entry.
+    if let [
+        ..,
+        SourceRef::Object { object: tag },
+        SourceRef::Event { event },
+    ] = record.input.included_source_refs.as_slice()
+        && *tag == ObjectRef::of(PRESSURE_SOURCE)
+    {
+        facts.pressure = Some(*event);
+    }
+    Ok(Some(facts))
 }

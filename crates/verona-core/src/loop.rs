@@ -41,13 +41,9 @@
 //! or reread on its own: [`LoopError::is_head_conflict`] tells the caller,
 //! who can [`Session::catch_up`] and run again.
 //!
-//! # Not yet here
-//!
-//! Retry and fallback (#112) and the scope tools (#113)
-//! are later work. Preparation places cache
-//! breakpoints with [`CachePlacement`] but does not yet run the fit check
-//! ([`crate::prepare::ContextFit`]), which needs the model's limits from the
-//! catalog.
+//! Scoped preparation measures the resolved request with its finishing
+//! notice (#621). A retry sends the same frozen bytes. A fallback selects
+//! a new model and measures again before dispatch.
 
 mod catalog;
 #[cfg(unix)]
@@ -70,13 +66,16 @@ use verona_model::id::{AttemptId, InvocationId, OperationId, ProtocolGroupId};
 use verona_model::invocation::{
     DispatchStatus, InvocationInput, InvocationProgress, InvocationProgressed,
 };
+use verona_model::pressure::{PressureMeasured, PressureTier};
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
+use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
 use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_roles::resolve::Resolution;
+use verona_tokens::endpoint::InputEstimate;
 use verona_tools::context::EnvironmentHandle;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolResult};
@@ -472,6 +471,13 @@ struct Accepted {
     group: Option<ProtocolGroupId>,
     /// The last event that accepted it.
     at: EventRef,
+}
+
+pub(crate) struct TurnInput {
+    pub(crate) prepared: PreparedInvocation,
+    pub(crate) provider: RoleProvider,
+    pub(crate) estimate: InputEstimate,
+    pub(crate) hard: Option<PressureMeasured>,
 }
 
 /// The agent loop for one session (#105).
@@ -941,7 +947,7 @@ impl AgentLoop {
         choice: &Resolution,
         settings: &SessionSettings,
         compaction: Option<&crate::compaction::Pending>,
-    ) -> Result<(PreparedInvocation, RoleProvider), LoopError> {
+    ) -> Result<TurnInput, LoopError> {
         let state = self.session.state();
         if let Some(active) = state
             .invocations
@@ -950,13 +956,80 @@ impl AgentLoop {
         {
             return Err(LoopError::InvocationActive(active.invocation_id()));
         }
-        if compaction.is_none()
+        let scoped = compaction.is_none()
             && crate::scope_tools::command(&self.setup, "scope_finish").is_some()
-        {
-            crate::scope_tools::show_inputs(&mut self.session)?;
+            && !state.context.stack()?.is_empty();
+        // First measure the live path. If the status changed, include the
+        // proposed entry in the estimate too. Its own cost can promote fits
+        // to soft, so replace that draft before committing either version.
+        let mut notice = None;
+        let mut shown = None;
+        loop {
+            let preview = notice
+                .as_ref()
+                .map(|draft| self.session.preview(std::slice::from_ref(draft)))
+                .transpose()?;
+            let (mut prepared, provider, plan) = self.prepare_at(
+                choice,
+                settings,
+                compaction,
+                preview.as_ref().unwrap_or(state),
+            )?;
+            let (estimate, pressure) = self.measure_input(
+                &prepared,
+                choice.provider.as_str(),
+                &provider.adapter.info(),
+                compaction.is_some(),
+            )?;
+            let tier = pressure.map(|m| m.tier);
+            let hard = pressure.filter(|m| m.tier == PressureTier::Hard);
+            if hard.is_some() && compaction.is_some() {
+                return Err(LoopError::Compaction(
+                    "the calibrated compaction request exceeds the role's input budget".into(),
+                ));
+            }
+            if scoped && hard.is_none() && (notice.is_none() || shown != tier) {
+                if notice.is_some() && shown != Some(PressureTier::Fits) {
+                    return Err(PrepareError::Fit(crate::prepare::FitFailure::new(
+                        "scope status cannot be rendered at a stable pressure tier",
+                    ))
+                    .into());
+                }
+                notice = crate::scope_tools::notice(&self.session, tier, notice.is_some())?;
+                shown = tier;
+                if notice.is_some() {
+                    continue;
+                }
+            }
+            if scoped {
+                crate::scope_tools::commit_inputs(
+                    &mut self.session,
+                    &mut prepared.input,
+                    notice,
+                    pressure.filter(|m| m.tier.can_prepare()),
+                )?;
+            }
+            if compaction.is_none() {
+                self.cache_plan =
+                    plan.map(|plan| (choice.provider.clone(), choice.model.clone(), plan));
+            }
+            return Ok(TurnInput {
+                prepared,
+                provider,
+                estimate,
+                hard,
+            });
         }
+    }
+
+    fn prepare_at(
+        &self,
+        choice: &Resolution,
+        settings: &SessionSettings,
+        compaction: Option<&crate::compaction::Pending>,
+        state: &SessionState,
+    ) -> Result<(PreparedInvocation, RoleProvider, Option<CachePlan>), LoopError> {
         let session = &self.session;
-        let state = session.state();
         let epoch = session.epoch().ok_or(LoopError::NoEpoch)?;
         let path = state.context.head().ok_or(LoopError::NoEpoch)?;
         let context_revision_id = state.head_revision_id.ok_or(LoopError::EmptyContext)?;
@@ -1024,7 +1097,7 @@ impl AgentLoop {
                 session.store(),
                 Some(resolution_ref),
             )?;
-            return Ok((prepared, provider));
+            return Ok((prepared, provider, None));
         }
         let mut selection = build_request(
             &input,
@@ -1041,9 +1114,7 @@ impl AgentLoop {
             session.store(),
             Some(resolution_ref),
         )?;
-        let plan = placement.into_plan();
-        self.cache_plan = plan.map(|plan| (choice.provider.clone(), choice.model.clone(), plan));
-        Ok((prepared, provider))
+        Ok((prepared, provider, placement.into_plan()))
     }
 
     /// Commits the frozen input and the intent to dispatch it, before
