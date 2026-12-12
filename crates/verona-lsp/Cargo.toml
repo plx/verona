@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait = { workspace = true }
+verona-tools = { workspace = true }
 verona-credentials = { workspace = true }
 serde = { workspace = true }
 url = { workspace = true }

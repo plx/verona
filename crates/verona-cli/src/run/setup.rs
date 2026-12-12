@@ -85,9 +85,8 @@ async fn builder(
         .get(&selection.provider)
         .context("resolved transport is unavailable")?;
     let secrets = provider_logging(&providers, logging)?;
-    let lsp = verona_lsp::registry::Registry::from_config(&config)?;
-    let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, &cwd)?;
-    let (mut tools, files) = tools(diagnostics.as_deref())?;
+    let (mut tools, files) = tools()?;
+    let diagnostics = language_tools(&config, &cwd, &mut tools)?;
     let registration = register_search(&mut tools, &host)?;
     let instructions = settings::instruction_settings(&config, &host)?;
     mount_mcp(
@@ -393,9 +392,7 @@ fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
     Ok(())
 }
 
-fn tools(
-    diagnostics: Option<&verona_core::diagnostics::DiagnosticFeedback>,
-) -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
+fn tools() -> Result<(ToolRegistry, Arc<FileStateTracker>)> {
     let files = Arc::new(FileStateTracker::new());
     let mut registry = ToolRegistry::new();
     let builtins: Vec<Arc<dyn Tool>> = vec![
@@ -411,18 +408,35 @@ fn tools(
         Arc::new(ShellTool::new()),
         Arc::new(verona_tools_web::fetch::WebFetch::new()?),
         Arc::new(verona_tools_session::plan::PlanTool),
+        Arc::new(verona_tools_session::plan::handoff::SubmitPlan),
         Arc::new(verona_tools_session::ask_user::AskUserTool),
     ];
     for tool in builtins {
         registry.register(ToolOrigin::Builtin, tool)?;
     }
-    if diagnostics.is_some_and(verona_core::diagnostics::DiagnosticFeedback::on_request) {
+    Ok((registry, files))
+}
+
+fn language_tools(
+    config: &verona_config::load::Config,
+    cwd: &Path,
+    registry: &mut ToolRegistry,
+) -> Result<Option<Arc<verona_core::diagnostics::DiagnosticFeedback>>> {
+    let lsp = verona_lsp::registry::Registry::from_config(config)?;
+    if let Some(symbols) = verona_lsp::symbols::SymbolTool::configured(&lsp, cwd)? {
+        registry.register(ToolOrigin::Builtin, Arc::new(symbols))?;
+    }
+    let diagnostics = verona_core::diagnostics::DiagnosticFeedback::configured(lsp, cwd)?;
+    if diagnostics
+        .as_deref()
+        .is_some_and(verona_core::diagnostics::DiagnosticFeedback::on_request)
+    {
         registry.register(
             ToolOrigin::Builtin,
             Arc::new(verona_core::diagnostics::DiagnosticsTool),
         )?;
     }
-    Ok((registry, files))
+    Ok(diagnostics)
 }
 
 fn preamble(

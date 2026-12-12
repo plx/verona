@@ -26,8 +26,8 @@ use verona_model::id::PolicyId;
 use verona_provider::adapter::CancelToken;
 
 use super::{
-    Backend, Completed, Context, Disposition, Error, Point, Registry, ResultRecord, Session,
-    journal,
+    Backend, Completed, Context, Disposition, Error, Point, Prepared, Registry, ResultRecord,
+    Session, journal,
 };
 use crate::r#loop::AgentLoop;
 
@@ -185,22 +185,16 @@ type Work = Result<Completed, Error>;
 #[derive(Debug)]
 pub(crate) struct Queue {
     config: Config,
-    tasks: JoinSet<Work>,
-    cancel: CancelToken,
+    workers: Workers,
     ordinal: u64,
-    submitted: u32,
-    losses: u64,
 }
 
 impl Queue {
     pub(crate) fn new(config: Config) -> Self {
         Self {
+            workers: Workers::new(config.settings.max_requests, config.settings.concurrency),
             config,
-            tasks: JoinSet::new(),
-            cancel: CancelToken::new(),
             ordinal: 0,
-            submitted: 0,
-            losses: 0,
         }
     }
 
@@ -208,22 +202,14 @@ impl Queue {
         self.poll(session);
         self.ordinal = self.ordinal.saturating_add(1);
         if self.enqueue(session, action).is_err() {
-            self.losses = self.losses.saturating_add(1);
+            self.workers.lost();
         }
     }
 
     fn enqueue(&mut self, session: &mut Session, action: Proposal<'_>) -> Result<(), Error> {
         let settings = &self.config.settings;
-        let (subject, input, mut skipped) = action.freeze(session);
-        if skipped.is_none() {
-            skipped = if self.submitted >= settings.max_requests {
-                Some(Skip::Budget)
-            } else if self.tasks.len() >= usize::from(settings.concurrency) {
-                Some(Skip::Full)
-            } else {
-                None
-            };
-        }
+        let (subject, input, skipped) = action.freeze(session);
+        let skipped = skipped.or_else(|| self.workers.capacity());
         let capture = Capture {
             settings: settings.clone(),
             ordinal: self.ordinal,
@@ -237,7 +223,60 @@ impl Queue {
             &subject,
             question,
             Some(Box::new(capture)),
+            None,
         )?;
+        self.workers.submit(session, prepared, skipped)
+    }
+
+    pub(crate) fn poll(&mut self, session: &mut Session) {
+        self.workers.poll(session);
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.workers.cancel();
+    }
+}
+
+/// One bounded set per point. Only the session writer records results.
+/// Each observer owns its budget and cannot starve another observation.
+#[derive(Debug)]
+pub(super) struct Workers {
+    tasks: JoinSet<Work>,
+    cancel: CancelToken,
+    max_requests: u32,
+    concurrency: u16,
+    submitted: u32,
+    losses: u64,
+}
+
+impl Workers {
+    pub(super) fn new(max_requests: u32, concurrency: u16) -> Self {
+        Self {
+            tasks: JoinSet::new(),
+            cancel: CancelToken::new(),
+            max_requests,
+            concurrency,
+            submitted: 0,
+            losses: 0,
+        }
+    }
+
+    pub(super) fn capacity(&self) -> Option<Skip> {
+        if self.submitted >= self.max_requests {
+            Some(Skip::Budget)
+        } else if self.tasks.len() >= usize::from(self.concurrency) {
+            Some(Skip::Full)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn submit(
+        &mut self,
+        session: &mut Session,
+        prepared: Prepared,
+        skipped: Option<Skip>,
+    ) -> Result<(), Error> {
         if skipped.is_some() {
             let result = ResultRecord {
                 prepared: prepared.id(),
@@ -262,17 +301,28 @@ impl Queue {
             done.record_current(session, &subject).is_ok()
         });
         if !recorded {
-            self.losses = self.losses.saturating_add(1);
+            self.lost();
         }
     }
 
-    pub(crate) fn poll(&mut self, session: &mut Session) {
+    pub(super) fn lost(&mut self) {
+        self.losses = self.losses.saturating_add(1);
+    }
+
+    pub(super) async fn finish(&mut self, session: &mut Session) -> u64 {
+        while let Some(item) = self.tasks.join_next().await {
+            self.collect(session, item);
+        }
+        self.losses
+    }
+
+    pub(super) fn poll(&mut self, session: &mut Session) {
         while let Some(item) = self.tasks.try_join_next() {
             self.collect(session, item);
         }
     }
 
-    pub(crate) fn cancel(&mut self) {
+    pub(super) fn cancel(&mut self) {
         self.cancel.cancel();
         self.cancel = CancelToken::new();
     }
@@ -295,9 +345,6 @@ impl AgentLoop {
         let Some(queue) = &mut self.approval_shadow else {
             return 0;
         };
-        while let Some(item) = queue.tasks.join_next().await {
-            queue.collect(&mut self.session, item);
-        }
-        queue.losses
+        queue.workers.finish(&mut self.session).await
     }
 }

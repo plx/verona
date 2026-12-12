@@ -238,6 +238,61 @@ async fn reopening_drops_cached_and_late_diagnostics_from_the_old_text() {
 
 #[tokio::test]
 #[ignore = "requires clangd on PATH"]
+async fn real_clangd_finds_references_from_a_name_and_a_path() {
+    use std::{fs, path::Path, sync::Arc};
+    use verona_lsp::{
+        registry::Registry,
+        symbols::{AuthorizedFile, SymbolTool},
+    };
+    use verona_tools::{
+        context::{EnvironmentHandle, ReadPathFilter, ToolContext},
+        tool::Tool,
+    };
+
+    #[derive(Debug)]
+    struct Local;
+    impl ReadPathFilter for Local {
+        fn allows(&self, _: &Path) -> bool {
+            true
+        }
+    }
+    let root = std::env::temp_dir().join(format!("verona-clangd-symbols-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let file = root.join("example.c");
+    fs::write(
+        &file,
+        "int greet(void) { return 42; }\nint main(void) { return greet(); }\n",
+    )
+    .unwrap();
+    let config = verona_config::load::Loader::new().load().unwrap();
+    let tool = SymbolTool::new(Registry::from_config(&config).unwrap(), &root).unwrap();
+    let context = ToolContext::new("real-references")
+        .with_environment(EnvironmentHandle::new(AuthorizedFile::new(
+            file.canonicalize().unwrap(),
+        )))
+        .with_read_filter(Arc::new(Local));
+    let result = tool
+        .call(
+            &context,
+            json!({"operation":"references","symbol":"greet","path":"example.c"}),
+        )
+        .await
+        .unwrap();
+    let body = result.structured.unwrap();
+    let mut lines: Vec<_> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["range"]["start"]["line"].as_u64().unwrap())
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [1, 2], "{body}");
+    drop(tool);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires clangd on PATH"]
 async fn real_clangd_reports_only_the_new_type_error_after_an_edit() {
     use std::fs;
     use verona_lsp::{diagnostics::EditDiagnostics, registry::Registry};

@@ -93,6 +93,8 @@ For custom servers, see [Chat Completions providers](roles.md#chat-completions-p
 
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
 
+Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/verona-lsp/README.md#symbol-queries) in new sessions. This is independent of diagnostic mode and defaults to false. Project settings cannot enable it.
+
 ## Workspace trust
 
 ### MCP servers
@@ -505,6 +507,63 @@ confidence = 0.9
 ```
 
 The configured confidence is between zero and one and is evaluated by the decision point's existing threshold policy. If no rule applies, the consultation escalates. A higher configuration layer can replace the rules array. This backend is available to consumers of the decision API.
+
+## Observe routing and completion
+
+Library hosts can measure two steps in `AgentLoop`. Both are off by
+default. The CLI does not install either observer. Configure either point
+or both in a host file.
+
+```toml
+[roles.lite]
+kind = "llm"
+
+[roles.expert]
+kind = "llm"
+
+[decision.points.routing]
+policy_id = "pol_route.next@1"
+policy = { mode = "cascade", threshold = 0.9 }
+backend = "rules"
+prompt_version = "route-v1"
+timeout_ms = 5000
+shadow = true
+
+[decision.points.stop_check]
+policy_id = "pol_stop.check@1"
+policy = { mode = "guard", threshold = 0.9 }
+backend = "rules"
+prompt_version = "stop-v1"
+timeout_ms = 5000
+shadow = true
+```
+
+Build the [local rules](#offline-decision-rules) backend from host
+settings and pass it to `verona_core::decisions::turn::Config::from_config`.
+For routing, supply `Some(Routes { routine: "lite".into(), hard: "expert".into() })`.
+These must be distinct host language roles. For a stop check alone, pass
+`None`. Both points require `shadow = true`. A decision role can replace
+the direct backend only if its entire fallback chain uses decision roles.
+Only provide backends allowed to receive the private selected transcript.
+
+Pass explicit per-point limits, for example `Limits { concurrency: 1,
+max_requests: 20 }`. Install a returned configuration with
+`agent.with_turn_shadow(config)`. Before sending a normal model request,
+the routing question offers `routine` and `hard` with the candidate roles
+in the option descriptions. It observes the selected path after any
+compaction. A fallback gets a new observation with newly included messages.
+Retries of identical request bytes share the original observation.
+Only an accepted final end-turn response triggers
+the yes/no completion check. A pause, queued continuation or output
+correction does not count as completion.
+
+The loop keeps its model and stopping behavior regardless of the answers.
+After execution, `agent.finish_turn_shadow().await` drains pending work
+and reports recording failures separately. Read each linked
+`observation.response` from `decisions::records` for offline comparison.
+Results may already be stale as the loop advances. Count skips, timeouts
+and incomplete evidence separately from answers. Neither point contributes
+to the approval dataset or returns actionable advice.
 
 ## Instruction files and imports
 

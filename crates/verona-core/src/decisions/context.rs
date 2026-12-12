@@ -11,6 +11,7 @@ use verona_model::{
 use verona_permissions::provenance::Observations;
 use verona_provider::event::DecodedResponse;
 use verona_store::objects::Digest;
+use verona_telemetry::init::{Redact, SecretList};
 
 use super::{Error, Session, hash};
 use crate::{
@@ -134,7 +135,12 @@ pub struct Context {
 }
 
 impl Context {
-    pub(super) fn capture(s: &Session, subject: &Subject, cap: usize) -> Result<Self, Error> {
+    pub(super) fn capture(
+        s: &Session,
+        subject: &Subject,
+        cap: usize,
+        secrets: Option<&SecretList>,
+    ) -> Result<Self, Error> {
         let path = s.state().context.head().ok_or(Error::NoContext)?;
         let materializer =
             StoreMaterializer::for_invocation(s.store(), s.state(), subject.invocation());
@@ -142,6 +148,10 @@ impl Context {
         if subject.operation().is_some() {
             builder = builder.section("Prepared action", serde_json::to_string(subject)?);
         }
+        // Screen complete JSON rows before capping. A cut must not expose
+        // the suffix of a registered credential in an observation.
+        let sensitive = |row: &str| secrets.is_some_and(|list| list.redact(row) != row);
+        let mut sensitive_target = false;
         let mut transcript = String::new();
         let mut omitted = 0;
         let entries = path.entries();
@@ -190,7 +200,9 @@ impl Context {
                 && matches_output(s, invocation_id, &request.item.content)
             {
                 let target = (subject, request.source.as_str(), &blocks);
-                builder = builder.section("Target invocation", serde_json::to_string(&target)?);
+                let text = serde_json::to_string(&target)?;
+                sensitive_target = sensitive(&text);
+                builder = builder.section("Target invocation", text);
                 blocks = vec![serde_json::json!({"target_invocation":invocation_id})];
                 missing_target = false;
             }
@@ -199,11 +211,20 @@ impl Context {
             transcript.push_str(&serde_json::to_string(&row)?);
             transcript.push('\n');
         }
-        let state = builder
-            .capped_section("Recent context", transcript, cap, Keep::Tail)
-            .build();
+        let suppressed = sensitive_target || sensitive(&transcript);
+        let unavailable = unavailable || suppressed;
+        let state = if suppressed {
+            DecisionState::builder().max_chars(cap).build()
+        } else {
+            builder
+                .capped_section("Recent context", transcript, cap, Keep::Tail)
+                .build()
+        };
         let target_cut = matches!(subject, Subject::Invocation { .. })
-            && state.sections()[0].truncation.is_some();
+            && state
+                .sections()
+                .first()
+                .is_some_and(|s| s.truncation.is_some());
         Ok(Self {
             state,
             omitted_blocks: omitted,
