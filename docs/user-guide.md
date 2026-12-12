@@ -295,6 +295,15 @@ the tool list they started with.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
+When a scope tool cuts the live context, the journal records an estimate in
+`context.transition_committed`. The `cost.tokens_billed_again` field counts
+previously sent items that lose cache coverage, move with a carried
+correction or reappear in a selected native trace. The optional
+`cost.bound_content_dropped` list identifies original entries whose
+provider-bound content leaves the live path. A zero estimate is explicit.
+Older events can lack an estimate entirely. Use `verona usage` for
+provider-reported token counts.
+
 ### Continue under hard context pressure
 
 During a live session, Verona reuses up to 4,096 token counts for unchanged text. This in-memory cache stores only content digests, tokenizer families and counts. Each request still uses the selected model’s budget and current usage calibration. Reopening a session starts with an empty count cache. The byte-length fallback counts directly.
