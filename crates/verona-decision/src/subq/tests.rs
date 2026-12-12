@@ -218,6 +218,12 @@ fn valid() -> Value {
     response(json!({"q0":{"type":"noul","noul":0.20}}))
 }
 
+// A cancelled client can leave a delayed reply in flight. Give each test
+// its own listener so later tests cannot inherit work from a pooled server.
+async fn mock_server() -> MockServer {
+    MockServer::builder().start().await
+}
+
 fn post() -> wiremock::MockBuilder {
     Mock::given(method("POST"))
         .and(path("/v1/systemone"))
@@ -227,7 +233,7 @@ fn post() -> wiremock::MockBuilder {
 
 #[tokio::test]
 async fn trait_restores_order_and_keeps_separate_confidence() {
-    let server = MockServer::start().await;
+    let server = mock_server().await;
     let backend = fixture_backend(&server.uri(), "local-only".into());
     let (state, questions) = cases().remove(5);
     let answers =
@@ -265,7 +271,7 @@ async fn trait_restores_order_and_keeps_separate_confidence() {
 
 #[tokio::test]
 async fn rejects_partial_and_ambiguous_batches_without_guessing() {
-    let server = MockServer::start().await;
+    let server = mock_server().await;
     let backend = fixture_backend(&server.uri(), "local-only".into());
     let (state, questions) = cases().remove(5);
     let binary = json!({"type":"noul","noul":0.6});
@@ -334,7 +340,7 @@ async fn rejects_partial_and_ambiguous_batches_without_guessing() {
 
 #[tokio::test]
 async fn bounded_failures_do_not_disclose_key_or_error_text() {
-    let server = MockServer::start().await;
+    let server = mock_server().await;
     let mut backend = fixture_backend(&server.uri(), "local-only".into());
     let (state, questions) = cases().remove(0);
     for (status, failure) in [
@@ -375,7 +381,7 @@ async fn bounded_failures_do_not_disclose_key_or_error_text() {
 
 #[tokio::test]
 async fn retries_transient_errors_only_within_the_call_budget() {
-    let server = MockServer::start().await;
+    let server = mock_server().await;
     let mut backend = fixture_backend(&server.uri(), "local-only".into());
     backend.config.max_attempts = 2;
     let (state, questions) = cases().remove(0);
@@ -412,7 +418,7 @@ async fn retries_transient_errors_only_within_the_call_budget() {
     assert!(obs.elapsed >= Duration::from_millis(5));
     assert!((obs.usage.unwrap().estimated_normal_usd() - 0.000_001).abs() < 1e-12);
 
-    let other = MockServer::start().await;
+    let other = mock_server().await;
     backend.endpoint = format!("{}/v1/systemone", other.uri());
     post()
         .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "120"))
@@ -429,7 +435,7 @@ async fn retries_transient_errors_only_within_the_call_budget() {
 
 #[tokio::test]
 async fn cancellation_and_deadline_never_produce_an_answer() {
-    let server = MockServer::start().await;
+    let server = mock_server().await;
     let mut backend = fixture_backend(&server.uri(), "local-only".into());
     let (state, questions) = cases().remove(0);
     let cancel = CancelToken::new();
@@ -540,7 +546,7 @@ proptest! {
 #[tokio::test]
 async fn enforces_request_bounds_before_attempting_and_caps_responses() {
     let (state, questions) = cases().remove(0);
-    let server = MockServer::start().await;
+    let server = mock_server().await;
     let backend = fixture_backend(&server.uri(), "local-only".into());
     let cancel = CancelToken::new();
     let empty = backend.answer(&state, &[]).await.unwrap();
@@ -573,7 +579,7 @@ async fn enforces_request_bounds_before_attempting_and_caps_responses() {
 
 #[tokio::test]
 async fn missing_retry_headers_use_bounded_backoff() {
-    let server = MockServer::start().await;
+    let server = mock_server().await;
     let mut backend = fixture_backend(&server.uri(), "local-only".into());
     backend.config.max_attempts = 2;
     let (state, questions) = cases().remove(0);
