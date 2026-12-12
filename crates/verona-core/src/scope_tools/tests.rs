@@ -1,6 +1,7 @@
 //! Normal engine-entry scenarios for the scope tools (#113).
 mod costs;
 mod pressure;
+mod succeed;
 
 use super::*;
 use crate::r#loop::{AgentLoop, LoopConfig, LoopStop};
@@ -60,12 +61,23 @@ fn configured_with_manuals(
     manuals: &[verona_model::capability::Manual],
     defer_lookup: bool,
 ) -> (AgentLoop, Arc<ScriptedProvider>) {
-    let provider = Arc::new(ScriptedProvider::new(script));
-    let mut session = Session::create(SessionEnv::new(
+    let env = SessionEnv::new(
         Arc::new(SqliteJournal::open_in_memory().unwrap()),
         Arc::new(MemoryObjectStore::new()),
-    ))
-    .unwrap();
+    );
+    configured_in(env, script, mode, config, manuals, defer_lookup)
+}
+
+fn configured_in(
+    env: SessionEnv,
+    script: Script,
+    mode: ApprovalMode,
+    config: LoopConfig,
+    manuals: &[verona_model::capability::Manual],
+    defer_lookup: bool,
+) -> (AgentLoop, Arc<ScriptedProvider>) {
+    let provider = Arc::new(ScriptedProvider::new(script));
+    let mut session = Session::create(env).unwrap();
     session
         .commit(vec![EventDraft::new(
             session.next_id(),
