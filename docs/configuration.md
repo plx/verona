@@ -124,7 +124,15 @@ With the Claude source enabled, Verona also reads `mcpServers` from the host's C
 
 Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root.
 
-Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. If the latest catalogue removes or changes a loaded tool, Verona refuses calls under the old definition. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
+Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. Verona refuses calls when the latest catalogue removes a tool or changes its input schema. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
+
+### Reviewing MCP tool changes
+
+Verona marks server descriptions and results as untrusted. A selected description counts as external evidence for `when_untrusted` rules even before the first call. Each tool description shown to the model fits within 4,096 UTF-8 bytes, including its warning and any truncation marker. A `description` string inside a schema that exceeds this limit causes the catalogue read to fail. The permission check fingerprints the complete text and both schemas, so a change beyond the displayed portion still counts.
+
+When you remember a tool approval, Verona binds it to that qualified name and description version. A new version needs explicit approval, even if a broader rule would normally allow the call. The approval prompt shows the changed description. Deny it if you cannot verify the change. Unattended sessions refuse the call. A change during approval prevents dispatch until the catalogue can be checked again.
+
+Existing name-only rules remain general policies. They have no saved description to compare across sessions. Within an epoch Verona also checks for changes against the frozen declaration. A description-only update can be approved without rewriting that declaration. Open a new session to show the updated definition to the model.
 
 ### Answering an MCP form
 

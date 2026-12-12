@@ -11,8 +11,8 @@
 //! `deprecation_date`.
 //!
 //! [`bundled`] loads a trimmed copy of models.dev that is compiled into the
-//! crate. It holds the Anthropic and OpenAI language models, with only the
-//! fields the loader reads, as fetched on [`SNAPSHOT_DATE`].
+//! crate. It holds selected Anthropic, Google and OpenAI language models,
+//! as fetched on [`SNAPSHOT_DATE`].
 //!
 //! Owned by #55: Model catalog types and bundled snapshot.
 
@@ -27,7 +27,7 @@ use crate::model::{
 };
 
 /// The day the bundled snapshot was fetched, as `YYYY-MM-DD`.
-pub const SNAPSHOT_DATE: &str = "2026-12-10";
+pub const SNAPSHOT_DATE: &str = "2026-12-12";
 
 /// Where the bundled snapshot was fetched from.
 pub const SNAPSHOT_SOURCE: &str = "https://models.dev/api.json";
@@ -217,7 +217,7 @@ mod tests {
                 .providers()
                 .map(ProviderId::as_str)
                 .collect::<Vec<_>>(),
-            ["anthropic", "openai"]
+            ["anthropic", "google", "openai"]
         );
         for model in catalog.models() {
             assert!(model.context_window > 0, "{}", model.id);
@@ -258,6 +258,33 @@ mod tests {
             })
         );
         assert_eq!(opus.release_date.as_deref(), Some("2026-09-22"));
+    }
+
+    #[test]
+    fn bundled_snapshot_has_current_google_models() {
+        let catalog = bundled().unwrap();
+        for id in ["gemini-4-carbon", "gemini-4-neon", "gemini-3.5-flash-lite"] {
+            let model = catalog
+                .get("google", id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert!(model.features.tools && model.features.reasoning && model.features.caching);
+            assert!(!model.is_deprecated(), "{id}");
+        }
+        let carbon = catalog.get("google", "gemini-4-carbon").unwrap();
+        assert_eq!(carbon.context_window, 1_048_576);
+        assert_eq!(carbon.output_limit, 32_768);
+        assert!(carbon.modalities.accepts(&Modality::Video));
+        assert!(carbon.modalities.accepts(&Modality::Audio));
+        assert_eq!(
+            carbon.pricing,
+            Some(Pricing {
+                input: 4.0,
+                output: 20.0,
+                cache_read: Some(0.2),
+                cache_write: None,
+            })
+        );
+        assert!(catalog.get("google", "gemini-embedding-2").is_none());
     }
 
     #[test]

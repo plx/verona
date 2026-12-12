@@ -194,6 +194,8 @@ struct ToolGrant {
 
 #[derive(Serialize)]
 struct Authorization<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp_description_id: Option<&'a str>,
     decision: &'a Decision,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval: Option<&'a ApprovalOutcome>,
@@ -493,6 +495,8 @@ impl AgentLoop {
         for op in pending {
             if op.decision.requested_mode != mode {
                 op.denied = Some("permission mode changed before dispatch".into());
+            } else if op.denied.is_none() && self.mcp_unavailable(&op.call.name) {
+                op.denied = Some("MCP catalogue changed before dispatch".into());
             }
         }
         Ok(self.steering.interrupted())
@@ -724,7 +728,8 @@ impl AgentLoop {
             attribution.policy_id = Some(crate::checks::policy_id());
         }
         let env = self.shared_environment();
-        let info = tool_info(&self.setup.tools, &call.name, env);
+        let mut info = tool_info(&self.setup.tools, &call.name, env);
+        info.mcp_description = self.mcp_description(&info.name);
         let mode = self.permission_mode()?;
         let state = self.session.state();
         let control_revision = state.controls.revision.or(state.session.created_by);
@@ -757,15 +762,9 @@ impl AgentLoop {
         );
         let mut approval = None;
         if denied.is_none() && !self.steering.interrupted() {
-            match decision.effect {
-                Effect::Deny => denied = Some(decision.explanation()),
-                Effect::Ask => {
-                    let request =
-                        ApprovalRequest::new(id.to_string(), &info, &args, &decision, matcher);
-                    (approval, denied) = self.ask_for_call(invocation, &request, mode).await?;
-                }
-                Effect::Allow => {}
-            }
+            (approval, denied) = self
+                .resolve_permission(invocation, id, &info, &args, &decision, matcher)
+                .await?;
         }
         let mut at = self.record_authorization(
             call,
@@ -773,6 +772,7 @@ impl AgentLoop {
             cause,
             &attribution,
             Authorization {
+                mcp_description_id: info.mcp_description.as_ref().map(|d| d.id.as_str()),
                 decision: &decision,
                 approval: approval.as_ref(),
                 denial: denied.as_deref(),
@@ -832,6 +832,9 @@ impl AgentLoop {
         }
         if !self.setup.tools.contains(name) {
             return Some(format!("unknown tool {name}"));
+        }
+        if self.mcp_unavailable(name) {
+            return Some("the MCP tool is unavailable or changed since the epoch began".into());
         }
         initial
             .or_else(|| self.edit_denial(invocation, name))
@@ -1022,21 +1025,30 @@ impl AgentLoop {
         })
     }
 
-    async fn ask_for_call(
+    async fn resolve_permission(
         &mut self,
         invocation: InvocationId,
-        request: &ApprovalRequest,
-        mode: Mode,
+        id: OperationId,
+        info: &ToolInfo,
+        args: &Value,
+        decision: &Decision,
+        matcher: &Matcher,
     ) -> Result<(Option<ApprovalOutcome>, Option<String>), LoopError> {
+        match decision.effect {
+            Effect::Deny => return Ok((None, Some(decision.explanation()))),
+            Effect::Allow => return Ok((None, None)),
+            Effect::Ask => {}
+        }
+        let request = ApprovalRequest::new(id.to_string(), info, args, decision, matcher);
         let outcome = self
             .steering
             .wait(
                 &mut self.session,
                 Some(invocation),
-                self.scheduler.approvals.ask(request),
+                self.scheduler.approvals.ask(&request),
             )
             .await;
-        if self.permission_mode()? != mode {
+        if self.permission_mode()? != decision.requested_mode {
             return Ok((None, Some("permission mode changed during approval".into())));
         }
         let denial = outcome
@@ -1191,6 +1203,19 @@ impl AgentLoop {
         source_refs: Vec<SourceRef>,
     ) -> Result<NewEntry, SessionError> {
         let mut block = ToolResultBlock::new(op.call.id.clone(), result_blocks(result));
+        if let Some(tool) = self.setup.tools.get(&op.call.name)
+            && let verona_tools::registry::ToolOrigin::Mcp { server } = tool.origin()
+        {
+            // Label the projected result after truncation. Leave the receipt
+            // and structured payload intact, including resource responses.
+            block.content.insert(
+                0,
+                verona_content::block::ContentBlock::text(format!(
+                    "Untrusted MCP result from server {server}, tool {}.",
+                    tool.local_name()
+                )),
+            );
+        }
         block.is_error = result.is_error;
         let content_ref = self.session.put_json(&Item::user(vec![block.into()]))?;
         Ok(NewEntry::new(

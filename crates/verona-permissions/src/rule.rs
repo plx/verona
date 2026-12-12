@@ -295,6 +295,10 @@ pub struct Rule {
     /// Restrict this ask or deny rule to requests containing untrusted evidence.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub when_untrusted: bool,
+    /// A remembered MCP allowance applies only to this exact host-observed
+    /// description fingerprint (#248). This is never a call argument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_description_id: Option<String>,
     /// Conditions on the arguments. All of them must match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<ArgPattern>,
@@ -311,6 +315,7 @@ impl Rule {
             effect,
             tool,
             when_untrusted: false,
+            mcp_description_id: None,
             args: Vec::new(),
             examples: RuleExamples::default(),
         }
@@ -364,6 +369,9 @@ impl fmt::Display for Rule {
         }
         if self.when_untrusted {
             f.write_str(" with untrusted observations in context")?;
+        }
+        if let Some(id) = &self.mcp_description_id {
+            write!(f, " for MCP description {id}")?;
         }
         Ok(())
     }
