@@ -716,8 +716,14 @@ impl AgentLoop {
         let mut invocations = Vec::new();
         let mut operations = Vec::new();
         let mut structured_output = None;
+        let mut stops = crate::hooks::Stops::default();
         let stop = self
-            .iterate(&mut invocations, &mut operations, &mut structured_output)
+            .iterate(
+                &mut invocations,
+                &mut operations,
+                &mut structured_output,
+                &mut stops,
+            )
             .await;
         self.family.permit = None;
         // Drain committed observations before retiring the active steering
@@ -759,7 +765,7 @@ impl AgentLoop {
             self.events.role_error(&self.session, error);
         }
         let stop = stop?;
-        self.observe_stop(&stop).await?;
+        self.observe_stop(&mut stops, &stop, None, 0).await?;
         Ok(RunOutcome {
             stop,
             invocations,
@@ -773,6 +779,7 @@ impl AgentLoop {
         invocations: &mut Vec<InvocationId>,
         operations: &mut Vec<OperationId>,
         structured_output: &mut Option<serde_json::Value>,
+        stops: &mut crate::hooks::Stops,
     ) -> Result<LoopStop, LoopError> {
         let settings = self.session.settings()?;
         let config = settings.loop_config()?;
@@ -857,10 +864,13 @@ impl AgentLoop {
             match response.stop {
                 Some(StopReason::EndTurn) if pending => {}
                 Some(StopReason::EndTurn) => {
-                    if let Some(queue) = &mut self.turn_shadow {
-                        queue.stop(&mut self.session, invocation_id, &self.scheduler.secrets);
+                    let left = limit - invocations.len();
+                    if let Some(stop) = self
+                        .end_turn(stops, invocation_id, accepted.at, left, structured_output)
+                        .await?
+                    {
+                        return Ok(stop);
                     }
-                    return Ok(LoopStop::EndTurn);
                 }
                 Some(StopReason::Pause) => {}
                 Some(reason) => return Ok(LoopStop::Stopped(reason)),
@@ -868,6 +878,29 @@ impl AgentLoop {
             }
         }
         Ok(LoopStop::IterationLimit)
+    }
+
+    /// Only expose the candidate's structured value and final stop to
+    /// observers when all checks have accepted this turn ending.
+    async fn end_turn(
+        &mut self,
+        stops: &mut crate::hooks::Stops,
+        invocation_id: InvocationId,
+        source: EventRef,
+        left: usize,
+        structured_output: &mut Option<serde_json::Value>,
+    ) -> Result<Option<LoopStop>, LoopError> {
+        let resume = self
+            .observe_stop(stops, &LoopStop::EndTurn, Some(source), left)
+            .await?;
+        if self.steering.interrupted() || resume {
+            *structured_output = None;
+            return Ok(self.steering.interrupted().then_some(LoopStop::Interrupted));
+        }
+        if let Some(queue) = &mut self.turn_shadow {
+            queue.stop(&mut self.session, invocation_id, &self.scheduler.secrets);
+        }
+        Ok(Some(LoopStop::EndTurn))
     }
 
     pub(crate) fn enter(&mut self, state: LoopState) {

@@ -108,7 +108,13 @@ pub(super) fn decode(
         Reply::default()
     };
 
+    if event == CommandEvent::Stop && reply.proceed == Some(false) {
+        return Ok(Outcome::Continue {});
+    }
     let refusal = reply.refusal();
+    if event == CommandEvent::Stop && code != 2 && refusal.is_some_and(|s| s.trim().is_empty()) {
+        return Err("a stop decision needs a continuation reason");
+    }
     if code == 2 || refusal.is_some() {
         let reason = refusal
             .filter(|message| !message.trim().is_empty())
@@ -117,6 +123,7 @@ pub(super) fn decode(
             .to_owned();
         return match event {
             CommandEvent::PreToolUse => Ok(Outcome::Block { reason }),
+            CommandEvent::Stop => Ok(Outcome::RequireContinuation { reason }),
             CommandEvent::PostToolUse | CommandEvent::PostToolUseFailure => {
                 Ok(Outcome::AddContext { text: reason })
             }
@@ -131,6 +138,9 @@ pub(super) fn decode(
         match (specific.updated_input, specific.additional_context) {
             (Some(input), Some(text)) => Outcome::ModifyInputAndAddContext { input, text },
             (Some(input), None) => Outcome::ModifyInput { input },
+            (None, Some(reason)) if event == CommandEvent::Stop => {
+                Outcome::RequireContinuation { reason }
+            }
             (None, Some(text)) => Outcome::AddContext { text },
             (None, None) => Outcome::Continue {},
         },

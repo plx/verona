@@ -1,6 +1,7 @@
 //! Real agent-loop hook behavior and cold replay (#261).
 
 mod command;
+mod continuation;
 
 use super::*;
 use crate::{

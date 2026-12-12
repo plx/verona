@@ -105,7 +105,9 @@ fn input_carries_the_observed_event_and_its_data() {
     assert_eq!(
         input(
             Event::Stop {
-                reason: Stop::EndTurn
+                reason: Stop::EndTurn,
+                continuations: 0,
+                remaining: 1,
             },
             "Stop"
         )["stop_hook_active"],
@@ -123,6 +125,32 @@ fn input_carries_the_observed_event_and_its_data() {
     ] {
         assert!(CommandEvent::from_event(&event).is_none());
     }
+}
+
+#[test]
+fn stop_replies_respect_explicit_termination_and_pass_feedback() {
+    let stop = CommandEvent::Stop;
+    let reply = json!({"decision":"block", "reason":"please verify"}).to_string();
+    let context =
+        json!({"hookSpecificOutput":{"hookEventName":"Stop", "additionalContext":"please verify"}})
+            .to_string();
+    for (code, stdout, stderr) in [
+        (0, reply.as_str(), ""),
+        (0, context.as_str(), ""),
+        (2, "", "please verify"),
+    ] {
+        assert_eq!(
+            output::decode(stop, code, stdout, stderr).unwrap(),
+            Outcome::RequireContinuation {
+                reason: "please verify".into()
+            }
+        );
+    }
+    assert!(output::decode(stop, 0, r#"{"decision":"block"}"#, "").is_err());
+    assert_eq!(
+        output::decode(stop, 2, r#"{"continue":false}"#, "").unwrap(),
+        Outcome::Continue {}
+    );
 }
 
 fn spec(case: &str) -> CommandSpec {
