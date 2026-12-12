@@ -50,13 +50,19 @@ impl TokenBudget {
         #[derive(serde::Deserialize, Default)]
         struct Caps {
             max_tokens: Option<u64>,
+            #[serde(rename = "max_completion_tokens")]
+            completion: Option<u64>,
             max_output_tokens: Option<u64>,
         }
         let caps: Caps = serde_json::from_slice(&request.body).unwrap_or_default();
         let bytes = u64::try_from(request.body.len()).unwrap_or(u64::MAX);
         Self {
             input: bytes.div_ceil(verona_tokens::heuristic::DEFAULT_BYTES_PER_TOKEN.get()),
-            output: caps.max_output_tokens.or(caps.max_tokens).unwrap_or(1024),
+            output: caps
+                .max_output_tokens
+                .or(caps.completion)
+                .or(caps.max_tokens)
+                .unwrap_or(1024),
         }
     }
 

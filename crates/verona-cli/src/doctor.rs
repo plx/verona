@@ -2,6 +2,7 @@
 
 mod layouts;
 
+use crate::settings::providers::chat::Clients;
 use crate::{Exit, args::DoctorArgs, settings};
 use serde::Serialize;
 use std::{
@@ -347,9 +348,22 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
         );
         return;
     };
-    let available = check_credentials(report, credentials.unwrap_or_default(), roles.as_ref());
+    let Ok(chat) = Clients::load(host) else {
+        report.failed(
+            "transport.chat_completions",
+            "Invalid Chat Completions deployment.",
+            "Check chat_completions in the host settings.",
+        );
+        return;
+    };
+    let available = check_credentials(
+        report,
+        credentials.unwrap_or_default(),
+        roles.as_ref(),
+        &chat,
+    );
     if let Some(roles) = roles {
-        check_roles(report, roles, &available, layout);
+        check_roles(report, roles, &available, layout, &chat);
     }
 }
 
@@ -358,6 +372,7 @@ fn check_roles(
     roles: RolesConfig,
     available: &BTreeSet<ProviderId>,
     layout: &StorageLayout,
+    chat: &Clients,
 ) {
     for warning in roles.warnings {
         report.add(
@@ -367,8 +382,12 @@ fn check_roles(
             None,
         );
     }
-    let catalog = match verona_catalog::refresh::CatalogCache::new(layout.cache_dir()).load() {
-        Ok(loaded) => RoleProviders::new(loaded.catalog),
+    let catalog = match verona_catalog::refresh::CatalogCache::new(layout.cache_dir())
+        .load()
+        .map_err(anyhow::Error::from)
+        .and_then(|loaded| chat.catalog(loaded.catalog))
+    {
+        Ok(loaded) => RoleProviders::new(loaded),
         Err(err) => {
             report.failed(
                 "catalog",
@@ -404,14 +423,19 @@ fn check_credentials(
     report: &mut Report,
     credentials: CredentialsConfig,
     roles: Option<&RolesConfig>,
+    chat: &Clients,
 ) -> BTreeSet<ProviderId> {
-    let mut names = BTreeSet::from(settings::providers::SUPPORTED.map(str::to_owned));
+    let supported: BTreeSet<_> = settings::providers::SUPPORTED
+        .into_iter()
+        .chain(chat.names())
+        .collect();
+    let mut names: BTreeSet<_> = supported.iter().copied().map(str::to_owned).collect();
     if let Some(roles) = roles {
         names.extend(roles.input.providers.keys().map(ToString::to_string));
     }
     names.extend(credentials.providers.keys().cloned());
     let resolver = CredentialResolver::new(credentials);
-    let mut transports = BTreeSet::new();
+    let mut transports: BTreeSet<_> = chat.names().collect();
     for provider in settings::providers::SUPPORTED {
         if settings::providers::adapter(provider).is_ok() {
             transports.insert(provider);
@@ -426,6 +450,17 @@ fn check_credentials(
             );
         }
     }
+    let mut available = BTreeSet::new();
+    for provider in chat.names().filter(|p| chat.anonymous(p)) {
+        names.remove(provider);
+        report.add(
+            format!("credentials.{provider}"),
+            Status::Ok,
+            "No key required by the configured deployment.",
+            None,
+        );
+        available.insert(provider.into());
+    }
     let results: Vec<_> = names
         .into_iter()
         .map(|provider| {
@@ -433,15 +468,15 @@ fn check_credentials(
             (provider, key)
         })
         .collect();
-    let has_transport = results
-        .iter()
-        .any(|(provider, key)| key.is_ok() && transports.contains(provider.as_str()));
-    let mut available = BTreeSet::new();
+    let has_transport = !available.is_empty()
+        || results
+            .iter()
+            .any(|(provider, key)| key.is_ok() && transports.contains(provider.as_str()));
     for (provider, key) in results {
         let name = format!("credentials.{provider}");
         match key {
             Ok(key) => {
-                if settings::providers::SUPPORTED.contains(&provider.as_str()) {
+                if supported.contains(provider.as_str()) {
                     report.add(
                         name,
                         Status::Ok,
@@ -456,8 +491,7 @@ fn check_credentials(
                 }
             }
             Err(CredentialError::NotFound { .. })
-                if (has_transport
-                    || !settings::providers::SUPPORTED.contains(&provider.as_str()))
+                if (has_transport || !supported.contains(provider.as_str()))
                     && resolver.config().provider(&provider).is_none() =>
             {
                 report.add(

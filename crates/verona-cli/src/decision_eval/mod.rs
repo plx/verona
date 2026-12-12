@@ -52,9 +52,12 @@ pub(crate) struct Args {
     /// Plan JSON with model, split, policies and optional case selections.
     #[arg(long)]
     plan: PathBuf,
-    /// Private append-only JSONL file. Required except for freeze.
+    /// Private append-only JSONL file. Required except for freeze or native shadow replay.
     #[arg(long)]
     log: Option<PathBuf>,
+    /// Saved observations from inspect approval-shadow. Offline development replay only.
+    #[arg(long, conflicts_with = "log")]
+    shadow_records: Option<PathBuf>,
     /// Digest printed by freeze. Required for live runs and held-out scoring.
     #[arg(long)]
     confirm: Option<String>,
@@ -154,6 +157,48 @@ pub(crate) fn run(args: &Args, out: &mut impl Write) -> Result<Exit> {
         sweep.is_none() || (args.mode == Mode::Replay && plan.split != Split::Holdout),
         "threshold sweeps require development or calibration replay"
     );
+    if let Some(path) = &args.shadow_records {
+        use std::collections::BTreeMap;
+        use verona_core::decisions::shadow::SOURCE;
+        use verona_decision::eval::{Label, Provenance, policy::Strategy, run::Observation};
+        ensure!(
+            args.mode == Mode::Replay
+                && plan.split == Split::Development
+                && plan.cases.is_empty()
+                && matches!(plan.policies.as_slice(), [p] if p.strategy() == Strategy::Direct)
+                && corpus.manifest().corpus_version == SOURCE
+                && corpus
+                    .entries()
+                    .all(|(case, assignment)| assignment.split == Split::Development
+                        && case.family_id == case.input.session_id
+                        && !matches!(case.label, Label::Synthetic { .. })
+                        && matches!(&case.provenance, Provenance::Private { source } if source == SOURCE)),
+            "native shadow replay requires the full private development export"
+        );
+        ensure!(
+            args.confirm
+                .as_ref()
+                .is_none_or(|expected| *expected == freeze),
+            "shadow freeze mismatch"
+        );
+        let records: BTreeMap<String, Observation> =
+            serde_json::from_reader(BufReader::new(File::open(path)?))?;
+        ensure!(
+            jobs.len() == records.len() && jobs.iter().all(|job| records.contains_key(&job.id)),
+            "shadow observations do not match the frozen inputs and settings"
+        );
+        ensure!(
+            sweep.is_none()
+                || corpus
+                    .entries()
+                    .any(|(c, _)| matches!(c.label, Label::Human { .. })),
+            "adjudicate development cases before exploring shadow thresholds"
+        );
+        let result = report(&corpus, &plan, &records, args.confirm.as_deref(), sweep)?;
+        serde_json::to_writer(&mut *out, &result)?;
+        writeln!(out)?;
+        return Ok(Exit::Success);
+    }
     if args.mode == Mode::Freeze {
         writeln!(
             out,
