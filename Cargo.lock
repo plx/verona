@@ -5999,8 +5999,11 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "verona-credentials",
+ "verona-mcp",
  "verona-model",
  "verona-protocol",
+ "verona-tools",
 ]
 
 [[package]]

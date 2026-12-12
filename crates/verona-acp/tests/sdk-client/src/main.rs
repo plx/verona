@@ -22,6 +22,7 @@ struct Transcript {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let binary = std::env::args_os().nth(1).expect("Verona binary");
+    let fixture = std::env::args().nth(2).expect("MCP fixture");
     let cwd = std::env::current_dir()?.canonicalize()?;
     let mut child = tokio::process::Command::new(binary)
         .args(["serve", "--acp"])
@@ -59,8 +60,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert!(init.agent_capabilities.load_session);
             let relative = acp::NewSessionRequest::new(PathBuf::from("relative"));
             assert!(peer.send_request(relative).block_task().await.is_err());
+            let server = acp::McpServerStdio::new("editor", "/usr/bin/env")
+                .args(vec![
+                    "python3".into(),
+                    fixture,
+                    "legacy".into(),
+                    "literal argument with spaces".into(),
+                ])
+                .env(vec![acp::EnvVariable::new(
+                    "EDITOR_FIXTURE",
+                    "editor-only-value",
+                )]);
             let opened = peer
-                .send_request(acp::NewSessionRequest::new(cwd))
+                .send_request(
+                    acp::NewSessionRequest::new(cwd)
+                        .mcp_servers(vec![acp::McpServer::Stdio(server)]),
+                )
                 .block_task()
                 .await?;
             let prompt = acp::PromptRequest::new(

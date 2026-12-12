@@ -1,0 +1,167 @@
+//! Session-local stdio declarations from ACP editors (#296).
+
+use super::{ErrorInfo, ErrorKind, Result, invalid};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use verona_credentials::environment::SecretEnvironment;
+use verona_mcp::{Endpoint, Lifecycle, McpSource};
+use verona_tools::{registry::validate_namespace, source::ToolSource};
+
+#[derive(Deserialize)]
+struct Declaration {
+    name: String,
+    command: PathBuf,
+    args: Option<Vec<String>>,
+    env: Option<Vec<Variable>>,
+}
+
+#[derive(Deserialize)]
+struct Variable {
+    name: String,
+    value: String,
+}
+
+#[derive(PartialEq, Eq)]
+struct Stdio {
+    command: PathBuf,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+/// Validated ACP stdio servers for one session. Command lines and environment
+/// values stay in memory and are excluded from diagnostics.
+#[derive(Default, PartialEq, Eq)]
+pub struct McpServers(BTreeMap<String, Stdio>);
+
+impl fmt::Debug for McpServers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.names()).finish()
+    }
+}
+
+impl McpServers {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn parse(values: Vec<Value>) -> Result<Self> {
+        let mut servers = BTreeMap::new();
+        for value in values {
+            if value.get("type").is_some_and(|kind| kind != "stdio") {
+                return Err(invalid("this agent accepts only stdio MCP servers"));
+            }
+            // Serde errors can contain the offending value. Do not send those
+            // diagnostics back over the editor connection.
+            let decl: Declaration = serde_json::from_value(value)
+                .map_err(|_| invalid("invalid MCP server declaration"))?;
+            if validate_namespace(&decl.name).is_err() || servers.contains_key(&decl.name) {
+                return Err(invalid("invalid or duplicate MCP server name"));
+            }
+            let args = decl.args.unwrap_or_default();
+            if !decl.command.is_absolute()
+                || decl.command.as_os_str().as_encoded_bytes().contains(&0)
+                || args.iter().any(|arg| arg.contains('\0'))
+            {
+                return Err(invalid(
+                    "MCP servers require an absolute executable path and valid arguments",
+                ));
+            }
+            let mut env = BTreeMap::new();
+            for var in decl.env.unwrap_or_default() {
+                if var.name.is_empty()
+                    || var.name.contains(['=', '\0'])
+                    || var.value.contains('\0')
+                    || env.insert(var.name, var.value).is_some()
+                {
+                    return Err(invalid("invalid or duplicate MCP environment variable"));
+                }
+            }
+            servers.insert(
+                decl.name,
+                Stdio {
+                    command: decl.command,
+                    args,
+                    env,
+                },
+            );
+        }
+        Ok(Self(servers))
+    }
+
+    /// Server namespaces in deterministic registration order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    /// Start the client's servers after the host has approved the checkout
+    /// and checked for conflicts with its own configuration.
+    ///
+    /// # Errors
+    /// Returns a sanitized error if any handshake or process launch fails.
+    pub async fn connect(
+        &self,
+        cwd: &Path,
+        secrets: &SecretEnvironment,
+        timeout: Duration,
+    ) -> std::result::Result<BTreeMap<String, Arc<dyn ToolSource>>, ErrorInfo> {
+        let mut sources = BTreeMap::new();
+        for (name, server) in &self.0 {
+            let endpoint = Endpoint::Stdio {
+                program: server.command.clone(),
+                args: server.args.iter().map(Into::into).collect(),
+                cwd: cwd.to_owned(),
+                secrets: secrets.clone(),
+            };
+            let source =
+                McpSource::with_environment(endpoint, Lifecycle::Auto, timeout, server.env.clone())
+                    .await
+                    .map_err(|_| {
+                        ErrorInfo::new(
+                            ErrorKind::InvalidCommand,
+                            format!("could not start client MCP server {name}"),
+                        )
+                    })?;
+            sources.insert(name.clone(), Arc::new(source) as Arc<dyn ToolSource>);
+        }
+        Ok(sources)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    proptest! {
+        #[test]
+        fn invalid_variables_never_enter_the_child_environment(name in ".*[=\u{0}].*") {
+            let value = json!({"name":"server","command":"/bin/fixture","env":[{"name":name,"value":"secret"}]});
+            prop_assert!(McpServers::parse(vec![value]).is_err());
+        }
+    }
+
+    #[test]
+    fn declarations_omit_sensitive_values_and_reject_ambiguous_transports() {
+        let mut server = json!({"name":"server","command":"/bin/fixture","args":["sensitive"],"env":[{"name":"A","value":"secret"}]});
+        let servers = McpServers::parse(vec![server.clone()]).ok().unwrap();
+        assert_eq!(format!("{servers:?}"), r#"{"server"}"#);
+        assert!(McpServers::parse(vec![server.clone(), server.clone()]).is_err());
+        server["type"] = json!("stdio");
+        assert!(McpServers::parse(vec![server.clone()]).is_ok());
+        server["env"] = json!([{"name":"A","value":"one"},{"name":"A","value":"two"}]);
+        assert!(McpServers::parse(vec![server.clone()]).is_err());
+        server["env"] = Value::Null;
+        for transport in [json!("http"), json!("sse"), Value::Null] {
+            server["type"] = transport;
+            assert!(McpServers::parse(vec![server.clone()]).is_err());
+        }
+    }
+}

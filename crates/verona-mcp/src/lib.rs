@@ -148,7 +148,13 @@ impl McpSource {
         Self::with_environment(endpoint, mode, timeout, BTreeMap::new()).await
     }
 
-    async fn with_environment(
+    /// Start an approved server with explicit child environment variables.
+    /// Stdio servers receive the overrides on every launch, before the host
+    /// scrubs its reserved credential names. Remote endpoints ignore them.
+    ///
+    /// # Errors
+    /// Returns a transport, negotiation or timeout error if startup fails.
+    pub async fn with_environment(
         endpoint: Endpoint,
         mode: Lifecycle,
         timeout: Duration,

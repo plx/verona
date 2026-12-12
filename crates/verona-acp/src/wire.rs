@@ -251,13 +251,25 @@ async fn dispatch<H: SessionHost>(
         "initialize" => Ok(
             json!({"protocolVersion":1,"agentInfo":{"name":"verona","version":env!("CARGO_PKG_VERSION")},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}}}),
         ),
-        "session/new" => serde_json::from_value(params.clone())
-            .map_err(Error::from)
-            .and_then(|request| project.new_session(&request)),
-        "session/load" => match serde_json::from_value(params.clone()) {
-            Ok(request) => project.load_session(request, peer).await,
-            Err(error) => Err(error.into()),
-        },
+        "session/new" | "session/load" => {
+            if !project
+                .initialized
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                Err(invalid("initialize the connection first"))
+            } else if let Ok(request) = serde_json::from_value(params.clone()) {
+                // A slow handshake must not block permission replies or cancellation.
+                let load = method == "session/load";
+                let (project, peer, id) = (Arc::clone(project), peer.clone(), id.clone());
+                tasks.spawn(async move {
+                    let result = project.open_session(request, load, &peer).await;
+                    peer.reply(id, result).await
+                });
+                return Ok(());
+            } else {
+                Err(invalid("invalid session parameters"))
+            }
+        }
         _ => Err(Error::new(-32601, "method not found")),
     };
     peer.reply(id.clone(), result).await
