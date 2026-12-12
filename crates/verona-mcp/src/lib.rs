@@ -24,8 +24,9 @@
 pub mod authorization;
 pub mod config;
 mod connection;
+pub mod legacy;
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
@@ -116,6 +117,7 @@ pub struct McpSource {
     child_env: BTreeMap<String, String>,
     mode: Lifecycle,
     timeout: Duration,
+    legacy: Arc<legacy::LegacyOptions>,
     changes: watch::Receiver<()>,
     state: Mutex<Option<State>>,
 }
@@ -149,12 +151,51 @@ impl McpSource {
         timeout: Duration,
         child_env: BTreeMap<String, String>,
     ) -> Result<Self, ToolError> {
+        Self::open(
+            endpoint,
+            mode,
+            timeout,
+            child_env,
+            legacy::LegacyOptions::default(),
+        )
+        .await
+    }
+
+    /// Connect an approved 2025-era server with explicit, per-server
+    /// compatibility settings. Only this constructor can enable roots or
+    /// sampling. Restarts preserve these grants until the source is shut down.
+    ///
+    /// # Errors
+    /// Reports the same handshake and transport failures as [`Self::connect`].
+    pub async fn connect_legacy(
+        endpoint: Endpoint,
+        timeout: Duration,
+        options: legacy::LegacyOptions,
+    ) -> Result<Self, ToolError> {
+        Self::open(
+            endpoint,
+            Lifecycle::Initialize,
+            timeout,
+            BTreeMap::new(),
+            options,
+        )
+        .await
+    }
+
+    async fn open(
+        endpoint: Endpoint,
+        mode: Lifecycle,
+        timeout: Duration,
+        child_env: BTreeMap<String, String>,
+        options: legacy::LegacyOptions,
+    ) -> Result<Self, ToolError> {
         let (sender, changes) = watch::channel(());
         let source = Self {
             endpoint,
             child_env,
             mode,
             timeout,
+            legacy: Arc::new(options),
             changes,
             state: Mutex::new(Some(State {
                 changes: sender,
@@ -223,6 +264,8 @@ impl McpSource {
                 &self.child_env,
                 self.mode,
                 state.changes.clone(),
+                self.legacy.clone(),
+                self.timeout,
             ),
         )
         .await
@@ -287,6 +330,7 @@ impl ToolSource for McpSource {
         let request = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
         let run = async {
             let peer = self.peer().await?;
+            let _active = self.legacy.begin_call(name).await;
             let response = peer.call_tool_once(request).await.map_err(failed)?;
             let CallToolResponse::Complete(result) = response else {
                 return Err(ToolError::failed("MCP operation requires a continuation"));

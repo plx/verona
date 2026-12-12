@@ -1,11 +1,11 @@
 //! Connection ownership, handshake and catalogue invalidation (#206).
 
-use std::{process::Stdio, time::Duration};
+use std::{process::Stdio, sync::Arc, time::Duration};
 
 use rmcp::{
-    ClientHandler, ClientLifecycleMode, ClientServiceExt, Peer, RoleClient,
-    model::{ClientConfig, Implementation, ProtocolVersion, SubscriptionFilter},
-    service::{NotificationContext, RunningServiceCancellationToken},
+    ClientLifecycleMode, ClientServiceExt, Peer, RoleClient,
+    model::{ProtocolVersion, SubscriptionFilter},
+    service::RunningServiceCancellationToken,
     transport::{
         StreamableHttpClientTransport, TokioChildProcess,
         streamable_http_client::StreamableHttpClientTransportConfig,
@@ -14,21 +14,10 @@ use rmcp::{
 use tokio::{sync::watch, task::JoinHandle};
 use verona_tools::result::ToolError;
 
-use crate::{Endpoint, Lifecycle, failed};
-
-struct Handler(watch::Sender<()>);
-
-impl ClientHandler for Handler {
-    fn get_info(&self) -> ClientConfig {
-        let mut info = ClientConfig::default();
-        info.client_info = Implementation::new("verona", env!("CARGO_PKG_VERSION"));
-        info
-    }
-
-    async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        self.0.send_replace(());
-    }
-}
+use crate::{
+    Endpoint, Lifecycle, failed,
+    legacy::{Handler, LegacyOptions},
+};
 
 impl From<Lifecycle> for ClientLifecycleMode {
     fn from(value: Lifecycle) -> Self {
@@ -56,8 +45,10 @@ impl Connection {
         child_env: &std::collections::BTreeMap<String, String>,
         mode: Lifecycle,
         changes: watch::Sender<()>,
+        legacy: Arc<LegacyOptions>,
+        timeout: Duration,
     ) -> Result<Self, ToolError> {
-        let handler = Handler(changes.clone());
+        let handler = Handler::new(changes.clone(), legacy, timeout);
         let service = match endpoint {
             Endpoint::Stdio {
                 program,
