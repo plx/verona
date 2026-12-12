@@ -519,6 +519,24 @@ impl Matcher {
         self.ceiling
     }
 
+    /// Whether an explicit host opt-in may delegate the tool to a provider.
+    /// The service cannot stop for approval or reveal its arguments before
+    /// execution. Any potentially applicable ask or deny therefore wins,
+    /// even one conditioned on an argument or an untrusted observation.
+    #[must_use]
+    pub fn permits_hosted(&self, name: &str) -> bool {
+        let mut permitted = !self.ceiling.managed_allow_only;
+        for rule in self.rules.iter().filter(|rule| rule.names(name)) {
+            if rule.matched.rule.effect != Effect::Allow {
+                return false;
+            }
+            if rule.matched.layer == Layer::Managed && rule.args.is_empty() {
+                permitted = true;
+            }
+        }
+        permitted
+    }
+
     /// The base directories, normalized.
     #[must_use]
     pub fn bases(&self) -> &PathBases {
@@ -676,16 +694,19 @@ impl Matcher {
 }
 
 impl CompiledRule {
+    fn names(&self, tool: &str) -> bool {
+        match &self.tool {
+            CompiledTool::Name(name) => name == tool,
+            CompiledTool::Glob(glob) => glob.is_match(tool),
+        }
+    }
+
     fn matches(&self, tool: &ToolInfo, call: &Call<'_>, command: &Command<'_>) -> bool {
         let effect = self.matched.rule.effect;
         if effect == Effect::Allow && matches!(command, Command::Opaque(_)) {
             return false;
         }
-        let tool_matches = match &self.tool {
-            CompiledTool::Name(name) => *name == tool.name,
-            CompiledTool::Glob(glob) => glob.is_match(&tool.name),
-        };
-        tool_matches
+        self.names(&tool.name)
             && self
                 .args
                 .iter()
@@ -925,6 +946,37 @@ mod tests {
 
     const WORKSPACE: &str = "/work/repo";
     const HOME: &str = "/home/me";
+
+    #[test]
+    fn delegated_tools_require_an_unrestricted_host_grant_within_the_ceiling() {
+        let allowed = |rules: &RuleSet| {
+            Matcher::new(rules, PathBases::default())
+                .unwrap()
+                .permits_hosted("web_search")
+        };
+        let mut rules = RuleSet::new();
+        assert!(allowed(&rules));
+        let wildcard = ToolSelector::glob("web_*");
+        let name = ToolSelector::name("web_search");
+        rules.set_ceiling(Ceiling {
+            managed_allow_only: true,
+            ..Default::default()
+        });
+        rules.push(Layer::User, Rule::allow(name.clone()));
+        rules.push(
+            Layer::Managed,
+            Rule::allow(name.clone()).with_arg(ArgPattern::field("query", "Rust")),
+        );
+        assert!(!allowed(&rules));
+        rules.push(Layer::Managed, Rule::allow(wildcard.clone()));
+        assert!(allowed(&rules));
+        for rule in [
+            Rule::ask(wildcard).when_untrusted(),
+            Rule::deny(name).with_arg(ArgPattern::field("query", "Rust")),
+        ] {
+            assert!(!allowed(&rules.clone().with(Layer::Project, rule)));
+        }
+    }
 
     fn matcher(rules: &RuleSet) -> Matcher {
         Matcher::new(rules, PathBases::new(WORKSPACE).with_home(HOME)).unwrap()

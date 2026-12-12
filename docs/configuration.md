@@ -265,6 +265,45 @@ A domain is an exact hostname, an IP address, or a wildcard beginning with `*.`.
 
 Verona refuses URLs with embedded credentials. Keep sensitive data out of URLs, which appear in the tool call. Redirects require a separate request and permission check. The tool accepts UTF-8 HTML, Markdown or plain text, and requests uncompressed content. The operation times out after 15 seconds. Downloads over 1 MiB are rejected. The first 64 KiB of converted text is returned at a character boundary with a truncation notice if needed.
 
+## Web search
+
+Search is off by default. Enable either option or both in user or personal
+configuration. Project and checkout-local files cannot enable hosted search
+or choose a search service, even in a trusted checkout.
+
+```toml
+[web_search]
+hosted = true
+searxng_url = "https://search.example.org/search"
+```
+
+`hosted = true` lets a supported provider search during inference. Searches
+may incur provider charges and disclose queries to the provider and its
+search service. The provider cannot pause for individual approvals. Plan
+mode, any potentially applicable ask or deny rule for `web_search`, and a
+managed allow-only policy without an unrestricted managed grant all
+prevent hosted execution. This includes conditional rules and tool globs.
+
+Verona selects [basic Claude search](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool)
+for recognized Opus, Sonnet and Haiku 4 and 5 models, with up to three
+searches per request. It selects [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+for supported GPT models, including GPT-5.4 and GPT-6.2 Astra. Native
+results and citations retain their provider format when a session resumes.
+
+When hosted search is off or unavailable for the selected model or policy,
+Verona can offer the ordinary `web_search` tool. It sends one GET request
+with `q` and `format=json` to the configured [SearXNG API](https://docs.searxng.org/dev/search_api.html).
+Enable JSON output on that service. Use an HTTPS endpoint without
+credentials, a query or a fragment. For a local service, HTTP on a
+loopback IP also works. Redirects are refused. Queries are limited to
+512 characters, downloads to 1 MiB and requests to 15 seconds. The tool
+returns up to eight untrusted titles, URLs and snippets. In default mode
+it requires approval or a matching allow rule. Plan mode denies the call.
+
+An error from hosted search does not trigger a second search through the
+API. Changing either setting disables search on resume for the old epoch.
+Start a new session to use the new settings.
+
 ## Claude Code permission strings
 
 Use Claude Code rule strings in the `allow`, `ask` and `deny` arrays of a Verona configuration file. You can combine them with structured `permissions.rules`. All three use the same matcher, where denying a call takes precedence over asking, and asking takes precedence over allowing. Project and checkout-local files can restrict calls. A host-controlled layer or an explicitly trusted checkout can supply an allowance.
