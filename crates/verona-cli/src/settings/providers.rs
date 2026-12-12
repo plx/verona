@@ -1,5 +1,7 @@
 //! Provider transports and host-only credential resolution for the CLI (#426).
 
+pub(crate) mod chat;
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -61,7 +63,7 @@ pub(crate) struct HeadlessProviders {
 }
 
 impl HeadlessProviders {
-    pub(crate) fn load(host: &Config, catalog: Catalog) -> Result<Self> {
+    pub(crate) fn load(host: &Config, catalog: Catalog, chat: &chat::Clients) -> Result<Self> {
         let credentials = host
             .section::<CredentialsConfig>("credentials")
             .map_err(|_| anyhow!("invalid host credential configuration"))?
@@ -71,14 +73,26 @@ impl HeadlessProviders {
         let resolver = CredentialResolver::new(credentials);
         let mut registry = RoleProviders::new(catalog);
         let mut unavailable = BTreeMap::new();
-        for provider in SUPPORTED {
-            let Ok(transport) = adapter(provider) else {
+        for provider in SUPPORTED.into_iter().chain(chat.names()) {
+            let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
+                client
+            } else if let Ok(adapter) = adapter(provider) {
+                adapter
+            } else {
                 unavailable.insert(
                     provider.into(),
                     format!("invalid {provider} transport settings"),
                 );
                 continue;
             };
+            if chat.anonymous(provider) {
+                registry.register(
+                    provider,
+                    transport,
+                    verona_provider::adapter::Credentials::None,
+                );
+                continue;
+            }
             let key = match resolver.resolve(provider) {
                 Ok(key) => key,
                 Err(error) => {

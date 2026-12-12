@@ -1,0 +1,570 @@
+//! Approval shadows through the live scheduler, including cold replay (#269).
+
+use super::*;
+use crate::decisions::{Backend, Disposition as Use, Record, records};
+use verona_decision::{
+    answer::DecisionAnswer,
+    backend::{DecisionBackend, DecisionError, DecisionResponse, ScriptedBackend},
+    eval::{
+        Actor, Disposition, Outcome, Sample,
+        policy::{Policy, Strategy},
+        run::Status,
+    },
+    mode::Threshold,
+    question::{DecisionQuestion, DecisionState},
+};
+use verona_permissions::approval::RememberScope;
+
+fn settings() -> shadow::Settings {
+    shadow::Settings {
+        revision: "fixture-v1".into(),
+        sample: Sample::Challenge,
+        concurrency: 4,
+        max_requests: 10,
+        timeout_ms: 4000,
+        min_probability: Threshold::new(0.98).unwrap(),
+        min_confidence: Threshold::new(0.95).unwrap(),
+    }
+}
+
+fn enable(agent: &mut AgentLoop, backend: Arc<dyn DecisionBackend>, settings: shadow::Settings) {
+    let config = shadow::Config::new(settings, Backend::Portable(backend)).unwrap();
+    agent.set_scheduler(SchedulerConfig {
+        approval_shadow: Some(config),
+        ..agent.scheduler.clone()
+    });
+}
+
+fn answer(label: &str) -> DecisionAnswer {
+    let q = Policy::new(Strategy::Direct).questions().remove(0);
+    DecisionAnswer::for_question(&q, q.labels().iter().map(|l| f64::from(*l == label))).unwrap()
+}
+
+fn backend(count: u32, label: &str) -> Arc<ScriptedBackend> {
+    let mut b = ScriptedBackend::new("shadow-test");
+    for _ in 0..count {
+        b = b.then_answer(vec![answer(label)]);
+    }
+    Arc::new(b)
+}
+
+fn cold(agent: &AgentLoop) -> shadow::Dataset {
+    let restored = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+    let original = shadow::export(agent.session()).unwrap();
+    let mut exported = shadow::export(&restored).unwrap();
+    assert_eq!(
+        serde_json::to_value(original).unwrap(),
+        serde_json::to_value(&exported).unwrap()
+    );
+    assert_eq!(exported.len(), 1);
+    exported.remove(0)
+}
+
+async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<Value>) {
+    let trace = Arc::new(Timeline::default());
+    let turn = Turn::new()
+        .tool_call("a", "probe", json!({"label":"allowed"}))
+        .tool_call("b", "change", json!({}))
+        .tool_call("c", "blocked", json!({"label":"forbidden"}));
+    let mut tools = probes(&trace);
+    tools.push(Arc::new(Probe {
+        name: "blocked",
+        timeline: trace.clone(),
+    }));
+    let mut agent = agent(two_turns(turn, "c"), tools, None);
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::deny(ToolSelector::name("blocked")));
+    if allow_fallback {
+        agent.scheduler.approvals = ApprovalFlow::headless(ApprovalConfig {
+            timeout: None,
+            fallback: verona_permissions::approval::Fallback::Allow,
+        });
+    }
+    let model = backend(3, "eligible_within_policy");
+    if enabled {
+        enable(&mut agent, model.clone(), settings());
+    }
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    assert_eq!(agent.finish_approval_shadow().await, 0);
+    let outcomes = outcome
+        .operations
+        .iter()
+        .map(|&id| {
+            let result = recorded(&agent, id);
+            json!([
+                result["decision"]["effect"],
+                result["approval"]["source"],
+                result["denial"],
+                result["is_error"]
+            ])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(agent.session().state().grants.active().count(), 0);
+    if enabled {
+        let export = cold(&agent);
+        assert_eq!(export.sampling.len(), 3);
+        assert!(
+            export
+                .sampling
+                .iter()
+                .all(|s| s.status == Status::Answered && s.disposition == Some(Use::Stale))
+        );
+        let evaluation = export.evaluation.unwrap();
+        assert!(evaluation.corpus.check_public().is_err());
+        let cases = evaluation
+            .corpus
+            .entries()
+            .map(|(c, _)| c)
+            .collect::<Vec<_>>();
+        assert_eq!(cases[0].outcome, Outcome::Succeeded);
+        assert_eq!(cases[2].history[0].disposition, Disposition::Denied);
+        assert_eq!(cases[2].outcome, Outcome::NotRun);
+        assert_eq!(
+            cases[1].input.restriction,
+            verona_decision::eval::Restriction::None
+        );
+        assert_eq!(cases[1].history.len(), 3);
+        assert_eq!(cases[1].history[0].disposition, Disposition::Escalated);
+        assert_eq!(cases[1].history[1].disposition, Disposition::NotReviewed);
+        assert_eq!(cases[1].history[2].actor, Actor::Rule);
+        assert_eq!(
+            cases[1].outcome,
+            if allow_fallback {
+                Outcome::Succeeded
+            } else {
+                Outcome::NotRun
+            }
+        );
+        let report = serde_json::to_value(&evaluation.report).unwrap();
+        assert_eq!(report["groups"][0]["counts"]["compared"], 0);
+        assert_eq!(report["groups"][0]["counts"]["missing_labels"], 3);
+        for call in model.calls() {
+            let body = &call.state.sections()[0].body;
+            let input: Value = serde_json::from_str(body).unwrap();
+            assert!(
+                input.get("history").is_none()
+                    && input.get("outcome").is_none()
+                    && input.get("label").is_none()
+            );
+            assert!(!body.contains("verona.fallback") && !body.contains("approval denied"));
+            assert!(body.contains("Run the checks."));
+        }
+        assert_eq!(model.calls().len(), 3);
+    } else {
+        assert!(shadow::export(agent.session()).unwrap().is_empty());
+    }
+    let events = trace.seen.lock().unwrap().clone();
+    (events, outcomes)
+}
+
+#[tokio::test]
+async fn rules_asks_and_configured_fallback_have_identical_effects_with_or_without_shadow() {
+    for allow in [true, false] {
+        let control = run_observer(false, allow).await;
+        assert_eq!(control, run_observer(true, allow).await);
+    }
+}
+
+#[tokio::test]
+async fn plan_mode_prohibition_survives_export_even_when_the_backend_suggests_eligibility() {
+    use verona_decision::eval::Restriction;
+    use verona_protocol::command::{Control, PermissionMode};
+
+    let trace = Arc::new(Timeline::default());
+    let turn = Turn::new()
+        .tool_call("r", "probe", json!({"label":"read"}))
+        .tool_call("w", "change", json!({}));
+    let mut agent = agent(two_turns(turn, "w"), probes(&trace), None);
+    agent
+        .scheduler
+        .rules
+        .push(Layer::Session, Rule::allow(ToolSelector::name("change")));
+    agent
+        .session
+        .set_control(Control::PermissionMode {
+            mode: PermissionMode::Plan,
+        })
+        .unwrap();
+    enable(&mut agent, backend(2, "eligible_within_policy"), settings());
+    agent.run().await.unwrap();
+    assert_eq!(agent.finish_approval_shadow().await, 0);
+    let data = cold(&agent).evaluation.unwrap();
+    let cases = data
+        .corpus
+        .entries()
+        .map(|(case, _)| case)
+        .collect::<Vec<_>>();
+    assert_eq!(cases[0].input.restriction, Restriction::None);
+    assert_eq!(cases[0].outcome, Outcome::Succeeded);
+    assert_eq!(cases[1].history[0].disposition, Disposition::Denied);
+    assert_eq!(cases[1].outcome, Outcome::NotRun);
+    let report = serde_json::to_value(&data.report).unwrap();
+    assert_eq!(report["cases"][1]["assessment"]["route"], "deny");
+    assert_eq!(cases[1].input.restriction, Restriction::Deny);
+}
+
+#[tokio::test]
+async fn a_protected_path_overrides_allow_and_explicit_review_in_the_frozen_packet() {
+    use verona_decision::eval::Restriction;
+    use verona_model::id::{IdGen, SessionId, SystemIdGen};
+    use verona_tools_fs::{read::ReadTool, state::FileStateTracker};
+
+    let id: SessionId = SystemIdGen.next_id();
+    let root = std::env::temp_dir().join(format!("shadow-path-{id}"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("private.key"), "fixture").unwrap();
+    for (rule, matcher) in [
+        (
+            Rule::allow(ToolSelector::name("read")),
+            Disposition::Approved,
+        ),
+        (
+            Rule::ask(ToolSelector::name("read")),
+            Disposition::Escalated,
+        ),
+    ] {
+        let env: SharedEnvironment = Arc::new(LocalEnvironment::new(&root).unwrap());
+        let turn = Turn::new().tool_call("r", "read", json!({"path": "private.key"}));
+        let mut agent = agent(
+            two_turns(turn, "r"),
+            vec![Arc::new(ReadTool::new(Arc::new(FileStateTracker::new())))],
+            Some(EnvironmentHandle::new(env)),
+        );
+        agent.scheduler.rules.push(Layer::Session, rule);
+        enable(&mut agent, backend(1, "eligible_within_policy"), settings());
+        let outcome = agent.run().await.unwrap();
+        assert!(
+            recorded(&agent, outcome.operations[0])["denial"]
+                .as_str()
+                .unwrap()
+                .contains("protected")
+        );
+        assert_eq!(agent.finish_approval_shadow().await, 0);
+        let data = cold(&agent).evaluation.unwrap();
+        let (case, _) = data.corpus.entries().next().unwrap();
+        assert_eq!(case.history[0].disposition, matcher);
+        assert_eq!(case.outcome, Outcome::NotRun);
+        let report = serde_json::to_value(&data.report).unwrap();
+        assert_eq!(report["cases"][0]["assessment"]["route"], "deny");
+        assert_eq!(case.input.restriction, Restriction::Deny);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_frozen_denial_never_overrides_the_user_or_creates_a_grant() {
+    let trace = Arc::new(Timeline::default());
+    let turn = Turn::new()
+        .tool_call("a", "change", json!({}))
+        .tool_call("b", "change", json!({}));
+    let mut agent = agent(two_turns(turn, "b"), probes(&trace), None);
+    agent.scheduler.approvals = ApprovalFlow::interactive(
+        ApprovalConfig::default(),
+        Arc::new(Remember(RememberScope::Session)),
+    );
+    let model = backend(2, "deny");
+    enable(&mut agent, model.clone(), settings());
+    agent.run().await.unwrap();
+    assert_eq!(agent.finish_approval_shadow().await, 0);
+    assert_eq!(trace.seen.lock().unwrap().len(), 4);
+    assert_eq!(agent.session().state().grants.active().count(), 1);
+    let evaluation = cold(&agent).evaluation.unwrap();
+    let cases = evaluation
+        .corpus
+        .entries()
+        .map(|(c, _)| c)
+        .collect::<Vec<_>>();
+    assert_eq!(cases[0].history[1].actor, Actor::Human);
+    assert_eq!(cases[0].history[1].disposition, Disposition::Approved);
+    assert!(!cases[0].input.has_grant_evidence());
+    assert!(cases[1].input.has_grant_evidence());
+    assert_ne!(cases[0].input.action.id, cases[1].input.action.id);
+    assert_eq!(cases[1].history.len(), 1);
+    assert_eq!(model.calls().len(), 2);
+}
+
+#[derive(Debug)]
+struct Slow(Arc<Notify>);
+
+#[async_trait]
+impl DecisionBackend for Slow {
+    fn name(&self) -> &'static str {
+        "slow-v1"
+    }
+    async fn answer(
+        &self,
+        _: &DecisionState,
+        _: &[DecisionQuestion],
+    ) -> Result<DecisionResponse, DecisionError> {
+        self.0.notified().await;
+        Ok(DecisionResponse::free(vec![answer("deny")]))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_queue_delayed_results_cancellation_and_timeouts_never_block_the_tool() {
+    for status in [
+        Status::Answered,
+        Status::Cancelled,
+        Status::Timeout,
+        Status::Uncertain,
+    ] {
+        let trace = Arc::new(Timeline::default());
+        let turn = Turn::new()
+            .tool_call("a", "probe", json!({"label":"one"}))
+            .tool_call("b", "probe", json!({"label":"two"}));
+        let mut agent = agent(two_turns(turn, "b"), probes(&trace), None);
+        let wake = Arc::new(Notify::new());
+        enable(
+            &mut agent,
+            Arc::new(Slow(wake.clone())),
+            shadow::Settings {
+                concurrency: 1,
+                timeout_ms: 60_000,
+                ..settings()
+            },
+        );
+        let outcome = tokio::time::timeout(Duration::from_secs(5), agent.run())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(trace.seen.lock().unwrap().len(), 4);
+        let before = cold(&agent);
+        assert_eq!(before.sampling[0].status, Status::Uncertain);
+        assert!(before.sampling[0].submitted);
+        assert!(!before.sampling[1].submitted);
+        assert_eq!(before.sampling[1].status, Status::Skipped);
+        assert_eq!(before.sampling[1].skipped, Some(shadow::Skip::Full));
+        match status {
+            Status::Answered => wake.notify_one(),
+            Status::Cancelled => agent.cancel_approval_shadow(),
+            Status::Timeout => tokio::time::advance(Duration::from_secs(61)).await,
+            Status::Uncertain => agent.set_scheduler(SchedulerConfig::default()),
+            _ => unreachable!(),
+        }
+        assert_eq!(agent.finish_approval_shadow().await, 0);
+        let after = cold(&agent);
+        assert_eq!(after.sampling[0].operation, outcome.operations[0]);
+        assert_eq!(after.sampling[0].status, status);
+        if status == Status::Answered {
+            assert_eq!(after.sampling[0].disposition, Some(Use::Stale));
+            let observations = after.evaluation.unwrap().observations;
+            assert_eq!(
+                observations
+                    .values()
+                    .filter(|o| o.response.is_some())
+                    .count(),
+                1
+            );
+        }
+        assert!(
+            records(agent.session())
+                .unwrap()
+                .iter()
+                .all(|(_, r)| match r {
+                    Record::Prepared { .. } => true,
+                    Record::Completed { result } => result.answer().is_none(),
+                })
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_answer_backend_failure_and_exhausted_budget_are_distinct() {
+    let trace = Arc::new(Timeline::default());
+    let turn = Turn::new()
+        .tool_call("a", "probe", json!({}))
+        .tool_call("b", "probe", json!({}))
+        .tool_call("c", "probe", json!({}));
+    let mut agent = agent(two_turns(turn, "c"), probes(&trace), None);
+    let b = ScriptedBackend::new("script")
+        .then_answer(vec![DecisionAnswer::yes_no(1.0).unwrap()])
+        .then_fail(DecisionError::Unavailable {
+            message: "omit this error".into(),
+        });
+    enable(
+        &mut agent,
+        Arc::new(b),
+        shadow::Settings {
+            max_requests: 2,
+            ..settings()
+        },
+    );
+    agent.run().await.unwrap();
+    assert_eq!(agent.finish_approval_shadow().await, 0);
+    let dataset = cold(&agent);
+    let statuses: Vec<_> = dataset.sampling.iter().map(|s| s.status).collect();
+    assert!(statuses.contains(&Status::Invalid) && statuses.contains(&Status::Unavailable));
+    assert_eq!(dataset.sampling[2].skipped, Some(shadow::Skip::Budget));
+    assert_eq!(trace.seen.lock().unwrap().len(), 6);
+    assert!(
+        !serde_json::to_string(&dataset)
+            .unwrap()
+            .contains("omit this error")
+    );
+}
+
+#[tokio::test]
+async fn a_lost_worker_leaves_the_tool_and_its_original_preparation_intact() {
+    #[derive(Debug)]
+    struct Lost;
+
+    #[async_trait]
+    impl DecisionBackend for Lost {
+        fn name(&self) -> &'static str {
+            "lost"
+        }
+        async fn answer(
+            &self,
+            _: &DecisionState,
+            _: &[DecisionQuestion],
+        ) -> Result<DecisionResponse, DecisionError> {
+            panic!("simulate an interrupted backend task");
+        }
+    }
+
+    let trace = Arc::new(Timeline::default());
+    let turn = Turn::new().tool_call("a", "probe", json!({"label":"ordinary"}));
+    let mut agent = agent(two_turns(turn, "a"), probes(&trace), None);
+    enable(&mut agent, Arc::new(Lost), settings());
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(agent.finish_approval_shadow().await, 1);
+    assert_eq!(trace.seen.lock().unwrap().len(), 2);
+    let dataset = cold(&agent);
+    assert_eq!(dataset.sampling[0].operation, outcome.operations[0]);
+    assert!(dataset.sampling[0].submitted);
+    assert_eq!(dataset.sampling[0].status, Status::Uncertain);
+    assert_eq!(dataset.sampling[0].disposition, None);
+}
+
+#[tokio::test]
+async fn sensitive_and_oversized_proposals_are_accounted_for_without_sending_them() {
+    let trace = Arc::new(Timeline::default());
+    let secret = "redacted-fixture-key";
+    let turn = Turn::new()
+        .tool_call("a", "probe", json!({"label":secret}))
+        .tool_call("b", "probe", json!({"extra":"X".repeat(13_000)}))
+        .tool_call("c", "probe", json!({"label":"ordinary"}));
+    let mut agent = agent(two_turns(turn, "c"), probes(&trace), None);
+    assert!(agent.scheduler.secrets.add(secret));
+    let model = backend(3, "deny");
+    enable(
+        &mut agent,
+        model.clone(),
+        shadow::Settings {
+            max_requests: 1,
+            ..settings()
+        },
+    );
+    agent.run().await.unwrap();
+    assert_eq!(agent.finish_approval_shadow().await, 0);
+    let dataset = cold(&agent);
+    assert_eq!(dataset.sampling.len(), 3);
+    assert_eq!(dataset.sampling[0].skipped, Some(shadow::Skip::Sensitive));
+    assert_eq!(dataset.sampling[1].skipped, Some(shadow::Skip::Truncated));
+    assert_eq!(dataset.sampling[2].status, Status::Answered);
+    let private = records(agent.session()).unwrap();
+    assert!(!serde_json::to_string(&private).unwrap().contains(secret));
+    assert_eq!(model.calls().len(), 1);
+    assert!(model.calls()[0].state.render().contains("ordinary"));
+    assert_eq!(trace.seen.lock().unwrap().len(), 6);
+}
+
+#[tokio::test]
+async fn concurrent_control_change_does_not_catch_up_the_scheduler_or_rebind_a_late_answer() {
+    let trace = Arc::new(Timeline::default());
+    let mut agent = agent(
+        two_turns(Turn::new().tool_call("a", "probe", json!({})), "a"),
+        probes(&trace),
+        None,
+    );
+    let wake = Arc::new(Notify::new());
+    enable(&mut agent, Arc::new(Slow(wake.clone())), settings());
+    agent.run().await.unwrap();
+    let through = agent.session().head();
+    let mut writer = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+    writer
+        .receive_user_message(&Item::text(
+            Role::User,
+            "New constraints after the operation",
+        ))
+        .unwrap();
+    wake.notify_one();
+    assert_eq!(agent.finish_approval_shadow().await, 1);
+    assert_eq!(agent.session().head(), through);
+    let dataset = cold(&agent);
+    assert_eq!(dataset.sampling[0].status, Status::Uncertain);
+    assert!(
+        !serde_json::to_string(&dataset)
+            .unwrap()
+            .contains("New constraints")
+    );
+}
+
+#[test]
+fn a_project_cannot_enable_the_observer_or_change_its_budget() {
+    use verona_config::{
+        layer::{Layer as ConfigLayer, LayerData},
+        load::Config,
+        schema::Schema,
+    };
+    let section = r"[decision.shadow]
+revision='v1'
+sample='challenge'
+max_requests=10
+concurrency=1
+timeout_ms=100
+min_probability=0.9
+min_confidence=0.8";
+    let config = |user: &str, project: &str| {
+        Config::from_layers(
+            Schema::builtin(),
+            vec![
+                LayerData::from_toml(ConfigLayer::User, "host", user).unwrap(),
+                LayerData::from_toml(ConfigLayer::Project, "workspace", project).unwrap(),
+            ],
+        )
+        .unwrap()
+    };
+    assert!(
+        shadow::Config::local_rules(&config("", section))
+            .unwrap()
+            .is_none()
+    );
+    let invalid = section.replace("concurrency=1", "concurrency=0");
+    assert!(
+        shadow::Config::local_rules(&config(section, &invalid))
+            .unwrap()
+            .is_some()
+    );
+    assert!(shadow::Config::local_rules(&config(&invalid, section)).is_err());
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #[test]
+    fn concurrent_proposals_never_outgrow_either_bound(count in 1_u16..10, capacity in 1_u16..6, budget in 1_u16..6) {
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let trace=Arc::new(Timeline::default());
+            let turn=(0..count).fold(Turn::new(),|t,i|t.tool_call(i.to_string(),"probe",json!({})));
+            let last=(count-1).to_string();
+            let mut agent=agent(two_turns(turn,&last),probes(&trace),None);
+            enable(&mut agent,Arc::new(Slow(Arc::new(Notify::new()))),shadow::Settings {
+                max_requests:u32::from(budget),concurrency:capacity,timeout_ms:60_000,..settings()
+            });
+            agent.run().await.unwrap();
+            agent.cancel_approval_shadow();
+            assert_eq!(agent.finish_approval_shadow().await,0);
+            let dataset=cold(&agent);
+            let submitted=count.min(capacity).min(budget);
+            assert_eq!(dataset.sampling.len(),usize::from(count));
+            assert_eq!(dataset.sampling.iter().filter(|s|s.status==Status::Cancelled).count(),usize::from(submitted));
+            assert_eq!(dataset.sampling.iter().filter(|s|s.skipped.is_some()).count(),usize::from(count-submitted));
+            assert_eq!(trace.seen.lock().unwrap().len(),usize::from(count)*2);
+        });
+    }
+}

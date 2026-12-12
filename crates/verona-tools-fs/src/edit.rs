@@ -1,4 +1,5 @@
-//! The edit and multi-edit tools: exact text replacement in one file.
+//! The edit and multi-edit tools. Exact text matching is the default.
+//! Single edits can opt into a structural pattern and template (#183).
 //!
 //! Owned by #81: Edit, multi-edit, and write tools.
 //!
@@ -43,6 +44,7 @@ use verona_tools::tool::Tool;
 
 use crate::detect::FileLimits;
 use crate::state::{FileStateTracker, StaleFile, WriteCheck};
+use crate::structural::Dialect;
 use crate::text::{self, DecodeError, LineEnding, convert_line_endings, normalize_line_endings};
 use crate::write::{self, Target, plural, unified_diff};
 
@@ -293,25 +295,65 @@ fn apply_one(
         });
     }
 
-    let replacement = convert_line_endings(&new, line_ending);
-    let new_breaks = new.matches('\n').count();
-    let mut out = String::with_capacity(text.len() + starts.len() * replacement.len());
-    let mut lines = Vec::with_capacity(starts.len());
-    // How far the original has been copied, and how far the normalized text
-    // has been scanned for line breaks.
+    let changes = starts
+        .into_iter()
+        .map(|at| (at..at + old.len(), new.as_ref()));
+    Ok(splice(text, &view, line_ending, changes))
+}
+
+/// Apply ordered, disjoint replacements to the original file. Offsets in
+/// each plan refer to the normalized view of that same original.
+fn splice<'a>(
+    text: &str,
+    view: &Normalized<'_>,
+    ending: LineEnding,
+    changes: impl Iterator<Item = (std::ops::Range<usize>, &'a str)>,
+) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(text.len());
+    let mut lines = Vec::new();
     let (mut copied, mut scanned) = (0, 0);
     let mut line = 1;
-    for start in starts {
-        line += view.text[scanned..start].matches('\n').count();
+    for (range, replacement) in changes {
+        line += view.text[scanned..range.start].matches('\n').count();
         lines.push(line);
-        line += new_breaks;
-        scanned = start + old.len();
-        out.push_str(&text[copied..view.original(start)]);
-        out.push_str(&replacement);
+        line += replacement.matches('\n').count();
+        scanned = range.end;
+        out.push_str(&text[copied..view.original(range.start)]);
+        out.push_str(&convert_line_endings(replacement, ending));
         copied = view.original(scanned);
     }
     out.push_str(&text[copied..]);
-    Ok((out, lines))
+    (out, lines)
+}
+
+fn apply_structural(
+    decoded: &text::Decoded,
+    dialect: Dialect,
+    edit: &Edit,
+    limits: FileLimits,
+) -> Result<Applied, ToolError> {
+    let view = Normalized::new(&decoded.text);
+    let query = dialect.query(&normalize_line_endings(&edit.old_string))?;
+    let edits = query
+        .plan(
+            &view.text,
+            &normalize_line_endings(&edit.new_string),
+            edit.replace_all,
+            usize::try_from(limits.max_text_bytes).unwrap_or(usize::MAX),
+        )
+        .map_err(|error| ToolError::failed(error.to_string()))?;
+    let (text, lines) = splice(
+        &decoded.text,
+        &view,
+        decoded.format.line_ending,
+        edits
+            .iter()
+            .map(|change| (change.range.clone(), change.text.as_str())),
+    );
+    Ok(Applied {
+        text,
+        replacements: vec![lines],
+    })
 }
 
 /// A text with every line ending as `\n`, and the way back to offsets in the
@@ -453,13 +495,16 @@ fn list_lines(lines: &[usize]) -> String {
 }
 
 const EDIT_DESCRIPTION: &str = "\
-Replaces exact text in an existing file.
+Replaces text in an existing file.
 
 - Read the file first. The edit is refused if the file has not been read, or \
 has changed since it was last read.
-- old_string must match the file's text exactly, including indentation and \
+- In exact mode (default), old_string must match the file's text exactly, including indentation and \
 other whitespace. Copy it from what read showed, without the line number and \
 tab that read puts before each line.
+- Set structural to rust or python to match old_string as a code pattern and \
+use its captures in new_string, e.g. old($A) to new($A). Only complete syntax \
+is editable. Nested matches use the outermost node.
 - old_string must match exactly one place in the file. Include a few lines \
 around the change to make it unique, or set replace_all to change every \
 match, for example to rename something throughout the file.
@@ -550,6 +595,7 @@ impl EditTool {
 #[derive(Debug, Deserialize)]
 struct EditArgs {
     path: String,
+    structural: Option<Dialect>,
     #[serde(flatten)]
     edit: Edit,
 }
@@ -566,6 +612,11 @@ impl Tool for EditTool {
 
     fn input_schema(&self) -> Value {
         let mut properties = edit_properties();
+        properties["structural"] = Dialect::schema();
+        properties["old_string"]["description"] =
+            json!("Exact text or, with structural, a code pattern.");
+        properties["new_string"]["description"] =
+            json!("Replacement text or, with structural, a template using the pattern's captures.");
         properties["path"] = path_property();
         json!({
             "type": "object",
@@ -596,17 +647,18 @@ impl Tool for EditTool {
     }
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
-        let EditArgs { path, edit } = write::parse_args(args)?;
+        let EditArgs {
+            path,
+            structural,
+            edit,
+        } = write::parse_args(args)?;
         edit.validate()
             .map_err(|error| ToolError::invalid_arguments(error.to_string()))?;
-        let edited = edit_file(
-            ctx,
-            &self.files,
-            self.limits,
-            &path,
-            std::slice::from_ref(&edit),
-        )
-        .await?;
+        let changes = match structural {
+            Some(dialect) => Changes::Structural(dialect, edit),
+            None => Changes::Exact(std::slice::from_ref(&edit)),
+        };
+        let edited = edit_file(ctx, &self.files, self.limits, &path, changes).await?;
         let lines = edited.applied.replacements.concat();
         let summary = format!(
             "Edited {}: replaced {} at {}.",
@@ -730,7 +782,8 @@ impl Tool for MultiEditTool {
                 ))
             })?;
         }
-        let edited = edit_file(ctx, &self.files, self.limits, &path, &edits).await?;
+        let edited =
+            edit_file(ctx, &self.files, self.limits, &path, Changes::Exact(&edits)).await?;
         let count = edited.applied.replacement_count();
         let summary = format!(
             "Edited {}: applied {}, replacing {}.",
@@ -767,12 +820,17 @@ impl Edited {
 /// Reads the file at `path`, checks that the agent's view of it is current,
 /// applies `edits`, and writes the result. Nothing is written unless every
 /// edit applies.
+enum Changes<'a> {
+    Exact(&'a [Edit]),
+    Structural(Dialect, Edit),
+}
+
 async fn edit_file(
     ctx: &ToolContext,
     files: &FileStateTracker,
     limits: FileLimits,
     path: &str,
-    edits: &[Edit],
+    changes: Changes<'_>,
 ) -> Result<Edited, ToolError> {
     let env = write::environment(ctx)?.as_ref();
     let target = Target::resolve(env, path)?;
@@ -817,12 +875,42 @@ async fn edit_file(
         )));
     }
 
-    let applied = apply_edits(&decoded.text, decoded.format.line_ending, edits)
-        .map_err(|failure| ToolError::failed(failure_message(&failure, edits.len())))?;
+    let structural = matches!(changes, Changes::Structural(..));
+    let (decoded, applied) = match changes {
+        Changes::Exact(edits) => {
+            let applied = apply_edits(&decoded.text, decoded.format.line_ending, edits)
+                .map_err(|failure| ToolError::failed(failure_message(&failure, edits.len())))?;
+            (decoded, applied)
+        }
+        Changes::Structural(dialect, edit) => {
+            ctx.check_cancelled()?;
+            tokio::task::spawn_blocking(move || {
+                let applied = apply_structural(&decoded, dialect, &edit, limits)?;
+                Ok::<_, ToolError>((decoded, applied))
+            })
+            .await
+            .map_err(|error| ToolError::failed(error.to_string()))??
+        }
+    };
     let bytes = decoded
         .format
         .encode_verbatim(&applied.text)
         .map_err(|error| write::encode_error(&target, &error))?;
+    if structural {
+        limits
+            .check(bytes.len() as u64)
+            .map_err(|error| ToolError::failed(error.to_string()))?;
+        // Parsing the original and the result can outlast a concurrent
+        // change. Compare the file with the actual input to this plan.
+        ctx.check_cancelled()?;
+        let current = write::load(env, &target, limits).await?;
+        if current.is_none_or(|file| !existing.snapshot.same_contents(&file.snapshot)) {
+            return Err(ToolError::failed(format!(
+                "{} changed while planning the edit. Read it again before changing it.",
+                target.display,
+            )));
+        }
+    }
     if bytes == existing.bytes {
         return Err(ToolError::failed(format!(
             "The edits cancel out and leave {} as it was, so nothing was written.",
@@ -1174,6 +1262,85 @@ mod tests {
             }
             other => panic!("expected a diff rendering, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn structural_search_then_read_and_rewrite_two_files_through_the_tools() {
+        let ws = Workspace::new();
+        ws.put("a.py", "# old(0)\r\nx = old(1)\r\n");
+        ws.put("lib/b.py", "s = 'old(value)'\ny = old(α)\nz = old(2)\n");
+        ws.put("extra.py", "s = 'old(value)'\n");
+        ws.put("other.rs", "fn main() { old(1); }\n");
+        let paths = crate::grep::GrepTool::new()
+            .call(&ws.ctx, json!({"pattern":"old($A)","structural":"python"}))
+            .await
+            .unwrap()
+            .joined_text();
+        assert_eq!(paths, "a.py\nlib/b.py");
+        let mut diffs = String::new();
+        let read = crate::read::ReadTool::new(Arc::clone(&ws.files));
+        for path in paths.lines() {
+            let args = json!({"path":path,"old_string":"old($A)","new_string":"new($A)",
+                "replace_all":true,"structural":"python"});
+            let denied = edit(&ws, args.clone()).await.unwrap_err();
+            assert!(denied.to_string().contains("not been read"));
+            read.call(&ws.ctx, json!({"path":path})).await.unwrap();
+            let result = edit(&ws, args).await.unwrap();
+            diffs.push_str(diff_of(&result));
+        }
+        assert_eq!(
+            diffs,
+            concat!(
+                "--- a.py\n+++ a.py\n@@ -1,2 +1,2 @@\n # old(0)\n-x = old(1)\n+x = new(1)\n",
+                "--- lib/b.py\n+++ lib/b.py\n@@ -1,3 +1,3 @@\n s = 'old(value)'\n",
+                "-y = old(α)\n-z = old(2)\n+y = new(α)\n+z = new(2)\n",
+            )
+        );
+        assert_eq!(ws.get("a.py"), b"# old(0)\r\nx = new(1)\r\n");
+        assert_eq!(
+            ws.get("lib/b.py"),
+            "s = 'old(value)'\ny = new(α)\nz = new(2)\n".as_bytes()
+        );
+    }
+
+    #[tokio::test]
+    async fn structural_edits_refuse_stale_ambiguous_or_invalid_changes() {
+        let ws = Workspace::new();
+        let original = "fn f() {\r\n    old(1);\r\n    old(2);\n}\r\n";
+        ws.put("f.rs", original);
+        ws.read("f.rs").await;
+        let mut args = json!({"path":"f.rs","structural":"rust","old_string":"old($A)","new_string":"new($A)"});
+        assert!(
+            edit(&ws, args.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("more than one")
+        );
+        args["replace_all"] = json!(true);
+        for replacement in ["new(", "new($UNCAPTURED)"] {
+            args["new_string"] = json!(replacement);
+            assert!(edit(&ws, args.clone()).await.is_err());
+            assert_eq!(ws.get("f.rs"), original.as_bytes());
+        }
+        args["new_string"] = json!("new($A)");
+        ws.put("f.rs", "fn f() { old(3); }\n");
+        assert!(
+            edit(&ws, args.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("changed since")
+        );
+        assert_eq!(ws.get("f.rs"), b"fn f() { old(3); }\n");
+        ws.put("f.rs", original);
+        ws.read("f.rs").await;
+        let result = edit(&ws, args).await.unwrap();
+        assert_eq!(result.structured.unwrap()["lines"], json!([2, 3]));
+        assert_eq!(
+            ws.get("f.rs"),
+            b"fn f() {\r\n    new(1);\r\n    new(2);\n}\r\n"
+        );
     }
 
     #[tokio::test]

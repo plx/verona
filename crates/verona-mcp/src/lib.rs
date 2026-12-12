@@ -339,7 +339,10 @@ impl ToolSource for McpSource {
         tokio::select! {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
-            result = run => result,
+            result = run => result.map(|mut result| {
+                result.mcp_tool = Some(name.to_owned());
+                result
+            }),
         }
     }
 

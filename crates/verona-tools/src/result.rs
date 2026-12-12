@@ -134,6 +134,10 @@ pub enum ClientRendering {
 pub struct ToolResult {
     /// Model-facing content, in order.
     pub content: Vec<ToolContent>,
+    /// Local MCP tool that supplied these untrusted contents, including
+    /// resource adapters. Its server is the registry's host-assigned origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_tool: Option<String>,
     /// An optional structured value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured: Option<Value>,
@@ -159,6 +163,7 @@ impl ToolResult {
     pub fn new(content: Vec<ToolContent>) -> Self {
         Self {
             content,
+            mcp_tool: None,
             structured: None,
             rendering: None,
             is_error: false,

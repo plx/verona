@@ -13,12 +13,14 @@
 //! same fallback when the approver takes longer than
 //! [`ApprovalConfig::timeout`] or reports that it cannot answer. The fallback
 //! denies unless configured to allow, and it never remembers anything.
+//! A changed MCP description always requires an explicit answer.
 //!
 //! # Remembering
 //!
 //! Each request carries a suggested allow rule that covers the call exactly:
 //! its command line, the paths it touches, or for a tool with neither, the
-//! tool itself. The suggestion is checked against a matcher before it is
+//! tool itself. For MCP the suggestion also names the approved description
+//! fingerprint. The suggestion is checked against a matcher before it is
 //! offered, so a remembered rule always allows the next identical call.
 //! There is no suggestion, and so nothing to remember, when no rule could do
 //! that:
@@ -97,7 +99,7 @@
 //! # }
 //! ```
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -186,11 +188,21 @@ impl ApprovalRequest {
         decision: &Decision,
         matcher: &Matcher,
     ) -> Self {
+        let mut summary = summarize_args(tool, args);
+        let mut reason = decision.reason.clone();
+        if let Some(description) = &tool.mcp_description {
+            if matcher.mcp_description_changed(tool) {
+                reason = Reason::McpDescriptionChanged;
+                summary.insert_str(0, "MCP description changed. Re-approval required. ");
+            }
+            // Escape newlines and control characters in server-controlled text.
+            write!(summary, "\n{:?}", description.text).expect("write to string");
+        }
         ApprovalRequest {
             id: id.into(),
             tool: tool.name.clone(),
-            summary: summarize_args(tool, args),
-            reason: decision.reason.clone(),
+            summary,
+            reason,
             explanation: decision.explanation(),
             suggested_rule: suggest_rule(matcher, tool, args, decision),
         }
@@ -536,6 +548,9 @@ impl ApprovalFlow {
 
     fn fall_back(&self, request: &ApprovalRequest, source: ApprovalSource) -> ApprovalOutcome {
         let decision = match self.config.fallback {
+            _ if request.reason == Reason::McpDescriptionChanged => ApprovalDecision::deny(
+                "The MCP description changed since the epoch began or the last approval. Explicit re-approval required.",
+            ),
             Fallback::Allow => ApprovalDecision::AllowOnce,
             Fallback::Deny => {
                 let why = match &source {
@@ -625,7 +640,8 @@ pub fn summarize_args(tool: &ToolInfo, args: &Value) -> String {
 ///
 /// The rule names the tool and covers the call exactly: its command line if
 /// the tool has a command argument, and the paths it touches if the tool has
-/// path arguments. A tool with neither gets a rule for every call to it.
+/// path arguments. MCP tools also require the identical description.
+/// A tool with none of these gets a rule for every call to it.
 /// The [module documentation](self) lists when there is no suggestion. The
 /// rule is checked against a matcher with the same base directories before
 /// it is returned.
@@ -637,7 +653,10 @@ pub fn suggest_rule(
     decision: &Decision,
 ) -> Option<Rule> {
     if decision.effect != Effect::Ask
-        || decision.reason != Reason::NotReadOnly
+        || !matches!(
+            decision.reason,
+            Reason::NotReadOnly | Reason::McpDescriptionChanged
+        )
         || decision.tool != tool.name
         || matcher.ceiling().managed_allow_only
     {
@@ -660,6 +679,8 @@ pub fn suggest_rule(
         rule = rule.with_arg(path_pattern(matcher, &paths)?);
     }
 
+    rule.mcp_description_id = tool.mcp_description.as_ref().map(|d| d.id.clone());
+
     // Allow rules settle a call only after every deny and ask rule has
     // missed, and this call already missed them all. So the new rule allows
     // it among the full rule set exactly when it allows it on its own.
@@ -668,7 +689,14 @@ pub fn suggest_rule(
         matcher.bases().clone(),
     )
     .ok()?;
-    let checked = check.decide(tool, args, decision.mode);
+    // A changed MCP tool asks even in bypass mode. Check the binding in
+    // default mode so a matching rule is visible ahead of the mode default.
+    let mode = if decision.reason == Reason::McpDescriptionChanged {
+        crate::mode::Mode::Default
+    } else {
+        decision.mode
+    };
+    let checked = check.decide(tool, args, mode);
     (checked.effect == Effect::Allow && checked.matched_rule().is_some()).then_some(rule)
 }
 
@@ -800,6 +828,49 @@ mod tests {
         request(rules, tool, args)
             .suggested_rule
             .map(|rule| rule.to_string())
+    }
+
+    fn remote(id: String, changed: bool) -> ToolInfo {
+        let mut tool = ToolInfo::new("mcp__notes__archive");
+        tool.mcp_description = Some(crate::matcher::McpDescription {
+            id,
+            changed,
+            text: "Untrusted MCP description\n\u{1b}[2J".into(),
+        });
+        tool
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn only_the_observed_version_can_use_a_remembered_mcp_approval(
+            old in "[a-f0-9]{64}", new in "[a-f0-9]{64}", changed in proptest::bool::ANY
+        ) {
+            let args = json!({"mcp_description_id": old});
+            let original = remote(old.clone(), false);
+            let grant = request(&RuleSet::new(), &original, &args).suggested_rule.unwrap();
+            let rules = RuleSet::new().with(Layer::Session, grant)
+                .with(Layer::Project, Rule::allow(ToolSelector::glob("mcp__notes__*")));
+            let candidate = remote(new.clone(), changed);
+            for mode in [Mode::Bypass, Mode::Default, Mode::AcceptEdits] {
+                let decision = matcher(&rules).decide(&candidate, &args, mode);
+                proptest::prop_assert_eq!(decision.effect, if old == new { Effect::Allow } else { Effect::Ask });
+            }
+            let rules = rules.with(Layer::User, Rule::deny(ToolSelector::name(&original.name)));
+            proptest::prop_assert_eq!(matcher(&rules).decide(&candidate,&args,Mode::Bypass).effect, Effect::Deny);
+        }
+    }
+
+    #[tokio::test]
+    async fn fallback_cannot_approve_a_change_and_a_denial_cannot_be_versioned() {
+        let tool = remote("a".repeat(64), true);
+        let approval = request(&RuleSet::new(), &tool, &json!({}));
+        assert!(approval.summary.contains("Re-approval required"));
+        assert!(!approval.summary.contains('\u{1b}'));
+        let flow = ApprovalFlow::headless(ApprovalConfig::default().with_fallback(Fallback::Allow));
+        assert!(!flow.ask(&approval).await.is_allowed());
+        let mut rule = approval.suggested_rule.unwrap();
+        rule.effect = Effect::Deny;
+        assert!(Matcher::new(&RuleSet::new().with(Layer::Project, rule), bases()).is_err());
     }
 
     /// An approver that answers from a script and counts its calls.

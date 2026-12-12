@@ -200,6 +200,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ast-grep-core"
+version = "0.51.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "344ae2c96e608eda1364851b4d2b94325f58fc8a68bf374ca119d6e2fcd9cfa0"
+dependencies = [
+ "bit-set 0.11.1",
+ "regex",
+ "thiserror 2.0.21",
+ "tree-sitter",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6194,6 +6206,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gix",
+ "ignore",
  "proptest",
  "serde",
  "tempfile",
@@ -6354,6 +6367,7 @@ dependencies = [
  "verona-tools-fs",
  "verona-tools-patch",
  "verona-tools-session",
+ "verona-tools-web",
 ]
 
 [[package]]
@@ -6462,6 +6476,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "blake3",
  "futures",
  "http",
  "jsonschema",
@@ -6718,6 +6733,7 @@ dependencies = [
 name = "verona-syntax"
 version = "0.1.0"
 dependencies = [
+ "ast-grep-core",
  "proptest",
  "thiserror 2.0.21",
  "tree-sitter",
@@ -6828,6 +6844,7 @@ dependencies = [
  "tokio",
  "verona-content",
  "verona-exec",
+ "verona-syntax",
  "verona-tools",
 ]
 
@@ -6866,11 +6883,15 @@ name = "verona-tools-web"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "blake3",
  "futures",
  "htmd",
  "http",
+ "proptest",
+ "serde",
  "serde_json",
  "tokio",
+ "url",
  "verona-permissions",
  "verona-provider",
  "verona-tools",

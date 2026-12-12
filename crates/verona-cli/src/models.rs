@@ -195,7 +195,12 @@ fn load(
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let (config, host) = settings::load(&cwd, &StorageLayout::from_env()?, &args.config)?;
     let roles = load_roles(&config)?.input;
-    Ok((config, HeadlessProviders::load(&host, catalog)?, roles))
+    let chat = settings::providers::chat::Clients::load(&host)?;
+    Ok((
+        config,
+        HeadlessProviders::load(&host, chat.catalog(catalog)?, &chat)?,
+        roles,
+    ))
 }
 
 fn write_json(out: &mut impl Write, value: &Value) -> Result<()> {

@@ -136,6 +136,9 @@ pub struct RequestPreamble {
     /// Edit tool selection available in this epoch. Earlier epochs keep their original tool list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editing: Option<EditPolicy>,
+    /// Optional host-authorized search routes bound to this epoch (#204).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<verona_tools_web::search::Registration>,
     /// Recorded inventory and selection of installed skills. The provider receives
     /// only the corresponding metadata block in the base preamble.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,6 +146,10 @@ pub struct RequestPreamble {
     /// Snapshotted outside the provider-visible base preamble (#246).
     #[serde(default, skip_serializing_if = "DeferredTools::is_empty")]
     deferred_tools: DeferredTools,
+    // Keep inline MCP approval identities outside provider schemas. Deferred
+    // tools already carry theirs. Earlier epochs retain their exact bytes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) mcp_descriptions: BTreeMap<String, String>,
     // Earlier epochs must keep their exact tool-result prefixes for signed
     // provider content (§4.5). This affects display only, never permission.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -162,8 +169,10 @@ impl From<Preamble> for RequestPreamble {
             variants: BTreeMap::new(),
             capability_index: verona_model::capability::Index::default(),
             editing: None,
+            web_search: None,
             skill_catalog_ref: None,
             deferred_tools: DeferredTools::default(),
+            mcp_descriptions: BTreeMap::new(),
             label_tool_results: true,
         }
     }
@@ -223,9 +232,13 @@ impl RequestPreamble {
                         .is_some_and(|t| t.origin() == &ToolOrigin::Builtin)
             })
             .then(EditPolicy::default);
+        let mut mcp_descriptions = BTreeMap::new();
         let tools = definitions
             .into_iter()
             .map(|tool| {
+                if let Some(id) = tool.mcp_description_id {
+                    mcp_descriptions.insert(tool.name.clone(), id);
+                }
                 if !tool.variants.is_empty() {
                     variants.insert(tool.name.clone(), tool.variants);
                 }
@@ -242,8 +255,10 @@ impl RequestPreamble {
             variants,
             capability_index: verona_model::capability::Index::default(),
             editing,
+            web_search: None,
             skill_catalog_ref: None,
             deferred_tools,
+            mcp_descriptions,
             label_tool_results: true,
         }
     }
@@ -278,8 +293,12 @@ impl RequestPreamble {
 
     /// Retains the base definitions and family-specific presentations of the allowed tools.
     pub(crate) fn retain_tools(&mut self, allows: impl Fn(&str) -> bool) {
+        if !allows(verona_tools_web::search::WEB_SEARCH) {
+            self.web_search = None;
+        }
         self.base.tools.retain(|tool| allows(tool.spec.name()));
         self.variants.retain(|name, _| allows(name));
+        self.mcp_descriptions.retain(|name, _| allows(name));
         self.deferred_tools.retain(allows);
         if !["edit", "apply_patch"]
             .iter()
@@ -320,6 +339,13 @@ impl RequestPreamble {
     #[must_use]
     pub const fn deferred_tools(&self) -> &DeferredTools {
         &self.deferred_tools
+    }
+
+    pub(crate) fn mcp_description_id(&self, name: &str) -> Option<&str> {
+        self.mcp_descriptions
+            .get(name)
+            .map(String::as_str)
+            .or_else(|| self.deferred_tools.get(name)?.mcp_description_id.as_deref())
     }
 
     /// The bytes the preamble is stored as.
@@ -1257,6 +1283,17 @@ pub(crate) fn selected_observations(
             return Observations::Present;
         };
         let observed = match &entry.body {
+            EntryBody::Capability {
+                action: CapabilityAction::Add,
+                capability_ref,
+            } if inspect => {
+                use crate::capabilities::Document;
+                match crate::controls::read_object::<Document>(session, *capability_ref) {
+                    Ok(Document::Tool(tool)) => tool.name.starts_with("mcp__"),
+                    Ok(Document::Manual(_)) => false,
+                    Err(_) => true,
+                }
+            }
             EntryBody::Content {
                 source_refs,
                 content_ref,
@@ -1292,6 +1329,24 @@ pub(crate) fn selected_observations(
 impl PreparedInvocation {
     /// Consult the frozen request and its journal sources before dispatch.
     pub(crate) fn observations(&self, session: &crate::session::Session) -> Observations {
+        // Classify the selected declarations and native or fallback loads,
+        // including older epochs. Never inspect server text for a notice.
+        if self
+            .request
+            .preamble
+            .tools
+            .iter()
+            .map(|tool| tool.spec.name())
+            .chain(
+                self.request
+                    .items
+                    .iter()
+                    .filter_map(|item| Some(item.tool_load.as_ref()?.name.as_str())),
+            )
+            .any(|name| name.starts_with("mcp__"))
+        {
+            return Observations::Present;
+        }
         let direct = Observations::in_items(self.request.items.iter().map(|item| &item.item));
         selected_observations(session, &self.input.included_source_refs, Some(direct))
     }
@@ -1331,19 +1386,12 @@ pub fn prepare(
     adapter: &dyn ProviderAdapter,
     store: &dyn ObjectStore,
 ) -> Result<PreparedInvocation, PrepareError> {
-    prepare_resolved(input, materializer, hooks, adapter, store, None)
-}
-
-pub(crate) fn prepare_resolved(
-    input: &PrepareInput<'_>,
-    materializer: &dyn Materialize,
-    hooks: &dyn PrepareHooks,
-    adapter: &dyn ProviderAdapter,
-    store: &dyn ObjectStore,
-    role_resolution_ref: Option<ObjectRef>,
-) -> Result<PreparedInvocation, PrepareError> {
-    let built = build_request(input, materializer)?;
-    freeze_selection(input, built, hooks, adapter, store, role_resolution_ref)
+    let mut built = build_request(input, materializer)?;
+    if let Some(search) = input.preamble.web_search {
+        // Standalone preparation has no live delegation policy.
+        search.select(&mut built.request, &adapter.info().id, false);
+    }
+    freeze_selection(input, built, hooks, adapter, store, None)
 }
 
 fn report_notices(
