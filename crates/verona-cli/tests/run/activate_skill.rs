@@ -1,4 +1,7 @@
 //! Exercise `load_skill`, skill-relative reads and normal shell permission checks over real HTTP.
+#[cfg(unix)]
+#[path = "skill_grants.rs"]
+mod grants;
 use super::*;
 use std::{
     fmt::Write as _,

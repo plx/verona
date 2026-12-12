@@ -151,5 +151,8 @@ jobs:
       - run: cargo deny --locked check advisories bans licenses
       - name: Audit the isolated ACP conformance client
         run: cargo deny --manifest-path crates/verona-acp/tests/sdk-client/Cargo.toml --config deny.toml --locked check advisories bans licenses
+      - name: Audit the isolated sandbox comparison
+        working-directory: crates/verona-sandbox/tests/comparison
+        run: cargo deny --config ../../../../deny.toml --locked check advisories bans licenses
       - name: Verify policy rejects a disallowed license and a known advisory
         run: python3 .github/scripts/test-dependency-audit.py
