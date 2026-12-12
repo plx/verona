@@ -230,8 +230,7 @@ impl AgentLoop {
             .state()
             .context
             .head()
-            .map(capability::active)
-            .unwrap_or_default();
+            .map_or_default(capability::active);
         let mut loads = Vec::new();
         let mut loaded = self.active_tools()?;
         let mut entries = Vec::new();

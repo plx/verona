@@ -47,8 +47,16 @@ pub enum ClientError {
 /// caller supplies credentials for each invocation.
 #[derive(Clone, Debug)]
 pub struct OpenAiClient {
-    http: HttpClient,
+    transport: ResponsesTransport,
     catalog: Arc<Catalog>,
+}
+
+/// Pooled, cancellable HTTP and SSE for a Responses deployment (#221).
+/// Account selectors are private to the built-in OpenAI client.
+#[derive(Clone, Debug)]
+pub struct ResponsesTransport {
+    http: HttpClient,
+    adapter: AdapterInfo,
     endpoint: Url,
     organization: Option<HeaderValue>,
     project: Option<HeaderValue>,
@@ -71,11 +79,8 @@ impl OpenAiClient {
     /// Returns an error if the built-in endpoint or capability catalog is invalid.
     pub fn with_http(http: HttpClient) -> Result<Self, ClientError> {
         Ok(Self {
-            http,
+            transport: ResponsesTransport::new(http, DEFAULT_BASE_URL, lower::adapter_info())?,
             catalog: lower::bundled_catalog().map_err(ClientError::Catalog)?,
-            endpoint: endpoint(DEFAULT_BASE_URL)?,
-            organization: None,
-            project: None,
         })
     }
 
@@ -93,7 +98,7 @@ impl OpenAiClient {
     ///
     /// Rejects non-HTTP(S) URLs, embedded credentials, queries and fragments.
     pub fn with_base_url(mut self, base: &str) -> Result<Self, ClientError> {
-        self.endpoint = endpoint(base)?;
+        self.transport.endpoint = endpoint(base)?;
         Ok(self)
     }
 
@@ -103,7 +108,7 @@ impl OpenAiClient {
     ///
     /// Rejects empty or invalid HTTP header values.
     pub fn with_organization(mut self, id: &str) -> Result<Self, ClientError> {
-        self.organization = Some(identifier(id, "organization")?);
+        self.transport.organization = Some(identifier(id, "organization")?);
         Ok(self)
     }
 
@@ -113,7 +118,7 @@ impl OpenAiClient {
     ///
     /// Rejects empty or invalid HTTP header values.
     pub fn with_project(mut self, id: &str) -> Result<Self, ClientError> {
-        self.project = Some(identifier(id, "project")?);
+        self.transport.project = Some(identifier(id, "project")?);
         Ok(self)
     }
 
@@ -128,14 +133,62 @@ impl OpenAiClient {
         request: &LoweredRequest,
         credentials: &Credentials,
     ) -> Result<reqwest::Request, ProviderError> {
-        if request.adapter != lower::adapter_info() {
+        self.transport.build_request(request, credentials)
+    }
+}
+
+impl ResponsesTransport {
+    /// Bind an HTTP pool to an API root and adapter identity.
+    ///
+    /// # Errors
+    /// Rejects invalid API roots, embedded credentials, queries and fragments.
+    pub fn new(http: HttpClient, base: &str, adapter: AdapterInfo) -> Result<Self, ClientError> {
+        Ok(Self {
+            http,
+            adapter,
+            endpoint: endpoint(base)?,
+            organization: None,
+            project: None,
+        })
+    }
+
+    /// The provider name and adapter revision required by this deployment.
+    #[must_use]
+    pub const fn info(&self) -> &AdapterInfo {
+        &self.adapter
+    }
+
+    /// Deployment identity for registration fingerprints. Excludes credentials.
+    #[must_use]
+    pub fn deployment_scope(&self) -> Vec<&[u8]> {
+        vec![
+            self.endpoint.as_str().as_bytes(),
+            self.organization
+                .as_ref()
+                .map_or(&[], HeaderValue::as_bytes),
+            self.project.as_ref().map_or(&[], HeaderValue::as_bytes),
+        ]
+    }
+
+    /// Build the HTTP request without sending it. Only runtime credentials and
+    /// client settings can supply authorization and account headers.
+    ///
+    /// # Errors
+    ///
+    /// Rejects non-Responses input, invalid headers or malformed credentials.
+    pub fn build_request(
+        &self,
+        request: &LoweredRequest,
+        credentials: &Credentials,
+    ) -> Result<reqwest::Request, ProviderError> {
+        if request.adapter != self.adapter {
             return Err(invalid("unexpected Responses adapter identity"));
         }
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         for (name, value) in &request.headers {
-            if !name.eq_ignore_ascii_case("openai-beta") {
+            if self.adapter != lower::adapter_info() || !name.eq_ignore_ascii_case("openai-beta") {
                 return Err(invalid("unsupported frozen Responses header"));
             }
             headers.append(
@@ -150,7 +203,7 @@ impl OpenAiClient {
             headers.insert("openai-project", project.clone());
         }
         if let Credentials::ApiKey(secret) | Credentials::BearerToken(secret) = credentials {
-            if secret.expose().is_empty() {
+            if secret.expose().trim().is_empty() {
                 return Err(invalid("empty bearer credential"));
             }
             let mut auth = HeaderValue::from_str(&format!("Bearer {}", secret.expose()))
@@ -164,6 +217,38 @@ impl OpenAiClient {
             .body(request.body.clone())
             .build()
             .map_err(|e| map_http_error(HttpError::Request(e)))
+    }
+
+    /// Submit once with the registered provider's rate limits and decode its SSE.
+    pub fn stream(
+        &self,
+        request: &LoweredRequest,
+        credentials: Credentials,
+        cancel: CancelToken,
+    ) -> ProviderStream {
+        let budget = verona_provider::ratelimit::TokenBudget::for_request(request);
+        let prepared = self.build_request(request, &credentials);
+        let http = self.http.clone();
+        let provider = self.adapter.id.clone();
+        let open = async move {
+            if cancel.is_cancelled() {
+                return Err(ProviderError::Cancelled);
+            }
+            let response = {
+                let send = pin!(http.execute_model(prepared?, &provider, credentials, budget));
+                let cancelled = pin!(cancel.cancelled());
+                match future::select(cancelled, send).await {
+                    Either::Left(_) => return Err(ProviderError::Cancelled),
+                    Either::Right((response, _)) => response.map_err(map_http_error)?,
+                }
+            };
+            let decoder = StreamDecoder::new()
+                .with_provider(&provider)
+                .with_request_id(response.request_id().map(str::to_owned));
+            let chunks = response.into_byte_stream().map_err(map_http_error);
+            Ok(decoder.into_stream(chunks, cancel))
+        };
+        stream::once(open).try_flatten().boxed()
     }
 }
 
@@ -201,13 +286,7 @@ fn invalid(reason: &'static str) -> ProviderError {
 
 impl ProviderAdapter for OpenAiClient {
     fn deployment_scope(&self) -> Option<Vec<&[u8]>> {
-        Some(vec![
-            self.endpoint.as_str().as_bytes(),
-            self.organization
-                .as_ref()
-                .map_or(&[], HeaderValue::as_bytes),
-            self.project.as_ref().map_or(&[], HeaderValue::as_bytes),
-        ])
+        Some(self.transport.deployment_scope())
     }
 
     fn info(&self) -> AdapterInfo {
@@ -231,26 +310,6 @@ impl ProviderAdapter for OpenAiClient {
         credentials: Credentials,
         cancel: CancelToken,
     ) -> ProviderStream {
-        let budget = verona_provider::ratelimit::TokenBudget::for_request(&request);
-        let prepared = self.build_request(&request, &credentials);
-        let http = self.http.clone();
-        let open = async move {
-            if cancel.is_cancelled() {
-                return Err(ProviderError::Cancelled);
-            }
-            let response = {
-                let send = pin!(http.execute_model(prepared?, "openai", credentials, budget));
-                let cancelled = pin!(cancel.cancelled());
-                match future::select(cancelled, send).await {
-                    Either::Left(_) => return Err(ProviderError::Cancelled),
-                    Either::Right((response, _)) => response.map_err(map_http_error)?,
-                }
-            };
-            let decoder =
-                StreamDecoder::new().with_request_id(response.request_id().map(str::to_owned));
-            let chunks = response.into_byte_stream().map_err(map_http_error);
-            Ok(decoder.into_stream(chunks, cancel))
-        };
-        stream::once(open).try_flatten().boxed()
+        self.transport.stream(&request, credentials, cancel)
     }
 }

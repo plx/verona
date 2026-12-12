@@ -1173,8 +1173,7 @@ mod properties {
             let uncarried: Vec<EntryId> = bare
                 .check_carry(&[])
                 .err()
-                .map(|e| e.uncarried.iter().map(|u| u.entry).collect())
-                .unwrap_or_default();
+                .map_or_default(|e| e.uncarried.iter().map(|u| u.entry).collect());
             let want: Vec<EntryId> = carry
                 .iter()
                 .map(|c| c.base.derived_from[0].entry_id)

@@ -401,12 +401,10 @@ impl<'a> Placement<'a> {
             .map(|mark| elements.element_of(mark.position))
             .filter(|element| surviving.iter().any(|(e, _)| e == element))
             .max()
-            .map(|element| elements.prefix_through(element))
-            .unwrap_or_default();
+            .map_or_default(|element| elements.prefix_through(element));
         let written = marks
             .last()
-            .map(|mark| elements.prefix_through(elements.element_of(mark.position)))
-            .unwrap_or_default();
+            .map_or_default(|mark| elements.prefix_through(elements.element_of(mark.position)));
 
         CachePlan {
             has_preamble,
