@@ -1,6 +1,9 @@
 //! Integration tests for independent read handles, command correlation, and
 //! gap-free live or replayed transcripts (#396).
 
+#[path = "session_reader/preview.rs"]
+mod preview;
+
 use std::sync::Arc;
 
 use futures::{StreamExt, TryStreamExt};

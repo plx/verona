@@ -1111,6 +1111,80 @@ pub struct PrepareInput<'a> {
     pub config: &'a ModelConfig,
 }
 
+// Selection and lowering need no invocation identity, writer or journal
+// mutation. The same inputs can render a read-only preview (#623).
+pub(crate) struct RequestView<'a> {
+    pub(crate) session_id: SessionId,
+    pub(crate) epoch: &'a Epoch,
+    pub(crate) preamble: &'a RequestPreamble,
+    pub(crate) path: &'a Path,
+    pub(crate) config: &'a ModelConfig,
+}
+
+impl<'a> From<&PrepareInput<'a>> for RequestView<'a> {
+    fn from(input: &PrepareInput<'a>) -> Self {
+        Self {
+            session_id: input.session_id,
+            epoch: input.epoch,
+            preamble: input.preamble,
+            path: input.path,
+            config: input.config,
+        }
+    }
+}
+
+impl RequestView<'_> {
+    fn standalone(
+        &self,
+        materializer: &dyn Materialize,
+        adapter: &dyn ProviderAdapter,
+    ) -> Result<BuiltRequest, PrepareError> {
+        let mut built = select(self, materializer)?;
+        if let Some(search) = self.preamble.web_search {
+            // Standalone preparation has no live delegation policy.
+            search.select(&mut built.request, &adapter.info().id, false);
+        }
+        Ok(built)
+    }
+
+    pub(crate) fn preview(
+        &self,
+        materializer: &dyn Materialize,
+        adapter: &dyn ProviderAdapter,
+    ) -> Result<LoweredRequest, PrepareError> {
+        let mut built = self.standalone(materializer, adapter)?;
+        self.lower(&mut built, &CachePlacement::new(), adapter)
+    }
+
+    fn lower(
+        &self,
+        built: &mut BuiltRequest,
+        hooks: &dyn PrepareHooks,
+        adapter: &dyn ProviderAdapter,
+    ) -> Result<LoweredRequest, PrepareError> {
+        let preamble_ref = self.preamble.object_ref().map_err(PrepareError::Encode)?;
+        if preamble_ref != self.epoch.preamble_ref {
+            return Err(PrepareError::PreambleMismatch {
+                expected: self.epoch.preamble_ref,
+                actual: preamble_ref,
+            });
+        }
+        let request = &mut built.request;
+        let capabilities = adapter.capabilities(&request.model);
+        let mut conversions = pdf::fit_tool_media(request, &capabilities);
+        if self.preamble.label_tool_results {
+            report_notices(request, &mut conversions);
+        }
+        hooks.place_cache_breakpoints(request, &built.resume_points, &capabilities);
+        hooks.check_fit(self.path, request, &capabilities)?;
+
+        let mut lowered = adapter.lower(request)?;
+        lowered.source_map.record_tool_loads(request);
+        lowered.transformations.splice(..0, conversions);
+        Ok(lowered)
+    }
+}
+
 /// A built request and what preparing it needs to know about the path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltRequest {
@@ -1134,6 +1208,13 @@ pub struct BuiltRequest {
 /// entry cannot be materialized.
 pub fn build_request(
     input: &PrepareInput<'_>,
+    materializer: &dyn Materialize,
+) -> Result<BuiltRequest, PrepareError> {
+    select(&RequestView::from(input), materializer)
+}
+
+fn select(
+    input: &RequestView<'_>,
     materializer: &dyn Materialize,
 ) -> Result<BuiltRequest, PrepareError> {
     let epoch_id = input.epoch.id;
@@ -1387,11 +1468,7 @@ pub fn prepare(
     adapter: &dyn ProviderAdapter,
     store: &dyn ObjectStore,
 ) -> Result<PreparedInvocation, PrepareError> {
-    let mut built = build_request(input, materializer)?;
-    if let Some(search) = input.preamble.web_search {
-        // Standalone preparation has no live delegation policy.
-        search.select(&mut built.request, &adapter.info().id, false);
-    }
+    let built = RequestView::from(input).standalone(materializer, adapter)?;
     freeze_selection(input, built, hooks, adapter, store, None)
 }
 
@@ -1418,39 +1495,21 @@ fn report_notices(
 /// validation, source map and durable object recording as the normal live path.
 pub(crate) fn freeze_selection(
     input: &PrepareInput<'_>,
-    built: BuiltRequest,
+    mut built: BuiltRequest,
     hooks: &dyn PrepareHooks,
     adapter: &dyn ProviderAdapter,
     store: &dyn ObjectStore,
     role_resolution_ref: Option<ObjectRef>,
 ) -> Result<PreparedInvocation, PrepareError> {
-    let preamble_ref = input.preamble.object_ref().map_err(PrepareError::Encode)?;
-    if preamble_ref != input.epoch.preamble_ref {
-        return Err(PrepareError::PreambleMismatch {
-            expected: input.epoch.preamble_ref,
-            actual: preamble_ref,
-        });
-    }
-
+    let lowered = RequestView::from(input).lower(&mut built, hooks, adapter)?;
+    let preamble_ref = input.epoch.preamble_ref;
     let BuiltRequest {
-        mut request,
+        request,
         tool_variants,
         item_entries,
         included_source_refs,
-        resume_points,
+        ..
     } = built;
-
-    let capabilities = adapter.capabilities(&request.model);
-    let mut conversions = pdf::fit_tool_media(&mut request, &capabilities);
-    if input.preamble.label_tool_results {
-        report_notices(&request, &mut conversions);
-    }
-    hooks.place_cache_breakpoints(&mut request, &resume_points, &capabilities);
-    hooks.check_fit(input.path, &request, &capabilities)?;
-
-    let mut lowered = adapter.lower(&request)?;
-    lowered.source_map.record_tool_loads(&request);
-    lowered.transformations.splice(..0, conversions);
 
     let entry_ref = |entry_id| EntryRef {
         session_id: input.session_id,
