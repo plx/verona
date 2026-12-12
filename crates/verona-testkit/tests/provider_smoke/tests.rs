@@ -257,6 +257,24 @@ async fn unexpected_model_usage_labels_scores_or_provider_errors_fail_closed() {
 }
 
 #[tokio::test]
+async fn pending_openai_usage_does_not_waive_required_final_counts() {
+    let body = reply(OpenAi, 1);
+    let (pending, completed) = body.rsplit_once("data: ").expect("terminal snapshot");
+    assert!(pending.contains("response.created") && pending.contains("response.in_progress"));
+    assert_eq!(pending.matches(r#""usage":null"#).count(), 2);
+    let mut terminal: Value = serde_json::from_str(completed).expect("response.completed");
+    terminal["response"]["usage"] = Value::Null;
+    let response = ResponseTemplate::new(200).set_body_raw(
+        format!("{pending}data: {terminal}\n\n"),
+        OpenAi.content_type(),
+    );
+    assert!(matches!(
+        reject(OpenAi, response, LIMIT).await,
+        Failure::Adapter | Failure::Contract | Failure::Budget
+    ));
+}
+
+#[tokio::test]
 async fn structural_drift_or_a_partial_stream_fails_even_on_success_status() {
     for p in PROVIDERS {
         let body = reply(p, 0);

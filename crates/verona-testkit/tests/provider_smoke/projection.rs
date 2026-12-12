@@ -20,6 +20,18 @@ pub(super) fn sanitize(provider: Provider, bytes: &[u8]) -> Check<Vec<Body>> {
     let mut chunks = Vec::new();
     for event in parser.feed(bytes) {
         let mut data: Value = serde_json::from_str(&event.data).map_err(|_| Failure::Contract)?;
+        // Responses can explicitly report no counts until completion.
+        // Keep the terminal snapshot subject to ordinary usage validation.
+        if provider == Provider::OpenAi
+            && matches!(
+                data["type"].as_str(),
+                Some("response.created" | "response.in_progress")
+            )
+            && let Some(response) = data.get_mut("response").and_then(Value::as_object_mut)
+            && response.get("usage").is_some_and(Value::is_null)
+        {
+            response.remove("usage");
+        }
         project(provider, &mut data, &mut ids)?;
         let prefix = if provider == Anthropic {
             let name = data["type"].as_str().ok_or(Failure::Contract)?;
