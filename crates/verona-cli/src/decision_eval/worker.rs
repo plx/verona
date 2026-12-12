@@ -11,7 +11,7 @@ use verona_decision::{
         policy::Strategy,
         run::{Job, Observation, Status, digest},
     },
-    subq::{SubqBackend, SubqConfig, SubqFailure, SubqObservation},
+    subq::{SubqBackend, SubqConfig},
 };
 use verona_provider::adapter::CancelToken;
 
@@ -70,7 +70,7 @@ impl Worker {
             let observation = backend
                 .evaluate(&job.state, &job.policy.questions(), cancel)
                 .await;
-            from_snap(&job, observation)?
+            Observation::from_snap(&job.id, observation)?
         } else {
             scripted(&job).await?
         };
@@ -88,40 +88,6 @@ impl Worker {
         }
         Ok(record)
     }
-}
-
-fn from_snap(job: &Job, evidence: SubqObservation) -> Result<Observation> {
-    let mut record = job.empty(Status::Answered);
-    record.elapsed = evidence.elapsed;
-    record.returned_model = evidence.returned_model;
-    record.wire = evidence.wire;
-    if let Some(usage) = evidence.usage {
-        record.tokens = Some((usage.input_tokens, usage.output_tokens));
-        record.estimated_usd = Some(usage.estimated_normal_usd());
-    }
-    for mut attempt in evidence.attempts {
-        // Retain correlation without publishing account-specific request IDs.
-        attempt.request_id = attempt.request_id.map(|id| digest(id.as_bytes()));
-        record.attempts.push(serde_json::to_value(attempt)?);
-    }
-    match evidence.result {
-        Ok(response) => record.response = Some(response),
-        Err(failure) => {
-            record.status = match failure {
-                SubqFailure::Unsupported => Status::Unsupported,
-                SubqFailure::Admission | SubqFailure::RateLimited => Status::RateLimited,
-                SubqFailure::Overloaded => Status::Overloaded,
-                SubqFailure::Http | SubqFailure::Transport => Status::Unavailable,
-                SubqFailure::Timeout => Status::Timeout,
-                SubqFailure::Cancelled => Status::Cancelled,
-                SubqFailure::InvalidResponse | SubqFailure::ModelMismatch => Status::Invalid,
-                SubqFailure::Unauthorized
-                | SubqFailure::Forbidden
-                | SubqFailure::InsufficientCredits => Status::Account,
-            }
-        }
-    }
-    Ok(record)
 }
 
 // A fixed, label-blind smoke backend. This deliberately has no predictive value.
