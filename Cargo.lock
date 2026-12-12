@@ -7624,6 +7624,7 @@ version = "0.1.0"
 name = "verona-script"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "blake3",
  "monty-pool",
  "monty-proto",
@@ -7633,6 +7634,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "verona-tools",
 ]
 
 [[package]]
