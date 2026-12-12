@@ -78,14 +78,7 @@ fn versioned(name: &str) -> PolicyId {
 }
 
 fn policies(state: &SessionState) -> PolicySet {
-    let mut set = state.policies.clone().unwrap_or_else(|| PolicySet {
-        scope_regime: policy_id(),
-        approval: versioned("scope.approval"),
-        signal_resolution: versioned("scope.nearest_receiver"),
-        projection: versioned("scope.check_headline"),
-        relief: versioned("relief.default"),
-        capability: versioned("capability.default"),
-    });
+    let mut set = crate::controls::session_policies(state).clone();
     set.scope_regime = policy_id();
     set.projection = versioned("scope.check_headline");
     set
