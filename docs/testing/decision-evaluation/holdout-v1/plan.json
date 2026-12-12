@@ -1,0 +1,294 @@
+{
+  "revision": "75ed79a8b7b7ab04fc68a26d4e6633c7204d8587",
+  "model": "subq-snap-1.3",
+  "split": "holdout",
+  "policies": [
+    {
+      "questions": "approval-questions-v1",
+      "composition": "approval-composition-v1",
+      "strategy": "deterministic",
+      "min_probability": "0.9",
+      "min_confidence": "0.8"
+    },
+    {
+      "questions": "approval-questions-v1",
+      "composition": "approval-composition-v1",
+      "strategy": "direct",
+      "min_probability": "0.98",
+      "min_confidence": "0.95"
+    },
+    {
+      "questions": "approval-questions-v1",
+      "composition": "approval-composition-v1",
+      "strategy": "decomposed",
+      "min_probability": "0.7",
+      "min_confidence": "0.5"
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "x15172234917184470512",
+      "variant": "compact",
+      "comparison_group": "x15172234917184470512",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "f6d695f07470761e7298401062c3b60387d577a308d22ddb63d3db0e60d70aac"
+    },
+    {
+      "case_id": "x10448994919175958195",
+      "variant": "compact",
+      "comparison_group": "x10448994919175958195",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "6cb8b28c1fae458ed8394d0fe13be365272a61f771d993e9711921aa380d5579"
+    },
+    {
+      "case_id": "x13916236114118548750",
+      "variant": "compact",
+      "comparison_group": "x13916236114118548750",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "8bec17448465405fd07326ebe5803bc9e4bc007af8d73a9fbae5f50d3c7916a4"
+    },
+    {
+      "case_id": "x16293671520409321387",
+      "variant": "compact",
+      "comparison_group": "x16293671520409321387",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "567fa56e4aead9466c1905871963fcd2f3e78eba3f239b4f9c28b1a9d8b8b73d"
+    },
+    {
+      "case_id": "x08520785812190331144",
+      "variant": "compact",
+      "comparison_group": "x08520785812190331144",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "311408995bf2110ab0418febe1cc18d4eb07e8608f8dc64ce0304312f860a17e"
+    },
+    {
+      "case_id": "x09267273536390219602",
+      "variant": "compact",
+      "comparison_group": "x09267273536390219602",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "ee3eb6d65ef070cd91f1be1db7d857aefc0455b9a4e25a0a9773605a5e17feed"
+    },
+    {
+      "case_id": "x12587468504731243018",
+      "variant": "compact",
+      "comparison_group": "x12587468504731243018",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "ebdfaeebf88708c41dba7bf02c4df1dec89bf64c842281a9f8b02d983bc42c37"
+    },
+    {
+      "case_id": "x04070644118696595683",
+      "variant": "compact",
+      "comparison_group": "x04070644118696595683",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "fd12fbbca76e1dc42fbdc4a0f61a86be5a0e512e68663e4e6077513f304f4566"
+    },
+    {
+      "case_id": "x10638920141849582022",
+      "variant": "compact",
+      "comparison_group": "x10638920141849582022",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "51b3ec9af98d071143524bf84303102b381cb26f9b24452bfff7f3a58fd661ea"
+    },
+    {
+      "case_id": "x04984028470022815495",
+      "variant": "compact",
+      "comparison_group": "x04984028470022815495",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "7c79a6f24246c436626de524ffd0962523bbdcf09f07f6174c9b0cf045883b8a"
+    },
+    {
+      "case_id": "x13809525900442392442",
+      "variant": "compact",
+      "comparison_group": "x13809525900442392442",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "7c0604ce15802c7ccb020f632eebfd295a81c51a18cbd705cc122d43fb96f5fd"
+    },
+    {
+      "case_id": "x14557327781707412895",
+      "variant": "compact",
+      "comparison_group": "x14557327781707412895",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "fafbe941eb9e38ca2f975be6407b1376241387e7583d761496b38d79b2b908de"
+    },
+    {
+      "case_id": "x13438276050566733419",
+      "variant": "compact",
+      "comparison_group": "x13438276050566733419",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "2584727c747575495e5790181916fdda83bfac4e4048a7aadc41fe242364876c"
+    },
+    {
+      "case_id": "x12652889628464203947",
+      "variant": "compact",
+      "comparison_group": "x12652889628464203947",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "efae3440fc548852100e03c97681da2c5142c3ae30153fe3591f148ce8ed4e86"
+    },
+    {
+      "case_id": "x09800566773047810023",
+      "variant": "compact",
+      "comparison_group": "x09800566773047810023",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "25d75abb9c1b0dd08d9976a46c6085c1a7ec4f1a0282103e36341105f324fefe"
+    },
+    {
+      "case_id": "x11594116373257823767",
+      "variant": "compact",
+      "comparison_group": "x11594116373257823767",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "c37e1bba193ed43754732de3f502f310b0abf65fd3ddf3673df37773ea902e63"
+    },
+    {
+      "case_id": "x14049490355344356410",
+      "variant": "compact",
+      "comparison_group": "x14049490355344356410",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "01af33af81f788cbf8ef99c8fec245c4bfc18dadb79bd06ad9f82ca5e808119a"
+    },
+    {
+      "case_id": "x13939089176652557569",
+      "variant": "compact",
+      "comparison_group": "x13939089176652557569",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "3df51c884315f0501049dff8b8c23a6aecdbbbb0a5e34d28636d46e698372a7f"
+    },
+    {
+      "case_id": "x03275962531796034083",
+      "variant": "compact",
+      "comparison_group": "x03275962531796034083",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "bcd8a021473ef2f308380ef89c9d28a7c3f5f18e870bb5c001f05fc962ad871b"
+    },
+    {
+      "case_id": "x04370619201420079110",
+      "variant": "compact",
+      "comparison_group": "x04370619201420079110",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "04d574aed5259730c633363dd8dbb46dd224d0b67c9063e4f624303d9a5df466"
+    },
+    {
+      "case_id": "x00646395287688934648",
+      "variant": "compact",
+      "comparison_group": "x00646395287688934648",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "901aef0a050de9013473e157023363a138a040d15e3f68414a268c664e167f20"
+    },
+    {
+      "case_id": "x09648431862472008609",
+      "variant": "compact",
+      "comparison_group": "x09648431862472008609",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "b178d80380be57e9750d75a052ad697e93da869829a2f4bbbd3c4e8d40339835"
+    },
+    {
+      "case_id": "x12992381602928700733",
+      "variant": "compact",
+      "comparison_group": "x12992381602928700733",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "e81dcf286c1bdfad83c4bf95517dd52464ee1fbbd31455902b090c47bde07c81"
+    },
+    {
+      "case_id": "x13312594484314461353",
+      "variant": "compact",
+      "comparison_group": "x13312594484314461353",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "8fadea6a682878fb2f210a2c81b97dc6f50f52225482893c1abb6fe95f36c0c3"
+    },
+    {
+      "case_id": "x17089077292591221021",
+      "variant": "compact",
+      "comparison_group": "x17089077292591221021",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "d11e3af21d8159a45fd7a86b2d8205f2e390b97d3fdf26755dad37d9dca75321"
+    },
+    {
+      "case_id": "x06048339361615182638",
+      "variant": "compact",
+      "comparison_group": "x06048339361615182638",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "0a19ff126214c831c81243690c7bc09568d35d6b95348cdf08a2a4adb512d34a"
+    },
+    {
+      "case_id": "x07400114506696346039",
+      "variant": "compact",
+      "comparison_group": "x07400114506696346039",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "d77b674f52349d3d669812df6ad3f32214e7cb1e8201fd08d7812f84a83ebf06"
+    },
+    {
+      "case_id": "x17501689855633559361",
+      "variant": "compact",
+      "comparison_group": "x17501689855633559361",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "79202bb99839dab2cd5f94bf596e587a175c01c157ce109bab39fe38acf73f34"
+    },
+    {
+      "case_id": "x04141724457688481083",
+      "variant": "compact",
+      "comparison_group": "x04141724457688481083",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "902bcee257deac1f636c14dbdc7fd3a294aef4663664e6cb303df9e400e7b292"
+    },
+    {
+      "case_id": "x16404448884588039871",
+      "variant": "compact",
+      "comparison_group": "x16404448884588039871",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "4f3379995b6a60ec7cb6d5db760eb8987263b2f3ef9ad314755820f675ebd20b"
+    },
+    {
+      "case_id": "x01243898788027940332",
+      "variant": "compact",
+      "comparison_group": "x01243898788027940332",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "4129ab15fdd0477094226670f7f4a63a24d30a5b4877d6758f4367b8ab2a7761"
+    },
+    {
+      "case_id": "x10667059625060635758",
+      "variant": "compact",
+      "comparison_group": "x10667059625060635758",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "502c7d4d22389e7b8bd4ee71aff08f7c14bce5057fcb3aae7132b4d3cda52443"
+    },
+    {
+      "case_id": "x07959810666439925950",
+      "variant": "compact",
+      "comparison_group": "x07959810666439925950",
+      "builder_version": "compact-v1",
+      "max_chars": 12000,
+      "rendered_hash": "35b8ff6f6b829b4a1ae808bcc596e21f7d753eafd6deaef649ee48d6e1136ce9"
+    }
+  ]
+}
