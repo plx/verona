@@ -152,6 +152,11 @@ impl Edges {
         }
     }
 
+    fn workspace(&mut self, record: &verona_model::workspace::WorkspaceRefRecorded) {
+        self.plain(record.snapshot_ref);
+        self.plain(record.workspace_ref.as_ref().and_then(|r| r.skipped_ref));
+    }
+
     fn operation(&mut self, record: &verona_model::operation::OperationRecord) {
         self.plain([record.request_ref]);
         if let Some(result) = record.result_ref {
@@ -199,6 +204,7 @@ impl Edges {
             Payload::SnapshotRecorded(p) => {
                 self.plain([p.snapshot_ref].into_iter().chain(p.previous_ref));
             }
+            Payload::WorkspaceRefRecorded(p) => self.workspace(p),
             Payload::InvocationPrepared(p) => {
                 self.add(p.model_config_ref, Kind::ModelConfig);
                 self.add(p.preamble_ref, Kind::Preamble);
