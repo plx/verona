@@ -1,0 +1,159 @@
+//! Actual OTLP/HTTP flush and per-operation MCP propagation (#263).
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+async fn provider() -> MockServer {
+    let model = MockServer::start().await;
+    let index = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |_: &wiremock::Request| {
+            let step = index.fetch_add(1, Ordering::SeqCst);
+            let call = match step {
+                0 => Some(("echo", json!({"text":"private-argument"}))),
+                1 => Some(("verona_list_resources", json!({}))),
+                2 => Some(("verona_read_resource", json!({"uri":"test:private-uri"}))),
+                _ => None,
+            };
+            let stream = call.map_or_else(response, |(tool, input)| {
+                response_with(
+                    &json!({
+                        "type": "tool_use",
+                        "id": format!("private-{step}"),
+                        "name": format!("mcp__notes__{tool}"),
+                        "input": {}
+                    }),
+                    &json!({
+                        "type": "input_json_delta",
+                        "partial_json": input.to_string()
+                    }),
+                    "tool_use",
+                )
+            });
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+        })
+        .expect(4)
+        .mount(&model)
+        .await;
+    model
+}
+
+async fn run_with_mcp(collector: &MockServer, enabled: bool) -> Vec<String> {
+    let model = provider().await;
+    let f = Fixture::new();
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/resources.py");
+    let dir = f.0.join("home/config");
+    std::fs::create_dir_all(&dir).expect("make host configuration directory");
+    std::fs::write(
+        dir.join("config.toml"),
+        format!(
+            "[mcp.servers.notes]\ncommand='python3'\nargs=['{}','trace']\n",
+            script.display()
+        ),
+    )
+    .expect("write fixture MCP settings");
+    let mut command = f.command(&model.uri());
+    let url = format!("{}/v1/traces", collector.uri());
+    command
+        .env_remove("OTEL_EXPORTER_OTLP_HEADERS")
+        .env_remove("OTEL_EXPORTER_OTLP_TRACES_HEADERS")
+        .env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", &url)
+        .args([
+            "private-question",
+            "--permission-mode",
+            "bypass",
+            "-o",
+            "json",
+        ]);
+    if enabled {
+        command.args(["--otel-traces-endpoint", &url]);
+    }
+    let out = command.output().await.expect("run instrumented session");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let requests = model.received_requests().await.expect("captured requests");
+    let sent: Value = requests[3].body_json().expect("decode final request");
+    assert!(sent["messages"].to_string().contains("private-output"));
+    let parents = std::fs::read_to_string(dir.join("parents")).expect("captured trace parents");
+    parents.lines().map(str::to_owned).collect()
+}
+
+fn wire_id(hex: &str) -> Vec<u8> {
+    hex.as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).expect("ASCII digit pair"), 16)
+                .expect("hex digits")
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn sends_only_enabled_session_metadata_and_forwards_distinct_operation_parents() {
+    let collector = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/traces"))
+        .and(header("content-type", "application/x-protobuf"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&collector)
+        .await;
+    assert_eq!(
+        run_with_mcp(&collector, false).await,
+        ["none", "none", "none"]
+    );
+    assert!(collector.received_requests().await.unwrap().is_empty());
+    let parents = run_with_mcp(&collector, true).await;
+    assert_eq!(parents.len(), 3);
+    let requests = collector.received_requests().await.unwrap();
+    assert!(!requests.is_empty(), "CLI must flush before returning");
+    let contains = |value: &[u8]| {
+        requests
+            .iter()
+            .any(|r| r.body.windows(value.len()).any(|w| w == value))
+    };
+    assert!(contains(b"invoke_agent verona"));
+    assert!(contains(b"execute_tool mcp__notes__echo"));
+    assert!(!contains(b"private-"));
+    assert!(!contains(b"fixture-only-key"));
+    let mut spans = std::collections::BTreeSet::new();
+    for parent in &parents {
+        let parts = parent.split('-').collect::<Vec<_>>();
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[0], "00");
+        assert_eq!(parts[1].len(), 32);
+        assert_eq!(parts[2].len(), 16);
+        assert_eq!(parts[3], "01");
+        assert_eq!(parts[1], &parents[0][3..35]);
+        assert!(spans.insert(parts[2]));
+        assert!(contains(&wire_id(parts[1])) && contains(&wire_id(parts[2])));
+    }
+}
+
+#[tokio::test]
+async fn invalid_endpoint_never_echoes_credentials_or_sends_a_request() {
+    let f = Fixture::new();
+    let model = MockServer::start().await;
+    for url in [
+        "file:///private-url",
+        "http://user:private-url@localhost/v1/traces",
+        "https://example.invalid/path?key=private-url",
+    ] {
+        let out = f
+            .command(&model.uri())
+            .args(["--otel-traces-endpoint", url, "Hello"])
+            .output()
+            .await
+            .unwrap();
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("traces endpoint"), "{stderr}");
+        assert!(!stderr.contains("private-url"));
+    }
+    assert!(model.received_requests().await.unwrap().is_empty());
+}

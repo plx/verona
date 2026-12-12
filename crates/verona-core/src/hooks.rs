@@ -1,0 +1,218 @@
+//! Journal-backed host lifecycle hooks on the ordinary agent loop (#261).
+
+mod events;
+mod runner;
+
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
+
+use verona_content::block::ToolCallBlock;
+use verona_hooks::{Event, Point, Registry, Stop};
+use verona_model::{
+    apply::Payload,
+    id::{InvocationId, OperationId, Seq},
+    operation::{OperationSettled, OperationState},
+    refs::{ActorRef, EventRef},
+    session::{SealReason, SessionSealed},
+};
+
+use crate::{
+    r#loop::{AgentLoop, LoopError, LoopStop},
+    session::EventDraft,
+};
+
+#[derive(Debug)]
+pub(crate) struct Hooks {
+    fresh: bool,
+    registry: Option<Arc<Registry>>,
+    cursor: Seq,
+}
+
+impl Hooks {
+    pub(crate) const fn new(fresh: bool) -> Self {
+        Self {
+            fresh,
+            registry: None,
+            cursor: Seq::ZERO,
+        }
+    }
+
+    fn observes(&self, point: Point) -> bool {
+        self.registry
+            .as_ref()
+            .is_some_and(|r| r.matching(point).next().is_some())
+    }
+}
+
+impl AgentLoop {
+    /// Install host-provided hooks once, before submitting the first input.
+    /// Each new session emits a start event. Attaching to an existing epoch
+    /// observes only future activity. Replaying a journal runs no handlers.
+    ///
+    /// # Errors
+    /// Fails on repeated installation, a sealed session or a journal error.
+    pub async fn install_hooks(&mut self, registry: Registry) -> Result<(), LoopError> {
+        if self.hooks.registry.is_some() || self.session.state().session.is_sealed() {
+            return Err(LoopError::HookLifecycle(
+                "hooks already installed or session sealed",
+            ));
+        }
+        self.hooks.cursor = self.session.head();
+        self.hooks.registry = Some(Arc::new(registry));
+        if self.hooks.fresh {
+            let source = self.session.state().session.created_by;
+            self.notify(source, &mut Event::SessionStart).await?;
+        }
+        Ok(())
+    }
+
+    /// Orderly, terminal end of the session. Unlike a turn stop or dropping
+    /// a client, this runs end handlers and then seals the journal. Repeating
+    /// it on a sealed session has no effect. A failed handler is recorded and
+    /// cannot veto termination.
+    ///
+    /// # Errors
+    /// Rejects active invocations or outstanding operations and fails if the journal cannot record
+    /// the lifecycle or the final seal. If a previous end future was dropped,
+    /// verify the reported effect before calling [`Self::reconcile_end_handler`].
+    pub async fn end_session(&mut self) -> Result<(), LoopError> {
+        if self.session.state().session.is_sealed() {
+            return Ok(());
+        }
+        if self
+            .session
+            .state()
+            .invocations
+            .records()
+            .any(|i| crate::r#loop::is_active(i.status))
+        {
+            return Err(LoopError::HookLifecycle("an invocation is still active"));
+        }
+        self.require_settled_operations()?;
+        self.observe_hook_events().await?;
+        self.notify(None, &mut Event::SessionEnd).await?;
+        self.session.commit(vec![EventDraft::new(
+            self.session.next_id(),
+            ActorRef::Harness,
+            Payload::SessionSealed(SessionSealed {
+                reason: SealReason::Ended,
+                continued_as: None,
+            }),
+        )])?;
+        Ok(())
+    }
+
+    fn require_settled_operations(&mut self) -> Result<(), LoopError> {
+        let Some(op) = self.session.state().operations.outstanding().next() else {
+            return Ok(());
+        };
+        let operation_id = op.id;
+        if let Some(handler) = self.end_handlers()?.remove(&operation_id)
+            && matches!(
+                op.state,
+                OperationState::Running
+                    | OperationState::CancellationRequested
+                    | OperationState::Unknown
+            )
+        {
+            if let Some(draft) = crate::recovery::operation_outcome(&self.session, op)? {
+                self.session.commit(vec![draft])?;
+            }
+            return Err(LoopError::InterruptedEndHandler {
+                operation_id,
+                handler,
+            });
+        }
+        Err(LoopError::HookLifecycle("operations remain outstanding"))
+    }
+
+    /// Record the verified outcome of an interrupted session-end handler.
+    /// Then retry [`Self::end_session`] to finish any remaining handlers.
+    /// Never infer a failure or cancellation from a dropped future alone.
+    ///
+    /// # Errors
+    /// Rejects other operations, non-terminal outcomes and repeated settlement.
+    /// Fails if the journal cannot be read or the outcome cannot be recorded.
+    pub fn reconcile_end_handler(
+        &mut self,
+        operation_id: OperationId,
+        verified: OperationState,
+    ) -> Result<(), LoopError> {
+        if !self
+            .session
+            .state()
+            .operations
+            .get(operation_id)
+            .is_some_and(|op| op.state == OperationState::Unknown)
+            || !self.end_handlers()?.contains_key(&operation_id)
+        {
+            return Err(LoopError::HookLifecycle(
+                "expected an interrupted end handler",
+            ));
+        }
+        let settled = OperationSettled {
+            operation_id,
+            result_ref: None,
+        };
+        let payload = match verified {
+            OperationState::Completed => Payload::OperationCompleted(settled),
+            OperationState::Failed => Payload::OperationFailed(settled),
+            OperationState::Cancelled => Payload::OperationCancelled(settled),
+            _ => {
+                return Err(LoopError::HookLifecycle(
+                    "the end handler outcome must be settled",
+                ));
+            }
+        };
+        self.session.commit(vec![EventDraft::new(
+            self.session.next_id(),
+            ActorRef::Harness,
+            payload,
+        )])?;
+        Ok(())
+    }
+
+    pub(crate) async fn observe_stop(&mut self, stop: &LoopStop) -> Result<(), LoopError> {
+        let reason = match stop {
+            LoopStop::EndTurn => Stop::EndTurn,
+            LoopStop::Stopped(_) => Stop::Provider,
+            LoopStop::Interrupted => Stop::Interrupted,
+            LoopStop::IterationLimit => Stop::IterationLimit,
+            LoopStop::BudgetLimit(_) => Stop::BudgetLimit,
+        };
+        self.notify(None, &mut Event::Stop { reason }).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn before_tool_hooks(
+        &mut self,
+        calls: &mut Cow<'_, [ToolCallBlock]>,
+        invocation_id: InvocationId,
+        cause: EventRef,
+        refusals: &mut BTreeMap<usize, String>,
+    ) -> Result<(), LoopError> {
+        if !self.hooks.observes(Point::BeforeTool) {
+            return Ok(());
+        }
+        for i in 0..calls.len() {
+            if self.steering.interrupted() {
+                break;
+            }
+            let mut event = Event::BeforeTool {
+                invocation_id,
+                call: calls[i].clone(),
+            };
+            if let Some(reason) = self.notify(Some(cause), &mut event).await? {
+                refusals.entry(i).or_insert(reason);
+            }
+            if let Event::BeforeTool { call, .. } = event
+                && call.arguments != calls[i].arguments
+            {
+                calls.to_mut()[i].arguments = call.arguments;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

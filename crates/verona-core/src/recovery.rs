@@ -98,7 +98,10 @@ fn owner(op: &OperationRecord) -> Attribution {
     }
 }
 
-fn operation_outcome(s: &Session, op: &OperationRecord) -> Result<Option<EventDraft>, LoopError> {
+pub(crate) fn operation_outcome(
+    s: &Session,
+    op: &OperationRecord,
+) -> Result<Option<EventDraft>, LoopError> {
     let payload = match op.state {
         OperationState::Requested => Payload::OperationCancelled(OperationSettled {
             operation_id: op.id,

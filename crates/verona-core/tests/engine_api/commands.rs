@@ -10,6 +10,7 @@ use verona_permissions::rule::{Layer, Rule, ToolSelector};
 use verona_testkit::scripted::Matcher;
 
 mod decision_evaluation;
+mod telemetry;
 
 const REVIEW: &str = "---\ndescription: Review one branch\nrole: reviewer\ncapabilities: [guide]\ntool_grants: [change]\nresult_contract: {type: object, required: [passed], properties: {passed: {type: boolean}}}\n---\nReview {{ args[0] }}.";
 

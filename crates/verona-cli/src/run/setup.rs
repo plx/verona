@@ -152,7 +152,7 @@ async fn builder(
         builder = builder.with_commands(crate::commands::registry(&layout, &cwd, claude));
     }
     Ok((
-        builder
+        trace_sessions(builder, logging)?
             .with_archive_tools()
             .with_child_tools(profiles)
             .roles(providers.registry)
@@ -321,6 +321,15 @@ fn catalog(
             )?
         },
     )
+}
+
+fn trace_sessions(builder: EngineBuilder, logging: &LoggingArgs) -> Result<EngineBuilder> {
+    let exporter = logging
+        .otel_traces_endpoint
+        .as_deref()
+        .map(verona_telemetry::export::Exporter::otlp)
+        .transpose()?;
+    Ok(builder.telemetry(exporter))
 }
 
 fn provider_logging(

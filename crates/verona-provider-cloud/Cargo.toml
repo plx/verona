@@ -8,7 +8,42 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+bedrock = [
+    "dep:aws-config",
+    "dep:aws-sdk-bedrockruntime",
+    "dep:aws-smithy-eventstream",
+    "dep:aws-smithy-types",
+    "dep:futures",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:verona-catalog",
+    "dep:verona-provider",
+    "dep:verona-provider-anthropic",
+]
+
 [dependencies]
+aws-config = { workspace = true, optional = true }
+aws-sdk-bedrockruntime = { workspace = true, optional = true }
+aws-smithy-eventstream = { workspace = true, optional = true }
+aws-smithy-types = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+verona-catalog = { workspace = true, optional = true }
+verona-provider = { workspace = true, optional = true }
+verona-provider-anthropic = { workspace = true, optional = true }
+
+[dev-dependencies]
+base64 = { workspace = true }
+proptest = { workspace = true }
+verona-content = { workspace = true }
+wiremock = { workspace = true }
+
+[[test]]
+name = "bedrock"
+required-features = ["bedrock"]
 
 [lints]
 workspace = true
