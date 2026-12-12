@@ -181,8 +181,11 @@ impl ToolStubs {
     /// Python declarations for the checker. These are never executed.
     #[must_use]
     pub fn declarations(&self) -> String {
-        let mut source =
-            String::from("from typing import Any, Literal, Never, NotRequired, TypedDict\n");
+        // The worker targets Python 3.14. Its typing_extensions stubs
+        // include the PEP 728 backport used for open dictionaries.
+        let mut source = String::from(
+            "from typing import Any, Literal, Never, NotRequired\nfrom typing_extensions import TypedDict\n",
+        );
         for stub in self.functions.values() {
             source.push_str(&stub.declaration);
         }

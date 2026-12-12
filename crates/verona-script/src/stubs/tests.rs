@@ -266,7 +266,7 @@ fn typed_results_and_map_arguments_are_rendered_without_leaking_descriptions() {
     assert_eq!(
         declaration,
         concat!(
-            "_tool_query_0 = TypedDict(\"_tool_query_0\", {\"page\": NotRequired[int], \"rows\": list[str]})\n",
+            "_tool_query_0 = TypedDict(\"_tool_query_0\", {\"page\": NotRequired[int], \"rows\": list[str]}, extra_items=Any)\n",
             "async def tool_query(*, extra: bool = ..., **extra_: int) -> _tool_query_0: ...\n"
         )
     );
@@ -278,6 +278,28 @@ fn typed_results_and_map_arguments_are_rendered_without_leaking_descriptions() {
         tree.checked_name("tool_query", &json!({"items":"1"}))
             .is_err()
     );
+}
+
+#[test]
+fn dictionary_stubs_allow_pattern_keys_and_the_schema_checks_their_names_and_values() {
+    let tree = build(json!({
+        "type":"object",
+        "properties":{"from":{"type":"string"}},
+        "required":["from"],
+        "patternProperties":{"^tag-":{"type":"integer"}},
+        "additionalProperties":false
+    }));
+    assert!(tree.declarations().contains("extra_items=Any"));
+    assert!(
+        tree.checked_name("tool_read", &json!({"from":"a","tag-n":5}))
+            .is_ok()
+    );
+    for invalid in [
+        json!({"from":"a","other":5}),
+        json!({"from":"a","tag-n":"5"}),
+    ] {
+        assert!(tree.checked_name("tool_read", &invalid).is_err());
+    }
 }
 
 #[test]
@@ -469,6 +491,63 @@ mod worker {
         assert!(
             matches!(next.resume(HostReply::Value(json!(true))).unwrap(), Step::Complete(answer) if answer == json!(true))
         );
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Monty worker"]
+    fn open_dictionaries_allow_extra_keys_while_checking_each_known_and_extra_type() {
+        for extra in [
+            None,
+            Some(json!(true)),
+            Some(json!({"type":"integer"})),
+            Some(json!(false)),
+        ] {
+            let mut object = json!({
+                "type":"object",
+                "properties":{"name":{"type":"string"}},
+                "required":["name"]
+            });
+            if let Some(value) = &extra {
+                object["additionalProperties"] = value.clone();
+            }
+            let nested = json!({
+                "type":"object","properties":{"item":object},"required":["item"]
+            });
+            let mut positional = object;
+            positional["properties"]["from"] = json!({"type":"string"});
+            for (schema, prefix) in [(nested, "item="), (positional, "")] {
+                let typed = runtime().with_stubs(build(schema));
+                let call = |fields: &str| format!("await tool_read({prefix}{{{fields}}})");
+                let first = call("'name':'a'");
+                let valid = call("'name':'a','count':3");
+                let result = typed.start(&valid, LIMITS);
+                if extra == Some(json!(false)) {
+                    assert!(matches!(result, Err(RuntimeError::Script(_))), "{result:?}");
+                } else {
+                    let Step::Suspended(pending) = result.unwrap() else {
+                        panic!("expected a tool request")
+                    };
+                    let args = pending.call().arguments;
+                    let item = if prefix.is_empty() {
+                        args
+                    } else {
+                        &args["item"]
+                    };
+                    assert_eq!(item, &json!({"name":"a","count":3}));
+                }
+                for invalid in [call("'name':3"), call("'count':3")] {
+                    let result = typed.start(&format!("{first}\n{invalid}"), LIMITS);
+                    assert!(matches!(result, Err(RuntimeError::Script(_))), "{result:?}");
+                }
+                let other = call("'name':'a','count':'wrong type for int'");
+                let result = typed.start(&format!("{first}\n{other}"), LIMITS);
+                if matches!(extra, Some(Value::Object(_) | Value::Bool(false))) {
+                    assert!(matches!(result, Err(RuntimeError::Script(_))), "{result:?}");
+                } else {
+                    assert!(matches!(result, Ok(Step::Suspended(_))), "{result:?}");
+                }
+            }
+        }
     }
 
     #[test]

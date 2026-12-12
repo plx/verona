@@ -63,6 +63,13 @@ identifier. An object with non-keyword fields such as `from` or
 JSON keys. The checker sees all declarations. The script sees no generated
 Python implementation and runs no schema descriptions.
 
+For nested and positional dictionaries, the generated declarations use
+the [TypedDict backport](https://typing-extensions.readthedocs.io/en/latest/#typing_extensions.TypedDict).
+Extra keys are allowed by default. An `additionalProperties` schema types
+their values, while `false` closes the dictionary. Pattern keys are checked
+by the original JSON Schema validator. These declarations run only in the
+worker's type checker and require no Python packages on the host.
+
 Install the snapshot with `runtime.with_stubs(stubs)`. Monty checks the
 entire script before the first operation, so a bad argument in a later
 line can prevent an earlier call. The adapter maps checked calls back to

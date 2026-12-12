@@ -45,6 +45,7 @@ struct Object<'a> {
     fields: BTreeMap<&'a str, &'a Value>,
     required: BTreeSet<&'a str>,
     extra: Option<&'a Value>,
+    patterns: bool,
 }
 
 impl<'a> Object<'a> {
@@ -62,6 +63,20 @@ impl<'a> Object<'a> {
         }
         if let Some(extra) = schema.get("additionalProperties") {
             self.extra = Some(extra);
+        }
+        self.patterns |= schema
+            .get("patternProperties")
+            .and_then(Value::as_object)
+            .is_some_and(|patterns| !patterns.is_empty());
+    }
+
+    fn additional(&self) -> &'a Value {
+        // A pattern can permit a key even in an otherwise closed object.
+        // Only the original validator can assign a type by a key regex.
+        if self.patterns {
+            &Value::Bool(true)
+        } else {
+            self.extra.unwrap_or(&Value::Bool(true))
         }
     }
 }
@@ -91,12 +106,12 @@ impl Writer<'_> {
             };
             params.push(format!("{key}: {annotation}{default}"));
         }
-        if object.extra != Some(&Value::Bool(false)) {
+        if object.additional() != &Value::Bool(false) {
             let mut name = "extra".to_owned();
             while object.fields.contains_key(name.as_str()) {
                 name.push('_');
             }
-            let annotation = self.annotation(object.extra.unwrap_or(&Value::Null));
+            let annotation = self.annotation(object.additional());
             params.push(format!("**{name}: {annotation}"));
         }
         params.join(", ")
@@ -157,7 +172,7 @@ impl Writer<'_> {
 
     fn dictionary(&mut self, object: &Object<'_>) -> String {
         if object.fields.is_empty() {
-            let value = self.annotation(object.extra.unwrap_or(&Value::Null));
+            let value = self.annotation(object.additional());
             return format!("dict[str, {value}]");
         }
         let mut fields = Vec::new();
@@ -172,11 +187,17 @@ impl Writer<'_> {
             // unquoted property name or schema description into Python.
             fields.push(format!("{}: {ty}", Value::from(*key)));
         }
+        // A bare TypedDict rejects extra keys in a literal. JSON Schema
+        // allows arbitrary values by default and may type the extra keys.
+        let extra = match object.additional() {
+            Value::Bool(false) => String::new(),
+            schema => format!(", extra_items={}", self.annotation(schema)),
+        };
         let name = format!("_{}_{}", self.function, self.next);
         self.next += 1;
         writeln!(
             self.text,
-            "{name} = TypedDict(\"{name}\", {{{}}})",
+            "{name} = TypedDict(\"{name}\", {{{}}}{extra})",
             fields.join(", ")
         )
         .expect("writing to a String cannot fail");
