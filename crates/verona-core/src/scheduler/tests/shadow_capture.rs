@@ -1,5 +1,7 @@
 //! Approval shadows through the live scheduler, including cold replay (#269).
 
+mod goals;
+
 use super::*;
 use crate::decisions::{Backend, Disposition as Use, Record, records};
 use verona_decision::{

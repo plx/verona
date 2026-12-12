@@ -43,8 +43,9 @@
 
 use std::fmt::Display;
 
-use tracing::Span;
 use tracing::field::Empty;
+use tracing::subscriber::NoSubscriber;
+use tracing::{Dispatch, Span};
 
 /// Span names.
 pub mod names {
@@ -137,6 +138,12 @@ impl Outcome {
 
 /// Opens the `session` span as a root, independent of other active writers.
 pub fn session_span(session_id: impl Display) -> Span {
+    // With a single scoped subscriber, tracing may cache the first
+    // thread's interest for everyone. An unrelated, unsubscribed writer
+    // must not register this callsite or inherit an enabled root.
+    if tracing::dispatcher::get_default(Dispatch::is::<NoSubscriber>) {
+        return Span::none();
+    }
     tracing::info_span!(parent: None, "session", session_id = %session_id)
 }
 
