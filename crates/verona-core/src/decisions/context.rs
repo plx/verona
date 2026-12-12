@@ -6,13 +6,17 @@ use verona_content::item::Role;
 use verona_decision::question::{DecisionState, Keep};
 use verona_model::{
     id::{AttemptId, EpochId, InvocationId, OperationId, RevisionId, SessionId},
-    refs::{EventRef, SourceRef},
+    refs::{EntryRef, EventRef, SourceRef},
 };
+use verona_permissions::provenance::Observations;
 use verona_provider::event::DecodedResponse;
 use verona_store::objects::Digest;
 
 use super::{Error, Session, hash};
-use crate::{prepare::sequence, scope_tools::materialize::StoreMaterializer};
+use crate::{
+    prepare::{selected_observations, sequence},
+    scope_tools::materialize::StoreMaterializer,
+};
 
 /// The thing being considered. Tool proposals are always observational. Their
 /// operation identity is allocated before the scheduler asks for approval.
@@ -123,6 +127,10 @@ pub struct Context {
     pub omitted_blocks: usize,
     /// A referenced object, scope projection or selected target is unavailable.
     pub unavailable: bool,
+    /// Selected observations or their summaries limit the answer to evidence.
+    /// Older datasets did not record this flag. Replay never reruns a decision.
+    #[serde(default, skip_serializing_if = "super::is_default")]
+    pub untrusted: bool,
 }
 
 impl Context {
@@ -136,8 +144,30 @@ impl Context {
         }
         let mut transcript = String::new();
         let mut omitted = 0;
-        let segments = sequence::materialize(&path.entries(), path.epoch_id(), &materializer);
+        let entries = path.entries();
+        let segments = sequence::materialize(&entries, path.epoch_id(), &materializer);
         let unavailable = segments.is_err();
+        // Classify the same selected rows as invocation preparation before
+        // rendering flattens tool results, strips blocks or promotes a target.
+        // Keep entry provenance too, including summaries of archived evidence.
+        let direct = Observations::in_items(
+            segments
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|item| &item.request.item),
+        );
+        let mut sources: Vec<_> = entries
+            .into_iter()
+            .zip(segments.iter().flatten())
+            .filter(|(_, items)| !items.is_empty())
+            .map(|(entry, _)| SourceRef::Entry {
+                entry: EntryRef {
+                    session_id: s.id(),
+                    entry_id: entry.id(),
+                },
+            })
+            .collect();
         let mut missing_target = matches!(subject, Subject::Invocation { .. });
         for item in segments.into_iter().flatten().flatten() {
             let request = item.request;
@@ -164,6 +194,7 @@ impl Context {
                 blocks = vec![serde_json::json!({"target_invocation":invocation_id})];
                 missing_target = false;
             }
+            sources.extend(item.sources);
             let row = (request.source.as_str(), request.item.role, blocks);
             transcript.push_str(&serde_json::to_string(&row)?);
             transcript.push('\n');
@@ -177,6 +208,7 @@ impl Context {
             state,
             omitted_blocks: omitted,
             unavailable: unavailable || missing_target || target_cut,
+            untrusted: selected_observations(s, &sources, Some(direct)) == Observations::Present,
         })
     }
 }
