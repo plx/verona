@@ -118,6 +118,13 @@ pub struct ExportRef {
     pub descriptor_ref: ObjectRef,
 }
 
+impl ExportRef {
+    /// Session-owned, private decision evidence (#255). Only the harness can
+    /// produce these records. A model can pick any open export kind, so the
+    /// kind alone does not establish provenance.
+    pub const DECISION_DATASET: &'static str = "verona.decision.v1";
+}
+
 /// A variant of an open set that this version does not know (spec 3.2).
 ///
 /// It keeps the whole JSON object it was read from and writes the same

@@ -1,1 +1,478 @@
-//! Stub owned by #255: Decision points in the engine.
+//! Configured decision points and their durable consultation records (#255).
+//!
+//! A host can call [`Registry::consult`] synchronously with its session writer,
+//! or hand a [`Prepared`] to a worker. Only [`Completed::commit`] can release
+//! an answer. It checks the current subject and relevant journal state again.
+//! The return value is advice for an ordinary decision point. A tool proposal
+//! is always observational. No answer or escalation grants authority.
+//!
+//! The engine uses two private, self-contained dataset records (spec 3.2,
+//! 9.5, 17). A prepared input without a completion stays incomplete after a
+//! crash. Replay reads immutable objects and never repeats a request.
+
+mod context;
+mod journal;
+#[cfg(test)]
+mod tests;
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
+use verona_decision::{
+    answer::DecisionAnswer,
+    backend::DecisionBackend,
+    eval::run::{Observation, Status},
+    mode::{DecisionPointKey, DecisionPolicy},
+    question::{DEFAULT_STATE_CHARS, DecisionQuestion},
+    subq::{MODEL, SubqBackend},
+};
+use verona_model::{
+    id::{PolicyId, Seq},
+    refs::EventRef,
+};
+use verona_provider::adapter::CancelToken;
+use verona_store::objects::Digest;
+
+use crate::session::{Clock, Session, SessionError};
+
+pub use context::{Boundary, Context, Subject};
+pub use journal::{Record, records};
+
+/// Errors setting up or durably recording a consultation. A provider failure
+/// is recorded as an ordinary escalation instead.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Host decision settings failed validation.
+    #[error(transparent)]
+    Settings(#[from] verona_config::load::ConfigError),
+    /// An unknown decision point, backend, or invalid setting.
+    #[error("invalid decision configuration for {0}")]
+    Configuration(String),
+    /// A live context is required to freeze a question.
+    #[error("no selected context for this decision")]
+    NoContext,
+    /// The invocation is not present in the owning session.
+    #[error("unknown invocation for this decision")]
+    UnknownInvocation,
+    /// The scheduler already recorded the authority decision on this tool.
+    #[error("this operation already has a recorded request")]
+    AlreadyRequested,
+    /// A different session cannot accept this result.
+    #[error("decision belongs to another session")]
+    WrongSession,
+    /// The immutable record could not be serialized or decoded.
+    #[error("decision data: {0}")]
+    Data(#[from] serde_json::Error),
+    /// The journal or object store failed.
+    #[error(transparent)]
+    Session(#[from] SessionError),
+    /// A descriptor could not be read.
+    #[error(transparent)]
+    Object(#[from] crate::controls::SettingsError),
+}
+
+fn hash(value: &impl Serialize) -> Result<Digest, Error> {
+    Ok(Digest::of(&serde_json::to_vec(value)?))
+}
+
+/// One resolved, credential-free configuration entry. The host supplies
+/// an already configured backend separately. No provider is enabled by default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Point {
+    /// Versioned identity of the host policy making this decision.
+    pub policy_id: PolicyId,
+    /// Mode and confidence threshold for an ordinary decision.
+    pub policy: DecisionPolicy,
+    /// Exact [`DecisionBackend::name`] of the implementation and model.
+    pub backend: String,
+    /// Version of the question's instructions and options.
+    pub prompt_version: String,
+    /// Total body characters, defaulting to 12,000.
+    #[serde(default = "default_chars")]
+    pub max_chars: usize,
+    /// Upper bound on queue and service time together.
+    pub timeout_ms: u32,
+    /// Record the candidate without releasing its answer.
+    #[serde(default)]
+    pub shadow: bool,
+}
+
+fn default_chars() -> usize {
+    DEFAULT_STATE_CHARS
+}
+
+/// An explicitly provided implementation. The Snap adapter exposes richer
+/// transport evidence than the portable typed response.
+#[derive(Clone, Debug)]
+pub enum Backend {
+    /// Any implementation of the standard decision interface.
+    Portable(Arc<dyn DecisionBackend>),
+    /// Pinned Snap transport with sanitized wire data and usage.
+    Snap(Arc<SubqBackend>),
+}
+
+impl Backend {
+    fn name(&self) -> &str {
+        match self {
+            Self::Portable(backend) => backend.name(),
+            Self::Snap(backend) => backend.name(),
+        }
+    }
+
+    fn model(&self) -> &str {
+        match self {
+            Self::Portable(backend) => backend.name(),
+            Self::Snap(_) => MODEL,
+        }
+    }
+}
+
+/// Immutable configuration, keyed by decision point. Construct once from
+/// resolved settings, independent of any credentials or files read on replay.
+#[derive(Clone, Debug, Default)]
+pub struct Registry {
+    points: BTreeMap<DecisionPointKey, (Point, Backend)>,
+}
+
+/// Exact preparation, persisted before consulting the backend.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    /// Stable key from the configuration.
+    pub point: DecisionPointKey,
+    /// Effective policy, thresholds and model selection.
+    pub config: Point,
+    /// Requested model, including the pinned revision where known.
+    pub model: String,
+    /// Version of the context renderer.
+    pub builder_version: String,
+    /// Last event applied before capturing the decision.
+    pub through_seq: Seq,
+    /// Live context, controls, grants and inbox identity.
+    pub boundary: Boundary,
+    /// Exact subject, including original tool arguments when present.
+    pub subject: Subject,
+    /// Retained sections and any omissions.
+    pub context: Context,
+    /// BLAKE3 of the exact rendered state bytes.
+    pub state_hash: Digest,
+    /// Instructions and ordered options.
+    pub question: DecisionQuestion,
+    /// BLAKE3 of the ordered question array, as in offline evaluation.
+    pub questions_hash: Digest,
+}
+
+/// How the candidate was treated. A recorded answer may be useful for
+/// analysis even when the engine could not use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    /// A current, sufficiently confident answer at an ordinary point.
+    Used,
+    /// A valid answer below the configured threshold.
+    BelowThreshold,
+    /// No valid, on-time prediction. See the observation's status.
+    Unavailable,
+    /// A cap or an unavailable block prevented a complete representation.
+    Incomplete,
+    /// The caller, controls, inbox or action changed while waiting.
+    Stale,
+    /// Observation only, regardless of confidence.
+    Shadow,
+}
+
+/// A terminal record. Only [`Self::answer`] returns usable advice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResultRecord {
+    /// The preparation event. The journal also preserves this causal edge.
+    pub prepared: EventRef,
+    /// Typed response and sanitized transport evidence, separately from use.
+    pub observation: Observation,
+    /// Whether this answer was used and why.
+    pub disposition: Disposition,
+}
+
+impl ResultRecord {
+    /// The admitted answer, or `None` for every escalation and observation.
+    #[must_use]
+    pub fn answer(&self) -> Option<&DecisionAnswer> {
+        if self.disposition != Disposition::Used {
+            return None;
+        }
+        self.observation.response.as_ref()?.answers.first()
+    }
+}
+
+impl Registry {
+    /// Read `decision.points` from host settings. A project cannot opt its
+    /// users into a provider or lower their configured threshold. Only the
+    /// supplied backends can be selected.
+    ///
+    /// # Errors
+    /// Invalid host configuration or any error from [`Self::new`].
+    pub fn from_config(
+        config: &verona_config::load::Config,
+        backends: impl IntoIterator<Item = Backend>,
+    ) -> Result<Self, Error> {
+        #[derive(Default, Deserialize)]
+        struct Settings {
+            #[serde(default)]
+            points: BTreeMap<DecisionPointKey, Point>,
+        }
+        let settings = config
+            .host_settings()?
+            .section::<Settings>("decision")?
+            .unwrap_or_default();
+        Self::new(settings.points, backends)
+    }
+
+    /// Resolve configured points against named, host-provided backends.
+    ///
+    /// # Errors
+    /// Rejects duplicate backend names, unresolved points or invalid limits.
+    pub fn new(
+        config: BTreeMap<DecisionPointKey, Point>,
+        backends: impl IntoIterator<Item = Backend>,
+    ) -> Result<Self, Error> {
+        let mut by_name = BTreeMap::new();
+        for backend in backends {
+            let name = backend.name().to_owned();
+            if name.trim().is_empty() || by_name.insert(name.clone(), backend).is_some() {
+                return Err(Error::Configuration(name));
+            }
+        }
+        let mut points = BTreeMap::new();
+        for (key, point) in config {
+            let Some(backend) = by_name.get(&point.backend) else {
+                return Err(Error::Configuration(key.to_string()));
+            };
+            if point.max_chars == 0
+                || point.timeout_ms == 0
+                || point.prompt_version.trim().is_empty()
+            {
+                return Err(Error::Configuration(key.to_string()));
+            }
+            points.insert(key, (point, backend.clone()));
+        }
+        Ok(Self { points })
+    }
+
+    /// Freeze one point's live input and durably record it. A worker may run
+    /// the returned request without borrowing the session or its writer.
+    ///
+    /// # Errors
+    /// Rejects unknown points or stale identities, or a failed journal write.
+    pub fn prepare(
+        &self,
+        session: &mut Session,
+        point: &str,
+        subject: &Subject,
+        question: DecisionQuestion,
+    ) -> Result<Prepared, Error> {
+        let (key, (config, backend)) = self
+            .points
+            .get_key_value(point)
+            .ok_or_else(|| Error::Configuration(point.to_owned()))?;
+        if subject
+            .operation()
+            .is_some_and(|id| session.state().operations.get(id).is_some())
+        {
+            return Err(Error::AlreadyRequested);
+        }
+        let boundary = Boundary::capture(session, subject)?;
+        let context = Context::capture(session, subject, config.max_chars)?;
+        let request = Request {
+            point: key.clone(),
+            config: config.clone(),
+            model: backend.model().to_owned(),
+            builder_version: "live-context-v1".into(),
+            through_seq: session.head(),
+            boundary,
+            subject: subject.clone(),
+            state_hash: Digest::of(context.state.render().as_bytes()),
+            context,
+            questions_hash: hash(&[&question])?,
+            question,
+        };
+        let event = journal::prepare(session, &request)?;
+        Ok(Prepared {
+            request,
+            event,
+            backend: backend.clone(),
+            clock: session.env().clock.clone(),
+            queued: Instant::now(),
+            cancelled: session.state().controls.cancellation.is_some(),
+        })
+    }
+
+    /// Consult and record one point while the caller owns the session writer.
+    /// For background observation use [`Self::prepare`] and commit separately.
+    ///
+    /// # Errors
+    /// As for [`Self::prepare`] and [`Completed::commit`].
+    pub async fn consult(
+        &self,
+        session: &mut Session,
+        point: &str,
+        subject: &Subject,
+        question: DecisionQuestion,
+        cancel: &CancelToken,
+    ) -> Result<ResultRecord, Error> {
+        self.prepare(session, point, subject, question)?
+            .run(cancel)
+            .await?
+            .commit(session, subject)
+    }
+}
+
+/// A single-use durable preparation. Dropping it leaves an incomplete record.
+#[derive(Debug)]
+pub struct Prepared {
+    request: Request,
+    event: EventRef,
+    backend: Backend,
+    clock: Arc<dyn Clock>,
+    queued: Instant,
+    cancelled: bool,
+}
+
+/// A worker result awaiting revalidation by the originating session writer.
+#[derive(Debug)]
+pub struct Completed {
+    request: Request,
+    record: ResultRecord,
+    deadline: Instant,
+    cancel: CancelToken,
+}
+
+impl Prepared {
+    /// Identity of this preparation, available even if the worker is lost.
+    #[must_use]
+    pub const fn id(&self) -> EventRef {
+        self.event
+    }
+
+    /// Query a backend within the configured deadline. Cancellation, timeouts,
+    /// missing content and provider errors all produce a record for the writer.
+    ///
+    /// # Errors
+    /// Only encoding transport evidence can fail. No answer is released here.
+    pub async fn run(self, cancel: &CancelToken) -> Result<Completed, Error> {
+        let id = self.event.event_id.to_string();
+        let deadline =
+            self.queued + Duration::from_millis(u64::from(self.request.config.timeout_ms));
+        let start = Instant::now();
+        let started_ms = millis(&*self.clock);
+        let mut observation = if self.cancelled || cancel.is_cancelled() {
+            Observation::empty(id, Status::Cancelled)
+        } else if self.request.context.unavailable {
+            Observation::empty(id, Status::Skipped)
+        } else if start >= deadline {
+            Observation::empty(id, Status::Timeout)
+        } else {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => Observation::empty(id.clone(), Status::Cancelled),
+                () = tokio::time::sleep_until(deadline) => Observation::empty(id.clone(), Status::Timeout),
+                evidence = self.ask(&id, cancel) => evidence?,
+            }
+        };
+        observation.started_ms = started_ms;
+        observation.ended_ms = millis(&*self.clock);
+        observation.queued = start.saturating_duration_since(self.queued);
+        observation.elapsed = start.elapsed();
+        Ok(Completed {
+            request: self.request,
+            record: ResultRecord {
+                prepared: self.event,
+                observation,
+                disposition: Disposition::Unavailable,
+            },
+            deadline,
+            cancel: cancel.clone(),
+        })
+    }
+
+    async fn ask(&self, id: &str, cancel: &CancelToken) -> Result<Observation, Error> {
+        let state = &self.request.context.state;
+        let questions = std::slice::from_ref(&self.request.question);
+        match &self.backend {
+            Backend::Portable(backend) => {
+                Ok(Observation::query(id, backend.as_ref(), state, questions).await)
+            }
+            Backend::Snap(backend) => Ok(Observation::from_snap(
+                id,
+                backend.evaluate(state, questions, cancel).await,
+            )?),
+        }
+    }
+}
+
+fn millis(clock: &dyn Clock) -> u64 {
+    clock.now().as_millis().try_into().unwrap_or_default()
+}
+
+impl Completed {
+    /// Recheck the current subject, policy inputs, cancellation and deadline.
+    /// Commit the observation before returning any usable answer. If another
+    /// writer wins the append race no advice is returned.
+    ///
+    /// # Errors
+    /// Rejects another session, a failed catch-up or a failed expected-head
+    /// append. An input without a result stays visible in the journal.
+    pub fn commit(
+        mut self,
+        session: &mut Session,
+        current: &Subject,
+    ) -> Result<ResultRecord, Error> {
+        if self.record.prepared.session_id != session.id() {
+            return Err(Error::WrongSession);
+        }
+        session.catch_up()?;
+        self.record.disposition = self.disposition(session, current)?;
+        journal::complete(session, &self.request, &self.record)?;
+        Ok(self.record)
+    }
+
+    fn disposition(&self, session: &Session, current: &Subject) -> Result<Disposition, Error> {
+        let request = &self.request;
+        if current != &request.subject
+            || current
+                .operation()
+                .is_some_and(|id| session.state().operations.get(id).is_some())
+            || Boundary::capture(session, current)? != request.boundary
+        {
+            return Ok(Disposition::Stale);
+        }
+        if request.context.unavailable
+            || request.context.state.is_truncated()
+            || request.context.omitted_blocks > 0
+        {
+            return Ok(Disposition::Incomplete);
+        }
+        let obs = &self.record.observation;
+        if obs.status != Status::Answered {
+            return Ok(Disposition::Unavailable);
+        }
+        if self.cancel.is_cancelled() || Instant::now() >= self.deadline {
+            return Ok(Disposition::Stale);
+        }
+        if request.config.shadow || current.operation().is_some() {
+            return Ok(Disposition::Shadow);
+        }
+        let Some(answer) = obs.response.as_ref().and_then(|r| r.answers.first()) else {
+            return Ok(Disposition::Unavailable);
+        };
+        if request
+            .config
+            .policy
+            .resolve(&request.question, Ok(answer.clone()))
+            .is_use()
+        {
+            Ok(Disposition::Used)
+        } else {
+            Ok(Disposition::BelowThreshold)
+        }
+    }
+}
