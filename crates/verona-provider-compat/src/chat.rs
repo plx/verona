@@ -5,6 +5,7 @@
 //! Only text and function calls are assumed portable across deployments.
 
 mod decode;
+pub mod local;
 mod lower;
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,7 @@ pub struct ChatClient {
     http: HttpClient,
     endpoint: Url,
     headers: HeaderMap,
+    local: Option<local::LocalServer>,
 }
 
 impl ChatClient {
@@ -106,6 +108,7 @@ impl ChatClient {
             http,
             endpoint,
             headers: HeaderMap::new(),
+            local: None,
         })
     }
 
@@ -184,7 +187,11 @@ impl ChatClient {
 
 impl ProviderAdapter for ChatClient {
     fn info(&self) -> AdapterInfo {
-        AdapterInfo::new(&self.provider, "chat-completions-v1")
+        AdapterInfo::new(
+            &self.provider,
+            self.local
+                .map_or("chat-completions-v1", local::LocalServer::version),
+        )
     }
     fn capabilities(&self, _: &ModelId) -> Capabilities {
         Capabilities::default()
@@ -199,7 +206,7 @@ impl ProviderAdapter for ChatClient {
         Some(scope)
     }
     fn lower(&self, input: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        lower::request(input, self.info())
+        lower::request(input, self.info(), self.local)
     }
     fn stream(
         &self,
@@ -210,6 +217,7 @@ impl ProviderAdapter for ChatClient {
         let request = self.request(&input, &credentials);
         let budget = TokenBudget::for_request(&input);
         let provider = self.provider.clone();
+        let local = self.local;
         let http = self.http.clone();
         let open = async move {
             let response = {
@@ -219,7 +227,7 @@ impl ProviderAdapter for ChatClient {
                     Either::Right((result, _)) => result.map_err(http_error)?,
                 }
             };
-            let decoder = decode::Decoder::new(response.request_id().map(str::to_owned));
+            let decoder = decode::Decoder::new(response.request_id().map(str::to_owned), local);
             Ok(decoded_stream(
                 decoder,
                 response.into_byte_stream().map_err(http_error),

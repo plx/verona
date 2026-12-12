@@ -6,3 +6,4 @@
 pub mod git;
 pub mod journal;
 pub mod snapshot;
+pub mod worktree;

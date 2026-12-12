@@ -1,0 +1,52 @@
+{
+  "ollama": [
+    {"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null},
+    {"index":0,"delta":{"content":"","reasoning":"private text"},"finish_reason":null},
+    {"index":0,"delta":{},"finish_reason":"stop"}
+  ],
+  "llama-cpp": [
+    {"index":0,"delta":{"role":"assistant","content":null},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-0","type":"function","function":{"name":"get_time","arguments":"{"}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":null},
+    {"index":0,"delta":{},"finish_reason":"tool_calls"}
+  ],
+  "lm-studio-single": [
+    {"index":0,"delta":{"role":"assistant","content":"Lo"},"finish_reason":null},
+    {"index":0,"delta":{"content":"ok"},"finish_reason":null},
+    {"index":0,"delta":{"content":"ing"},"finish_reason":null},
+    {"index":0,"delta":{"content":" up"},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-0","type":"function","function":{"name":"get_current_date","arguments":""}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"{}"}}]},"finish_reason":null},
+    {"index":0,"delta":{"content":"…"},"finish_reason":null},
+    {"index":0,"delta":{},"finish_reason":"stop"}
+  ],
+  "lm-studio-pair": [
+    {"index":0,"delta":{"role":"assistant","content":"Lo"},"finish_reason":null},
+    {"index":0,"delta":{"content":"ok"},"finish_reason":null},
+    {"index":0,"delta":{"content":"ing"},"finish_reason":null},
+    {"index":0,"delta":{"content":" up"},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-0","type":"function","function":{"name":"get_current_date","arguments":""}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"{}"}}]},"finish_reason":null},
+    {"index":0,"delta":{"content":"…"},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":1,"id":"call-1","type":"function","function":{"name":"get_current_time","arguments":""}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":1,"type":"function","function":{"arguments":"{}"}}]},"finish_reason":null},
+    {"index":0,"delta":{},"finish_reason":"tool_calls"}
+  ],
+  "vllm": [
+    {"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":"{\""}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":"location"}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":"\":"}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":" \""}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":"London"}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":"\","}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":" \""}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":"unit"}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":"\":"}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":" \""}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":"f"}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":"ahrenheit"}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":"\"}"}}]},"finish_reason":null},
+    {"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"get_current_weather","arguments":""}}]},"finish_reason":"stop"}
+  ]
+}
