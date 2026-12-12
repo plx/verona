@@ -1,8 +1,8 @@
 //! Text request lowering and strict answer correlation for Snap 1.3 (#547).
 
-use std::{collections::BTreeMap, fmt, marker::PhantomData};
+use std::collections::BTreeMap;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde::{Deserialize, Serialize};
 
 use super::{
     DecisionQuestion, DecisionResponse, DecisionState, DecisionUsage, MODEL, SubqFailure,
@@ -10,49 +10,11 @@ use super::{
 };
 use crate::{
     answer::DecisionAnswer,
-    question::{DecisionOption, QuestionKind},
+    question::QuestionKind,
+    system_one::{self, unique},
 };
 
 const INVALID: SubqFailure = SubqFailure::InvalidResponse;
-
-#[derive(Serialize)]
-struct Request<'a> {
-    model: &'static str,
-    state: String,
-    #[serde(serialize_with = "named")]
-    questions: &'a [DecisionQuestion],
-}
-
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-enum Question<'a> {
-    Noul {
-        instructions: &'a str,
-    },
-    Choice {
-        instructions: &'a str,
-        #[serde(serialize_with = "options")]
-        criteria: &'a [DecisionOption],
-    },
-}
-
-fn options<S: Serializer>(values: &[DecisionOption], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_map(values.iter().map(|o| (&o.label, &o.description)))
-}
-
-fn named<S: Serializer>(questions: &[DecisionQuestion], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_map(questions.iter().enumerate().map(|(index, question)| {
-        let instructions = question.instructions();
-        let value = match question.kind() {
-            QuestionKind::YesNo => Question::Noul { instructions },
-            QuestionKind::Choice { options } => Question::Choice {
-                instructions,
-                criteria: options,
-            },
-        };
-        (format!("q{index}"), value)
-    }))
-}
 
 pub(super) fn request(
     state: &DecisionState,
@@ -65,16 +27,7 @@ pub(super) fn request(
     {
         return Err(SubqFailure::Unsupported);
     }
-    let body = serde_json::to_vec(&Request {
-        model: MODEL,
-        state: state.render(),
-        questions,
-    })
-    .map_err(|_| SubqFailure::Unsupported)?;
-    if body.len() > 32 * 1024 * 1024 {
-        return Err(SubqFailure::Unsupported);
-    }
-    Ok(body)
+    system_one::request(MODEL, state, questions).ok_or(SubqFailure::Unsupported)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -99,29 +52,6 @@ enum Answer {
     },
 }
 
-// JSON objects with repeated names otherwise collapse into a plausible last value.
-fn unique<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    deserializer: D,
-) -> Result<BTreeMap<String, T>, D::Error> {
-    struct Unique<T>(PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> de::Visitor<'de> for Unique<T> {
-        type Value = BTreeMap<String, T>;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("an object with unique names")
-        }
-        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut entries = BTreeMap::new();
-            while let Some((name, value)) = map.next_entry()? {
-                if entries.insert(name, value).is_some() {
-                    return Err(de::Error::custom("duplicate Snap key"));
-                }
-            }
-            Ok(entries)
-        }
-    }
-    deserializer.deserialize_map(Unique(PhantomData))
-}
-
 impl Answer {
     fn normalize(&self, question: &DecisionQuestion) -> Result<DecisionAnswer, SubqFailure> {
         match (self, question.kind()) {
@@ -134,25 +64,11 @@ impl Answer {
                     probabilities,
                     confidence,
                 },
-                QuestionKind::Choice { options },
-            ) => {
-                let selected = probabilities.get(choice).ok_or(INVALID)?;
-                // Permit rounding of float32 scores only. DecisionAnswer::new
-                // normalizes arbitrary nonzero mass, so check before calling it.
-                if probabilities.len() != options.len()
-                    || (probabilities.values().sum::<f64>() - 1.0).abs() > 1e-5
-                    || probabilities.values().any(|p| *p > selected + 1e-9)
-                {
-                    return Err(INVALID);
-                }
-                let scores = options
-                    .iter()
-                    .map(|o| probabilities.get(&o.label).copied().ok_or(INVALID))
-                    .collect::<Result<Vec<_>, _>>()?;
-                DecisionAnswer::for_question(question, scores)
-                    .and_then(|answer| answer.with_confidence(*confidence))
-                    .map_err(|_| INVALID)
-            }
+                QuestionKind::Choice { .. },
+            ) => system_one::choice(question, choice, probabilities)
+                .ok_or(INVALID)?
+                .with_confidence(*confidence)
+                .map_err(|_| INVALID),
             _ => Err(INVALID),
         }
     }
