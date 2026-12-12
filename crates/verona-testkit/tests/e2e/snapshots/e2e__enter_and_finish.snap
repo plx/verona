@@ -27,7 +27,7 @@ description: golden(events)
     },
     "id": "[evt_2]",
     "recorded_at_ms": 1767225600000,
-    "seq": 5,
+    "seq": 6,
     "session": "[ses_1]"
   },
   {
@@ -41,7 +41,7 @@ description: golden(events)
     },
     "id": "[evt_3]",
     "recorded_at_ms": 1767225600000,
-    "seq": 7,
+    "seq": 8,
     "session": "[ses_1]"
   },
   {
@@ -70,7 +70,7 @@ description: golden(events)
     },
     "id": "[evt_4]",
     "recorded_at_ms": 1767225600000,
-    "seq": 10,
+    "seq": 11,
     "session": "[ses_1]"
   },
   {
@@ -88,7 +88,7 @@ description: golden(events)
     },
     "id": "[evt_5]",
     "recorded_at_ms": 1767225600000,
-    "seq": 12,
+    "seq": 13,
     "session": "[ses_1]"
   },
   {
@@ -110,7 +110,7 @@ description: golden(events)
     },
     "id": "[evt_6]",
     "recorded_at_ms": 1767225600000,
-    "seq": 14,
+    "seq": 15,
     "session": "[ses_1]"
   },
   {
@@ -123,7 +123,7 @@ description: golden(events)
     },
     "id": "[evt_7]",
     "recorded_at_ms": 1767225600000,
-    "seq": 15,
+    "seq": 16,
     "session": "[ses_1]"
   },
   {
@@ -138,7 +138,7 @@ description: golden(events)
     },
     "id": "[evt_8]",
     "recorded_at_ms": 1767225600000,
-    "seq": 17,
+    "seq": 18,
     "session": "[ses_1]"
   },
   {
@@ -166,7 +166,7 @@ description: golden(events)
     },
     "id": "[evt_9]",
     "recorded_at_ms": 1767225600000,
-    "seq": 20,
+    "seq": 21,
     "session": "[ses_1]"
   },
   {
@@ -183,7 +183,7 @@ description: golden(events)
     },
     "id": "[evt_10]",
     "recorded_at_ms": 1767225600000,
-    "seq": 22,
+    "seq": 23,
     "session": "[ses_1]"
   },
   {
@@ -219,7 +219,7 @@ description: golden(events)
     },
     "id": "[evt_11]",
     "recorded_at_ms": 1767225600000,
-    "seq": 24,
+    "seq": 25,
     "session": "[ses_1]"
   },
   {
@@ -234,7 +234,7 @@ description: golden(events)
     },
     "id": "[evt_12]",
     "recorded_at_ms": 1767225600000,
-    "seq": 26,
+    "seq": 27,
     "session": "[ses_1]"
   },
   {
@@ -262,7 +262,7 @@ description: golden(events)
     },
     "id": "[evt_13]",
     "recorded_at_ms": 1767225600000,
-    "seq": 29,
+    "seq": 30,
     "session": "[ses_1]"
   },
   {
@@ -279,7 +279,7 @@ description: golden(events)
     },
     "id": "[evt_14]",
     "recorded_at_ms": 1767225600000,
-    "seq": 31,
+    "seq": 32,
     "session": "[ses_1]"
   },
   {
@@ -304,7 +304,7 @@ description: golden(events)
     },
     "id": "[evt_15]",
     "recorded_at_ms": 1767225600000,
-    "seq": 33,
+    "seq": 34,
     "session": "[ses_1]"
   },
   {
@@ -318,7 +318,7 @@ description: golden(events)
     },
     "id": "[evt_16]",
     "recorded_at_ms": 1767225600000,
-    "seq": 34,
+    "seq": 35,
     "session": "[ses_1]"
   },
   {
@@ -332,7 +332,7 @@ description: golden(events)
     },
     "id": "[evt_17]",
     "recorded_at_ms": 1767225600000,
-    "seq": 35,
+    "seq": 36,
     "session": "[ses_1]"
   },
   {
@@ -356,7 +356,7 @@ description: golden(events)
     },
     "id": "[evt_18]",
     "recorded_at_ms": 1767225600000,
-    "seq": 38,
+    "seq": 39,
     "session": "[ses_1]"
   }
 ]
