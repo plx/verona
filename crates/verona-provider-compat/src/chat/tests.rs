@@ -336,6 +336,7 @@ async fn preserves_refusal_text_and_distinguishes_other_stops_without_inventing_
         + &chunk(&json!({"refusal":"."}), None)
         + &end("stop");
     let out = collect(decode(&refusal, 3)).await.unwrap();
+    assert_eq!(out.blocks, vec![ContentBlock::text("No.")]);
     assert_eq!(
         out.stop,
         Some(StopReason::Refusal {

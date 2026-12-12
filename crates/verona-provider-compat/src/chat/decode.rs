@@ -167,7 +167,18 @@ impl Decoder {
         {
             return Err(self.invalid("unexpected Chat Completions choice or legacy function call"));
         }
-        if let Some(text) = delta.content.filter(|t| !t.is_empty()) {
+        if let Some(refusal) = delta.refusal.as_deref().filter(|s| !s.is_empty()) {
+            self.refusal
+                .get_or_insert_with(String::new)
+                .push_str(refusal);
+        }
+        // The durable response and a resumed conversation are built from
+        // blocks. Stop metadata alone never enters the assistant message.
+        for text in [delta.content, delta.refusal]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+        {
             let index = if let Some(index) = self.text {
                 index
             } else {
@@ -179,11 +190,6 @@ impl Decoder {
                 index,
                 delta: Delta::Text { text },
             });
-        }
-        if let Some(refusal) = delta.refusal.filter(|s| !s.is_empty()) {
-            self.refusal
-                .get_or_insert_with(String::new)
-                .push_str(&refusal);
         }
         for call in delta.tool_calls.unwrap_or_default() {
             self.call(call, events)?;

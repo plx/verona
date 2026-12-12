@@ -211,3 +211,46 @@ async fn custom_bearer_uses_its_own_credential_and_validation_rejects_reserved_h
     assert!(!error.status.success());
     assert!(!String::from_utf8_lossy(&error.stderr).contains("host-application"));
 }
+
+#[tokio::test]
+async fn a_streamed_refusal_reaches_the_client_and_cold_conversation_history() {
+    let server = MockServer::start().await;
+    let f = Fixture::new();
+    config(&f, &server.uri(), "none", true);
+    Mock::given(method("POST"))
+        .and(path("/deploy/v1/chat/completions"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = request.body_json().expect("chat request");
+            let messages = body["messages"].as_array().expect("chat history");
+            let reply = if messages.iter().any(|m| m["role"] == "assistant") {
+                frame(&json!({"content":"Second reply."}), Some("stop"))
+            } else {
+                frame(&json!({"refusal":"No "}), None)
+                    + &frame(&json!({"refusal":"thanks."}), Some("stop"))
+            };
+            ResponseTemplate::new(200).set_body_raw(reply + "data: [DONE]\n\n", "text/event-stream")
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let out = command(&f, "run")
+        .args(["Hello", "--output-format", "json"])
+        .output()
+        .await
+        .unwrap();
+    let run: Value = serde_json::from_slice(&out.stdout).expect("refusal result");
+    assert_eq!(run["status"], "stopped");
+    assert_eq!(run["text"], "No thanks.");
+    let id = run["session"].as_str().unwrap();
+    let _ =
+        success(command(&f, "sessions").args(["resume", id, "--prompt", "Again.", "--json"])).await;
+    let requests = server.received_requests().await.unwrap();
+    let second: Value = requests[1].body_json().expect("resumed request");
+    assert!(
+        second["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "assistant" && m["content"] == "No thanks.")
+    );
+}
