@@ -107,6 +107,8 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
     );
     let continued = bodies[2]["messages"].to_string();
     assert!(continued.contains("The historical checks passed"));
+    assert!(continued.contains("Context pressure: fits"));
+    assert!(!continued.contains("Context pressure: hard"));
     assert!(!continued.contains("observed test output"));
     assert!(!continued.contains(verona_permissions::provenance::HANDOFF_NOTICE));
     assert_history(&f, &server.uri(), id).await;
@@ -273,11 +275,12 @@ async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
         .read_events(&id, Seq::ZERO)
         .expect("inspect recorded compaction history");
     assert_invocations(&store, &events);
-    let pressure = events
+    let tiers: Vec<_> = events
         .iter()
-        .find(|e| e.kind.as_str() == "context.pressure_measured")
-        .expect("inspect recorded compaction history");
-    assert_eq!(pressure.data["tier"], "hard");
+        .filter(|e| e.kind.as_str() == "context.pressure_measured")
+        .map(|e| e.data["tier"].as_str().expect("pressure tier"))
+        .collect();
+    assert_eq!(tiers, ["fits", "hard", "fits"]);
     let event = events
         .iter()
         .find(|e| e.data.get("rebuild").is_some())

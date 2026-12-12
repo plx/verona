@@ -23,7 +23,7 @@ use verona_tools::tool::Tool;
 
 use crate::r#loop::LoopSetup;
 
-pub(crate) use inputs::{show_inputs, shown_inputs};
+pub(crate) use inputs::{commit_inputs, notice, shown_inputs};
 pub(crate) use lifecycle::{ScopeCall, separate_decision};
 pub(crate) use records::artifacts;
 

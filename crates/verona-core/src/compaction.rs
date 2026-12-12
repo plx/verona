@@ -53,13 +53,13 @@ pub(crate) struct Pending {
 }
 
 impl AgentLoop {
-    pub(crate) fn check_input(
-        &mut self,
+    pub(crate) fn measure_input(
+        &self,
         prepared: &PreparedInvocation,
         provider: &str,
         adapter: &verona_provider::adapter::AdapterInfo,
         auxiliary: bool,
-    ) -> Result<(InputEstimate, Option<Pending>), LoopError> {
+    ) -> Result<(InputEstimate, Option<PressureMeasured>), LoopError> {
         let estimate = self.input_estimate(
             &prepared.request,
             provider,
@@ -80,45 +80,49 @@ impl AgentLoop {
             crate::prepare::DEFAULT_SOFT_PERCENT,
         )
         .expect("valid percentage");
-        if thresholds.tier(estimate.estimated) != PressureTier::Hard {
-            return Ok((estimate, None));
-        }
-        if auxiliary {
-            return Err(LoopError::Compaction(
-                "the calibrated compaction request exceeds the role's input budget".into(),
-            ));
-        }
         let measurement = Measurement {
             estimated_tokens: estimate.estimated,
             budget_tokens: thresholds.budget_tokens(),
-            tier: PressureTier::Hard,
+            tier: thresholds.tier(estimate.estimated),
         };
         let input = &prepared.input;
+        Ok((
+            estimate,
+            Some(PressureMeasured::new(
+                input.context_revision_id,
+                input.model_config_ref,
+                measurement,
+            )),
+        ))
+    }
+
+    pub(crate) fn hard_pressure(
+        &mut self,
+        prepared: &PreparedInvocation,
+        estimate: &InputEstimate,
+        measurement: PressureMeasured,
+    ) -> Result<Pending, LoopError> {
+        debug_assert_eq!(measurement.tier, PressureTier::Hard);
         let measured = self.session.next_id();
         self.session.commit(vec![
             EventDraft::new(
                 measured,
                 ActorRef::Harness,
-                Payload::PressureMeasured(PressureMeasured::new(
-                    input.context_revision_id,
-                    input.model_config_ref,
-                    measurement,
-                )),
+                Payload::PressureMeasured(measurement),
             )
             .attributed(Attribution {
                 policy_id: Some(compaction::policy()),
                 ..Default::default()
             }),
         ])?;
-        let pending = Pending::from_pressure(
+        Pending::from_pressure(
             &self.session,
             prepared,
-            &estimate,
+            estimate,
             measurement.budget_tokens,
             self.session.event_ref(measured),
             self.setup.preamble.label_tool_results,
-        )?;
-        Ok((estimate, Some(pending)))
+        )
     }
 }
 
