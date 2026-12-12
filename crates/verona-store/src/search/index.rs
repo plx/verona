@@ -271,6 +271,11 @@ fn index_event(
             }
             records.push(rec);
         }
+        // Candidate predictions and their private inputs must never surface
+        // through an archive tool or influence a later model prompt (#255).
+        Payload::ExportRecorded(export)
+            if event.actor == verona_model::refs::ActorRef::Harness
+                && export.kind == ExportRef::DECISION_DATASET => {}
         Payload::ExportRecorded(export) => records.push(Record::export(export, attributed)),
         Payload::ContextTransitionCommitted(transition) => {
             for entry in &transition.entries {
