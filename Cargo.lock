@@ -7138,7 +7138,12 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tiktoken-rs",
+ "tokio",
+ "verona-catalog",
  "verona-content",
+ "verona-provider",
+ "verona-provider-anthropic",
+ "wiremock",
 ]
 
 [[package]]
