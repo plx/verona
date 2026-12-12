@@ -79,6 +79,8 @@ pub struct SchedulerConfig {
     pub secrets: Arc<verona_telemetry::init::SecretList>,
     /// The layered rules and managed ceiling.
     pub rules: RuleSet,
+    /// Pre-approved grants for explicitly selected skill manifests (#249).
+    pub skill_grants: verona_skills::grants::Policy,
     /// The approver for calls that require a decision.
     pub approvals: ApprovalFlow,
     /// Settings destinations for approvals remembered beyond this session.
@@ -107,6 +109,7 @@ impl Default for SchedulerConfig {
             diagnostics: None,
             secrets: Arc::default(),
             rules: RuleSet::new(),
+            skill_grants: verona_skills::grants::Policy::default(),
             approvals: ApprovalFlow::headless(ApprovalConfig::default()),
             approval_files: None,
             paths: None,
@@ -749,6 +752,14 @@ impl AgentLoop {
                 serde_json::from_slice::<crate::commands::CommandGrant>(&object.bytes)
             {
                 grant.apply(&mut rules);
+            } else if grant.granted_by == ActorRef::Harness
+                && let Some(catalog) = &self.skill_catalog
+                && let Some(path) = self.session.state().context.head()
+                && let Ok(permit) = serde_json::from_slice(&object.bytes)
+            {
+                self.scheduler
+                    .skill_grants
+                    .include(permit, catalog, path, &mut rules);
             }
         }
         Ok(rules)
