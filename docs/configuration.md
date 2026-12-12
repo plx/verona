@@ -173,6 +173,37 @@ An interactive approver can allow one tool call and remember the suggested rule.
 
 New sessions in a running engine can use grants saved in user or personal settings, and shared-project grants in a trusted checkout. The engine checks that each new grant still appears in its file. When an active profile defines its own rule array, Verona writes the grant to that array. A profile that inherits the base rules continues to use the base array. Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
 
+## Rules for untrusted observations
+
+Use `when_untrusted = true` on an `ask` or `deny` rule to require extra
+scrutiny when the model has seen external evidence. For example, this rule
+asks before a write even in `accept-edits` mode when a result is in context.
+
+```toml
+[[permissions.rules]]
+effect = "ask"
+tool = { name = "write" }
+when_untrusted = true
+```
+
+Verona checks the selected input to the successful model invocation. Tool
+results, including web and MCP output, provider-run tool results, documents
+and selected tool traces are untrusted evidence. The same condition applies
+to every call proposed together. A result from one call first affects a
+later request that includes it. Rewinding past the observation removes its
+effect unless another observation remains.
+
+The rule order stays the same. An explicit denial still wins. A conditional
+allowance is invalid. Without the condition the rule keeps its usual meaning.
+Text in a result cannot grant permission, even when the provider carries it
+in a user message.
+
+New epochs include a notice inside each harness tool result before sending
+it to the model. Verona preserves the archived receipt and any native
+provider payloads. Older epochs retain their previous rendering so signed
+provider content keeps its original message prefix. The permission check
+uses the structured sources in both cases.
+
 ## Shell permission rules
 
 The `shell` tool checks each literal command joined by a pipe, newline, semicolon, `&&` or `||`. A newline after the last command of a pipeline starts a new command. A newline inside a quoted argument stays in that argument. Every member needs an allowance. A deny rule on any member refuses the whole line, and an uncovered member normally requires approval. Patterns match program names and arguments after quote removal. A literal space between pattern words requires an argument boundary. A wildcard `*` can span multiple arguments.

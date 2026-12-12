@@ -116,6 +116,7 @@ impl AgentLoop {
             &estimate,
             measurement.budget_tokens,
             self.session.event_ref(measured),
+            self.setup.preamble.label_tool_results,
         )?;
         Ok((estimate, Some(pending)))
     }
@@ -128,6 +129,7 @@ impl Pending {
         main_estimate: &InputEstimate,
         budget: u64,
         pressure: EventRef,
+        label_tool_results: bool,
     ) -> Result<Self, LoopError> {
         let input = &prepared.input;
         let path = s.state().context.head().ok_or(LoopError::NoEpoch)?;
@@ -147,7 +149,12 @@ impl Pending {
         let mut focus = None;
         for (e, group) in entries.into_iter().zip(items) {
             let mut lines = Vec::new();
-            for item in group {
+            for mut item in group {
+                // New excerpts retain the distinction even when converting
+                // tool output to text. Account retained entries as displayed.
+                if label_tool_results || sources.contains(&e.id()) {
+                    verona_permissions::provenance::mark_tool_results(&mut item.request.item);
+                }
                 if item.request.provenance == verona_provider::request::Provenance::Original
                     && item
                         .request

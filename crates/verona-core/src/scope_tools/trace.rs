@@ -180,6 +180,7 @@ fn render_fallback(item: &Item, text: &mut Vec<String>) {
             }
             ContentBlock::ToolResult(result) => {
                 text.push(format!("Result for {}:", result.call_id));
+                text.push(verona_permissions::provenance::TOOL_NOTICE.into());
                 for part in &result.content {
                     match part {
                         ContentBlock::Text(t) => text.push(t.text.clone()),

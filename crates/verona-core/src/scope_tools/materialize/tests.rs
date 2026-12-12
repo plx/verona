@@ -286,7 +286,12 @@ fn entering_call_keeps_its_answer_through_closure_and_reopen() {
     append_items(&mut s, batch);
     let attempt = open_scope(&mut s, Some(group));
     let open = request(&s);
-    let block = |id: &str, text: &str| json!({"type":"tool_result","tool_use_id":id,"content":[{"type":"text","text":text}]});
+    let block = |id: &str, text: &str| {
+        json!({"type":"tool_result","tool_use_id":id,"content":[
+            {"type":"text","text":verona_permissions::provenance::TOOL_NOTICE},
+            {"type":"text","text":text}
+        ]})
+    };
     let open_answers = &open["messages"][2]["content"];
     assert_eq!(open_answers[0], block("read-2", "sibling"));
     assert_eq!(open_answers[1], block("enter-1", "open handle"));
@@ -654,6 +659,15 @@ fn retroactive_trace_freezes_native_sources_facts_and_elision_on_replay() {
     let call = frozen(&reopened);
     let body: Value = serde_json::from_slice(&call.lowered.body).unwrap();
     let text = body.to_string();
+    assert_eq!(
+        text.matches(verona_permissions::provenance::TOOL_NOTICE)
+            .count(),
+        1
+    );
+    assert_eq!(
+        call.observations(reopened.state()),
+        verona_permissions::provenance::Observations::Present
+    );
     assert!(text.contains("Use the staging host.") && text.contains("Elided 1 entries"));
     assert!(
         !text.contains("discarded detour")
@@ -765,6 +779,10 @@ fn invalid_sources_are_atomic_and_incomplete_rounds_use_only_the_cached_renderin
     let body = request(&s).to_string();
     assert!(body.contains("cached account") && body.contains("Elided 1 entries"));
     assert!(!body.contains("tool_use"));
+    assert_eq!(
+        frozen(&s).observations(s.state()),
+        verona_permissions::provenance::Observations::Present
+    );
 }
 
 #[test]
