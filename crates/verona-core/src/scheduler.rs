@@ -774,7 +774,8 @@ impl AgentLoop {
                 control_revision,
             },
         )?;
-        let mut context = self.tool_context(id, &call.name, diagnostic_paths.first());
+        let target = diagnostic_paths.first();
+        let mut context = self.tool_context(id, &call.name, target, matcher, mode, at);
         if let Some(access) = access {
             context =
                 context.with_environment(verona_tools::context::EnvironmentHandle::new(access));
@@ -893,20 +894,46 @@ impl AgentLoop {
                 .any(|t| t.spec.name() == name)
     }
 
+    fn question_host(&self) -> crate::questions::Host {
+        crate::questions::Host {
+            broker: self.questions.clone(),
+            writer: self.steering(),
+            secrets: self.scheduler.secrets.clone(),
+        }
+    }
+
     fn tool_context(
         &self,
         id: OperationId,
         name: &str,
         target: Option<&DiagnosticTarget>,
+        matcher: &Arc<Matcher>,
+        mode: Mode,
+        cause: EventRef,
     ) -> ToolContext {
         let context = ToolContext::new(id.to_string());
+        if self.questions.interactive()
+            && self.has_frozen_builtin(verona_tools_session::ask_user::NAME)
+            && let Some(tool) = self.setup.tools.get(name)
+            && let verona_tools::registry::ToolOrigin::Mcp { server } = tool.origin()
+        {
+            let state = self.session.state();
+            let host: Arc<dyn verona_tools_session::ask_user::QuestionHost> =
+                Arc::new(crate::questions::External {
+                    host: self.question_host(),
+                    parent: id,
+                    cause,
+                    server: server.clone(),
+                    tool: name.to_owned(),
+                    permissions: matcher.clone(),
+                    mode,
+                    control_revision: state.controls.revision.or(state.session.created_by),
+                });
+            return context.with_environment(verona_tools::context::EnvironmentHandle::new(host));
+        }
         if name == verona_tools_session::ask_user::NAME && self.has_frozen_builtin(name) {
             let host: Arc<dyn verona_tools_session::ask_user::QuestionHost> =
-                Arc::new(crate::questions::Host {
-                    broker: self.questions.clone(),
-                    writer: self.steering(),
-                    secrets: self.scheduler.secrets.clone(),
-                });
+                Arc::new(self.question_host());
             return context.with_environment(verona_tools::context::EnvironmentHandle::new(host));
         }
         if name == crate::diagnostics::TOOL
@@ -1183,7 +1210,11 @@ impl AgentLoop {
     ) -> Result<EventRef, LoopError> {
         let event = self.settled_event(op, result, truncation, end)?;
         let mut cause = self.session.event_ref(event.id);
-        let mut drafts = vec![event];
+        let mut drafts = Vec::new();
+        if let Some(withdrawn) = self.questions.withdraw(&self.session, op.id) {
+            drafts.push(withdrawn);
+        }
+        drafts.push(event);
         let mut source_refs = vec![SourceRef::Operation {
             operation_id: op.id,
         }];

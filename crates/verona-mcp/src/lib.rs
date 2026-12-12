@@ -3,7 +3,10 @@
 //! Connect an approved endpoint with [`McpSource::connect`] and mount it using
 //! [`verona_tools::registry::ToolRegistry::attach_source`] with an MCP origin.
 //! The host chooses the namespace and trust. A later request can reconnect a
-//! lost server. A tool call already sent to that server is never replayed here.
+//! lost server. A tool call is never replayed on a new connection. A modern
+//! server can pause the current call for input. Attach an
+//! `Arc<dyn verona_tools_session::ask_user::QuestionHost>` as the tool
+//! context's environment to offer interactive forms for that call.
 //! Resource-capable servers also expose `verona_list_resources` and
 //! `verona_read_resource` in their own tool namespace. User-selected prompts
 //! are available separately through [`McpSource::list_prompts`].
@@ -28,6 +31,7 @@ pub mod authorization;
 pub mod catalog;
 pub mod config;
 mod connection;
+mod elicitation;
 pub mod legacy;
 mod resources;
 
@@ -38,7 +42,7 @@ use async_trait::async_trait;
 use connection::Connection;
 use rmcp::{
     Peer, RoleClient,
-    model::{CallToolRequestParams, CallToolResponse, ContentBlock},
+    model::{CallToolRequestParams, ContentBlock},
 };
 use serde_json::Value;
 use tokio::sync::{Mutex, watch};
@@ -328,13 +332,10 @@ impl ToolSource for McpSource {
             }
             let request = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
             let _active = self.legacy.begin_call(name).await;
-            let response = peer.call_tool_once(request).await.map_err(failed)?;
-            let CallToolResponse::Complete(result) = response else {
-                return Err(ToolError::failed("MCP operation requires a continuation"));
-            };
+            let result = elicitation::call(&peer, ctx, request).await?;
             tool_result(result)
         };
-        // rmcp cancels outstanding tool and resource requests on drop.
+        // Dropping the future cancels the current request or withdraws its form.
         tokio::select! {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),
