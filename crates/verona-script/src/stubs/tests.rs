@@ -293,3 +293,41 @@ fn recursive_types_are_finite_in_declarations_and_exact_at_call_time() {
         .is_err()
     );
 }
+
+#[test]
+fn a_model_can_navigate_one_page_at_a_time_without_loading_unrelated_definitions() {
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(
+            ToolOrigin::Builtin,
+            example("unrelated", json!({"type":"object"})),
+        )
+        .unwrap();
+    registry
+        .register(
+            ToolOrigin::mcp("docs"),
+            example("read", json!({"type":"object"})),
+        )
+        .unwrap();
+    let tree = ToolStubs::from_registry(&registry).unwrap();
+    let request = |value| tree.browse(&serde_json::from_value(value).unwrap());
+    let root = request(json!({"kind":"origins"})).unwrap();
+    assert_eq!(
+        root,
+        json!({"origins":[{"kind":"builtin"},{"kind":"mcp","server":"docs"}]})
+    );
+    let origin = &root["origins"][1];
+    let list = request(json!({"kind":"names","origin":origin})).unwrap();
+    assert_eq!(list, json!({"names":["read"]}));
+    let leaf = request(json!({"kind":"tool","origin":origin,"name":list["names"][0]})).unwrap();
+    assert_eq!(leaf["function"], "tool_mcp__docs__read");
+    assert_eq!(leaf["tool"], "mcp__docs__read");
+    assert!(leaf["declaration"].as_str().unwrap().contains("async def"));
+    assert!(!leaf.to_string().contains("unrelated"));
+    assert_eq!(leaf.as_object().unwrap().len(), 4);
+    assert_eq!(
+        request(json!({"kind":"tool","origin":origin,"name":"unrelated"})),
+        None
+    );
+    assert!(serde_json::from_value::<Query>(json!({"kind":"tool","name":"read"})).is_err());
+}

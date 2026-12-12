@@ -12,7 +12,8 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use verona_tools::{
     registry::{ToolOrigin, ToolRegistry},
     schema::SchemaError,
@@ -20,6 +21,27 @@ use verona_tools::{
 };
 
 use crate::RuntimeError;
+
+/// Ask for one level of the tool tree. Reuse an origin returned by
+/// [`Query::Origins`] verbatim when asking for its names or a leaf.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Query {
+    /// List only the nonempty groups.
+    Origins,
+    /// List local names in a single group.
+    Names {
+        /// Selected group from the root listing.
+        origin: ToolOrigin,
+    },
+    /// Inspect one declaration and its untrusted documentation.
+    Tool {
+        /// Selected group from the root listing.
+        origin: ToolOrigin,
+        /// Local name from the group listing.
+        name: String,
+    },
+}
 
 /// A single browsable leaf in a [`ToolStubs`] tree.
 #[derive(Debug)]
@@ -89,6 +111,29 @@ impl ToolStubs {
             );
         }
         Ok(Self { tree, functions })
+    }
+
+    /// Return one JSON page for a model, or `None` for an unknown path.
+    /// A listing omits descriptions, signatures and schemas. The selected
+    /// leaf contains its declaration and separate untrusted description.
+    #[must_use]
+    pub fn browse(&self, query: &Query) -> Option<Value> {
+        Some(match query {
+            Query::Origins => json!({"origins":self.origins().collect::<Vec<_>>()}),
+            Query::Names { origin } => {
+                let group = self.tree.get(origin)?;
+                json!({"names":group.keys().collect::<Vec<_>>()})
+            }
+            Query::Tool { origin, name } => {
+                let stub = self.get(origin, name)?;
+                json!({
+                    "tool":stub.tool,
+                    "function":stub.function,
+                    "declaration":stub.declaration,
+                    "description":stub.description,
+                })
+            }
+        })
     }
 
     /// List nonempty built-in, extension and MCP groups in registry order.
