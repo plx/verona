@@ -7355,7 +7355,9 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tokio",
  "verona-content",
+ "verona-exec",
  "verona-model",
  "verona-tools",
 ]

@@ -13,11 +13,13 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 verona-content = { workspace = true }
+verona-exec = { workspace = true }
 verona-model = { workspace = true }
 verona-tools = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true
