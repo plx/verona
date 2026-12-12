@@ -6,6 +6,8 @@
 
 mod input;
 pub mod policy;
+pub mod run;
+pub mod score;
 #[cfg(test)]
 mod tests;
 

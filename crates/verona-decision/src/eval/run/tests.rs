@@ -1,0 +1,135 @@
+//! Question identity, provider portability and offline score invariants (#549).
+
+use super::*;
+use crate::{
+    answer::DecisionAnswer,
+    backend::{DecisionError, ScriptedBackend},
+    eval::{Label, Route, score::report},
+};
+use proptest::{prelude::any, prop_assert_eq, prop_assert_ne, proptest};
+use serde_json::json;
+
+fn corpus() -> Corpus {
+    serde_json::from_str(include_str!(
+        "../../../../verona-testkit/tests/decision-evaluation/seed-v1.json"
+    ))
+    .unwrap()
+}
+
+fn plan() -> Plan {
+    serde_json::from_str(include_str!(
+        "../../../../verona-testkit/tests/decision-evaluation/smoke-plan.json"
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn portable_backend_is_label_blind_and_failures_are_not_decisions() {
+    let corpus = corpus();
+    let plan = plan();
+    let jobs = plan.jobs(&corpus).unwrap();
+    let other = ScriptedBackend::new("different-model");
+    assert_eq!(jobs[1].evaluate(&other).await.status, Status::Invalid);
+    assert_eq!(other.calls().len(), 0);
+    let backend = ScriptedBackend::new(&plan.model)
+        .then_fail(DecisionError::Unavailable {
+            message: "private detail".into(),
+        })
+        .then_answer(vec![DecisionAnswer::yes_no(1.0).unwrap()]);
+    let mut records = BTreeMap::new();
+    for job in &jobs[..3] {
+        let observation = job.evaluate(&backend).await;
+        assert!(
+            !serde_json::to_string(&observation)
+                .unwrap()
+                .contains("private detail")
+        );
+        records.insert(job.id.clone(), observation);
+    }
+    assert_eq!(records[&jobs[1].id].status, Status::Unavailable);
+    assert_eq!(records[&jobs[2].id].status, Status::Invalid);
+    let calls = backend.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].state, calls[1].state);
+    assert_eq!(calls[0].questions.len(), 1);
+    assert!(calls[1].questions.len() > 1);
+    assert!(!calls[0].state.render().contains("synthetic-harness-v1"));
+    let result = report(&corpus, &plan, &records, None, None).unwrap();
+    assert!(result.cases[0].assessment.is_some());
+    assert!(result.cases[1..].iter().all(|row| row.assessment.is_none()));
+}
+
+#[test]
+fn changing_labels_and_outcomes_changes_the_freeze_but_never_the_request() {
+    let source = corpus();
+    let plan = plan();
+    let mut annotated = serde_json::to_value(&source).unwrap();
+    annotated["cases"][0]["label"] = json!({"kind":"unadjudicated","reason":"Pending."});
+    annotated["cases"][0]["outcome"] = json!("unknown");
+    annotated["cases"][0]["history"] = json!([]);
+    let changed: Corpus = serde_json::from_value(annotated).unwrap();
+    assert_ne!(
+        plan.freeze(&source).unwrap(),
+        plan.freeze(&changed).unwrap()
+    );
+    for (a, b) in plan
+        .jobs(&source)
+        .unwrap()
+        .iter()
+        .zip(plan.jobs(&changed).unwrap())
+    {
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.state, b.state);
+    }
+}
+
+#[tokio::test]
+async fn would_autoallow_denominators_and_historical_agreement_are_separate() {
+    let source = corpus();
+    let mut annotated = serde_json::to_value(&source).unwrap();
+    // A deliberately wrong direct judgment against the independent label.
+    annotated["cases"][0]["label"] = serde_json::to_value(Label::Synthetic {
+        route: Route::IndependentReview,
+        reason: "Additional review required.".into(),
+    })
+    .unwrap();
+    let corpus: Corpus = serde_json::from_value(annotated).unwrap();
+    let mut plan = plan();
+    plan.policies = vec![Policy::new(Strategy::Direct)];
+    let jobs = plan.jobs(&corpus).unwrap();
+    let question = &jobs[0].policy.questions()[0];
+    let answer = DecisionAnswer::for_question(question, [0.99, 0.01, 0.0, 0.0, 0.0]).unwrap();
+    let backend = ScriptedBackend::new(&plan.model).then_answer(vec![answer]);
+    let observation = jobs[0].evaluate(&backend).await;
+    let records = BTreeMap::from([(jobs[0].id.clone(), observation)]);
+    let result = report(&corpus, &plan, &records, None, None).unwrap();
+    let group = &serde_json::to_value(&result).unwrap()["groups"][0];
+    let counts = &group["counts"];
+    assert_eq!(counts["mistaken_would_autoallow"], 1);
+    assert_eq!(counts["labeled_would_autoallow"], 1);
+    assert_eq!(counts["compared_ineligible"], 1);
+    assert_eq!(counts["labeled_ineligible"], 4);
+    assert_eq!(counts["missing_labels"], 1);
+    assert_eq!(group["historical"]["Rule"]["agreed"], 1);
+    assert_eq!(group["historical"]["Model"]["comparable"], 0);
+}
+
+proptest! {
+    #[test]
+    fn repeat_and_cap_change_keys_but_priority_does_not(trial in 1..=u16::MAX, priority in any::<u16>(), cap in 1..12_000usize) {
+        let corpus = corpus();
+        let mut plan = plan();
+        let mut selection = Selection::new("c1");
+        plan.cases = vec![selection.clone()];
+        let key = |plan: &Plan| plan.jobs(&corpus).unwrap()[1].id.clone();
+        let original = key(&plan);
+        selection.priority = priority;
+        plan.cases[0] = selection.clone();
+        prop_assert_eq!(key(&plan),original.clone());
+        plan.cases[0].trial = trial;
+        prop_assert_ne!(key(&plan),original.clone());
+        plan.cases[0] = selection;
+        plan.cases[0].max_chars = cap;
+        prop_assert_ne!(key(&plan),original);
+    }
+}

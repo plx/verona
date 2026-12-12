@@ -1,0 +1,263 @@
+//! Explicit offline and opt-in live decision experiments (#549).
+
+mod ledger;
+mod worker;
+
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io::{BufReader, Write},
+    path::PathBuf,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
+use futures::{StreamExt, stream::FuturesUnordered};
+use serde::{Deserialize, Serialize};
+use verona_decision::{
+    eval::{
+        Corpus, Split,
+        run::{Job, Plan, Status},
+        score::report,
+    },
+    subq::MODEL,
+};
+use verona_provider::adapter::CancelToken;
+
+use crate::Exit;
+use ledger::Ledger;
+use worker::Worker;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Mode {
+    /// Print the plan digest and job count without reading a key or making calls.
+    Freeze,
+    /// Use a local scripted backend. No key or network.
+    Scripted,
+    /// Send the selected pre-action packets to Snap under explicit limits.
+    Live,
+    /// Read saved responses and regenerate reports without provider access.
+    Replay,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct Args {
+    /// Evaluation mode. Only live can contact a provider.
+    #[arg(value_enum)]
+    mode: Mode,
+    /// Versioned corpus JSON including the split manifest.
+    #[arg(long)]
+    corpus: PathBuf,
+    /// Plan JSON with model, split, policies and optional case selections.
+    #[arg(long)]
+    plan: PathBuf,
+    /// Private append-only JSONL file. Required except for freeze.
+    #[arg(long)]
+    log: Option<PathBuf>,
+    /// Digest printed by freeze. Required for live runs and held-out scoring.
+    #[arg(long)]
+    confirm: Option<String>,
+    /// Total attempts across the log including retries.
+    #[arg(long)]
+    max_requests: Option<u64>,
+    /// Total token budget, reserving a full Snap window per attempt.
+    #[arg(long)]
+    max_tokens: Option<u64>,
+    /// UTC Unix seconds. Live execution stops at this time.
+    #[arg(long)]
+    stop_unix: Option<u64>,
+    /// Maximum simultaneous requests, from one to sixteen.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..=16))]
+    concurrency: u16,
+    /// Attempts reserved per live request, including the first.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3))]
+    attempts: u32,
+    /// Deadline per live batch including backoff.
+    #[arg(long, default_value_t = 15000, value_parser = clap::value_parser!(u64).range(1..=60000))]
+    timeout_ms: u64,
+    /// Offline development or calibration sweep, together with --min-confidence.
+    #[arg(long, requires = "min_confidence")]
+    min_probability: Option<f64>,
+    /// Offline confidence cutoff, together with --min-probability.
+    #[arg(long, requires = "min_probability")]
+    min_confidence: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    live: bool,
+    requests: u64,
+    tokens: u64,
+    concurrency: u16,
+    attempts: u32,
+    timeout_ms: u64,
+    stop_unix: Option<u64>,
+}
+
+impl Args {
+    fn limits(&self, plan: &Plan) -> Result<Limits> {
+        let live = self.mode == Mode::Live;
+        if live {
+            ensure!(plan.model == MODEL, "live mode requires {MODEL}");
+            ensure!(
+                self.max_requests.is_some_and(|r| r > 0)
+                    && self.max_tokens.is_some_and(|t| t > 0)
+                    && self.stop_unix.is_some(),
+                "live mode requires positive --max-requests, --max-tokens and an explicit --stop-unix"
+            );
+        } else {
+            ensure!(
+                plan.model == "scripted-v1" && self.attempts == 1,
+                "scripted mode requires scripted-v1 and one attempt"
+            );
+        }
+        if let Some(stop) = self.stop_unix {
+            ensure!(stop <= now() / 1000 + 86_400, "stop time exceeds a day");
+        }
+        Ok(Limits {
+            live,
+            requests: self.max_requests.unwrap_or(u64::MAX),
+            tokens: self.max_tokens.unwrap_or(u64::MAX),
+            concurrency: self.concurrency,
+            attempts: self.attempts,
+            timeout_ms: self.timeout_ms,
+            stop_unix: self.stop_unix,
+        })
+    }
+}
+
+fn now() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+impl Limits {
+    fn expired(self) -> bool {
+        self.stop_unix.is_some_and(|stop| now() / 1000 >= stop)
+    }
+}
+
+pub(crate) fn run(args: &Args, out: &mut impl Write) -> Result<Exit> {
+    let corpus: Corpus = serde_json::from_reader(BufReader::new(File::open(&args.corpus)?))?;
+    let plan: Plan = serde_json::from_reader(BufReader::new(File::open(&args.plan)?))?;
+    let freeze = plan.freeze(&corpus)?;
+    let jobs = plan.jobs(&corpus)?;
+    let sweep = args.min_probability.zip(args.min_confidence);
+    ensure!(
+        sweep.is_none() || (args.mode == Mode::Replay && plan.split != Split::Holdout),
+        "threshold sweeps require development or calibration replay"
+    );
+    if args.mode == Mode::Freeze {
+        writeln!(
+            out,
+            "{}",
+            serde_json::json!({"freeze":freeze,"experiments":jobs.len(),"model":plan.model,"split":plan.split})
+        )?;
+        return Ok(Exit::Success);
+    }
+    if args.mode == Mode::Live || plan.split == Split::Holdout || args.confirm.is_some() {
+        ensure!(
+            args.confirm.as_ref() == Some(&freeze),
+            "run freeze and supply its exact --confirm digest"
+        );
+    }
+    let execute = args.mode != Mode::Replay;
+    let limits = execute.then(|| args.limits(&plan)).transpose()?;
+    if args.mode == Mode::Live {
+        corpus.check_public()?;
+    }
+    let mut log = Ledger::open(args.log.as_deref().context("missing --log")?, execute)?;
+    if plan.split == Split::Holdout {
+        log.bind_holdout(&jobs, &freeze)?;
+    }
+    let mut exit = Exit::Success;
+    if let Some(limits) = limits {
+        let pending = jobs
+            .into_iter()
+            .filter(|job| !log.complete(&job.id))
+            .collect::<VecDeque<_>>();
+        if !pending.is_empty() {
+            let worker = Worker::new(limits, &pending, &log)?;
+            log.start(&plan, &freeze, &limits)?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            exit = runtime.block_on(drive(worker, pending, &mut log, &freeze, limits))?;
+        }
+    }
+    let result = report(&corpus, &plan, &log.records, args.confirm.as_deref(), sweep)?;
+    serde_json::to_writer(&mut *out, &result)?;
+    writeln!(out)?;
+    Ok(exit)
+}
+
+async fn drive(
+    worker: Worker,
+    mut queue: VecDeque<Job>,
+    log: &mut Ledger,
+    freeze: &str,
+    limits: Limits,
+) -> Result<Exit> {
+    let cancel = CancelToken::new();
+    let start = Instant::now();
+    let mut running = FuturesUnordered::new();
+    let mut exit = Exit::Success;
+    let signal = tokio::signal::ctrl_c();
+    tokio::pin!(signal);
+    let timer = async {
+        if let Some(stop) = limits.stop_unix {
+            tokio::time::sleep(Duration::from_millis((stop * 1000).saturating_sub(now()))).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(timer);
+    loop {
+        while running.len() < usize::from(limits.concurrency)
+            && let Some(job) = queue.pop_front()
+        {
+            if cancel.is_cancelled() || limits.expired() {
+                log.finish(job.empty(Status::Skipped))?;
+                continue;
+            }
+            if !job.policy.questions().is_empty() && !log.fits(&limits) {
+                // Wait for a completed reservation to return unused tokens.
+                if !running.is_empty() {
+                    queue.push_front(job);
+                    break;
+                }
+                log.finish(job.empty(Status::Skipped))?;
+                continue;
+            }
+            log.reserve(&job, freeze, &limits, worker.request_hash(&job))?;
+            running.push(worker.execute(job, start, &cancel, limits));
+        }
+        if running.is_empty() {
+            break;
+        }
+        tokio::select! {
+            biased;
+            signal = &mut signal, if !cancel.is_cancelled() => {
+                signal?;
+                exit = Exit::Interrupted;
+                cancel.cancel();
+            }
+            () = &mut timer, if !cancel.is_cancelled() => cancel.cancel(),
+            Some(result) = running.next() => {
+                let observation = result?;
+                if observation.status == Status::Account {
+                    cancel.cancel();
+                }
+                log.finish(observation)?;
+            }
+        }
+    }
+    Ok(exit)
+}
