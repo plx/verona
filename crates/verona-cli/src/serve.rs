@@ -101,6 +101,18 @@ struct Host {
     engine: OnceLock<Result<Engine, String>>,
 }
 
+impl Host {
+    fn engine(&self) -> Result<&Engine, ErrorInfo> {
+        self.engine
+            .get_or_init(|| {
+                crate::run::server_engine(&self.args, &self.logging)
+                    .map_err(|err| format!("{err:#}"))
+            })
+            .as_ref()
+            .map_err(|message| ErrorInfo::new(ErrorKind::Internal, message.clone()))
+    }
+}
+
 impl WireEngine for Host {
     type Session = SessionHandle;
 
@@ -113,20 +125,9 @@ impl WireEngine for Host {
     }
 
     fn open(&self, command: ClientCommand) -> Result<Self::Session, Rejection> {
-        let engine = self
-            .engine
-            .get_or_init(|| {
-                crate::run::server_engine(&self.args, &self.logging)
-                    .map_err(|err| format!("{err:#}"))
-            })
-            .as_ref()
-            .map_err(|message| {
-                Rejection::new(
-                    command.id.clone(),
-                    command.command.session(),
-                    ErrorInfo::new(ErrorKind::Internal, message.clone()),
-                )
-            })?;
+        let engine = self.engine().map_err(|error| {
+            Rejection::new(command.id.clone(), command.command.session(), error)
+        })?;
         engine.open(command)
     }
 

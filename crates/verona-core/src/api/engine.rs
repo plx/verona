@@ -2,6 +2,7 @@
 
 mod child_tools;
 mod children;
+mod client_tools;
 mod wire;
 pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
 pub(crate) use children::{apply_child_profile, child_permission_ceiling};
@@ -208,7 +209,7 @@ impl Engine {
     /// is sealed, missing or owned by another writer, or its journal or
     /// configuration cannot be used.
     pub fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
-        self.open_inner(&command)
+        self.open_inner(&command, None)
             .map_err(|error| Rejection::new(command.id, command.command.session(), error))
     }
 
@@ -241,7 +242,11 @@ impl Engine {
         }
     }
 
-    fn open_inner(&self, command: &ClientCommand) -> Result<SessionHandle, ErrorInfo> {
+    fn open_inner(
+        &self,
+        command: &ClientCommand,
+        client: Option<LoopSetup>,
+    ) -> Result<SessionHandle, ErrorInfo> {
         let mut sessions = lock(&self.sessions);
         self.ensure_running()?;
         sessions.retain(|_, weak| weak.strong_count() != 0);
@@ -281,7 +286,7 @@ impl Engine {
                 if let Some(id) = existing {
                     id
                 } else {
-                    let (agent, lease) = self.create(&env, command, None)?;
+                    let (agent, lease) = self.create(&env, command, None, client)?;
                     return Ok(self.attach(&mut sessions, agent, lease));
                 }
             }
@@ -289,6 +294,9 @@ impl Engine {
             _ => return Err(invalid("expected start_session or resume_session")),
         };
         if let Some(inner) = sessions.get(&id).and_then(Weak::upgrade) {
+            if client.is_some() {
+                return Err(invalid("cannot replace client tools on an active session"));
+            }
             let handle = SessionHandle { inner };
             if matches!(command.command, Command::ResumeSession { .. }) {
                 handle.resume(&command.id)?;
@@ -313,12 +321,13 @@ impl Engine {
         if session.state().session.is_sealed() {
             return Err(invalid("the session is sealed"));
         }
+        client_tools::validate_epoch(&session, client.as_ref())?;
         let resume = matches!(command.command, Command::ResumeSession { .. })
             && !Receipts::default().contains(&session.reader(), &command.id)?;
         // Only the new owner of the on-disk lease may declare another
         // writer's work interrupted. Reconnecting clients never do this.
         crate::recovery::reconcile(&mut session).map_err(run_error)?;
-        let mut agent = self.start(session)?;
+        let mut agent = self.start(session, client)?;
         if resume {
             record_resume(agent.session_mut(), &command.id)?;
         }
@@ -340,6 +349,7 @@ impl Engine {
         env: &SessionEnv,
         command: &ClientCommand,
         child: Option<&children::Reservation>,
+        client: Option<LoopSetup>,
     ) -> Result<(AgentLoop, File), ErrorInfo> {
         let Command::StartSession { cwd, controls } = &command.command else {
             return Err(invalid("expected start_session"));
@@ -400,7 +410,7 @@ impl Engine {
         if let Some(child) = child {
             children::receive(&mut session, &child.task)?;
         }
-        let mut agent = self.start(session)?;
+        let mut agent = self.start(session, client)?;
         if let Some(child) = child {
             let session = agent.session_mut();
             session
@@ -424,7 +434,11 @@ impl Engine {
         Ok((agent, lease))
     }
 
-    fn start(&self, mut session: Session) -> Result<AgentLoop, ErrorInfo> {
+    fn start(
+        &self,
+        mut session: Session,
+        client: Option<LoopSetup>,
+    ) -> Result<AgentLoop, ErrorInfo> {
         if self.builder.archive {
             session.archive = Some(verona_context::archive::ArchiveTools::new(
                 self.builder.store.clone(),
@@ -432,7 +446,7 @@ impl Engine {
                 session.id(),
             ));
         }
-        let mut setup = self.builder.setup.clone();
+        let mut setup = client.unwrap_or_else(|| self.builder.setup.clone());
         if self.builder.child_profiles.is_some() {
             child_tools::install(self, &session, &mut setup)?;
         }
