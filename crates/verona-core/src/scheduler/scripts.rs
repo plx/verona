@@ -247,9 +247,15 @@ impl AgentLoop {
             if !interrupted {
                 self.start_operations(&mut pending)?;
             }
-            let outcomes = self
+            let mut outcomes = self
                 .execute_batch(&mut pending, invocation, interrupted)
                 .await?;
+            if let Some(retry) = self
+                .retry_shell(&mut pending, &mut outcomes, invocation, spiller)
+                .await?
+            {
+                effects.operations.push(retry);
+            }
             for (op, outcome) in pending.iter().zip(outcomes) {
                 replies.push(self.script_result(op, outcome, spiller, effects)?);
             }
