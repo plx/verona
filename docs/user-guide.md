@@ -178,6 +178,15 @@ Use the ordinary `read` tool with a path such as `skill://guide/references/check
 
 Engine clients can call `LoopSetup::with_scope_tools` before creating a session to advertise scope operations to the model. Pass a setup with the same tools when reopening the session. Tool permission rules and the session's lifecycle approval mode both apply. Under manual approval the client must answer the lifecycle request.
 
+When the advertised `scope_enter` schema includes `skill`, a single call
+can open a scope and load a skill for just that task. For example, send
+`{"goal":"Check the migration and report incompatible changes.","skill":"guide"}`.
+Both `scope_enter` and `load_skill` permission checks apply. The frozen
+manual appears after the opening acknowledgment. On successful finish,
+the parent sees the result in place of that work. An unknown skill or a
+skill already active outside the new scope is rejected. To keep a skill
+for the current region, use `load_skill` as usual.
+
 Call `scope_enter` with a goal that includes its success criteria. An optional brief appears with the short attempt handle, and an optional JSON Schema specifies the structured outcome. Ordinary work then accumulates under that attempt. Call `scope_finish` with the narrative or structured result the parent needs. If the result fails the contract, the tool explains the mismatch and the attempt stays open. On success, the selected result replaces the attempt's region in subsequent model requests. Earlier requests and the full attempt remain available in the inspector.
 
 When a scope result selects a trace, subsequent requests show its archived calls and observations in their original order. The trace also shows any stated facts and how many entries and failed operations were elided. The source map links native items to their original entries. Copied provider-bound reasoning is omitted. A trace that would split a tool round or repeat an earlier call ID uses its cached rendering when one exists. A later call leaves earlier trace placements intact.

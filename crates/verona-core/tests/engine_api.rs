@@ -54,6 +54,16 @@ impl Fixture {
         scope_tools: bool,
         manuals: &[verona_model::capability::Manual],
     ) -> EngineBuilder {
+        self.builder_with_catalog(provider, scope_tools, manuals, None)
+    }
+
+    fn builder_with_catalog(
+        &self,
+        provider: ScriptedProvider,
+        scope_tools: bool,
+        manuals: &[verona_model::capability::Manual],
+        skills: Option<&verona_skills::discover::Discovery>,
+    ) -> EngineBuilder {
         let store = Arc::new(
             ProjectStore::open(self.0.join("data"), Arc::new(ModelIndexer)).expect("open project"),
         );
@@ -66,6 +76,11 @@ impl Fixture {
             preamble
                 .index_manuals(store.objects().as_ref(), manuals)
                 .expect("freeze fixture capability manuals");
+        }
+        if let Some(skills) = skills {
+            preamble
+                .index_skills(store.objects().as_ref(), skills, 8192)
+                .expect("freeze installed skills");
         }
         let setup = LoopSetup {
             adapter: Arc::new(provider),
@@ -911,3 +926,5 @@ mod archive;
 mod bundle;
 #[path = "engine_api/commands.rs"]
 mod commands;
+#[path = "engine_api/scoped_skills.rs"]
+mod scoped_skills;

@@ -670,15 +670,23 @@ impl AgentLoop {
                 "This response requested another scope transition on the same context. Propose this change after seeing its outcome."
             }
         }));
+        let mut refusal = refusal.map(str::to_owned);
+        let skill = match self.scoped_skill(op.call) {
+            Ok(skill) => skill,
+            Err(reason) => {
+                refusal.get_or_insert(reason);
+                None
+            }
+        };
         let call = ScopeCall {
             command,
+            skill,
             call: op.call,
             invocation,
             operation: op.id,
             group,
             checkpoints: &self.scheduler.scope_checkpoints,
         };
-        let mut refusal = refusal.map(str::to_owned);
         let mut answer = None;
         let standing = if command == scope_tools::Command::Finish
             && self.session.state().controls.approval.lifecycle_proposal
@@ -727,13 +735,18 @@ impl AgentLoop {
             }
         }
         let facts = scope_tools::shown_inputs(&self.session, invocation, command)?;
-        let action = call.propose(
+        let mut action = call.propose(
             &self.session,
             answer.as_ref(),
             standing,
             refusal.as_deref(),
             facts,
         )?;
+        if action.replaces_result
+            && let Some(skill) = &call.skill
+        {
+            self.grant_scoped_skill(skill, &mut action.events)?;
+        }
         self.settle(
             op,
             group,
@@ -1771,6 +1784,15 @@ fn call_decision(
         matcher.decide(info, canonical, mode),
         matcher.decide(info, &call.arguments, mode),
     );
+    if call.name == "scope_enter"
+        && let Some(skill) = canonical.get("skill")
+    {
+        let load = ToolInfo::new(verona_skills::load::NAME).read_only();
+        return stricter(
+            named,
+            matcher.decide(&load, &serde_json::json!({"name":skill}), mode),
+        );
+    }
     if !matches!(call.name.as_str(), "view_image" | LSP) {
         return named;
     }
