@@ -123,6 +123,14 @@ Project and checkout-local commands and the project manifest require checkout ap
 
 Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
 
+### Answering an MCP form
+
+An approved tool on a [2026-07-28 MCP server](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation) can pause for input. Connect a native client with `structured_questions`, subscribe to the session and use `session/answer_question` with the current question's operation ID. Each form has its own ID. The session must offer `ask_user` and allow the question.
+
+Check the server and tool named above the untrusted message. The answer goes to that server. Never supply credentials, payment details or other sensitive information. You can decline, cancel, choose a displayed value or edit a response before submitting it. For one string field, enter plain text. For another single field, enter the JSON value. For multiple fields, enter a JSON object such as `{"city":"Verona","days":2}`. Verona keeps the question open if a response fails validation. URL requests and direct server callbacks cannot open a form.
+
+Verona records the outstanding question and the command receipt. It keeps form values and server continuation state out of the conversation. As with other tools, the server's final result can include data you supplied. Headless runs and expired questions never send default answers. An interrupted call cannot resume on another connection. One call allows up to eight [continuation rounds](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr) and sixteen forms in total.
+
 ### Older MCP servers
 
 Roots and sampling are off by default. An embedded host can opt in separately for each approved 2025-era server with `McpSource::connect_legacy` and `verona_mcp::legacy::LegacyOptions`. Project files and editor declarations cannot enable these callbacks.
@@ -432,7 +440,7 @@ Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibil
 
 ### Structured question defaults
 
-`ask_user` presents two to four choices and can allow a written alternative. Without a subscribed question client, Verona immediately selects the configured one-based option. With an attached client, it waits until the interactive deadline and uses the same default when the deadline expires. The answer is stored as a session message. Client answers carry the user actor. Defaults carry the harness actor and identify the headless or timeout source.
+`ask_user` presents two to four choices and can allow a written alternative. Without a subscribed question client, Verona immediately selects the configured one-based option. With an attached client, it waits until the interactive deadline and uses the same default when the deadline expires. The answer is stored as a session message. Client answers carry the user actor. Defaults carry the harness actor and identify the headless or timeout source. [MCP forms](#answering-an-mcp-form) use the same timeout and require an explicit reply.
 
 ```toml
 [ask_user]

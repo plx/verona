@@ -1,4 +1,7 @@
 //! Present ask-user operations to the active session's clients and record answers (#229).
+mod external;
+pub(crate) use external::External;
+
 use crate::{inputs::Incoming, interrupt::Steering};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -17,7 +20,7 @@ use verona_protocol::{
 };
 use verona_telemetry::init::{Redact, SecretList};
 use verona_tools::result::ToolError;
-use verona_tools_session::ask_user::{Answer, AnswerSource, Question, QuestionHost};
+use verona_tools_session::ask_user::{Answer, AnswerCheck, AnswerSource, Question, QuestionHost};
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -68,6 +71,7 @@ struct Submission {
 
 struct Entry {
     question: Question,
+    check: Option<AnswerCheck>,
     reply: oneshot::Sender<Submission>,
 }
 type Pending = BTreeMap<OperationId, Entry>;
@@ -76,6 +80,7 @@ type Pending = BTreeMap<OperationId, Entry>;
 pub(crate) struct Broker {
     pending: Mutex<Pending>,
     updates: watch::Sender<Vec<PendingQuestion>>,
+    awaiting: Mutex<BTreeMap<OperationId, external::Waiting>>,
 }
 
 impl std::fmt::Debug for Broker {
@@ -126,10 +131,18 @@ impl Broker {
         &self,
         operation: OperationId,
         question: Question,
+        check: Option<AnswerCheck>,
     ) -> (Registration<'_>, oneshot::Receiver<Submission>) {
         let (reply, rx) = oneshot::channel();
         let mut pending = self.lock();
-        pending.insert(operation, Entry { question, reply });
+        pending.insert(
+            operation,
+            Entry {
+                question,
+                check,
+                reply,
+            },
+        );
         self.publish(&pending);
         (
             Registration {
@@ -153,6 +166,9 @@ impl Broker {
                 .get(&operation)
                 .ok_or_else(|| invalid("question is no longer pending"))?;
             entry.question.resolve(&answer).map_err(invalid)?;
+            if let Some(check) = &entry.check {
+                check(&answer).map_err(invalid)?;
+            }
             let entry = pending
                 .remove(&operation)
                 .expect("validated pending question");
@@ -213,7 +229,7 @@ impl QuestionHost for Host {
                     .collect(),
                 allow_free_text: question.allow_free_text,
             };
-            let (_registration, reply) = self.broker.register(id, visible);
+            let (_registration, reply) = self.broker.register(id, visible, None);
             match tokio::time::timeout(Duration::from_millis(settings.timeout_ms), reply).await {
                 Ok(Ok(value)) => {
                     submission = Some(value);
@@ -271,7 +287,7 @@ mod tests {
         let first = Broker::default();
         let second = Broker::default();
         let listener = first.subscribe();
-        let (lease, _reply) = first.register(operation, question);
+        let (lease, _reply) = first.register(operation, question, None);
         assert_eq!(listener.borrow().len(), 1);
         let late_observer = first.subscribe();
         assert_eq!(late_observer.borrow()[0].operation, operation);

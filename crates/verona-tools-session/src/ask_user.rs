@@ -98,6 +98,11 @@ pub enum AnswerSource {
     TimeoutDefault,
 }
 
+/// A local check for answers subject to constraints beyond the visible choices.
+/// Checks must be synchronous and side-effect free. Return a safe diagnostic
+/// without including any private form values.
+pub type AnswerCheck = Arc<dyn Fn(&Answer) -> Result<(), ToolError> + Send + Sync>;
+
 /// Host interface for presenting the question and recording the chosen answer.
 #[async_trait]
 pub trait QuestionHost: Debug + Send + Sync {
@@ -111,6 +116,24 @@ pub trait QuestionHost: Debug + Send + Sync {
         operation: &str,
         question: &Question,
     ) -> Result<(Answer, AnswerSource), ToolError>;
+
+    /// Ask with an additional local validation check. Interactive hosts can
+    /// check before recording an answer to keep invalid submissions pending.
+    /// The default implementation checks the answer returned by [`Self::ask`].
+    ///
+    /// # Errors
+    ///
+    /// Returns any host or validation error.
+    async fn ask_checked(
+        &self,
+        operation: &str,
+        question: &Question,
+        check: AnswerCheck,
+    ) -> Result<(Answer, AnswerSource), ToolError> {
+        let (answer, source) = self.ask(operation, question).await?;
+        check(&answer)?;
+        Ok((answer, source))
+    }
 }
 
 /// Ask one structured question through the current session's host.
