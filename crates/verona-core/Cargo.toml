@@ -27,6 +27,7 @@ verona-tokens = { workspace = true }
 verona-prompt = { workspace = true }
 verona-skills = { workspace = true }
 verona-instructions = { workspace = true }
+verona-hooks = { workspace = true }
 verona-context = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-fs = { workspace = true }
@@ -48,6 +49,7 @@ tracing = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 base64 = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

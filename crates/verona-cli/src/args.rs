@@ -125,6 +125,10 @@ pub(crate) struct LoggingArgs {
     /// Write logs to this file instead of standard error.
     #[arg(long, global = true, value_name = "PATH")]
     pub(crate) log_file: Option<PathBuf>,
+
+    /// Export live session metadata to this full OTLP/HTTP traces endpoint.
+    #[arg(long, global = true, value_name = "URL")]
+    pub(crate) otel_traces_endpoint: Option<String>,
 }
 
 impl LoggingArgs {

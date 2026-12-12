@@ -10,6 +10,7 @@ use verona_permissions::rule::{Layer, Rule, ToolSelector};
 use verona_testkit::scripted::Matcher;
 
 mod decision_evaluation;
+mod telemetry;
 
 const REVIEW: &str = "---\ndescription: Review one branch\nrole: reviewer\ncapabilities: [guide]\ntool_grants: [change]\nresult_contract: {type: object, required: [passed], properties: {passed: {type: boolean}}}\n---\nReview {{ args[0] }}.";
 
@@ -245,10 +246,10 @@ fn scoped_engine(
         .build()
 }
 
-async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str]) {
+pub(super) async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str]) {
     let mut approvals = handle.approvals();
     let mut answered = std::collections::BTreeSet::new();
-    for (i, tool) in expected.iter().enumerate() {
+    for tool in expected {
         let question = tokio::time::timeout(
             Duration::from_secs(5),
             approvals.wait_for(|q| q.iter().any(|r| !answered.contains(r.id.as_str()))),
@@ -264,7 +265,7 @@ async fn approve_lifecycle(handle: &SessionHandle, expected: &[&str]) {
         answered.insert(question.id.as_str().to_owned());
         handle
             .submit(ClientCommand::new(
-                format!("approve/{i}"),
+                format!("approve/{}", question.id.as_str()),
                 Command::AnswerApproval {
                     session: handle.id(),
                     approval: question.id.as_str().into(),

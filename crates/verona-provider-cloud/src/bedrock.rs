@@ -1,0 +1,162 @@
+//! Claude Messages over Amazon Bedrock's streaming runtime (#222).
+//!
+//! Enable the `bedrock` Cargo feature. The AWS SDK owns credential discovery,
+//! request signing, HTTP and event-stream framing. The adapter prepares the
+//! exact request bytes before dispatch and lets Verona own all retries.
+//!
+//! ```no_run
+//! use futures::StreamExt;
+//! use verona_content::item::{Item, Role};
+//! use verona_provider::{
+//!     adapter::{CancelToken, Credentials, ProviderAdapter},
+//!     request::{CanonicalRequest, RequestItem},
+//! };
+//! use verona_provider_cloud::bedrock::Bedrock;
+//!
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! let client = Bedrock::load().await;
+//! let mut request = CanonicalRequest::new("us.anthropic.claude-sonnet-4-6");
+//! request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
+//! let prepared = client.lower(&request)?;
+//! let mut response = client.stream(prepared, Credentials::None, CancelToken::new());
+//! while let Some(event) = response.next().await {
+//!     let event = event?;
+//!     // Forward the canonical event to the caller.
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
+mod error;
+mod messages;
+
+use std::fmt;
+
+use aws_sdk_bedrockruntime::{
+    Client, Config, config::retry::RetryConfig, operation::RequestId, primitives::Blob,
+    types::ResponseStream,
+};
+use futures::{StreamExt, stream};
+use verona_catalog::bedrock::claude;
+use verona_provider::{
+    adapter::{
+        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
+        ProviderStream,
+    },
+    error::{ErrorDetail, LowerError, ProviderError},
+    request::{CanonicalRequest, ModelId},
+};
+use verona_provider_anthropic::{lower, stream::StreamDecoder};
+
+/// A Bedrock runtime client for Anthropic Messages requests.
+///
+/// Supply `Credentials::None` at dispatch. The SDK signs with its own
+/// credentials. Registration cooldowns stay local because a credential
+/// chain may change accounts without changing the configured endpoint.
+#[derive(Clone)]
+pub struct Bedrock(Client);
+
+impl fmt::Debug for Bedrock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Bedrock").finish_non_exhaustive()
+    }
+}
+
+impl Bedrock {
+    /// Load the AWS SDK's default region and credential provider chains.
+    pub async fn load() -> Self {
+        let shared = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
+        Self::from_config(&Config::new(&shared))
+    }
+
+    /// Use an existing SDK configuration, overriding SDK retries to ensure
+    /// each Verona dispatch corresponds to at most one inference request.
+    #[must_use]
+    pub fn from_config(config: &Config) -> Self {
+        let config = config
+            .to_builder()
+            .behavior_version_latest()
+            .retry_config(RetryConfig::disabled())
+            .build();
+        Self(Client::from_conf(config))
+    }
+
+    async fn open(
+        self,
+        request: LoweredRequest,
+        credentials: Credentials,
+        cancel: CancelToken,
+    ) -> Result<ProviderStream, ProviderError> {
+        if !matches!(credentials, Credentials::None) {
+            return Err(ProviderError::Auth(ErrorDetail::new(
+                "use the AWS SDK credential chain for Bedrock",
+            )));
+        }
+        if request.adapter != self.info()
+            || claude(request.model.as_str()).is_none_or(|m| m.deployment != request.model.as_str())
+            || !request.headers.is_empty()
+        {
+            return Err(ProviderError::InvalidRequest(ErrorDetail::new(
+                "expected a prepared Bedrock Messages request",
+            )));
+        }
+        let send = self
+            .0
+            .invoke_model_with_response_stream()
+            .model_id(request.model.as_str())
+            .content_type("application/json")
+            .accept("application/json")
+            .body(Blob::new(request.body.to_vec()))
+            .send();
+        let output = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            output = send => output.map_err(|e| error::opening(&e))?,
+        };
+        let request_id = output.request_id().map(str::to_owned);
+        let decoder = StreamDecoder::new().with_request_id(request_id.clone());
+        let chunks = stream::try_unfold(
+            (output.body, request_id),
+            |(mut body, request_id)| async move {
+                let event = body
+                    .recv()
+                    .await
+                    .map_err(|e| error::reading(&e, request_id.clone()))?;
+                let Some(event) = event else {
+                    return Ok(None);
+                };
+                let ResponseStream::Chunk(chunk) = event else {
+                    return Err(error::malformed());
+                };
+                let data = messages::frame(chunk.bytes().ok_or_else(error::malformed)?.as_ref())?;
+                Ok(Some((data, (body, request_id))))
+            },
+        );
+        Ok(decoder.into_stream(chunks, cancel))
+    }
+}
+
+impl ProviderAdapter for Bedrock {
+    fn info(&self) -> AdapterInfo {
+        AdapterInfo::new("bedrock", format!("1-messages-{}", lower::ADAPTER_VERSION))
+    }
+
+    fn capabilities(&self, model: &ModelId) -> Capabilities {
+        messages::capabilities(model)
+    }
+
+    fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
+        messages::prepare(request, self.info())
+    }
+
+    fn stream(
+        &self,
+        request: LoweredRequest,
+        credentials: Credentials,
+        cancel: CancelToken,
+    ) -> ProviderStream {
+        stream::once(self.clone().open(request, credentials, cancel))
+            .flat_map(|opened| opened.unwrap_or_else(|e| stream::iter([Err(e)]).boxed()))
+            .boxed()
+    }
+}

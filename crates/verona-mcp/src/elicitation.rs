@@ -11,7 +11,7 @@ use rmcp::{
         CallToolRequest, CallToolRequestParams, CallToolResponse, CallToolResult,
         ClientCapabilities, ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction,
         ElicitationCapability, FormElicitationCapability, InputRequest, InputRequests,
-        InputResponses, ProtocolVersion, RequestMetaObject, ServerResult,
+        InputResponses, ProtocolVersion, RequestMetaObject, RequestParamsMeta, ServerResult,
     },
     service::{PeerRequestOptions, RequestHandle},
 };
@@ -27,6 +27,9 @@ pub(super) async fn call(
     ctx: &ToolContext,
     mut request: CallToolRequestParams,
 ) -> Result<CallToolResult, ToolError> {
+    if let Some(parent) = ctx.traceparent() {
+        request.set_traceparent(parent);
+    }
     let modern = peer
         .peer_info()
         .is_some_and(|info| info.protocol_version == ProtocolVersion::V_2026_07_28);
