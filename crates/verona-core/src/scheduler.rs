@@ -734,10 +734,7 @@ impl AgentLoop {
         let mode = self.permission_mode()?;
         let state = self.session.state();
         let control_revision = state.controls.revision.or(state.session.created_by);
-        let refusal = match source {
-            RequestSource::Tool(_, reason) => reason,
-            RequestSource::Check => None,
-        };
+        let refusal = source.refusal();
         let patch::Arguments {
             args,
             decision,
@@ -1319,6 +1316,15 @@ impl AgentLoop {
 enum RequestSource<'a> {
     Check,
     Tool(&'a RuleSet, Option<&'a str>),
+}
+
+impl<'a> RequestSource<'a> {
+    fn refusal(self) -> Option<&'a str> {
+        match self {
+            Self::Tool(_, reason) => reason,
+            Self::Check => None,
+        }
+    }
 }
 
 /// Structured-only results are rendered as JSON text when entering model
