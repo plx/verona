@@ -1,5 +1,6 @@
 //! Normal engine-entry scenarios for the scope tools (#113).
 mod pressure;
+mod request_cut;
 
 use super::*;
 use crate::r#loop::{AgentLoop, LoopConfig, LoopStop};

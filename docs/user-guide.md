@@ -213,6 +213,8 @@ Use the other scope tools when the next step changes the direction of the work.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
+The user-request position keeps the latest user message on the selected path. A later harness notice or message from another session leaves that position unchanged. If the path contains no user request, neither tool offers a cut by that name.
+
 ### Continue under hard context pressure
 
 During a live session, Verona reuses up to 4,096 token counts for unchanged text. This in-memory cache stores only content digests, tokenizer families and counts. Each request still uses the selected model’s budget and current usage calibration. Reopening a session starts with an empty count cache. The byte-length fallback counts directly.
