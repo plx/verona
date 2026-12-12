@@ -6970,6 +6970,7 @@ version = "0.1.0"
 name = "verona-provider-compat"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "futures",
  "proptest",
  "reqwest",

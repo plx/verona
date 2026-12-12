@@ -22,7 +22,7 @@ verona models resolve main --explain --json
 
 `list` reads the active model catalog offline and requires no credentials. `roles` lists the merged role definitions and the model each role could use in a new headless run. `resolve` reports one choice and exits with code 1 if the role cannot be served. Add `--explain` to see the providers tried, reasons for skipping them, fallback roles, and the effective configuration layer for each preference. All three views support `--json`.
 
-The role views use the same host credential sources, Anthropic and OpenAI transports, and model catalog as `verona run`. They make no model requests. A catalog entry can describe a provider whose transport is unavailable in the current build. Pass the same working directory and `-c KEY=VALUE` overrides as the run you want to inspect.
+The role views use the same host credential sources, registered transports and model catalog as `verona run`. They make no model requests. A catalog entry can describe a provider whose transport is unavailable in the current build. Pass the same working directory and `-c KEY=VALUE` overrides as the run you want to inspect.
 
 ## Built-in roles
 
@@ -42,9 +42,10 @@ provider names a strong model for `main`, a mid-sized model for `child` and
 check every preference against the bundled model catalog.
 
 Google defaults to Gemini 4 Carbon for `main`, Gemini 4 Neon for `child` and
-`compaction`, and Gemini 3.5 Flash-Lite for utility work. These preferences
-require a host with a Google transport. The CLI lists the models offline and
-skips Google during resolution when the transport is unavailable.
+`compaction`, and Gemini 3.5 Flash-Lite for utility work. The CLI uses the
+[native Gemini API](user-guide.md#run-a-prompt) when it can resolve a Google
+credential. Use `GEMINI_API_KEY` or a host `[credentials.google]` setting.
+Model listing and role inspection work without sending a prompt.
 
 ## Runtime provider health
 
@@ -329,7 +330,7 @@ a tool call. [Recorded exchange coverage](../crates/verona-provider-compat/tests
 
 ## Provider rate limits
 
-Anthropic Messages, OpenAI Responses and Chat Completions calls in the same Verona process share an admission queue for each provider, URL origin, and credential. On a fresh key, one call discovers the server's quotas before other sessions proceed. Quota headers on successful responses and status errors update request and token budgets. A retry delay on an HTTP 429 or 503 also applies to subsequent calls sharing that credential.
+Anthropic Messages, OpenAI Responses, Chat Completions and Google Gemini calls in the same Verona process share an admission queue for each provider, URL origin, and credential. On a fresh key, one call discovers the server's quotas before other sessions proceed. Quota headers on successful responses and status errors update request and token budgets. A retry delay on an HTTP 429 or 503 also applies to subsequent calls sharing that credential.
 
 Admission reserves input tokens using the byte-count heuristic and output tokens using the request's output cap. An omitted output cap reserves 1,024 tokens. A call that exceeds a token bucket's full capacity returns a local rate-limit error immediately. The default queue wait is 30 seconds, including time spent behind other sessions. Cancelling a queued call releases its position. The error reaches the client before sending the request.
 

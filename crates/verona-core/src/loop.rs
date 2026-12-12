@@ -444,7 +444,7 @@ pub struct AgentLoop {
         verona_roles::prefs::ModelId,
         CachePlan,
     )>,
-    events: InvocationEvents,
+    pub(crate) events: InvocationEvents,
 }
 
 impl AgentLoop {
