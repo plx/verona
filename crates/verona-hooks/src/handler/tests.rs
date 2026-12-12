@@ -63,11 +63,13 @@ proptest! {
         let nonempty = !text.trim().is_empty();
         let block = Outcome::Block { reason: text.clone() };
         let edit = Outcome::ModifyInput { input: Map::from_iter([("arg".to_owned(), Value::String(text.clone()))]) };
+        let combined = Outcome::ModifyInputAndAddContext { input: Map::new(), text: text.clone() };
         let add = Outcome::AddContext { text };
         prop_assert_eq!(block.validate(point).is_ok(), point == Point::BeforeTool && nonempty);
         prop_assert_eq!(edit.validate(point).is_ok(), point == Point::BeforeTool);
         prop_assert_eq!(add.validate(point).is_ok(), point != Point::SessionEnd && nonempty);
-        for outcome in [Outcome::Continue {}, block, edit, add] {
+        prop_assert_eq!(combined.validate(point).is_ok(), point == Point::BeforeTool && nonempty);
+        for outcome in [Outcome::Continue {}, block, edit, add, combined] {
             let encoded = serde_json::to_vec(&outcome).unwrap();
             prop_assert_eq!(serde_json::from_slice::<Outcome>(&encoded).unwrap(), outcome);
         }
