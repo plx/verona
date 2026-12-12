@@ -1,0 +1,216 @@
+//! Bounded standalone Responses compaction and binding of the returned window (#586).
+
+use std::{fmt, sync::Arc};
+
+use futures::TryStreamExt;
+use reqwest::header::{ACCEPT, HeaderValue};
+use serde::Deserialize;
+use serde_json::Value;
+use verona_provider::{
+    adapter::{CancelToken, LoweredRequest, ProviderAdapter},
+    error::{ErrorDetail, LowerError, ProviderError},
+    http::HttpResponse,
+    ratelimit::TokenBudget,
+    request::CanonicalRequest,
+};
+use verona_provider_openai::error::map_http_error;
+
+use super::{
+    Conversation,
+    chain::cancellable,
+    prepare::{self, Material, Prefix},
+    unsupported,
+};
+
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// The exact request for `POST /responses/compact`, with no response ID.
+pub struct CompactRequest<'a> {
+    conversation: &'a mut Conversation,
+    request: &'a CanonicalRequest,
+    lowered: LoweredRequest,
+}
+
+/// The provider's attribution and opaque output. The compaction ID does
+/// not identify a response that can be continued.
+pub struct Compaction {
+    /// Identifier of this compaction operation.
+    pub id: String,
+    /// Request identifier from the HTTP response.
+    pub request_id: Option<String>,
+    /// Unix timestamp returned by the provider.
+    pub created_at: i64,
+    /// Original provider accounting, including any cache breakdown.
+    pub usage: Value,
+    output: Arc<[Value]>,
+}
+
+impl fmt::Debug for Compaction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Compaction")
+            .field("items", &self.output.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Compaction {
+    /// The returned window in provider order. This may include sensitive
+    /// opaque content. Keep canonical history for recovery and use the same
+    /// conversation to apply it only to the original prefix.
+    #[must_use]
+    pub fn output(&self) -> &[Value] {
+        &self.output
+    }
+}
+
+impl Conversation {
+    /// Prepare standalone compaction of the full input. Generation controls
+    /// do not apply. Tool definitions remain in the canonical preamble for
+    /// subsequent turns. The request records their omission on this endpoint.
+    ///
+    /// # Errors
+    /// Rejects invalid input, unsupported models and unavailable capabilities.
+    pub fn compact<'a>(
+        &'a mut self,
+        request: &'a CanonicalRequest,
+    ) -> Result<CompactRequest<'a>, LowerError> {
+        if !self.profile.compact || request.model != self.model {
+            return Err(unsupported("compaction model"));
+        }
+        let lowered = prepare::compact(self.client.lower(request)?, request)?;
+        Ok(CompactRequest {
+            conversation: self,
+            request,
+            lowered,
+        })
+    }
+}
+
+impl CompactRequest<'_> {
+    /// Exact JSON request and its source map, before dispatch.
+    #[must_use]
+    pub fn lowered(&self) -> &LoweredRequest {
+        &self.lowered
+    }
+
+    /// Submit once. Clear the old connection and bind a successful window
+    /// to this original history, so the next turn starts a new chain.
+    ///
+    /// # Errors
+    /// Returns cancellation, transport errors, oversized windows and
+    /// malformed compaction responses. Never installs a partial window.
+    pub async fn send(self, cancel: CancelToken) -> Result<Compaction, ProviderError> {
+        let Self {
+            conversation,
+            request,
+            lowered,
+        } = self;
+        conversation.disconnect();
+        let mut post = conversation
+            .client
+            .transport
+            .build_request(&lowered, &conversation.credentials)?;
+        post.url_mut()
+            .path_segments_mut()
+            .map_err(|()| {
+                ProviderError::InvalidRequest(ErrorDetail::new("invalid compaction URL"))
+            })?
+            .push("compact");
+        post.headers_mut()
+            .insert(ACCEPT, HeaderValue::from_static("application/json"));
+        let budget = TokenBudget::for_request(&lowered);
+        let result = cancellable(&cancel, async {
+            let response = conversation
+                .http
+                .execute_model(
+                    post,
+                    &lowered.adapter.id,
+                    conversation.credentials.clone(),
+                    budget,
+                )
+                .await
+                .map_err(map_http_error)?;
+            read(response).await
+        })
+        .await?;
+        conversation.prefix = Some(Prefix::new(
+            request,
+            Material::Window(result.output.clone()),
+        ));
+        Ok(result)
+    }
+}
+
+#[derive(Deserialize)]
+struct Resource {
+    object: String,
+    id: String,
+    created_at: i64,
+    output: Vec<Value>,
+    usage: Value,
+}
+
+fn valid_window(output: &[Value]) -> bool {
+    let mut compacted = false;
+    for item in output {
+        match item["type"].as_str() {
+            None | Some("") => return false,
+            Some("compaction") => {
+                if item["id"].as_str().is_none_or(str::is_empty)
+                    || item["encrypted_content"]
+                        .as_str()
+                        .is_none_or(|value| value.is_empty() || value.len() > 10_485_760)
+                {
+                    return false;
+                }
+                compacted = true;
+            }
+            Some(_) => {}
+        }
+    }
+    compacted
+}
+
+async fn read(response: HttpResponse) -> Result<Compaction, ProviderError> {
+    let request_id = response.request_id().map(str::to_owned);
+    let fail = |message| {
+        ProviderError::Server(ErrorDetail {
+            request_id: request_id.clone(),
+            ..ErrorDetail::new(message)
+        })
+    };
+    let mut body = Vec::new();
+    let mut stream = response.into_byte_stream();
+    while let Some(chunk) = stream.try_next().await.map_err(map_http_error)? {
+        if chunk.len() > MAX_BYTES - body.len() {
+            return Err(fail("compaction response exceeds 16 MiB"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let invalid = || fail("invalid compaction response");
+    let resource: Resource = serde_json::from_slice(&body).map_err(|_| invalid())?;
+    if resource.object != "response.compaction"
+        || resource.id.is_empty()
+        || !valid_window(&resource.output)
+        || !["input_tokens", "output_tokens", "total_tokens"]
+            .iter()
+            .all(|key| resource.usage[*key].is_u64())
+    {
+        return Err(invalid());
+    }
+    Ok(Compaction {
+        id: resource.id,
+        request_id,
+        created_at: resource.created_at,
+        usage: resource.usage,
+        output: resource.output.into(),
+    })
+}
+
+impl fmt::Debug for CompactRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompactRequest")
+            .field("model", &self.lowered.model)
+            .finish_non_exhaustive()
+    }
+}

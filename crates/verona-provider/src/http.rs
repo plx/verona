@@ -350,6 +350,13 @@ impl HttpClient {
         self.execute_inner(request, Some(reservation)).await
     }
 
+    /// The shared queues for model calls, including turns sent over an
+    /// upgraded WebSocket instead of through `execute_model`.
+    #[must_use]
+    pub fn rate_limits(&self) -> &RateLimits {
+        &self.rate_limits
+    }
+
     /// The configuration this client was built from.
     #[must_use]
     pub fn config(&self) -> &HttpConfig {

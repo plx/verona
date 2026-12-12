@@ -1,4 +1,4 @@
-//! Stateless Open Responses over HTTP and SSE (#221).
+//! Open Responses over HTTP/SSE (#221) and opt-in sequential turns (#586).
 //!
 //! Use a separate provider ID for each deployment. It namespaces model
 //! options, rate limits, raw events and provider-bound replay.
@@ -15,6 +15,13 @@
 //! assert!(client.capabilities(&request.model).images);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+
+mod chain;
+mod compact;
+mod prepare;
+
+pub use chain::{Conversation, Turn};
+pub use compact::{CompactRequest, Compaction};
 
 use std::collections::BTreeMap;
 
@@ -43,6 +50,9 @@ pub enum Error {
     /// Provide a separate, nonempty deployment name.
     #[error("invalid or reserved Open Responses provider name")]
     Provider,
+    /// The deployment did not opt this exact model into either stateful API.
+    #[error("no configured conversation capabilities for this model")]
+    Model,
     /// The HTTP pool or API base URL was invalid.
     #[error(transparent)]
     Transport(#[from] ClientError),
@@ -59,15 +69,28 @@ pub enum Feature {
     Reasoning,
     /// Accept an explicit request for multiple tool calls in one response.
     ParallelTools,
+    /// Create sequential responses on one connection with `store: false`.
+    WebSocket,
+    /// Accept standalone POSTs to the Responses compaction endpoint.
+    Compaction,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Profile {
+    caps: Capabilities,
+    websocket: bool,
+    compact: bool,
 }
 
 /// The portable Responses profile. Unlisted models support text and
-/// function tools by default. Each invocation sends the complete history
-/// with `store: false` and consumes typed server-sent events.
+/// function tools by default. The ordinary [`ProviderAdapter`] implementation
+/// always uses full-history SSE. For explicit sequential calls, use
+/// [`Self::conversation`] with a verified deployment and model.
 #[derive(Clone, Debug)]
 pub struct OpenResponsesClient {
     transport: ResponsesTransport,
-    models: BTreeMap<ModelId, Capabilities>,
+    http: HttpClient,
+    models: BTreeMap<ModelId, Profile>,
 }
 
 impl OpenResponsesClient {
@@ -96,7 +119,8 @@ impl OpenResponsesClient {
         }
         let adapter = AdapterInfo::new(provider, "open-responses-v1");
         Ok(Self {
-            transport: ResponsesTransport::new(http, base_url, adapter)?,
+            transport: ResponsesTransport::new(http.clone(), base_url, adapter)?,
+            http,
             models: BTreeMap::new(),
         })
     }
@@ -108,16 +132,19 @@ impl OpenResponsesClient {
         id: impl Into<ModelId>,
         features: impl IntoIterator<Item = Feature>,
     ) -> Self {
-        let mut caps = Capabilities::default();
+        let mut profile = Profile::default();
+        let caps = &mut profile.caps;
         for feature in features {
             match feature {
                 Feature::Images => caps.images = true,
                 Feature::Documents => caps.documents = true,
                 Feature::Reasoning => caps.reasoning = true,
                 Feature::ParallelTools => caps.parallel_tool_calls = true,
+                Feature::WebSocket => profile.websocket = true,
+                Feature::Compaction => profile.compact = true,
             }
         }
-        self.models.insert(id.into(), caps);
+        self.models.insert(id.into(), profile);
         self
     }
 }
@@ -132,7 +159,7 @@ impl ProviderAdapter for OpenResponsesClient {
     }
 
     fn capabilities(&self, model: &ModelId) -> Capabilities {
-        self.models.get(model).copied().unwrap_or_default()
+        self.models.get(model).copied().unwrap_or_default().caps
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
