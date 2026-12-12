@@ -719,10 +719,7 @@ impl AgentLoop {
         let mode = self.permission_mode()?;
         let state = self.session.state();
         let control_revision = state.controls.revision.or(state.session.created_by);
-        let refusal = match source {
-            RequestSource::Check => None,
-            RequestSource::Tool(reason) => reason,
-        };
+        let refusal = source.refusal(&self.setup.preamble, &call.name);
         let patch::Arguments {
             args,
             decision,
@@ -1236,6 +1233,20 @@ impl AgentLoop {
 enum RequestSource<'a> {
     Check,
     Tool(Option<&'a str>),
+}
+
+impl<'a> RequestSource<'a> {
+    fn refusal(self, preamble: &crate::prepare::RequestPreamble, name: &str) -> Option<&'a str> {
+        match self {
+            Self::Check => None,
+            Self::Tool(reason) => reason.or_else(|| {
+                preamble
+                    .deferred_tools()
+                    .get(name)
+                    .map(|_| "the tool is deferred and has not been loaded")
+            }),
+        }
+    }
 }
 
 /// Structured-only results are rendered as JSON text when entering model

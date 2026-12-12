@@ -106,6 +106,15 @@ fn agent(
     tools: Vec<Arc<dyn Tool>>,
     environment: Option<EnvironmentHandle>,
 ) -> AgentLoop {
+    agent_with_preamble(script, tools, environment, RequestPreamble::assemble)
+}
+
+fn agent_with_preamble(
+    script: Script,
+    tools: Vec<Arc<dyn Tool>>,
+    environment: Option<EnvironmentHandle>,
+    assemble: impl FnOnce(&SystemPrompt, &ToolRegistry) -> RequestPreamble,
+) -> AgentLoop {
     let mut registry = ToolRegistry::new();
     for tool in tools {
         registry.register(ToolOrigin::Builtin, tool).unwrap();
@@ -118,7 +127,7 @@ fn agent(
     let setup = LoopSetup {
         adapter: Arc::new(ScriptedProvider::new(script)),
         credentials: Credentials::None,
-        preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &registry),
+        preamble: assemble(&SystemPrompt { blocks: vec![] }, &registry),
         tools: Arc::new(registry),
         environment,
         config: LoopConfig::new(ModelConfig::new("scripted")),
@@ -199,6 +208,25 @@ async fn reads_overlap_and_results_commit_in_call_order_across_write_barriers() 
         .map(|r| r.attribution.as_ref().unwrap().operation_id.unwrap())
         .collect::<Vec<_>>();
     assert_eq!(completed, outcome.operations);
+}
+
+#[tokio::test]
+async fn guessed_deferred_name_never_starts_the_registered_tool() {
+    let trace = Arc::new(Timeline::default());
+    let mut agent = agent_with_preamble(
+        two_turns(Turn::new().tool_call("a", "probe", json!({})), "a"),
+        probes(&trace),
+        None,
+        |prompt, tools| {
+            RequestPreamble::assemble_with_deferred(prompt, tools, |tool| tool.name() == "probe")
+        },
+    );
+    let outcome = agent.run().await.unwrap();
+    assert_eq!(outcome.stop, LoopStop::EndTurn);
+    let result = recorded(&agent, outcome.operations[0]);
+    assert_eq!(result["is_error"], true);
+    assert!(result["denial"].as_str().unwrap().contains("deferred"));
+    assert!(trace.seen.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

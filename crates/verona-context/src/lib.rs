@@ -8,3 +8,4 @@ pub mod archive;
 pub mod cache;
 pub mod compaction;
 pub mod spill;
+pub mod tool_catalog;
