@@ -13,6 +13,7 @@
 mod context;
 mod journal;
 mod roles;
+pub mod shadow;
 #[cfg(test)]
 mod tests;
 
@@ -74,6 +75,9 @@ pub enum Error {
     /// The immutable record could not be serialized or decoded.
     #[error("decision data: {0}")]
     Data(#[from] serde_json::Error),
+    /// Frozen approval data failed the shared evaluator's checks.
+    #[error(transparent)]
+    Evaluation(#[from] verona_decision::eval::Error),
     /// The journal or object store failed.
     #[error(transparent)]
     Session(#[from] SessionError),
@@ -173,6 +177,10 @@ pub struct Request {
     pub subject: Subject,
     /// Retained sections and any omissions.
     pub context: Context,
+    /// Sampling and pre-action data for native shadow capture, when enabled.
+    /// Only the rendered input in `context` goes to the backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<Box<shadow::Capture>>,
     /// BLAKE3 of the exact rendered state bytes.
     pub state_hash: Digest,
     /// Instructions and ordered options.
@@ -264,6 +272,17 @@ impl Registry {
         subject: &Subject,
         question: DecisionQuestion,
     ) -> Result<Prepared, Error> {
+        self.prepare_for(session, point, subject, question, None)
+    }
+
+    fn prepare_for(
+        &self,
+        session: &mut Session,
+        point: &str,
+        subject: &Subject,
+        question: DecisionQuestion,
+        capture: Option<Box<shadow::Capture>>,
+    ) -> Result<Prepared, Error> {
         let (key, (config, binding)) = self
             .points
             .get_key_value(point)
@@ -275,14 +294,25 @@ impl Registry {
             return Err(Error::AlreadyRequested);
         }
         let boundary = Boundary::capture(session, subject)?;
-        let context = Context::capture(session, subject, config.max_chars)?;
+        let (context, builder) = if let Some(sample) = &capture {
+            (
+                sample.context(config.max_chars)?,
+                verona_decision::eval::BUILDER_VERSION,
+            )
+        } else {
+            (
+                Context::capture(session, subject, config.max_chars)?,
+                "live-context-v1",
+            )
+        };
         let (model, resolution, call) = binding.prepare(session, subject, &context, &question)?;
         let request = Request {
             point: key.clone(),
             config: config.clone(),
             model,
             resolution,
-            builder_version: "live-context-v1".into(),
+            builder_version: builder.into(),
+            capture,
             through_seq: session.head(),
             boundary,
             subject: subject.clone(),
@@ -419,15 +449,22 @@ impl Completed {
     /// # Errors
     /// Rejects another session, a failed catch-up or a failed expected-head
     /// append. An input without a result stays visible in the journal.
-    pub fn commit(
-        mut self,
-        session: &mut Session,
-        current: &Subject,
-    ) -> Result<ResultRecord, Error> {
+    pub fn commit(self, session: &mut Session, current: &Subject) -> Result<ResultRecord, Error> {
         if self.record.prepared.session_id != session.id() {
             return Err(Error::WrongSession);
         }
         session.catch_up()?;
+        self.record_current(session, current)
+    }
+
+    // Scheduler observations never advance a writer past a concurrent change
+    // to the authority snapshot. A conflicting append leaves an incomplete
+    // record for the original writer.
+    fn record_current(
+        mut self,
+        session: &mut Session,
+        current: &Subject,
+    ) -> Result<ResultRecord, Error> {
         self.record.disposition = self.disposition(session, current)?;
         journal::complete(session, &self.request, &self.record)?;
         Ok(self.record)

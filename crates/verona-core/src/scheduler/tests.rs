@@ -1,6 +1,7 @@
 //! Scripted scheduling scenarios for #111.
 
 mod search;
+mod shadow_capture;
 
 use std::sync::Mutex;
 

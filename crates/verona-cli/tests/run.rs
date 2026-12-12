@@ -1,6 +1,8 @@
 //! Execute the headless CLI against scripted Anthropic events (#118).
 #[path = "run/ask_user.rs"]
 mod ask_user;
+#[path = "run/chat.rs"]
+mod chat;
 #[path = "run/documents.rs"]
 mod documents;
 #[path = "run/edit_tools.rs"]
@@ -20,6 +22,8 @@ mod plan;
 mod prompt_regressions;
 #[path = "run/secret_output.rs"]
 mod secret_output;
+#[path = "run/shadow.rs"]
+mod shadow;
 #[path = "run/web_fetch.rs"]
 mod web_fetch;
 #[path = "run/web_search.rs"]
