@@ -96,6 +96,7 @@ impl Config {
                 .map_err(|_| Error::Configuration(KEY.into()))?,
             policy: DecisionPolicy::new(DecisionMode::Assist, settings.min_confidence),
             backend: backend.name().into(),
+            role: None,
             prompt_version: QUESTION_VERSION.into(),
             max_chars: DEFAULT_STATE_CHARS,
             timeout_ms: settings.timeout_ms,

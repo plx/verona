@@ -12,6 +12,7 @@
 
 mod context;
 mod journal;
+mod roles;
 pub mod shadow;
 #[cfg(test)]
 mod tests;
@@ -33,12 +34,18 @@ use verona_model::{
     refs::EventRef,
 };
 use verona_provider::adapter::CancelToken;
+use verona_roles::role::RoleId;
 use verona_store::objects::Digest;
 
-use crate::session::{Clock, Session, SessionError};
+use crate::{
+    roles::RoleProviders,
+    session::{Clock, Session, SessionError},
+};
+use roles::{Binding, Call};
 
 pub use context::{Boundary, Context, Subject};
 pub use journal::{Record, records};
+pub use roles::{APPROVAL_ASSESSMENT, LanguageRequest, RoleResolution, validate_config};
 
 /// Errors setting up or durably recording a consultation. A provider failure
 /// is recorded as an ordinary escalation instead.
@@ -47,6 +54,9 @@ pub enum Error {
     /// Host decision settings failed validation.
     #[error(transparent)]
     Settings(#[from] verona_config::load::ConfigError),
+    /// Invalid host role definitions or preferences.
+    #[error(transparent)]
+    Roles(#[from] verona_roles::config::RolesConfigError),
     /// An unknown decision point, backend, or invalid setting.
     #[error("invalid decision configuration for {0}")]
     Configuration(String),
@@ -89,8 +99,12 @@ pub struct Point {
     pub policy_id: PolicyId,
     /// Mode and confidence threshold for an ordinary decision.
     pub policy: DecisionPolicy,
-    /// Exact [`DecisionBackend::name`] of the implementation and model.
+    /// Exact [`DecisionBackend::name`] for a direct binding. Empty for a role.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub backend: String,
+    /// Host decision role. Mutually exclusive with a direct backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<RoleId>,
     /// Version of the question's instructions and options.
     pub prompt_version: String,
     /// Total body characters, defaulting to 12,000.
@@ -137,7 +151,7 @@ impl Backend {
 /// resolved settings, independent of any credentials or files read on replay.
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
-    points: BTreeMap<DecisionPointKey, (Point, Backend)>,
+    points: BTreeMap<DecisionPointKey, (Point, Binding)>,
 }
 
 /// Exact preparation, persisted before consulting the backend.
@@ -147,8 +161,12 @@ pub struct Request {
     pub point: DecisionPointKey,
     /// Effective policy, thresholds and model selection.
     pub config: Point,
-    /// Requested model, including the pinned revision where known.
+    /// Requested model, empty when no provider could serve the role.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
+    /// The frozen role choice and explanation, absent for a direct binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<RoleResolution>,
     /// Version of the context renderer.
     pub builder_version: String,
     /// Last event applied before capturing the decision.
@@ -223,47 +241,23 @@ impl Registry {
         config: &verona_config::load::Config,
         backends: impl IntoIterator<Item = Backend>,
     ) -> Result<Self, Error> {
-        #[derive(Default, Deserialize)]
-        struct Settings {
-            #[serde(default)]
-            points: BTreeMap<DecisionPointKey, Point>,
-        }
-        let settings = config
-            .host_settings()?
-            .section::<Settings>("decision")?
-            .unwrap_or_default();
-        Self::new(settings.points, backends)
+        Self::from_config_with_roles(
+            config,
+            backends,
+            RoleProviders::new(verona_catalog::model::Catalog::default()),
+        )
     }
 
     /// Resolve configured points against named, host-provided backends.
     ///
     /// # Errors
     /// Rejects duplicate backend names, unresolved points or invalid limits.
+    /// Use [`Self::from_config`] to resolve named roles from host settings.
     pub fn new(
         config: BTreeMap<DecisionPointKey, Point>,
         backends: impl IntoIterator<Item = Backend>,
     ) -> Result<Self, Error> {
-        let mut by_name = BTreeMap::new();
-        for backend in backends {
-            let name = backend.name().to_owned();
-            if name.trim().is_empty() || by_name.insert(name.clone(), backend).is_some() {
-                return Err(Error::Configuration(name));
-            }
-        }
-        let mut points = BTreeMap::new();
-        for (key, point) in config {
-            let Some(backend) = by_name.get(&point.backend) else {
-                return Err(Error::Configuration(key.to_string()));
-            };
-            if point.max_chars == 0
-                || point.timeout_ms == 0
-                || point.prompt_version.trim().is_empty()
-            {
-                return Err(Error::Configuration(key.to_string()));
-            }
-            points.insert(key, (point, backend.clone()));
-        }
-        Ok(Self { points })
+        Self::bind(config, backends, None)
     }
 
     /// Freeze one point's live input and durably record it. A worker may run
@@ -289,7 +283,7 @@ impl Registry {
         question: DecisionQuestion,
         capture: Option<Box<shadow::Capture>>,
     ) -> Result<Prepared, Error> {
-        let (key, (config, backend)) = self
+        let (key, (config, binding)) = self
             .points
             .get_key_value(point)
             .ok_or_else(|| Error::Configuration(point.to_owned()))?;
@@ -311,10 +305,12 @@ impl Registry {
                 "live-context-v1",
             )
         };
+        let (model, resolution, call) = binding.prepare(session, subject, &context, &question)?;
         let request = Request {
             point: key.clone(),
             config: config.clone(),
-            model: backend.model().to_owned(),
+            model,
+            resolution,
             builder_version: builder.into(),
             capture,
             through_seq: session.head(),
@@ -329,7 +325,7 @@ impl Registry {
         Ok(Prepared {
             request,
             event,
-            backend: backend.clone(),
+            call,
             clock: session.env().clock.clone(),
             queued: Instant::now(),
             cancelled: session.state().controls.cancellation.is_some(),
@@ -361,7 +357,7 @@ impl Registry {
 pub struct Prepared {
     request: Request,
     event: EventRef,
-    backend: Backend,
+    call: Call,
     clock: Arc<dyn Clock>,
     queued: Instant,
     cancelled: bool,
@@ -427,14 +423,16 @@ impl Prepared {
     async fn ask(&self, id: &str, cancel: &CancelToken) -> Result<Observation, Error> {
         let state = &self.request.context.state;
         let questions = std::slice::from_ref(&self.request.question);
-        match &self.backend {
-            Backend::Portable(backend) => {
+        match &self.call {
+            Call::Decision(Backend::Portable(backend)) => {
                 Ok(Observation::query(id, backend.as_ref(), state, questions).await)
             }
-            Backend::Snap(backend) => Ok(Observation::from_snap(
+            Call::Decision(Backend::Snap(backend)) => Ok(Observation::from_snap(
                 id,
                 backend.evaluate(state, questions, cancel).await,
             )?),
+            Call::Language(model) => Ok(model.answer(id, &self.request.question, cancel).await),
+            Call::Skipped(status) => Ok(Observation::empty(id.to_owned(), *status)),
         }
     }
 }
