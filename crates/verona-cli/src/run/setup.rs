@@ -154,6 +154,7 @@ async fn builder(
     Ok((
         trace_sessions(builder, logging)?
             .with_archive_tools()
+            .with_hooks(settings::hooks(&config, &host, &cwd)?)
             .with_child_tools(profiles)
             .roles(providers.registry)
             .config(config)
@@ -221,19 +222,7 @@ async fn mount_mcp(
     cwd: &Path,
     secrets: &verona_credentials::environment::SecretEnvironment,
 ) -> Result<()> {
-    use verona_instructions::imports::InstructionSettings;
-    let host_claude = host
-        .section::<InstructionSettings>("instructions")?
-        .unwrap_or_default()
-        .sources
-        .claude;
-    let allowed = config.execution_settings()?;
-    let claude = host_claude
-        && allowed
-            .section::<InstructionSettings>("instructions")?
-            .unwrap_or_default()
-            .sources
-            .claude;
+    let claude = settings::claude_execution(config, host)?;
     let homes = HarnessHomes::from_env();
     let state = homes.claude_state.as_deref().filter(|_| claude);
     let servers = verona_mcp::config::Servers::discover(

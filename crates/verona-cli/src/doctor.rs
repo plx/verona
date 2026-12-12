@@ -191,6 +191,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
             };
             report.add("workspace.trust", Status::Ok, trust, None);
             check_config(&mut report, &config, &host, &layout);
+            check_hooks(&mut report, &config, &host, &cwd);
             if layouts::check(&mut report, &cwd, &layout, &config, &host).is_err() {
                 report.failed(
                     "layouts",
@@ -270,6 +271,16 @@ fn probe_catalog(path: &Path) -> io::Result<()> {
             probe_storage(path.parent().expect("catalog path has a project parent"))
         }
         Err(err) => Err(err),
+    }
+}
+
+fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) {
+    if settings::hooks(config, host, cwd).is_err() {
+        report.failed(
+            "hooks",
+            "Invalid enabled hook settings.",
+            "Run verona config validate to check hook configuration.",
+        );
     }
 }
 
