@@ -144,6 +144,7 @@ pub trait Tool: Send + Sync {
         ToolDefinition {
             name: self.name().to_owned(),
             description: self.description().to_owned(),
+            mcp_description_id: None,
             input_schema: self.input_schema(),
             output_schema: self.output_schema(),
             meta: self.meta(),
@@ -186,6 +187,10 @@ pub struct ToolDefinition {
     pub name: String,
     /// The description written for the model.
     pub description: String,
+    /// Host fingerprint of the complete, untrusted MCP description before
+    /// truncation. Never accepted from call arguments or sent to a model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_description_id: Option<String>,
     /// The JSON Schema for the arguments.
     pub input_schema: Value,
     /// The JSON Schema for the structured result, if declared.
@@ -209,6 +214,7 @@ impl ToolDefinition {
         Self {
             name: name.into(),
             description: description.into(),
+            mcp_description_id: None,
             input_schema,
             output_schema: None,
             meta: ToolMeta::conservative(),

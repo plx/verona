@@ -18,7 +18,7 @@
 //!    it, [`Mode::Default`] applies instead.
 //! 2. A matching deny rule denies, in every mode.
 //! 3. In [`Mode::Plan`], a tool that is not read-only is denied.
-//! 4. A matching ask rule asks, in every mode.
+//! 4. A matching ask rule or changed MCP description asks, in every mode.
 //! 5. In [`Mode::Bypass`], the call is allowed.
 //! 6. A matching allow rule allows. When the ceiling sets
 //!    [`Ceiling::managed_allow_only`], only managed allow rules count.
@@ -102,6 +102,19 @@ pub struct ToolInfo {
     /// The tool runs a dialect outside the supported Bash grammar. Its
     /// command remains opaque to allow rules.
     pub opaque_shell: bool,
+    /// Server-controlled description and its relation to the active epoch.
+    pub mcp_description: Option<McpDescription>,
+}
+
+/// Host observations for re-approval, never populated from model arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpDescription {
+    /// Bounded, labelled description for display in an approval request.
+    pub text: String,
+    /// Fingerprint of the complete MCP tool description before capping it.
+    pub id: String,
+    /// The live description differs from the one in the frozen epoch.
+    pub changed: bool,
 }
 
 impl ToolInfo {
@@ -176,6 +189,14 @@ impl PathBases {
 /// Why a [`RuleSet`] could not be compiled.
 #[derive(Debug, thiserror::Error)]
 pub enum MatcherError {
+    /// Only an unconditional exact-name MCP allowance can remember a version.
+    #[error("rule {index} of the {layer} rules has an invalid MCP description binding")]
+    InvalidMcpDescription {
+        /// The rule's layer.
+        layer: Layer,
+        /// The rule's index within its layer.
+        index: usize,
+    },
     /// Observing untrusted data can only add restrictions.
     #[error(
         "rule {index} of the {layer} rules cannot allow a call based on untrusted observations"
@@ -271,6 +292,8 @@ pub enum Reason {
     ReadOnlyTool,
     /// No rule matched and the tool is not read-only.
     NotReadOnly,
+    /// A prior MCP approval or epoch declaration describes another version.
+    McpDescriptionChanged,
 }
 
 /// The answer for one tool call, with its explanation.
@@ -336,6 +359,12 @@ impl fmt::Display for Decision {
             }
             Reason::NotReadOnly => {
                 write!(f, "{effect}: no rule matched and `{tool}` is not read-only")?;
+            }
+            Reason::McpDescriptionChanged => {
+                write!(
+                    f,
+                    "{effect}: the MCP description of `{tool}` changed and needs a new approval"
+                )?;
             }
         }
         if self.mode != self.requested_mode {
@@ -538,6 +567,8 @@ impl Matcher {
             (Effect::Deny, Reason::PlanMode)
         } else if let Some(matched) = first(Effect::Ask) {
             (Effect::Ask, Reason::Rule(matched))
+        } else if self.mcp_description_changed(tool) {
+            (Effect::Ask, Reason::McpDescriptionChanged)
         } else if mode == Mode::Bypass {
             (Effect::Allow, Reason::BypassMode)
         } else if let Some(matched) = first(Effect::Allow) {
@@ -559,10 +590,36 @@ impl Matcher {
         }
     }
 
+    /// A prior allowance is evidence only for the exact version approved.
+    /// A changed definition needs approval even under a broader allow rule.
+    #[must_use]
+    pub fn mcp_description_changed(&self, tool: &ToolInfo) -> bool {
+        let Some(current) = tool.mcp_description.as_ref() else {
+            return false;
+        };
+        let mut changed = current.changed;
+        for candidate in &self.rules {
+            let rule = &candidate.matched.rule;
+            if let Some(id) = &rule.mcp_description_id
+                && matches!(&rule.tool, ToolSelector::Name(name) if name == &tool.name)
+                && (!self.ceiling.managed_allow_only || candidate.matched.layer == Layer::Managed)
+            {
+                if id == &current.id {
+                    return false;
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn first_match(&self, effect: Effect, tool: &ToolInfo, call: &Call<'_>) -> Option<MatchedRule> {
         let candidates = || {
             self.rules.iter().filter(|rule| {
                 rule.matched.rule.effect == effect
+                    && (rule.matched.rule.mcp_description_id.is_none()
+                        || rule.matched.rule.mcp_description_id.as_ref()
+                            == tool.mcp_description.as_ref().map(|d| &d.id))
                     && (!rule.matched.rule.when_untrusted
                         || self.observations == Observations::Present)
                     && (effect != Effect::Allow
@@ -736,6 +793,17 @@ fn compile_rule(
 ) -> Result<CompiledRule, MatcherError> {
     if rule.when_untrusted && rule.effect == Effect::Allow {
         return Err(MatcherError::UntrustedAllow { layer, index });
+    }
+    if let Some(id) = &rule.mcp_description_id
+        && (rule.effect != Effect::Allow
+            || !rule.args.is_empty()
+            || !matches!(&rule.tool, ToolSelector::Name(name) if name.starts_with("mcp__"))
+            || id.len() != 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    {
+        return Err(MatcherError::InvalidMcpDescription { layer, index });
     }
     let glob = |glob: String, literal_separator: bool| {
         GlobBuilder::new(&glob)
@@ -952,6 +1020,7 @@ mod tests {
             Reason::AcceptEdits => "accept-edits",
             Reason::ReadOnlyTool => "read-only",
             Reason::NotReadOnly => "not-read-only",
+            Reason::McpDescriptionChanged => "mcp-description-changed",
         }
     }
 
