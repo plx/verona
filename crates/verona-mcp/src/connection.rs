@@ -1,4 +1,6 @@
-//! Connection ownership, handshake and catalogue invalidation (#206).
+//! Connection ownership, handshake and catalogue invalidation (#206, #648).
+
+mod transport;
 
 use std::{process::Stdio, sync::Arc, time::Duration};
 
@@ -13,6 +15,9 @@ use rmcp::{
 };
 use tokio::{sync::watch, task::JoinHandle};
 use verona_tools::result::ToolError;
+
+pub(super) use transport::request_failed;
+use transport::{ClientTransport, startup_failed};
 
 use crate::{
     Endpoint, Lifecycle, failed,
@@ -40,17 +45,12 @@ pub(super) struct Connection {
     monitor: JoinHandle<()>,
 }
 
-impl Connection {
-    pub(super) async fn start(
+impl ClientTransport {
+    fn new(
         endpoint: &Endpoint,
         child_env: &std::collections::BTreeMap<String, String>,
-        mode: Lifecycle,
-        changes: watch::Sender<()>,
-        legacy: Arc<LegacyOptions>,
-        timeout: Duration,
     ) -> Result<Self, ToolError> {
-        let handler = Handler::new(changes.clone(), legacy, timeout);
-        let service = match endpoint {
+        Ok(match endpoint {
             Endpoint::Stdio {
                 program,
                 args,
@@ -68,7 +68,7 @@ impl Connection {
                     .stderr(Stdio::null())
                     .spawn()
                     .map_err(failed)?;
-                handler.serve_with_lifecycle(transport, mode.into()).await
+                Self::Child(transport)
             }
             Endpoint::Http(url) => {
                 if !matches!(url.scheme(), "https" | "http") {
@@ -80,7 +80,7 @@ impl Connection {
                     http_client()?,
                     StreamableHttpClientTransportConfig::with_uri(url.as_str()),
                 );
-                handler.serve_with_lifecycle(transport, mode.into()).await
+                Self::Http(transport)
             }
             Endpoint::AuthorizedHttp(endpoint) => {
                 let client = crate::authorization::Client::new(http_client()?, endpoint.clone());
@@ -88,10 +88,27 @@ impl Connection {
                     client,
                     StreamableHttpClientTransportConfig::with_uri(endpoint.url().as_str()),
                 );
-                handler.serve_with_lifecycle(transport, mode.into()).await
+                Self::Authorized(transport)
             }
-        }
-        .map_err(failed)?;
+        })
+    }
+}
+
+impl Connection {
+    pub(super) async fn start(
+        endpoint: &Endpoint,
+        child_env: &std::collections::BTreeMap<String, String>,
+        mode: Lifecycle,
+        changes: watch::Sender<()>,
+        legacy: Arc<LegacyOptions>,
+        timeout: Duration,
+    ) -> Result<Self, ToolError> {
+        let handler = Handler::new(changes.clone(), legacy, timeout);
+        let transport = ClientTransport::new(endpoint, child_env)?;
+        let service = handler
+            .serve_with_lifecycle(transport, mode.into())
+            .await
+            .map_err(startup_failed)?;
         let peer = service.peer().clone();
         // The source caches a complete inventory with its original page
         // deadlines. SDK page reuse would restart those clocks and could
@@ -111,7 +128,7 @@ impl Connection {
             let subscription = peer
                 .listen(SubscriptionFilter::builder().tools_list_changed().build())
                 .await
-                .map_err(failed)?;
+                .map_err(request_failed)?;
             if subscription.acknowledged().tools_list_changed != Some(true) {
                 return Err(ToolError::failed(
                     "MCP server declined catalogue change notifications",
