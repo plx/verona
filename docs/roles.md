@@ -36,11 +36,15 @@ The role views use the same host credential sources, Anthropic and OpenAI transp
 | `title` | Writes a short title for a session. | (none) | `utility` |
 | `classifier` | Answers a narrow question, such as whether a command is safe. | (none) | `utility` |
 
-Providers are tried in the order `anthropic`, then `openai`. Each one names a
-strong model for `main`, a mid-sized model for `child` and `compaction`, and
-its smallest current model for the utility roles. The exact models are in the
-data file, and every one of them is checked against the bundled model
-catalog by the crate's tests.
+The default provider order is `anthropic`, `openai`, then `google`. Each
+provider names a strong model for `main`, a mid-sized model for `child` and
+`compaction`, and a smaller model for the utility roles. The crate's tests
+check every preference against the bundled model catalog.
+
+Google defaults to Gemini 4 Carbon for `main`, Gemini 4 Neon for `child` and
+`compaction`, and Gemini 3.5 Flash-Lite for utility work. These preferences
+require a host with a Google transport. The CLI lists the models offline and
+skips Google during resolution when the transport is unavailable.
 
 ## Runtime provider health
 

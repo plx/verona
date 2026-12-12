@@ -166,7 +166,7 @@ mod tests {
         assert_eq!(names, BUILTIN_ROLES.iter().copied().collect());
         assert_eq!(
             input.priority.global,
-            [ProviderId::from("anthropic"), ProviderId::from("openai")]
+            ["anthropic", "openai", "google"].map(ProviderId::from)
         );
         assert!(input.overrides.is_empty());
     }
