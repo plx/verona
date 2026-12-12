@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs,
+    fs,
     io::{Seek, Write},
     path::{Component, Path, PathBuf},
     process::Command,
@@ -12,29 +12,11 @@ use anyhow::{Context, Result, ensure};
 use gix::{ObjectId, bstr::ByteSlice};
 
 use super::{Entry, Files, GitCheckpoints, Snapshot, metadata};
+pub(super) use crate::git::command as git;
 
 pub(super) const REGULAR: u32 = 0o100_644;
 pub(super) const EXECUTABLE: u32 = 0o100_755;
 pub(super) const SYMLINK: u32 = 0o120_000;
-
-/// Never inherit a caller's `GIT_DIR`, `GIT_OBJECT_DIRECTORY`,
-/// `GIT_INDEX_FILE`, alternate object databases or command-line config.
-pub(super) fn git(cwd: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(cwd).env_clear();
-    for key in ["PATH", "HOME", "XDG_CONFIG_HOME", "SystemRoot"] {
-        if let Some(value) = env::var_os(key) {
-            cmd.env(key, value);
-        }
-    }
-    cmd.env("GIT_OPTIONAL_LOCKS", "0").args([
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.precomposeUnicode=false",
-    ]);
-    cmd
-}
 
 fn private_git(database: &Path) -> Command {
     let mut cmd = git(database);

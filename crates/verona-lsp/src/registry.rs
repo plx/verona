@@ -32,6 +32,7 @@ pub struct Definition {
 struct Section {
     servers: BTreeMap<String, Definition>,
     diagnostics: crate::diagnostics::Settings,
+    tools: bool,
 }
 
 /// Invalid configuration, an unavailable program or a failed installation.
@@ -49,12 +50,15 @@ pub enum RegistryError {
 }
 
 /// Validated definitions indexed by file extension.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Registry {
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     pub(crate) definitions: BTreeMap<String, Definition>,
     /// Host policy for diagnostic feedback after an edit.
     pub diagnostics: crate::diagnostics::Settings,
+    /// Explicit host opt-in for the symbol query tool. Project server
+    /// definitions cannot turn this on, even in a trusted checkout.
+    pub tools: bool,
     extensions: BTreeMap<String, (String, String)>,
 }
 
@@ -65,8 +69,8 @@ impl Registry {
     /// # Errors
     /// Reports invalid host configuration or overlapping file extensions.
     pub fn from_config(config: &Config) -> Result<Self, RegistryError> {
-        let credentials = config
-            .host_settings()?
+        let host = config.host_settings()?;
+        let credentials = host
             .section::<verona_credentials::resolve::CredentialsConfig>("credentials")?
             .unwrap_or_default();
         let custom = config
@@ -102,6 +106,7 @@ impl Registry {
         }
         definitions.extend(custom.servers);
         let mut registry = Self::new(definitions)?;
+        registry.tools = host.section::<Section>("lsp")?.is_some_and(|s| s.tools);
         registry.diagnostics = custom.diagnostics;
         registry.secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
@@ -152,6 +157,7 @@ impl Registry {
             secret_env: verona_credentials::environment::SecretEnvironment::default(),
             definitions,
             diagnostics: crate::diagnostics::Settings::default(),
+            tools: false,
             extensions,
         })
     }

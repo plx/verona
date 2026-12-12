@@ -61,7 +61,62 @@ pub enum SessionError {
     Projection(#[from] ProjectionError),
 }
 
+/// Exclusive writer for a session ID, including while a host prepares its
+/// workspace (#216). Drop the reservation to release the lease.
+#[derive(Debug)]
+pub struct SessionReservation<'a> {
+    store: &'a ProjectStore,
+    session: SessionId,
+    lease: File,
+}
+
+impl Drop for SessionReservation<'_> {
+    fn drop(&mut self) {
+        // A concurrent process launch can temporarily inherit a descriptor.
+        // Closing our handle alone need not release the lock immediately.
+        let _ = self.lease.unlock();
+    }
+}
+
+impl SessionReservation<'_> {
+    /// Commit creation while retaining the writer lease for any cleanup.
+    ///
+    /// # Errors
+    /// Fails on a nonempty journal, missing snapshot or failed append.
+    pub fn create(&self, start: SessionStart) -> Result<SessionState, SessionError> {
+        let payloads = [
+            Payload::SessionCreated(SessionCreated {}),
+            Payload::SessionProjectAssigned(start.project),
+        ]
+        .into_iter()
+        .chain(start.config.into_iter().map(Payload::ConfigApplied))
+        .chain(
+            start
+                .title
+                .map(|title| Payload::SessionRenamed(SessionRenamed { title })),
+        );
+        self.store
+            .commit_lifecycle(self.session, Seq::ZERO, &ActorRef::Harness, payloads)
+    }
+}
+
 impl ProjectStore {
+    /// Reserve one session's writer across host setup and journal operations.
+    /// Existing sessions can be reserved too. Creation still requires an empty journal.
+    ///
+    /// # Errors
+    /// Returns [`SessionError::ActiveWriter`] on contention or a filesystem error.
+    pub fn reserve_session(
+        &self,
+        session: SessionId,
+    ) -> Result<SessionReservation<'_>, SessionError> {
+        Ok(SessionReservation {
+            store: self,
+            session,
+            lease: self.try_session_writer(session)?,
+        })
+    }
+
     /// Creates `session` with its identity, project, configuration layers
     /// and optional title, in one projected append. Callers allocate the ID
     /// before creation so they can identify an earlier successful commit.
@@ -75,19 +130,7 @@ impl ProjectStore {
         session: SessionId,
         start: SessionStart,
     ) -> Result<SessionState, SessionError> {
-        let _lease = self.try_session_writer(session)?;
-        let payloads = [
-            Payload::SessionCreated(SessionCreated {}),
-            Payload::SessionProjectAssigned(start.project),
-        ]
-        .into_iter()
-        .chain(start.config.into_iter().map(Payload::ConfigApplied))
-        .chain(
-            start
-                .title
-                .map(|title| Payload::SessionRenamed(SessionRenamed { title })),
-        );
-        self.commit_lifecycle(session, Seq::ZERO, &ActorRef::Harness, payloads)
+        self.reserve_session(session)?.create(start)
     }
 
     /// Loads the exact state at the session's journal frontier. A cold
@@ -125,7 +168,7 @@ impl ProjectStore {
         changes: impl IntoIterator<Item = ConfigApplied>,
     ) -> Result<SessionState, SessionError> {
         self.require_session(session)?;
-        let _lease = self.try_session_writer(session)?;
+        let _lease = self.reserve_session(session)?;
         let payloads = std::iter::once(Payload::SessionResumed(SessionResumed {}))
             .chain(changes.into_iter().map(Payload::ConfigApplied));
         self.commit_lifecycle(session, expected_head, &ActorRef::Harness, payloads)
@@ -200,7 +243,7 @@ impl ProjectStore {
         payload: Payload,
     ) -> Result<SessionState, SessionError> {
         self.require_session(session)?;
-        let _lease = self.try_session_writer(session)?;
+        let _lease = self.reserve_session(session)?;
         self.commit_lifecycle(session, expected_head, &ActorRef::User, [payload])
     }
 
@@ -327,6 +370,29 @@ mod tests {
             values_ref: ObjectRef::from_digest(*stored.meta.digest.as_bytes()),
             source: None,
         }
+    }
+
+    #[test]
+    fn reservation_holds_through_creation_and_releases_with_a_duplicate_descriptor_open() {
+        let dirs = Projects::new();
+        let store = dirs.open("one");
+        let other = dirs.open("one");
+        let id = SystemIdGen.next_id();
+        let writer = store.reserve_session(id).unwrap();
+        let inherited = writer.lease.try_clone().unwrap();
+        assert!(matches!(
+            other.reserve_session(id),
+            Err(SessionError::ActiveWriter(_))
+        ));
+        let head = writer.create(start()).unwrap().applied_through_seq.unwrap();
+        assert!(writer.create(start()).is_err());
+        assert!(matches!(
+            other.archive_session(id, head),
+            Err(SessionError::ActiveWriter(_))
+        ));
+        drop(writer);
+        other.archive_session(id, head).unwrap();
+        drop(inherited);
     }
 
     #[test]

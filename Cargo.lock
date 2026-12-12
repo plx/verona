@@ -6799,6 +6799,7 @@ name = "verona-lsp"
 version = "0.1.0"
 dependencies = [
  "async-lsp",
+ "async-trait",
  "lsp-types 0.97.0",
  "proptest",
  "serde",
@@ -6809,6 +6810,7 @@ dependencies = [
  "verona-config",
  "verona-credentials",
  "verona-permissions",
+ "verona-tools",
 ]
 
 [[package]]
@@ -6978,6 +6980,7 @@ version = "0.1.0"
 name = "verona-provider-compat"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "futures",
  "proptest",
  "reqwest",

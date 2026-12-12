@@ -5,6 +5,8 @@
 //! Results are appended in model call order even if reads finish out of order.
 
 mod file_changes;
+mod handoff;
+mod progress;
 mod redact;
 mod skills;
 mod spill_reader;
@@ -27,6 +29,7 @@ use verona_content::block::{ToolCallBlock, ToolResultBlock};
 use verona_content::item::Item;
 use verona_context::spill::{SpillError, SpillPolicy, SpilledResult, Spiller, TruncationRecord};
 use verona_exec::shell_tool::SharedEnvironment;
+use verona_lsp::symbols::{AuthorizedFile, NAME as LSP};
 use verona_model::apply::Payload;
 use verona_model::control::{Grant, GrantScope};
 use verona_model::entry::EntryBody;
@@ -55,6 +58,7 @@ use verona_tools::context::{ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
+use verona_tools_session::plan::handoff::NAME as SUBMIT_PLAN;
 use verona_tools_web::search::WEB_SEARCH;
 
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
@@ -84,8 +88,11 @@ pub struct SchedulerConfig {
     pub paths: Option<Arc<PathPolicy>>,
     /// The home directory for home-relative permission rules.
     pub home: Option<PathBuf>,
-    /// The time each tool may execute, excluding approval.
+    /// Global execution limit for each tool, excluding approval and cleanup.
     pub timeout: Duration,
+    /// Optional shorter default and maximum times, keyed by qualified tool name.
+    /// Only tools declaring `timeout_ms` can request more than their default.
+    pub tool_timeouts: std::collections::BTreeMap<String, verona_tools::context::ToolTimeouts>,
     /// Output limits, including per-tool overrides.
     pub spill: SpillPolicy,
     /// Named checkpoints the scope cut policy may offer when they belong to the live epoch.
@@ -105,6 +112,7 @@ impl Default for SchedulerConfig {
             paths: None,
             home: None,
             timeout: verona_exec::shell_tool::DEFAULT_MAX_TIMEOUT,
+            tool_timeouts: std::collections::BTreeMap::new(),
             spill: SpillPolicy::default(),
             scope_checkpoints: Vec::new(),
         }
@@ -146,11 +154,46 @@ struct WalkPolicy {
     decision: Decision,
 }
 
+impl WalkPolicy {
+    fn bind(self, mut context: ToolContext) -> ToolContext {
+        if self.info.name == LSP
+            && let Some(canonical) = self.args["path"].as_str()
+        {
+            context = context.with_environment(verona_tools::context::EnvironmentHandle::new(
+                AuthorizedFile::new(PathBuf::from(canonical)),
+            ));
+        }
+        context.with_read_filter(Arc::new(self))
+    }
+}
+
 impl ReadPathFilter for WalkPolicy {
     fn allows(&self, path: &Path) -> bool {
         let Ok(checked) = self.paths.check(path, Access::Read) else {
             return false;
         };
+        // Secondary locations from an LSP response have no individual
+        // approval. Both the query and normal read rules must allow them.
+        if self.info.name == LSP {
+            let read = ToolInfo::new("read").read_only().path_arg("path");
+            let permitted = |spelling: &Path| {
+                let Some(path) = spelling.to_str() else {
+                    return false;
+                };
+                let mut args = self.args.clone();
+                args["path"] = Value::from(path);
+                let mode = self.decision.requested_mode;
+                self.matcher.decide(&self.info, &args, mode).effect == Effect::Allow
+                    && self
+                        .matcher
+                        .decide(&read, &serde_json::json!({"path":path}), mode)
+                        .effect
+                        == Effect::Allow
+            };
+            return [path, &checked.canonical].into_iter().all(|p| {
+                permitted(p) && p.strip_prefix(self.paths.workspace()).is_ok_and(permitted)
+            });
+        }
         let mut args = self.args.clone();
         let Some(path) = checked.canonical.to_str() else {
             return false;
@@ -178,6 +221,7 @@ struct Pending<'a> {
     at: EventRef,
     attribution: Attribution,
     decision: Decision,
+    control_revision: Option<EventRef>,
     approval: Option<ApprovalOutcome>,
     denied: Option<String>,
     context: ToolContext,
@@ -274,6 +318,17 @@ impl TurnPolicy {
             .before_tool_hooks(calls, invocation, cause, &mut refusals)
             .await?;
         refusals.extend(agent.resolve_skill_reads(calls));
+        // No sibling proposed under read-only authority may run using
+        // the new mode. Context transitions can reorder the final call.
+        for (index, call) in calls.iter().enumerate() {
+            if call.name == SUBMIT_PLAN
+                && (index + 1 != calls.len() || agent.first_context_change(calls).is_some())
+            {
+                refusals.entry(index).or_insert_with(|| {
+                    "Submit the plan last, separately from context changes.".into()
+                });
+            }
+        }
         if agent.setup.preamble.web_search.is_some() && !self.local_search {
             for (index, call) in calls.iter().enumerate() {
                 if call.name == WEB_SEARCH {
@@ -411,7 +466,7 @@ impl AgentLoop {
                 }
             }
             let results = self
-                .execute_batch(&pending, invocation, interrupted)
+                .execute_batch(&mut pending, invocation, interrupted)
                 .await?;
             if self.activation(batch[0].1) {
                 cause = self.settle_capabilities(&pending, results, group, &spiller)?;
@@ -454,7 +509,7 @@ impl AgentLoop {
         group: Option<ProtocolGroupId>,
         spiller: &Spiller,
     ) -> Result<(EventRef, bool), LoopError> {
-        let (result, end, reports) = outcome;
+        let (mut result, end, reports) = outcome;
         if matches!(end, End::Known) {
             self.observe_local_file(op.call, &result);
         }
@@ -462,15 +517,14 @@ impl AgentLoop {
         let source = self.session.archive.as_ref().and_then(|archive| {
             archive.loaded_source(&self.setup.preamble.base, &op.call.name, &result)
         });
+        let context =
+            if op.call.name == SUBMIT_PLAN && matches!(end, End::Known) && !result.is_error {
+                self.plan_result(op, &mut result)?
+            } else {
+                ResultContext::Tool(source)
+            };
         let spill = self.visible_result(spiller, &op.call.name, result)?;
-        let cause = self.settle(
-            op,
-            group,
-            &spill.result,
-            spill.record,
-            end,
-            ResultContext::Tool(source),
-        )?;
+        let cause = self.settle(op, group, &spill.result, spill.record, end, context)?;
         self.queue_diagnostics(reports)?;
         Ok((cause, edited))
     }
@@ -683,7 +737,7 @@ impl AgentLoop {
             &redact::result(&self.scheduler.secrets, action.result),
             None,
             End::Known,
-            ResultContext::Scope(action.events, action.replaces_result),
+            ResultContext::Action(action.events, action.replaces_result),
         )
     }
 
@@ -722,7 +776,7 @@ impl AgentLoop {
 
     async fn execute_batch(
         &mut self,
-        pending: &[Pending<'_>],
+        pending: &mut [Pending<'_>],
         invocation: InvocationId,
         interrupted: bool,
     ) -> Result<Vec<ExecutionResult>, LoopError> {
@@ -740,22 +794,33 @@ impl AgentLoop {
         }
         let tools = self.setup.tools.clone();
         let session = self.session.id();
+        let mut updates = progress::listen(pending, &self.scheduler.secrets);
         let running = join_all(pending.iter().map(|op| {
             observed_execute(
                 &tools,
                 op,
-                self.scheduler.timeout,
+                self.scheduler.execution_timeout(&tools, op),
                 self.scheduler.diagnostics.as_ref(),
                 session,
             )
         }));
         tokio::pin!(running);
-        if let Some(results) = self
-            .steering
-            .wait(&mut self.session, Some(invocation), &mut running)
-            .await
-        {
-            return Ok(results);
+        // Only the writer knows the current journal frontier. Publish here
+        // so concurrent controls never make a tool's preview appear stale.
+        loop {
+            tokio::select! {
+                result = self.steering.wait(&mut self.session, Some(invocation), &mut running) => {
+                    updates.close();
+                    while let Ok(update) = updates.try_recv() {
+                        self.events.preview(&self.session, update);
+                    }
+                    if let Some(results) = result {
+                        return Ok(results);
+                    }
+                    break;
+                }
+                Some(update) = updates.recv() => self.events.preview(&self.session, update),
+            }
         }
         let requests = pending
             .iter()
@@ -773,7 +838,7 @@ impl AgentLoop {
             })
             .collect();
         // Signal cleanup even if appending the per-operation requests fails.
-        for op in pending {
+        for op in pending.iter() {
             op.context.cancellation().cancel();
         }
         self.session.commit(requests)?;
@@ -883,15 +948,16 @@ impl AgentLoop {
             context = context.with_environment(plan);
         }
         if let Some(paths) = paths
-            && matches!(call.name.as_str(), "list" | "glob" | "grep")
+            && matches!(call.name.as_str(), "list" | "glob" | "grep" | LSP)
         {
-            context = context.with_read_filter(Arc::new(WalkPolicy {
+            context = WalkPolicy {
                 paths: paths.clone(),
                 matcher: matcher.clone(),
                 info,
                 args,
                 decision: decision.clone(),
-            }));
+            }
+            .bind(context);
         }
         if let Some(rule) = approval.as_ref().and_then(|a| a.remembered.as_ref()) {
             match self.persist_approval(rule).await {
@@ -905,6 +971,7 @@ impl AgentLoop {
             at,
             attribution,
             decision,
+            control_revision,
             approval,
             denied,
             context,
@@ -954,8 +1021,21 @@ impl AgentLoop {
         initial: Option<String>,
         readable: bool,
     ) -> Option<String> {
+        if name == SUBMIT_PLAN && !self.has_frozen_builtin(name) {
+            return Some("plan submission is unavailable in this epoch".into());
+        }
         if name == verona_tools_session::plan::NAME && !self.has_plan(name) {
             return Some("the session plan tool is unavailable in this epoch".into());
+        }
+        if name == LSP
+            && (!self.has_frozen_builtin(name)
+                || !self
+                    .shared_environment()
+                    .is_some_and(|e| e.kind() == verona_exec::env::EnvironmentKind::Local))
+        {
+            return Some(
+                "LSP queries require a local workspace and an enabled tool in this epoch".into(),
+            );
         }
         if name == verona_tools_session::ask_user::NAME && !self.has_frozen_builtin(name) {
             return Some("the ask-user tool is unavailable in this epoch".into());
@@ -981,7 +1061,7 @@ impl AgentLoop {
         allowed: bool,
     ) -> Result<Option<verona_tools::context::EnvironmentHandle>, SessionError> {
         if allowed
-            && self.has_plan(&call.name)
+            && (self.has_plan(&call.name) || call.name == SUBMIT_PLAN)
             && call
                 .arguments
                 .as_object()
@@ -1166,6 +1246,9 @@ impl AgentLoop {
     ) -> Result<(Option<ApprovalOutcome>, Option<String>), LoopError> {
         match decision.effect {
             Effect::Deny => return Ok((None, Some(decision.explanation()))),
+            _ if info.name == SUBMIT_PLAN => {
+                return self.review_plan(invocation, id, args, decision).await;
+            }
             Effect::Allow => return Ok((None, None)),
             Effect::Ask => {}
         }
@@ -1386,7 +1469,7 @@ impl AgentLoop {
         }
         let (events, replaces_result) = match context {
             ResultContext::Tool(_) => (Vec::new(), false),
-            ResultContext::Scope(events, replaces) => (events, replaces),
+            ResultContext::Action(events, replaces) => (events, replaces),
             ResultContext::Check(check, status) => {
                 let state = self.session.preview(&drafts)?;
                 let events =
@@ -1465,7 +1548,7 @@ fn spill_output(
 
 enum ResultContext {
     Tool(Option<EventRef>),
-    Scope(Vec<EventDraft>, bool),
+    Action(Vec<EventDraft>, bool),
     Check(crate::checks::Check, crate::checks::CheckStatus),
 }
 
@@ -1565,6 +1648,9 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
         );
     }
     let token = op.context.cancellation();
+    if timeout.is_zero() {
+        return (ToolError::timeout(timeout).into_result(), End::Known);
+    }
     let running = tools.try_call(&op.call.name, &op.context, op.call.arguments.clone());
     tokio::pin!(running);
     let interrupted = tokio::select! {
@@ -1594,6 +1680,15 @@ async fn execute(tools: &ToolRegistry, op: &Pending<'_>, timeout: Duration) -> (
             |result| tool_outcome(op, result),
         );
     }
+    if cleanup.is_err() {
+        return (
+            ToolResult::error(format!(
+                "{} timed out after {timeout:?}. Its external outcome is unknown.",
+                op.call.name
+            )),
+            End::Unknown,
+        );
+    }
     (
         ToolResult::error(format!("{} timed out after {timeout:?}", op.call.name)),
         End::Known,
@@ -1611,7 +1706,7 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
         info = info.read_only();
     }
     match name {
-        "read" | "view_image" | "glob" | "list" | "grep" | crate::diagnostics::TOOL => {
+        "read" | "view_image" | "glob" | "list" | "grep" | LSP | crate::diagnostics::TOOL => {
             info.path_arg("path")
         }
         "write" | "edit" | "multi_edit" => info.path_arg("path").edits_files(),
@@ -1655,7 +1750,7 @@ fn call_decision(
         matcher.decide(info, canonical, mode),
         matcher.decide(info, &call.arguments, mode),
     );
-    if call.name != "view_image" {
+    if !matches!(call.name.as_str(), "view_image" | LSP) {
         return named;
     }
     let read = ToolInfo::new("read").read_only().path_arg("path");

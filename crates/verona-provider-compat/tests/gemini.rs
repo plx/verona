@@ -1,0 +1,390 @@
+//! Replay two native Gemini streams through the production adapter (#158).
+//! Synthetic tool exchange. No remote account, captured user data or live key.
+
+use futures::{StreamExt, TryStreamExt};
+use serde_json::{Value, json};
+use verona_content::{
+    block::{ContentBlock, ToolResultBlock},
+    item::{Item, Role},
+};
+use verona_provider::{
+    adapter::{CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
+    error::ProviderError,
+    event::{DecodedResponse, ResponseAccumulator, StopReason},
+    http::{HttpConfig, ProxyConfig},
+    request::{
+        CanonicalRequest, Provenance, ReasoningControls, ReasoningEffort, RequestItem, SystemBlock,
+        ToolChoice, ToolDefinition,
+    },
+};
+use verona_provider_compat::gemini::GeminiClient;
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{header, method, path, query_param},
+};
+
+const READ: &str = concat!(include_str!("fixtures/gemini/read.sse"), "\n");
+const ANSWER: &str = concat!(include_str!("fixtures/gemini/answer.sse"), "\n");
+const MODEL: &str = "gemini-4-carbon";
+
+fn client(server: &MockServer) -> GeminiClient {
+    GeminiClient::with_config(HttpConfig {
+        proxy: ProxyConfig::Disabled,
+        ..HttpConfig::default()
+    })
+    .expect("loopback HTTP client")
+    .with_base_url(&format!("{}/v1beta/", server.uri()))
+    .expect("loopback API root")
+}
+
+fn key() -> Credentials {
+    Credentials::ApiKey(Secret::new("fake-key-only"))
+}
+
+fn question() -> CanonicalRequest {
+    let mut req = CanonicalRequest::new(MODEL);
+    req.preamble
+        .system
+        .push(SystemBlock::new("instructions", "Use tools."));
+    req.preamble.tools.push(ToolDefinition::function(
+        "declaration",
+        "read",
+        "Read a file",
+        json!({
+            "type":"object","properties":{"path":{"type":"string"}},"required":["path"]
+        }),
+    ));
+    req.items.push(RequestItem::new(
+        "question",
+        Item::text(Role::User, "Read greeting.txt."),
+    ));
+    req.reasoning = Some(ReasoningControls {
+        effort: Some(ReasoningEffort::High),
+        ..Default::default()
+    });
+    req.output.max_output_tokens = Some(768);
+    req.tool_choice = ToolChoice::Tool {
+        name: "read".into(),
+    };
+    req
+}
+
+fn lower(adapter: &GeminiClient, request: &CanonicalRequest) -> (LoweredRequest, Value) {
+    let prepared = adapter.lower(request).expect("lower recorded input");
+    assert_eq!(prepared.unaccounted_sources(request).len(), 0);
+    let body: Value = serde_json::from_slice(&prepared.body).expect("frozen JSON");
+    assert!(
+        prepared
+            .source_map
+            .mappings()
+            .iter()
+            .all(|entry| body.pointer(&entry.pointer).is_some())
+    );
+    (prepared, body)
+}
+
+async fn answer(
+    adapter: &GeminiClient,
+    request: LoweredRequest,
+) -> Result<DecodedResponse, ProviderError> {
+    let mut response = ResponseAccumulator::new();
+    let mut stream = adapter.stream(request, key(), CancelToken::new());
+    while let Some(event) = stream.try_next().await? {
+        response.apply(&event).expect("canonical event sequence");
+    }
+    Ok(response.finish())
+}
+
+fn assert_first_request(prepared: &LoweredRequest, body: &Value) {
+    assert_eq!(
+        body["generationConfig"],
+        json!({"thinkingConfig":{"thinkingLevel":"high"},"maxOutputTokens":768})
+    );
+    assert_eq!(
+        body["toolConfig"]["functionCallingConfig"],
+        json!({"mode":"ANY","allowedFunctionNames":["read"]})
+    );
+    assert_eq!(
+        body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"]["required"],
+        json!(["path"])
+    );
+    assert_eq!(body["systemInstruction"]["parts"][0]["text"], "Use tools.");
+    assert!(!format!("{prepared:?}").contains("fake-key-only"));
+}
+
+async fn recorded_exchange() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1beta/models/gemini-4-carbon:streamGenerateContent"))
+        .and(header("x-goog-api-key", "fake-key-only"))
+        .and(query_param("alt", "sse"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = req.body_json().expect("Gemini JSON request");
+            let stream = if body["contents"].as_array().expect("conversation").len() == 1 {
+                READ
+            } else {
+                ANSWER
+            };
+            ResponseTemplate::new(200).set_body_raw(stream, "text/event-stream")
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn native_tool_exchange_replays_only_bound_originals_and_exact_frozen_bytes() {
+    let server = recorded_exchange().await;
+    let adapter = client(&server);
+    let mut request = question();
+    let (prepared, body) = lower(&adapter, &request);
+    assert_first_request(&prepared, &body);
+    let first = answer(&adapter, prepared.clone()).await.unwrap();
+    assert_eq!(first.stop, Some(StopReason::ToolUse));
+    assert_eq!(first.usage.input_tokens, Some(81));
+    assert_eq!(first.usage.total_input_tokens(), 105);
+    assert_eq!(first.usage.output_tokens, Some(25));
+    assert_eq!(first.usage.reasoning_tokens, Some(6));
+    assert_eq!(
+        first
+            .blocks
+            .iter()
+            .map(ContentBlock::kind)
+            .collect::<Vec<_>>(),
+        ["reasoning", "tool_call", "reasoning"]
+    );
+    assert!(first.blocks[0].is_provider_bound() && first.blocks[2].is_provider_bound());
+    assert!(!first.blocks[1].is_provider_bound());
+    // Round trip the canonical output before preparing the next request.
+    let stored = serde_json::to_vec(&first.blocks).unwrap();
+    request.items.push(RequestItem::new(
+        "answer",
+        Item::assistant(serde_json::from_slice(&stored).unwrap()),
+    ));
+    request.items.push(RequestItem::new(
+        "file",
+        Item::user(vec![
+            ToolResultBlock::new("read-01", vec![ContentBlock::text("Hello, Vérona!")]).into(),
+        ]),
+    ));
+    request.tool_choice = ToolChoice::Auto;
+    let (next, body) = lower(&adapter, &request);
+    let call = &body["contents"][1]["parts"][1];
+    assert_eq!(
+        *call,
+        json!({
+            "functionCall":{"id":"read-01","name":"read","args":{"path":"greeting.txt"}},
+            "thoughtSignature":"c2lnbmF0dXJlLTE=",
+        })
+    );
+    assert_eq!(
+        body["contents"][2]["parts"][0]["functionResponse"],
+        json!({
+            "id":"read-01","name":"read","response":{"output":"Hello, Vérona!"}
+        })
+    );
+    let final_answer = answer(&adapter, next.clone()).await.unwrap();
+    assert_eq!(final_answer.stop, Some(StopReason::EndTurn));
+    assert_eq!(final_answer.blocks[0], ContentBlock::text("Hello, Vérona!"));
+    let sent = server.received_requests().await.unwrap();
+    assert_eq!(sent[0].body, prepared.body);
+    assert_eq!(sent[1].body, next.body);
+    for copy in [true, false] {
+        let mut changed = request.clone();
+        if copy {
+            changed.items[1].provenance = Provenance::Copy;
+        } else {
+            changed.model = "gemini-4-neon".into();
+        }
+        let (filtered, body) = lower(&adapter, &changed);
+        assert_eq!(
+            filtered
+                .transformations
+                .iter()
+                .filter(|t| t.change == Change::OmittedBound)
+                .count(),
+            2
+        );
+        assert_eq!(
+            body["contents"][1]["parts"][0]["functionCall"],
+            call["functionCall"]
+        );
+        assert!(!body.to_string().contains("thoughtSignature"));
+    }
+    request.items.push(RequestItem::new(
+        "reply",
+        Item::assistant(final_answer.blocks),
+    ));
+    request.items.push(RequestItem::new(
+        "followup",
+        Item::text(Role::User, "Thanks."),
+    ));
+    let (_, replayed) = lower(&adapter, &request);
+    assert_eq!(
+        replayed["contents"][3]["parts"][1],
+        json!({"text":"","thoughtSignature":"c2lnbmF0dXJlLTI="})
+    );
+}
+
+#[tokio::test]
+async fn http_and_stream_errors_retain_retry_metadata_without_echoing_provider_text() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("retry-after", "3")
+                .set_body_json(
+                    json!({"error":{"status":"RESOURCE_EXHAUSTED","message":"fake-key-only"}}),
+                ),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let adapter = client(&server);
+    let error = answer(&adapter, adapter.lower(&question()).unwrap())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::RateLimited { .. }));
+    assert_eq!(error.retry_after(), Some(std::time::Duration::from_secs(3)));
+    assert!(!format!("{error:?}").contains("fake-key-only"));
+    server.reset().await;
+    let failed = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}\n\ndata: {\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\"}}\n\n";
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(failed, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let error = answer(&adapter, adapter.lower(&question()).unwrap())
+        .await
+        .unwrap_err();
+    let ProviderError::StreamInterrupted { cause, decoded } = error else {
+        panic!("lost partial output")
+    };
+    assert!(matches!(*cause, ProviderError::Overloaded { .. }));
+    assert_eq!(decoded.blocks, [ContentBlock::text("partial")]);
+}
+
+#[tokio::test]
+async fn invalid_requests_and_cancellation_never_reach_the_server() {
+    let server = MockServer::start().await;
+    let adapter = client(&server);
+    let req = question();
+    let prepared = adapter.lower(&req).unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        adapter.stream(prepared.clone(), key(), cancel).next().await,
+        Some(Err(ProviderError::Cancelled))
+    ));
+    assert!(matches!(
+        adapter
+            .stream(prepared.clone(), Credentials::None, CancelToken::new())
+            .next()
+            .await,
+        Some(Err(ProviderError::Auth(_)))
+    ));
+    let mut modified = prepared;
+    modified
+        .headers
+        .push(("x-goog-api-key".into(), "untrusted".into()));
+    assert!(matches!(
+        answer(&adapter, modified).await,
+        Err(ProviderError::InvalidRequest(_))
+    ));
+    let mut changed = req;
+    changed.model = "../elsewhere".into();
+    assert!(adapter.lower(&changed).is_err());
+    for endpoint in [
+        "https://alice@example.com",
+        "https://example.com?key=value",
+        "http://example.org",
+        "file:///private",
+    ] {
+        assert!(adapter.clone().with_base_url(endpoint).is_err());
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[test]
+fn lowering_maps_native_controls_media_and_cache_evidence() {
+    use verona_content::block::{DocumentBlock, ImageBlock, MediaSource};
+    use verona_provider::request::CacheBreakpoint;
+    let adapter = GeminiClient::new().unwrap();
+    let mut request = question();
+    request.preamble.system[0].cache_breakpoint = Some(CacheBreakpoint::default());
+    request.output.stop_sequences = vec!["<done>".into()];
+    request.output_schema = Some(json!({"type":"object","properties":{"value":{"type":"string"}}}));
+    request.tool_choice = ToolChoice::None;
+    let inline = |mime: &str| MediaSource::Base64 {
+        media_type: mime.to_owned(),
+        data: "YQ==".into(),
+    };
+    request.items[0].item.content.push(
+        ImageBlock {
+            source: inline("image/png"),
+        }
+        .into(),
+    );
+    request.items[0].item.content.push(
+        DocumentBlock {
+            source: inline("application/pdf"),
+            title: None,
+            context: None,
+            enable_citations: false,
+        }
+        .into(),
+    );
+    let (prepared, body) = lower(&adapter, &request);
+    assert!(matches!(
+        prepared.transformations[0].change,
+        Change::CacheBreakpointDropped { .. }
+    ));
+    assert_eq!(
+        body["contents"][0]["parts"][1]["inlineData"]["mimeType"],
+        "image/png"
+    );
+    assert_eq!(
+        body["contents"][0]["parts"][2]["inlineData"]["mimeType"],
+        "application/pdf"
+    );
+    assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"], "NONE");
+    let generation = &body["generationConfig"];
+    assert_eq!(generation["stopSequences"], json!(["<done>"]));
+    assert_eq!(generation["responseMimeType"], "application/json");
+    assert_eq!(
+        generation["responseJsonSchema"],
+        request.output_schema.clone().unwrap()
+    );
+    request.model = "gemini-2.5-flash-lite".into();
+    assert!(adapter.lower(&request).is_err());
+    request.reasoning = Some(ReasoningControls {
+        budget_tokens: Some(512),
+        ..Default::default()
+    });
+    let (_, body) = lower(&adapter, &request);
+    assert_eq!(
+        body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+        512
+    );
+    request.parallel_tool_calls = Some(false);
+    request.tool_choice = ToolChoice::Required;
+    assert!(adapter.lower(&request).is_err());
+}
+
+#[tokio::test]
+async fn redirects_never_receive_the_google_key() {
+    let original = MockServer::start().await;
+    let destination = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", destination.uri()))
+        .expect(1)
+        .mount(&original)
+        .await;
+    let adapter = client(&original);
+    let error = answer(&adapter, adapter.lower(&question()).unwrap())
+        .await
+        .unwrap_err();
+    assert!(!error.is_retryable());
+    assert!(destination.received_requests().await.unwrap().is_empty());
+}

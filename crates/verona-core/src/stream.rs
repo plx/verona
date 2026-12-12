@@ -47,7 +47,7 @@ impl InvocationEvents {
         }
     }
 
-    fn preview(&self, session: &crate::session::Session, event: Ephemeral) {
+    pub(crate) fn preview(&self, session: &crate::session::Session, event: Ephemeral) {
         let preview: ClientEvent = EphemeralEvent::new(session.id(), event).into();
         if session.notices.receiver_count() != 0 {
             let _ = session.notices.send(crate::api::Notice::Preview {

@@ -76,6 +76,7 @@ impl Point {
         if !valid_target
             || self.max_chars == 0
             || self.timeout_ms == 0
+            || (super::turn::observes(key) && (!self.shadow || self.is_approval_assessment(key)))
             || self.prompt_version.trim().is_empty()
         {
             return Err(Error::Configuration(key.to_owned()));
@@ -84,7 +85,7 @@ impl Point {
     }
 }
 
-fn settings(config: &Config) -> Result<(Points, ResolverInput), Error> {
+pub(super) fn settings(config: &Config) -> Result<(Points, ResolverInput), Error> {
     #[derive(Default, Deserialize)]
     struct Settings {
         #[serde(default)]
@@ -113,7 +114,9 @@ fn settings(config: &Config) -> Result<(Points, ResolverInput), Error> {
                 .roles
                 .get(id)
                 .ok_or_else(|| Error::Configuration(key.to_string()))?;
-            if (id == role || point.is_approval_assessment(key.as_str()))
+            if (id == role
+                || point.is_approval_assessment(key.as_str())
+                || super::turn::observes(key.as_str()))
                 && def.kind != RoleKind::Decision
             {
                 return Err(Error::Configuration(key.to_string()));
