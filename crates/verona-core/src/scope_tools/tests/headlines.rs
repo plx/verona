@@ -77,7 +77,7 @@ async fn a_finish_keeps_the_result_and_replays_the_exact_line_only_when_supplied
             );
         let (mut agent, model) = engine(script, ApprovalMode::AcceptAll);
         let reader = agent.session().reader();
-        let live = reader.subscribe(Seq::ZERO).unwrap();
+        let subscription = reader.subscribe(Seq::ZERO).unwrap();
         let run = agent.run().await.unwrap();
         model.assert_finished();
         assert_eq!(recorded(&agent, run.operations[1])["is_error"], true);
@@ -99,7 +99,7 @@ async fn a_finish_keeps_the_result_and_replays_the_exact_line_only_when_supplied
         let head = s.head();
         drop(agent);
 
-        let events: Vec<ClientEvent> = live.try_collect().await.unwrap();
+        let events: Vec<ClientEvent> = subscription.try_collect().await.unwrap();
         let cold = SessionReader::open(&env, reader.id()).unwrap();
         let history: Vec<_> = cold
             .subscribe(Seq::ZERO)
