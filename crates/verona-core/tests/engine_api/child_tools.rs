@@ -258,3 +258,100 @@ async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried() {
+    use verona_protocol::event::Ephemeral;
+    let f = Fixture::new();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let model = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().tool_call(
+                "spawn",
+                "child_spawn",
+                json!({"task":"Review the example.","agent":"auditor"}),
+            ))
+            .turn(
+                Turn::new()
+                    .expect(ask_for_task(tx))
+                    .delay(Duration::from_secs(1))
+                    .tool_call("next", "change", json!({})),
+            ),
+    );
+    let worker = ScriptedProvider::new(
+        Script::new()
+            .adapter_info(AdapterInfo::new("worker", "1"))
+            .turn(
+                Turn::new()
+                    .delay(Duration::from_secs(60))
+                    .text("Review complete."),
+            ),
+    );
+    let engine = delegated_engine(&f, model.clone(), worker.clone(), child_profile());
+    let parent = engine.open(start()).unwrap();
+    let mut events = parent.reader().subscribe(Seq::ZERO).unwrap();
+    parent.submit(message(&parent)).await.unwrap();
+    let task = rx.await.unwrap();
+    model.push(Turn::new().tool_call("first-wait", "child_wait", json!({"task_id":task})));
+    let interrupted = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = events.try_next().await.unwrap().unwrap();
+            if let ClientEvent::Ephemeral(frame) = event
+                && let Ephemeral::ToolCallProgress { operation, .. } = frame.event
+            {
+                parent
+                    .submit(ClientCommand::new(
+                        "interrupt",
+                        Command::Interrupt {
+                            session: parent.id(),
+                        },
+                    ))
+                    .await
+                    .unwrap();
+                parent.wait_idle().await.unwrap();
+                break operation;
+            }
+        }
+    })
+    .await
+    .expect("the wait must not outlast the interruption");
+    let state = parent.reader().state().unwrap();
+    assert_eq!(
+        state.operations.get(interrupted).unwrap().state,
+        verona_model::operation::OperationState::Cancelled
+    );
+    assert!(
+        !state
+            .inbox
+            .messages()
+            .any(|msg| msg.received.in_reply_to == Some(task))
+    );
+    model.push(Turn::new().tool_call("second-wait", "child_wait", json!({"task_id":task})));
+    model.push(
+        Turn::new()
+            .expect(Matcher::contains_text("Review complete."))
+            .text("Received."),
+    );
+    parent
+        .submit(ClientCommand::new(
+            "retry",
+            Command::SendMessage {
+                session: parent.id(),
+                content: vec![InputPart::text("Collect the finished review.")],
+            },
+        ))
+        .await
+        .unwrap();
+    parent.wait_idle().await.unwrap();
+    model.assert_finished();
+    worker.assert_finished();
+    let state = parent.reader().state().unwrap();
+    assert_eq!(
+        state
+            .inbox
+            .messages()
+            .filter(|m| m.received.in_reply_to == Some(task))
+            .count(),
+        1
+    );
+}

@@ -3,8 +3,8 @@
 //! Owned by #61: Tool trait, registry, metadata, and result model.
 //!
 //! A [`ToolContext`] carries the operation id of the call, a
-//! [`CancellationToken`], a [`ProgressSink`] (a no-op until progress events
-//! reach the client, #226), and an optional [`EnvironmentHandle`].
+//! [`CancellationToken`], a [`ProgressSink`] for live updates (#226),
+//! and an optional [`EnvironmentHandle`].
 //!
 //! The execution environment trait lives in `verona-exec`, which depends on
 //! this crate, so the handle is type-erased here. A tool that needs the
@@ -23,6 +23,9 @@ use std::task::{Context, Poll, Waker};
 use serde::{Deserialize, Serialize};
 
 use crate::result::ToolError;
+
+mod progress;
+pub use progress::ToolTimeouts;
 
 /// A cloneable flag that asks a tool call to stop.
 ///
@@ -383,9 +386,12 @@ impl ToolContext {
         }
     }
 
-    /// Reports progress.
+    /// Reports progress until cancellation. During a registry call, only
+    /// finite, increasing progress is delivered, even across context clones.
     pub fn report_progress(&self, progress: Progress) {
-        self.progress.report(progress);
+        if !self.is_cancelled() {
+            self.progress.report(progress);
+        }
     }
 
     /// The execution environment, if the call has one.
