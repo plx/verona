@@ -547,7 +547,9 @@ impl AgentLoop {
         )?;
         if let Some(epoch) = session.epoch() {
             let configured = setup.preamble.web_search;
-            setup.preamble = read_object(&session, epoch.preamble_ref)?;
+            let frozen = read_object(&session, epoch.preamble_ref)?;
+            setup.restrict_scripts(&frozen);
+            setup.preamble = frozen;
             // A changed or revoked route cannot inherit permission from the
             // old epoch. Leave its original prefix intact in the store.
             if configured != setup.preamble.web_search {

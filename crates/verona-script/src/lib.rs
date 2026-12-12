@@ -7,6 +7,7 @@
 pub mod fixture;
 pub mod monty;
 pub mod stubs;
+pub mod tools;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -115,6 +116,16 @@ pub trait Suspension: Send {
 /// A script backend. Implementations must interrupt computation at the supplied
 /// limits and yield before every host call, even when the tool name is unknown.
 pub trait Runtime: Send + Sync {
+    /// Bind the same immutable tool selection that the host advertises for
+    /// this script. Untyped backends leave validation entirely to the host.
+    #[must_use]
+    fn bind_stubs(self, _stubs: std::sync::Arc<stubs::ToolStubs>) -> Self
+    where
+        Self: Sized,
+    {
+        self
+    }
+
     /// Start source in this backend's language.
     ///
     /// # Errors
