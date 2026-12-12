@@ -180,9 +180,8 @@ pub(crate) fn finished(
         output: response
             // Both live and replay show tool-owned text only in its validated tool result.
             .filter(|_| operation.is_none())
-            .map(|r| r.blocks.iter().map(output_part).collect())
-            .unwrap_or_default(),
-        usage: response.map(|r| usage(&r.usage)).unwrap_or_default(),
+            .map_or_default(|r| r.blocks.iter().map(output_part).collect()),
+        usage: response.map_or_default(|r| usage(&r.usage)),
     }
 }
 

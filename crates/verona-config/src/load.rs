@@ -117,7 +117,7 @@ pub enum ConfigError {
         message: String,
     },
     /// A value has the wrong shape for its key.
-    #[error("{}key `{key}`: {message}", at.as_ref().map(|at| format!("{at}: ")).unwrap_or_default())]
+    #[error("{}key `{key}`: {message}", at.as_ref().map_or_default(|at| format!("{at}: ")))]
     Invalid {
         /// The key whose value is wrong.
         key: KeyPath,

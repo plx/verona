@@ -60,6 +60,47 @@ fn cold(agent: &AgentLoop) -> shadow::Dataset {
     exported.remove(0)
 }
 
+#[tokio::test]
+async fn native_assessments_preserve_workspace_provenance_on_reopen() {
+    use crate::decisions::{APPROVAL_ASSESSMENT, Purpose};
+    use verona_decision::eval::Source;
+
+    for with_workspace in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let environment = with_workspace.then(|| {
+            let env: SharedEnvironment = Arc::new(LocalEnvironment::new(dir.path()).unwrap());
+            EnvironmentHandle::new(env)
+        });
+        let trace = Arc::new(Timeline::default());
+        let turn = Turn::new().tool_call("a", "probe", json!({}));
+        let mut agent = agent(two_turns(turn, "a"), probes(&trace), environment);
+        enable(&mut agent, backend(1, "eligible_within_policy"), settings());
+        let run = agent.run().await.unwrap();
+        assert_eq!(run.stop, LoopStop::EndTurn);
+        assert_eq!(agent.finish_approval_shadow().await, 0);
+        let reopened = Session::open(agent.session().env().clone(), agent.session().id()).unwrap();
+        let data = records(&reopened).unwrap();
+        let [
+            (_, Record::Prepared { request }),
+            (_, Record::Completed { result }),
+        ] = &data[..]
+        else {
+            panic!("expected one recorded assessment");
+        };
+        assert_eq!(request.point.as_str(), APPROVAL_ASSESSMENT);
+        assert_eq!(request.config.purpose, Purpose::ApprovalAssessment);
+        assert!(request.config.shadow);
+        let input = request.capture.as_ref().unwrap().input.as_ref().unwrap();
+        assert_eq!(
+            input.evidence.iter().any(|e| e.source == Source::Workspace),
+            with_workspace
+        );
+        assert_eq!(request.context.untrusted, with_workspace);
+        assert_eq!(result.answer(), None);
+        assert_eq!(reopened.state().grants.active().count(), 0);
+    }
+}
+
 async fn run_observer(enabled: bool, allow_fallback: bool) -> (Vec<String>, Vec<Value>) {
     let trace = Arc::new(Timeline::default());
     let turn = Turn::new()

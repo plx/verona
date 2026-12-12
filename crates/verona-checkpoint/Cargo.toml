@@ -13,7 +13,10 @@ anyhow = { workspace = true }
 gix = { workspace = true }
 ignore = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 tempfile = { workspace = true }
+verona-model = { workspace = true }
+verona-store = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
