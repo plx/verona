@@ -67,6 +67,8 @@ jobs:
         run: python3 crates/verona-acp/tests/sdk-client/check.py
       - name: Exercise script suspension with the pinned Monty worker
         run: python3 crates/verona-script/tests/worker/check.py
+      - name: Exercise the OS sandbox through the normal CLI
+        run: bash crates/verona-sandbox/tests/check.sh
       - name: Install clangd when unavailable on Linux
         if: runner.os == 'Linux'
         run: |
@@ -154,8 +156,8 @@ jobs:
       - run: cargo deny --locked check advisories bans licenses
       - name: Audit the isolated ACP conformance client
         run: cargo deny --manifest-path crates/verona-acp/tests/sdk-client/Cargo.toml --config deny.toml --locked check advisories bans licenses
-      - name: Audit the isolated sandbox comparison
-        working-directory: crates/verona-sandbox/tests/comparison
-        run: cargo deny --config ../../../../deny.toml --locked check advisories bans licenses
+      - name: Audit the isolated nono worker and comparison
+        working-directory: crates/verona-sandbox/nono
+        run: cargo deny --config ../../../deny.toml --locked check advisories bans licenses
       - name: Verify policy rejects a disallowed license and a known advisory
         run: python3 .github/scripts/test-dependency-audit.py

@@ -24,6 +24,9 @@ mod mcp;
 mod plan;
 #[path = "../../verona-testkit/tests/prompt-regressions/mod.rs"]
 mod prompt_regressions;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "run/sandbox.rs"]
+mod sandbox;
 #[path = "run/secret_output.rs"]
 mod secret_output;
 #[path = "run/shadow.rs"]

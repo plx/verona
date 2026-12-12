@@ -125,15 +125,6 @@ pub(crate) fn run(args: &DoctorArgs, out: &mut impl Write) -> anyhow::Result<Exi
 
 fn diagnose(args: &DoctorArgs) -> Report {
     let mut report = Report::default();
-    report.add(
-        "sandbox",
-        Status::Warning,
-        format!(
-            "OS sandbox enforcement is unavailable in this build on {}.",
-            std::env::consts::OS
-        ),
-        None,
-    );
     let layout = match StorageLayout::from_env() {
         Ok(layout) => layout,
         Err(err) => {
@@ -184,6 +175,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
     }
     match settings::load(&cwd, &layout, &args.config) {
         Ok((config, host)) => {
+            check_sandbox(&mut report, &host, &cwd);
             let trust = if config.workspace_trusted() {
                 "Trusted checkout."
             } else {
@@ -220,6 +212,37 @@ fn diagnose(args: &DoctorArgs) -> Report {
         }
     }
     report
+}
+
+// Inspect the host configuration only. The live OS probe belongs to startup.
+fn check_sandbox(report: &mut Report, host: &Config, cwd: &Path) {
+    let Ok(settings) = host.section::<verona_sandbox::Settings>("sandbox") else {
+        report.failed(
+            "sandbox",
+            "Invalid sandbox settings.",
+            "Check the host [sandbox] section.",
+        );
+        return;
+    };
+    match settings.unwrap_or_default().configured(cwd) {
+        Ok(None) => report.add(
+            "sandbox",
+            Status::Warning,
+            "OS shell sandbox is disabled.",
+            None,
+        ),
+        Ok(Some(_)) => report.add(
+            "sandbox",
+            Status::Ok,
+            "Shell sandbox configured. Session startup checks OS support.",
+            None,
+        ),
+        Err(error) => report.failed(
+            "sandbox",
+            error,
+            "Check the host sandbox.worker path and workspace.",
+        ),
+    }
 }
 
 // Check access on a new installation without creating long-lived directories.

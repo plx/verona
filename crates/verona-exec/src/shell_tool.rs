@@ -75,6 +75,18 @@ pub const DEFAULT_KILL_GRACE: Duration = Duration::from_secs(2);
 /// [`EnvironmentHandle`](verona_tools::context::EnvironmentHandle).
 pub type SharedEnvironment = Arc<dyn Environment>;
 
+/// An approved call that must go through the host's single-use sandbox worker.
+/// The command line is appended as one argument, as for an ordinary shell.
+#[derive(Debug, Clone)]
+pub struct ConfinedShell {
+    /// Local execution environment responsible for the working directory and process tree.
+    pub environment: SharedEnvironment,
+    /// Primary workspace to which the worker's grant is bound.
+    pub root: std::path::PathBuf,
+    /// The validated launcher with the policy arguments for this operation.
+    pub shell: crate::process::Shell,
+}
+
 /// The model's arguments to the shell tool.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -324,13 +336,39 @@ impl Tool for ShellTool {
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         let args = self.parse_args(args)?;
-        let env = ctx.environment_as::<SharedEnvironment>()?;
         ctx.check_cancelled()?;
+
+        let (env, mut spec) = if let Some(access) = ctx
+            .environment()
+            .and_then(|e| e.downcast_ref::<ConfinedShell>())
+        {
+            let env = &access.environment;
+            if env.kind() != crate::env::EnvironmentKind::Local
+                || env.roots().primary() != access.root
+            {
+                return Err(ToolError::failed(
+                    "Shell sandbox requires its original local workspace.",
+                ));
+            }
+            // No login snapshot, loader variables or caller overrides may
+            // reach the worker before the kernel policy has been installed.
+            (
+                env,
+                CommandSpec::shell_with(access.shell.clone(), args.command).env_clear(),
+            )
+        } else {
+            let env = ctx.environment_as::<SharedEnvironment>()?;
+            let mut spec = CommandSpec::shell_with(env.shell(), args.command);
+            for (key, value) in &self.env {
+                spec = spec.env(key, value);
+            }
+            (env, spec)
+        };
 
         let timeout = args
             .timeout_ms
             .map_or(self.default_timeout, Duration::from_millis);
-        let mut spec = CommandSpec::shell_with(env.shell(), args.command)
+        spec = spec
             .timeout(timeout)
             .kill_grace(self.kill_grace)
             .capture(CaptureMode::Combined)
@@ -338,10 +376,6 @@ impl Tool for ShellTool {
         if let Some(cwd) = args.cwd.filter(|cwd| !cwd.is_empty()) {
             spec = spec.cwd(cwd);
         }
-        for (key, value) in &self.env {
-            spec = spec.env(key, value);
-        }
-
         tracing::debug!(
             operation = ctx.operation_id(),
             description = args.description.as_deref().unwrap_or_default(),
