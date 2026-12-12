@@ -290,6 +290,12 @@ run the returned work independently, then commit against the current
 subject. A changed action, control, grant, message or selected revision
 invalidates pending advice. An unrelated journal entry does not.
 
+For an invocation question, the first section identifies the selected
+assistant output by invocation and entry. The engine verifies its contents
+against the recorded response. If the target has left the selected context,
+has no visible output, includes omitted blocks or exceeds the cap, the
+engine records an incomplete consultation and skips the backend call.
+
 Only `ResultRecord::answer()` returns admitted advice. The example keeps
 answers observational. Tool proposals always remain observational, even if
 the point omits `shadow`. Ordinary points apply their configured mode to a

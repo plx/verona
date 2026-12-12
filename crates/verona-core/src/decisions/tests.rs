@@ -83,6 +83,90 @@ async fn consult(s: &mut Session, registry: &Registry, question: DecisionQuestio
 }
 
 #[tokio::test]
+async fn each_invocation_identifies_its_selected_output_and_absent_output_is_incomplete() {
+    use crate::{
+        r#loop::{AgentLoop, LoopConfig, LoopSetup},
+        prepare::ModelConfig,
+    };
+    use verona_provider::adapter::Credentials;
+    use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
+    use verona_tools::registry::ToolRegistry;
+
+    let script = Script::new()
+        .turn(Turn::new().text("Blue circle"))
+        .turn(Turn::new().text("Green triangle"))
+        .turn(Turn::new());
+    let mut agent = AgentLoop::start(
+        fixture(),
+        LoopSetup {
+            adapter: Arc::new(ScriptedProvider::new(script)),
+            credentials: Credentials::None,
+            preamble: RequestPreamble::default(),
+            tools: Arc::new(ToolRegistry::new()),
+            environment: None,
+            config: LoopConfig::new(ModelConfig::new("scripted")),
+        },
+    )
+    .unwrap();
+    let first = agent.run().await.unwrap().invocations[0];
+    agent
+        .submit(&Item::text(Role::User, "Describe the second sketch."))
+        .unwrap();
+    let second = agent.run().await.unwrap().invocations[0];
+    agent
+        .submit(&Item::text(Role::User, "Anything else?"))
+        .unwrap();
+    let empty = agent.run().await.unwrap().invocations[0];
+    let backend = Arc::new(
+        ScriptedBackend::new("test-v1")
+            .then_answer(vec![yes(0.96)])
+            .then_answer(vec![yes(0.96)]),
+    );
+    let registry = registry(point(), backend.clone());
+    for (id, text) in [(first, "Blue circle"), (second, "Green triangle")] {
+        let subject = Subject::Invocation { invocation_id: id };
+        let result = registry
+            .consult(
+                agent.session_mut(),
+                "route",
+                &subject,
+                question(),
+                &CancelToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.disposition, Disposition::Used);
+        let calls = backend.calls();
+        let target = &calls.last().unwrap().state.sections()[0];
+        assert_eq!(target.title, "Target invocation");
+        assert!(target.body.contains(&id.to_string()));
+        assert!(target.body.contains(text));
+        assert_eq!(
+            calls.last().unwrap().state.render().matches(text).count(),
+            1
+        );
+        let capped = Context::capture(agent.session(), &subject, 12).unwrap();
+        assert!(capped.unavailable && capped.state.is_truncated());
+    }
+    let absent = registry
+        .consult(
+            agent.session_mut(),
+            "route",
+            &Subject::Invocation {
+                invocation_id: empty,
+            },
+            question(),
+            &CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(absent.disposition, Disposition::Incomplete);
+    assert_eq!(absent.observation.status, Status::Skipped);
+    assert_eq!(backend.calls().len(), 2);
+    assert_eq!(records(agent.session()).unwrap().len(), 6);
+}
+
+#[tokio::test]
 async fn only_admitted_answers_are_used_and_bundle_replay_needs_no_provider() {
     let dir = tempfile::tempdir().unwrap();
     let open = |name: &str| {

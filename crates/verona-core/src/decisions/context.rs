@@ -2,11 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 use verona_content::block::{ContentBlock, ToolCallBlock};
+use verona_content::item::Role;
 use verona_decision::question::{DecisionState, Keep};
 use verona_model::{
     id::{AttemptId, EpochId, InvocationId, OperationId, RevisionId, SessionId},
-    refs::EventRef,
+    refs::{EventRef, SourceRef},
 };
+use verona_provider::event::DecodedResponse;
 use verona_store::objects::Digest;
 
 use super::{Error, Session, hash};
@@ -119,7 +121,7 @@ pub struct Context {
     pub state: DecisionState,
     /// Number of deliberately omitted non-text or opaque blocks.
     pub omitted_blocks: usize,
-    /// A referenced object or scope projection could not be materialized.
+    /// A referenced object, scope projection or selected target is unavailable.
     pub unavailable: bool,
 }
 
@@ -136,11 +138,31 @@ impl Context {
         let mut omitted = 0;
         let segments = sequence::materialize(&path.entries(), path.epoch_id(), &materializer);
         let unavailable = segments.is_err();
+        let mut missing_target = matches!(subject, Subject::Invocation { .. });
         for item in segments.into_iter().flatten().flatten() {
             let request = item.request;
+            let prior_omissions = omitted;
             let mut blocks = Vec::new();
             for block in &request.item.content {
                 blocks.push(visible(block, &mut omitted));
+            }
+            // An invocation ID alone must never retrieve an output that the
+            // current path no longer selects. Verify the selected row, then
+            // move its visible blocks to the front without charging them twice.
+            if missing_target
+                && let Subject::Invocation { invocation_id } = *subject
+                && request.item.role == Role::Assistant
+                && item
+                    .sources
+                    .contains(&SourceRef::Invocation { invocation_id })
+                && prior_omissions == omitted
+                && !blocks.is_empty()
+                && matches_output(s, invocation_id, &request.item.content)
+            {
+                let target = (subject, request.source.as_str(), &blocks);
+                builder = builder.section("Target invocation", serde_json::to_string(&target)?);
+                blocks = vec![serde_json::json!({"target_invocation":invocation_id})];
+                missing_target = false;
             }
             let row = (request.source.as_str(), request.item.role, blocks);
             transcript.push_str(&serde_json::to_string(&row)?);
@@ -149,12 +171,24 @@ impl Context {
         let state = builder
             .capped_section("Recent context", transcript, cap, Keep::Tail)
             .build();
+        let target_cut = matches!(subject, Subject::Invocation { .. })
+            && state.sections()[0].truncation.is_some();
         Ok(Self {
             state,
             omitted_blocks: omitted,
-            unavailable,
+            unavailable: unavailable || missing_target || target_cut,
         })
     }
+}
+
+fn matches_output(session: &Session, id: InvocationId, selected: &[ContentBlock]) -> bool {
+    session
+        .state()
+        .invocations
+        .get(id)
+        .and_then(|record| record.output_ref)
+        .and_then(|object| crate::controls::read_object::<DecodedResponse>(session, object).ok())
+        .is_some_and(|output| output.is_complete() && output.blocks == selected)
 }
 
 fn visible(block: &ContentBlock, omitted: &mut usize) -> serde_json::Value {
