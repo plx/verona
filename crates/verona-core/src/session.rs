@@ -263,7 +263,7 @@ impl SessionError {
 /// One session: the single writer of its journal, and the state derived
 /// from it (spec 3.1, 14.1).
 pub struct Session {
-    pub(crate) trace: Option<Writer>,
+    pub(crate) trace: Option<Box<Writer>>,
     plan_cache: (Seq, verona_tools_session::plan::Plan),
     pub(crate) archive: Option<verona_context::archive::ArchiveTools>,
     id: SessionId,

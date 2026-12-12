@@ -494,7 +494,7 @@ impl Engine {
                     }
                 }
             }
-            agent.session_mut().trace = Some(trace);
+            agent.session_mut().trace = Some(Box::new(trace));
         }
         let reader = agent.session().reader();
         let inner = Arc::new(Active {
