@@ -1,5 +1,7 @@
 //! Ordinary library consultations, independent writers and durable evidence (#255).
 
+mod roles;
+
 use super::*;
 use crate::{
     prepare::RequestPreamble,

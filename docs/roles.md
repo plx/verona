@@ -111,6 +111,79 @@ Inside the `providers` section, `priority` is reserved for the priority
 order and is not a provider name.
 
 
+## Decision roles
+
+An [engine decision point](configuration.md#engine-decision-points) can
+name a role of kind `decision`. Use host settings for both the point and
+its roles. A checkout cannot redirect these consultations. Existing direct
+`backend` settings continue to work. Specify just one of `role` or `backend`.
+
+```toml
+[decision.points.route]
+policy_id = "pol_route.suggest@2"
+policy = { mode = "cascade", threshold = 0.8 }
+role = "route_choice"
+prompt_version = "compare-v1"
+timeout_ms = 4000
+shadow = true
+
+[roles.route_choice]
+kind = "decision"
+fallback = "route_advice"
+
+[roles.route_advice]
+kind = "llm"
+
+[providers.priority.roles]
+route_choice = ["subq", "rules"]
+route_advice = ["anthropic"]
+
+[providers.subq.roles.route_choice]
+model = "subq-snap-1.3"
+
+[providers.rules.roles.route_choice]
+model = "rules"
+
+[providers.anthropic.roles.route_advice]
+model = "claude-haiku-4-5"
+```
+
+Library hosts can check the settings offline with
+`verona_core::decisions::validate_config`. Build a registry with
+`Registry::from_config` and the available decision backends. A backend
+named `provider/model` registers that exact pair. The first slash separates
+the two, so Jev uses provider `openrouter` and model `typesafe/jev-1.14`.
+A name without a slash supplies both IDs. Use `Backend::Snap` for Snap's
+transport evidence. Native backends keep their own transport settings.
+
+To enable the language fallback, pass a populated `RoleProviders` as the
+third argument of `Registry::from_config_with_roles`. The example tries
+Snap, then the local rules backend. Only when neither can serve the role
+does it try the language role. A failure or low-confidence response after
+dispatch ends the consultation. The registry never resubmits a question
+to another provider after seeing the answer.
+
+Language advice sends the retained state and question to a registered
+transport in one request, with no tools and at most 512 output tokens.
+Use a local transport or one with static credentials. Refreshable accounts
+require the normal agent loop. Provider-specific extra parameters and
+parallel tool calls are unsupported here. Only enable the fallback for
+data and spending the host permits. The model returns a JSON probability
+array in label order. Its highest probability serves as uncalibrated
+confidence. A malformed answer or unexpected tool call supplies no advice.
+
+Each preparation records the requested role, selected role, backend,
+provider, model and reasons for skipped candidates. A language fallback
+also records its exact prepared request and the session-scoped registration
+fingerprint where available. Keep these private session records protected.
+Replay needs no credentials. If no provider can serve the role, the record
+shows why and the caller receives no answer.
+
+Tool proposals never go to a language fallback. The `approval_assessment`
+role binding requires `shadow = true` and a decision-only fallback chain.
+Use `mode = "assist"` for this observation. Existing rules and human approval
+remain in charge even when the model is certain.
+
 ## Provider rate limits
 
 Anthropic Messages and OpenAI Responses calls in the same Verona process share an admission queue for each provider, URL origin, and credential. On a fresh key, one call discovers the server's quotas before other sessions proceed. Quota headers on successful responses and status errors update request and token budgets. A retry delay on an HTTP 429 or 503 also applies to subsequent calls sharing that credential.
