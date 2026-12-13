@@ -1,4 +1,7 @@
 //! End-to-end child session and message delivery scenarios (#283).
+#[path = "children/reply.rs"]
+mod reply;
+
 use super::*;
 use verona_core::api::{ChildLimits, ChildResult, ChildSession, Engine};
 use verona_model::{id::MessageId, refs::ActorRef};
@@ -100,6 +103,7 @@ async fn check_reopened(
     child_id: SessionId,
     first_id: MessageId,
     a: ChildResult,
+    invocation_count: usize,
 ) {
     let engine = f.builder(Script::new()).build();
     let parent = engine
@@ -123,7 +127,7 @@ async fn check_reopened(
             .invocations
             .records()
             .count(),
-        1
+        invocation_count
     );
     assert_eq!(
         parent
@@ -147,9 +151,18 @@ async fn check_reopened(
             .await
             .expect("replay child outcome")
     };
-    assert!(events.iter().any(|e| matches!(e, ClientEvent::Durable(e)
-        if matches!(&e.event, Durable::PeerMessageReceived {sender, message, in_reply_to, origin, ..}
-            if *sender==child_id && *message==a.message && *in_reply_to==Some(first_id) && origin.is_some()))));
+    let deliveries = events.iter().filter(|event| {
+        let ClientEvent::Durable(row) = event else {
+            return false;
+        };
+        matches!(
+            &row.event,
+            Durable::PeerMessageReceived { sender, message, in_reply_to, origin, .. }
+                if *sender == child_id && *message == a.message
+                    && *in_reply_to == Some(first_id) && origin.is_some()
+        )
+    });
+    assert_eq!(deliveries.count(), 1);
 }
 
 #[tokio::test]
@@ -227,7 +240,7 @@ async fn two_child_sessions_deliver_isolated_results_once_across_restart() {
     let id = parent.id();
     let child_id = first.handle().id();
     drop((first, second, parent, engine));
-    check_reopened(&f, id, child_id, first_id, a).await;
+    check_reopened(&f, id, child_id, first_id, a, 1).await;
 }
 
 #[tokio::test]
@@ -534,6 +547,7 @@ async fn inherited_child_limits_clip_each_child_and_replay_aggregate_cost_at_fro
         let child = engine.spawn_child(&parent, task, "first").await.unwrap();
         let result = child.join().await.unwrap();
         assert_eq!(result.status, verona_core::api::ChildStatus::Stopped);
+        assert_eq!(result.text, "old price");
         assert!(result.reason.as_ref().unwrap().contains("session/tokens"));
         assert_eq!(
             child.handle().reader().state().unwrap().controls.budgets["session/tokens"].limit,

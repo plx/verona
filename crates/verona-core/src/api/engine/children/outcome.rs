@@ -1,4 +1,4 @@
-//! Stable, child-authored task outcomes delivered through the parent inbox (#283).
+//! Stable, child-authored task outcomes delivered through the parent inbox (#283, #700).
 
 use super::{
     ErrorInfo, EventRef, Item, MessageId, MessageSent, Role, SentMessage, Session, SessionId,
@@ -7,7 +7,7 @@ use super::{
 use crate::r#loop::{LoopStop, RunOutcome};
 use serde::{Deserialize, Serialize};
 use verona_content::block::ContentBlock;
-use verona_model::event::EventKind;
+use verona_model::{event::EventKind, id::PolicyId};
 use verona_provider::event::{DecodedResponse, StopReason};
 
 /// How a child task ended.
@@ -95,6 +95,30 @@ pub(super) fn recorded(
     Ok(None)
 }
 
+// A budget stop can still have a real answer. The completion's recorded
+// policy distinguishes an internal handoff from a child named "compaction".
+fn public_text(output: DecodedResponse, policy: Option<&PolicyId>) -> String {
+    if policy.is_some_and(|id| *id == verona_context::compaction::policy())
+        || !matches!(
+            output.stop,
+            Some(StopReason::EndTurn | StopReason::StopSequence { .. })
+        )
+    {
+        return String::new();
+    }
+    let mut text = String::new();
+    for block in output.blocks {
+        match block {
+            // As in the loop, a local call requires another model turn even
+            // when the provider signaled an end to this one.
+            ContentBlock::ToolCall(_) => return String::new(),
+            ContentBlock::Text(block) => text.push_str(&block.text),
+            _ => {}
+        }
+    }
+    text
+}
+
 pub(super) fn reply(
     s: &mut Session,
     target: SessionId,
@@ -143,17 +167,8 @@ pub(super) fn reply(
                 })
     {
         cause = at.event_ref();
-        let output: DecodedResponse = read_object(s.store(), reference).map_err(storage)?;
-        if matches!(
-            output.stop,
-            Some(StopReason::EndTurn | StopReason::StopSequence { .. })
-        ) {
-            for block in output.blocks {
-                if let ContentBlock::Text(block) = block {
-                    result.text.push_str(&block.text);
-                }
-            }
-        }
+        let policy = at.attribution.as_ref().and_then(|a| a.policy_id.as_ref());
+        result.text = public_text(read_object(s.store(), reference).map_err(storage)?, policy);
     }
     let label = match status {
         ChildStatus::Completed => "completed",
@@ -187,4 +202,36 @@ pub(super) fn reply(
     };
     let saved = publish(s, message, Some(cause))?;
     Ok((saved, result))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use verona_content::block::ToolCallBlock;
+
+    proptest! {
+        #[test]
+        fn a_local_call_anywhere_excludes_the_whole_turn(
+            pieces in prop::collection::vec(".{1,12}", 1..8),
+            position in 0usize..8,
+            sequence in any::<bool>(),
+        ) {
+            let mut response = DecodedResponse {
+                blocks: pieces.iter().map(ContentBlock::text).collect(),
+                stop: Some(if sequence {
+                    StopReason::StopSequence { sequence: None }
+                } else {
+                    StopReason::EndTurn
+                }),
+                ..Default::default()
+            };
+            prop_assert_eq!(public_text(response.clone(), None), pieces.concat());
+            let policy = verona_context::compaction::policy();
+            prop_assert!(public_text(response.clone(), Some(&policy)).is_empty());
+            let call = ToolCallBlock::new("read-1", "read", serde_json::json!({"path":"notes"}));
+            response.blocks.insert(position.min(pieces.len()), call.into());
+            prop_assert!(public_text(response, None).is_empty());
+        }
+    }
 }
