@@ -187,6 +187,32 @@ fn result_for<'a>(messages: &'a Value, id: &str) -> &'a Value {
     result
 }
 
+fn check_transitions(history: &Value) {
+    let changes = history["transitions"].as_array().expect("transition rows");
+    let finishes: Vec<_> = changes
+        .iter()
+        .filter(|r| r["operation"] == "scope.finish")
+        .collect();
+    // The rejected draft must not create another committed finish.
+    assert_eq!(finishes.len(), 1);
+    let finish = finishes[0];
+    assert_eq!(finish["class"], "cut_and_extend");
+    assert!(finish["cost"]["tokens_billed_again"].is_u64());
+    let enter = changes
+        .iter()
+        .find(|row| row["operation"] == "scope.enter")
+        .expect("model opened an attempt");
+    assert_eq!(enter.get("cost"), Some(&Value::Null));
+    assert!(enter["opened"][0].is_string());
+    assert_eq!(enter["opened"], finish["closed"]);
+    let decision = &finish["decision"];
+    assert_eq!(decision["type"], "recorded");
+    assert_eq!(decision["policy_id"], "pol_scope.approval@1");
+    assert!(decision["proposal_id"].is_string());
+    assert!(!history.to_string().contains(EVIDENCE));
+    assert!(!history.to_string().contains(REJECTION));
+}
+
 fn check_closed(messages: &Value) {
     let calls: Vec<_> = blocks(messages)
         .filter(|b| b["type"] == "tool_use")
@@ -271,6 +297,9 @@ async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input()
     assert_eq!(draft["is_error"], true);
     assert!(draft["content"].to_string().contains(REJECTION));
     check_closed(&messages[4]);
+
+    let history = inspect(&fixture, &session, &["transitions"]).await;
+    check_transitions(&history);
 
     let archived = ["invocation", &calls[3]];
     let input = inspect(&fixture, &session, &archived).await;

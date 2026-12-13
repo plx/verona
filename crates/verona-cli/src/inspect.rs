@@ -3,6 +3,7 @@
 
 mod cache;
 mod diff;
+mod transitions;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -35,7 +36,7 @@ use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator};
 /// Arguments shared by the inspector's views.
 #[derive(Debug, Args)]
 pub(crate) struct InspectArgs {
-    /// Select this session. Context and scopes default to the most recently used session.
+    /// Select this session. Context, scopes and transitions default to the most recently used session.
     #[arg(long, global = true, value_name = "ID")]
     session: Option<SessionId>,
 
@@ -69,6 +70,8 @@ enum View {
     Cache,
     /// Show the scope attempt tree and recorded outcomes.
     Scopes,
+    /// List committed context changes, their revision links and estimated costs.
+    Transitions,
     /// Compare two recorded context revisions or frozen invocation inputs.
     #[command(subcommand)]
     Diff(diff::Target),
@@ -153,6 +156,7 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
         }
         View::Diff(target) => diff::show(out, args.json, target, project, &sessions, &objects),
         View::Cache => cache::show(out, args.json, project, *first, &objects),
+        View::Transitions => transitions::show(out, args.json, project, *first),
         View::Scopes => {
             let state = state_at(project, *first, None)?;
             show_scopes(out, args.json, *first, &state, &objects)
@@ -210,14 +214,14 @@ pub(super) fn state_at(
     id: SessionId,
     revision: Option<RevisionId>,
 ) -> Result<SessionState> {
-    replay_through(project, id, revision, |_| {})
+    replay_through(project, id, revision, |_, _| {})
 }
 
 fn replay_through(
     project: &Path,
     id: SessionId,
     revision: Option<RevisionId>,
-    mut inspect: impl FnMut(&verona_model::apply::AnyEvent),
+    mut inspect: impl FnMut(&SessionState, &verona_model::apply::AnyEvent),
 ) -> Result<SessionState> {
     let conn = open_read_only(&project.join(session_file(&id)), &StoreOptions::default())
         .with_context(|| format!("opening session {id}"))?;
@@ -226,7 +230,7 @@ fn replay_through(
     let mut state = SessionState::default();
     for event in &events {
         state.apply(event)?;
-        inspect(event);
+        inspect(&state, event);
         if revision.is_some() && state.head_revision_id == revision {
             return Ok(state);
         }
