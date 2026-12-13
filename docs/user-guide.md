@@ -620,6 +620,27 @@ verona inspect invocation "$INVOCATION_ID" --json
 verona inspect context --session "$SESSION_ID" --revision "$REVISION_ID"
 ```
 
+To see both a rejected draft and an accepted revision, inspect decisions.
+The report lists proposals and signals separately in ID order. Each row
+gives the latest verdict or resolution at the selected position, who made
+it and the policy used. The output includes references to stored objects
+without reading their contents. External and unknown actors appear by
+type only. Custom signal kinds appear as `other`.
+
+```sh
+verona inspect decisions --session "$SESSION_ID"
+verona inspect decisions --session "$SESSION_ID" --through "$EVENT_SEQ" --json
+```
+
+The default position is the session head. `--through` includes the named
+event, starting at 1. To see a proposal when it was made, use its
+`defined_by.seq`. To see the decision, use `verdict.defined_by.seq`.
+These positions can coincide. A null `verdict` means the proposal still
+awaited a decision. A null `committed_by` means no transition had carried
+it out at that point, even if the verdict was already `accept`. For signals, compare
+`resolution` with `carried_out_by` in the same way. A carrying event's
+`seq` identifies its row in `inspect transitions`.
+
 To find the revisions around a scope change, list the committed transitions in journal order. Each row identifies the operation, epoch and attempts that opened or closed. The previous revision is the one the change replaced. The basis is the last **entry** the new path kept. A fold can keep an entry from much earlier in the session.
 
 ```sh

@@ -13,6 +13,7 @@ Commands:
   context          Show entries and estimated token costs on the selected context path
   cache            Compare Messages cache expectations and reported token counts in session order
   scopes           Show the scope attempt tree and recorded outcomes
+  decisions        Show lifecycle proposals, verdicts, signals and resolutions
   settings         Show the recorded role, model overrides, permissions and configuration layers
   transitions      List committed context changes, their revision links and estimated costs
   diff             Compare two recorded context revisions or frozen invocation inputs
@@ -20,7 +21,7 @@ Commands:
 
 Options:
       --session <ID>
-          Select this session. Context, scopes, settings and transitions default to the most recently used session
+          Select this session. Context, scopes, decisions, settings and transitions default to the most recently used session
 
   -C, --cwd <DIR>
           Resolve the project from this working directory
