@@ -1140,6 +1140,9 @@ async fn shell_dispatch_requires_permission_for_every_command_before_any_member_
 #[cfg(unix)]
 #[tokio::test]
 async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions() {
+    use futures::TryStreamExt;
+    use verona_protocol::event::{ClientEvent, Durable};
+
     let dir = tempfile::tempdir().unwrap();
     let env: Arc<dyn verona_exec::env::Environment> =
         Arc::new(LocalEnvironment::new(dir.path()).unwrap());
@@ -1170,6 +1173,16 @@ async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions(
         .unwrap();
     agent.scheduler.secrets.add_credential("1");
     agent.scheduler.secrets.add_credential("0");
+    // Reuse the same bytes from a prior text object (#664). The check's
+    // projection remains a canonical item even when the store deduplicates it.
+    let line = "Check passed: test -f marker";
+    agent
+        .session()
+        .put(
+            &verona_store::objects::MediaType::TEXT_UTF8,
+            &serde_json::to_vec(&verona_content::item::Item::text(Role::User, line)).unwrap(),
+        )
+        .unwrap();
     let outcome = agent.run().await.unwrap();
     assert_eq!(outcome.operations.len(), 4);
     for index in [1, 3] {
@@ -1179,4 +1192,18 @@ async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions(
     let state = agent.session().state();
     assert!(state.context.stack().unwrap().top().is_none());
     assert_eq!(state.scopes.scopes().count(), 1);
+
+    // #664. A check stores a canonical item. The client gets its one line.
+    let s = agent.session();
+    let reader = crate::api::SessionReader::open(s.env(), s.id()).unwrap();
+    let mut stream = reader.subscribe(Seq::ZERO).unwrap();
+    let mut closed = Vec::new();
+    while let Some(event) = stream.try_next().await.unwrap() {
+        if let ClientEvent::Durable(row) = event
+            && let Durable::ScopeClosed { headline, .. } = row.event
+        {
+            closed.push(headline.unwrap());
+        }
+    }
+    assert_eq!(closed, [line]);
 }
