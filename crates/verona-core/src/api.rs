@@ -261,6 +261,39 @@ impl SessionReader {
         Ok(rows)
     }
 
+    /// Returns durable client events in journal order, excluding `after`
+    /// and including `through`. Use [`Seq::ZERO`] to start at the beginning.
+    ///
+    /// This is the durable projection used by [`Self::subscribe`], without
+    /// live previews or waiting for more events. Positions are journal
+    /// sequences. Even a nonempty range can have no client events. Use
+    /// [`Self::events`] to read the underlying facts.
+    ///
+    /// # Errors
+    ///
+    /// When the range is reversed or extends past the head, the required
+    /// history cannot be reduced, or a selected event cannot be materialized.
+    pub fn transcript(&self, after: Seq, through: Seq) -> Result<Vec<ClientEvent>, ApiError> {
+        if after >= through {
+            // Validate even an empty interval without replaying any history.
+            self.events(after, through)?;
+            return Ok(Vec::new());
+        }
+        let mut state = SessionState::default();
+        let mut events = Vec::new();
+        // A settlement can refer to an operation started before the cursor (#672).
+        // Reduce the prefix without projecting those earlier objects.
+        for row in self.events(Seq::ZERO, through)? {
+            let visible = row.seq > after;
+            if let Some(event) =
+                transcript::project(self.objects.as_ref(), &mut state, row, visible)?
+            {
+                events.push(event);
+            }
+        }
+        Ok(events)
+    }
+
     fn unavailable(&self, through: Seq) -> ApiError {
         ApiError::Unavailable {
             session: self.session,
