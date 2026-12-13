@@ -30,7 +30,7 @@ fn object<T: serde::de::DeserializeOwned>(s: &ProjectStore, r: ObjectRef) -> T {
     .expect("recorded fixture object")
 }
 
-fn fixture(auxiliary_input: u64) -> Fixture {
+pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     let f = Fixture::new();
     let cache = StorageLayout::under_home(f.0.join("home"))
         .cache_dir()
@@ -65,7 +65,7 @@ fn scripted_turn(n: usize) -> String {
     }
 }
 
-fn historical_response(input_tokens: u64) -> String {
+pub(super) fn historical_response(input_tokens: u64) -> String {
     response_with(
         &json!({"type":"text","text":""}),
         &json!({"type":"text_delta","text":format!("Historical evidence: {}","observed test output. ".repeat(15_000))}),

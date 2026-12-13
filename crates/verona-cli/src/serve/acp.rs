@@ -1,10 +1,15 @@
-//! Project-specific journal reads and terminal outcomes for the ACP launcher (#287).
+//! Project-specific journal reads and terminal outcomes for the ACP launcher (#287, #701).
 use super::{Engine, ErrorInfo, ErrorKind, Host, SessionHandle, Subscribe, Subscription};
 use async_trait::async_trait;
 use std::{path::Path, time::Duration};
 use verona_acp::{McpServers, Position, SessionHost, StopReason};
 use verona_core::r#loop::LoopStop;
 use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
+use verona_model::{
+    id::{InvocationId, Seq},
+    pressure::PressureTier,
+    refs::SourceRef,
+};
 use verona_provider::event::StopReason as ProviderStop;
 
 impl Host {
@@ -81,6 +86,38 @@ impl SessionHost for Host {
     fn history(&self, request: Subscribe) -> Result<Subscription<SessionHandle>, ErrorInfo> {
         Engine::replay(&self.project, request)
     }
+
+    fn internal_output(
+        &self,
+        session: &SessionHandle,
+        through: Seq,
+        invocation: InvocationId,
+        role: &str,
+    ) -> Result<bool, ErrorInfo> {
+        if role != verona_context::compaction::ROLE {
+            return Ok(false);
+        }
+        // A user can select this role for ordinary conversation too. Only
+        // the handoff request cites the hard measurement for its revision.
+        // Use the start frontier even if the writer has since rebuilt it.
+        let state = session
+            .reader()
+            .state_at(through)
+            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, err.to_string()))?;
+        let record = state
+            .invocations
+            .get(invocation)
+            .ok_or_else(|| ErrorInfo::new(ErrorKind::Storage, "missing prepared invocation"))?;
+        Ok(state.pressure.is_some_and(|p| {
+            p.tier == PressureTier::Hard && p.revision_id == record.input.context_revision_id
+        }) && state.pressure_event.is_some_and(|event| {
+            record
+                .input
+                .included_source_refs
+                .contains(&SourceRef::Event { event })
+        }))
+    }
+
     async fn accept_prompt(
         &self,
         session: &SessionHandle,

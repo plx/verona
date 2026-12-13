@@ -140,12 +140,12 @@ impl<H: SessionHost> Project<H> {
                     // Native clients negotiate structured forms. ACP uses the configured fallback.
                     Some(FeedItem::Questions(_)) => {}
                     Some(FeedItem::PreviewGap) => events.pause_previews(),
-                    Some(FeedItem::Event(event)) => self.publish(peer, id, &mut events, &event, false).await?,
+                    Some(FeedItem::Event(event)) => self.publish(peer, &handle, &mut events, &event, false).await?,
                     Some(FeedItem::Approvals(snapshot)) => {
                         if !snapshot.pending.is_empty() {
                             // The approvals watch can win the poll before the
                             // journal stream delivers its tool-start event.
-                            self.replay(peer, id, &mut events, false).await?;
+                            self.replay(peer, &handle, &mut events, false).await?;
                         }
                         for question in snapshot.pending {
                             if questions.insert(question.approval.clone()) {
@@ -165,7 +165,7 @@ impl<H: SessionHost> Project<H> {
         };
         // Withdraw outstanding dialogs before publishing committed terminal updates.
         drop(answers);
-        self.replay(peer, id, &mut events, false).await?;
+        self.replay(peer, &handle, &mut events, false).await?;
         let finished = self.host.position(&handle).map_err(engine_error)?;
         if finished.revision != start.revision {
             super::send_revision(peer, id, finished.revision).await?;
