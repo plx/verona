@@ -762,6 +762,18 @@ Use an absolute executable path, separate arguments and an array of environment 
 
 The server runs only for the session that requested it. Verona saves the tool definitions in the session's fixed preamble and keeps launch arguments and environment values out of the journal. On a fresh connection, supply the servers again with the same tool definitions to resume the session. Start a new session to change the tool set.
 
+### Steer one turn from Rust
+
+Get a handle with `AgentLoop::steering()` before starting `run()`. A
+successful `send` returns the ID of a recorded message. It may reach the
+model in a later invocation. A successful `interrupt` acknowledges the
+recorded request. Await the run to know when cleanup has finished.
+
+A handle belongs to one run. If the writer finishes while a request is
+in flight, the caller receives the writer’s recorded result or
+`SteeringError::RunEnded` if the writer never took the request. Get a
+fresh handle for the next run. Earlier handles never forward work to it.
+
 ### Manage and transfer sessions from Rust
 
 An open `verona_store::layout::ProjectStore` can rename an idle session with `rename_session(id, expected_head, title)` or archive it with `archive_session(id, expected_head)`. Use the current journal head for `expected_head`. If another writer owns the session or the head has advanced, reload before retrying. Archiving seals the journal. Its history remains available to inspect and export.
