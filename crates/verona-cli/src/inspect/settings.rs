@@ -1,0 +1,184 @@
+//! Recorded session settings and configuration provenance at one frontier (#698).
+
+use super::{read_only_env, write_json};
+use anyhow::{Context, Result, anyhow, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, io::Write, path::Path};
+use verona_core::{api::SessionReader, controls::ModelOverride};
+use verona_model::{
+    control::{ApprovalModes, ConfigLayer},
+    id::{ObjectRef, Seq, SessionId},
+    refs::{EventRef, SourceRef},
+};
+use verona_protocol::command::PermissionMode;
+
+#[derive(Serialize)]
+struct Settings {
+    session_id: SessionId,
+    as_of_seq: Seq,
+    role: String,
+    model_overrides: BTreeMap<String, ModelOverride>,
+    catalog_ref: Option<ObjectRef>,
+    permission_mode: PermissionMode,
+    approval_modes: ApprovalModes,
+    layers: Vec<RecordedLayer>,
+}
+
+#[derive(Serialize)]
+struct RecordedLayer {
+    layer: ConfigLayer,
+    applied_by: EventRef,
+    values_ref: ObjectRef,
+    source: Option<Value>,
+}
+
+// Locators can contain paths, commands or URLs. Unrecognized sources can
+// contain arbitrary fields. Keep references without expanding either.
+fn source_ref(source: &SourceRef) -> Result<Value> {
+    Ok(match source {
+        SourceRef::External { digest, .. } => json!({"type":"external","digest":digest}),
+        SourceRef::Unknown(_) => json!({"type":"unknown"}),
+        SourceRef::Event { .. }
+        | SourceRef::Entry { .. }
+        | SourceRef::Object { .. }
+        | SourceRef::Operation { .. }
+        | SourceRef::Message { .. }
+        | SourceRef::Invocation { .. }
+        | SourceRef::Session { .. } => serde_json::to_value(source)?,
+    })
+}
+
+pub(super) fn show(
+    out: &mut impl Write,
+    json: bool,
+    project: &Path,
+    session_id: SessionId,
+    objects: &Path,
+    through: Option<Seq>,
+) -> Result<()> {
+    let env = read_only_env(project, session_id, objects)?;
+    let reader = SessionReader::open(&env, session_id)?;
+    let head = reader.head()?;
+    let at = through.unwrap_or(head);
+    ensure!(
+        at != Seq::ZERO && at <= head,
+        "session {session_id} has no event at sequence {at}"
+    );
+    // Pin both reads before following any object references. Decoder errors
+    // can quote private values from a malformed configuration snapshot.
+    let state = reader
+        .state_at(at)
+        .map_err(|_| anyhow!("cannot read session {session_id} through event {at}"))?;
+    let settings = reader.settings_at(at).map_err(|_| {
+        anyhow!("cannot read recorded settings for session {session_id} through event {at}")
+    })?;
+    let layers = state
+        .config
+        .applied()
+        .map(|applied| {
+            let config = &applied.config;
+            Ok(RecordedLayer {
+                layer: config.layer,
+                applied_by: applied.applied_by,
+                values_ref: config.values_ref,
+                source: config.source.as_ref().map(source_ref).transpose()?,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let view = Settings {
+        session_id,
+        as_of_seq: at,
+        role: settings.role,
+        model_overrides: settings.overrides,
+        catalog_ref: settings.catalog_ref,
+        permission_mode: settings.permission_mode,
+        approval_modes: state.controls.approval,
+        layers,
+    };
+    if json {
+        write_json(out, &view)
+    } else {
+        view.write(out)
+    }
+}
+
+fn name(value: impl Serialize) -> Result<String> {
+    Ok(serde_json::to_value(value)?
+        .as_str()
+        .context("expected a settings name")?
+        .to_owned())
+}
+
+impl Settings {
+    fn write(&self, out: &mut impl Write) -> Result<()> {
+        writeln!(
+            out,
+            "Session {}  through event {}",
+            self.session_id, self.as_of_seq
+        )?;
+        writeln!(out, "Role  {}", self.role.escape_debug())?;
+        writeln!(out, "Tool permission mode  {}", name(self.permission_mode)?)?;
+        let modes = self.approval_modes;
+        writeln!(
+            out,
+            "Approval modes  tools {}  lifecycle {}  disposition {}  signal {}",
+            name(modes.tool_permission)?,
+            name(modes.lifecycle_proposal)?,
+            name(modes.disposition)?,
+            name(modes.signal_resolution)?
+        )?;
+        if let Some(catalog) = self.catalog_ref {
+            writeln!(out, "Catalog  {catalog}")?;
+        }
+        writeln!(out, "Model overrides ({})", self.model_overrides.len())?;
+        for (role, pin) in &self.model_overrides {
+            write!(
+                out,
+                "  {}  {}/{}",
+                role.escape_debug(),
+                pin.provider.escape_debug(),
+                pin.model.escape_debug()
+            )?;
+            if let Some(effort) = pin.effort {
+                write!(out, "  effort {}", name(effort)?)?;
+            }
+            writeln!(out)?;
+        }
+        writeln!(out, "Configuration layers ({})", self.layers.len())?;
+        for layer in &self.layers {
+            write!(
+                out,
+                "  {}  event {}  values {}",
+                name(layer.layer)?,
+                layer.applied_by.event_id,
+                layer.values_ref
+            )?;
+            if let Some(source) = &layer.source {
+                write!(out, "  source {source}")?;
+            }
+            writeln!(out)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::{prelude::any, prop_assert_eq, proptest};
+
+    proptest! {
+        #[test]
+        fn locators_and_unknown_fields_do_not_contribute_to_the_summary(
+            value in any::<String>(),
+            with_digest in any::<bool>(),
+        ) {
+            let digest = with_digest.then(|| ObjectRef::of(b"fixture"));
+            let external = SourceRef::External {locator:value.clone(),digest};
+            let other:SourceRef = serde_json::from_value(json!({"type":"new_source","opaque":value})).unwrap();
+            prop_assert_eq!(source_ref(&external).unwrap(),json!({"type":"external","digest":digest}));
+            prop_assert_eq!(source_ref(&other).unwrap(),json!({"type":"unknown"}));
+        }
+    }
+}
