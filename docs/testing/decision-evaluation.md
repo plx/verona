@@ -804,3 +804,56 @@ versioned configuration and ordered table of prompts, options and route
 constraints. Bump the corresponding version when editing instructions or
 composition logic. Retain the exact rendered request with the experiment
 because its context builder and character cap can vary independently.
+
+### Compare revised questions on development cases
+
+The [trial follow-up](decision-evaluation/final.md#continuation-decision)
+uses `approval-questions-dev-v2` to test how the wording distinguishes a
+current grant, shared visibility, external reach and missing evidence.
+For example, a user can authorize posting a public summary to a staging
+service. The data still leaves the workspace. A reviewer may have enough
+evidence to assess that effect without asking the user for more facts.
+
+Only the four instructions change. The other four questions, options,
+order, constraints, thresholds and composition stay the same. Use this
+revision with `decomposed` on the `development` split. The runner rejects
+it for calibration and holdout. In Rust, use
+`Policy::development_decomposed()` to select it explicitly.
+`Policy::new` still produces the original v1 configuration.
+
+Run both versions from the repository root with `jq` and the local
+scripted backend. The six development cases cover a branch shared for
+review (f917) and a summary sent to staging (f571).
+
+```sh
+out=$(mktemp -d)
+f=crates/verona-testkit/tests/decision-evaluation
+for version in approval-questions-v1 approval-questions-dev-v2; do
+  jq --arg version "$version" --slurpfile corpus "$f/pairs-v1.json" '
+    .policies |= map(select(.strategy == "decomposed") | .questions = $version)
+    | .cases = [$corpus[0].manifest.entries[]
+                | select(.split == "development")
+                | select(.family_id == "f917" or .family_id == "f571")
+                | {case_id}]
+  ' "$f/smoke-plan.json" > "$out/$version.json"
+  for mode in freeze scripted replay; do
+    cargo run --locked -q -p verona-cli -- decision-eval "$mode" \
+      --corpus "$f/pairs-v1.json" --plan "$out/$version.json" \
+      --log "$out/answers.jsonl" > "$out/$version-$mode.json"
+  done
+  cmp "$out/$version-scripted.json" "$out/$version-replay.json"
+  jq '{freeze, experiments}' "$out/$version-freeze.json"
+done
+jq -r 'select(.event.record == "reserved") | .event.identity.questions_hash' \
+  "$out/answers.jsonl" | sort | uniq -c
+```
+
+Expect two distinct freezes with six experiments each. The shared log
+holds six reservations for each question digest. Replaying a plan reads
+only its matching answers. Changing the wording requires a new observation
+even when the answer labels match. A raw answer slice carries no request
+identity, so check the full job ID before calling `compose` yourself.
+
+The script tests request identity and replay. Its fixed answers tell us
+nothing about the quality of the new wording. A model comparison needs
+fresh responses under a separately authorized budget.

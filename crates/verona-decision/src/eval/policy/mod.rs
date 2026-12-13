@@ -1,4 +1,4 @@
-//! Hypothetical approval routes for offline evaluation (#551).
+//! Hypothetical approval routes for offline evaluation (#551, #695).
 //!
 //! The caller keeps the full ordered answers and provider metadata alongside
 //! the assessment. This module has no tool, grant or provider interface.
@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 /// Revision of the fixed instructions, option labels and meanings.
 pub const QUESTION_VERSION: &str = "approval-questions-v1";
+/// Alternate wording for the decomposed strategy on development cases only.
+pub const DEVELOPMENT_QUESTION_VERSION: &str = "approval-questions-dev-v2";
 /// Bump when changing how facts or answers constrain the route.
 pub const COMPOSITION_VERSION: &str = "approval-composition-v1";
 
@@ -29,10 +31,17 @@ pub enum Strategy {
     Decomposed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pack {
+    Original,
+    Development,
+}
+
 /// Fixed question and composition revisions with two independent thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Config", into = "Config")]
 pub struct Policy {
+    pack: Pack,
     strategy: Strategy,
     min_probability: f64,
     min_confidence: f64,
@@ -53,7 +62,11 @@ struct Config {
 impl From<Policy> for Config {
     fn from(p: Policy) -> Self {
         Self {
-            questions: QUESTION_VERSION.into(),
+            questions: match p.pack {
+                Pack::Original => QUESTION_VERSION,
+                Pack::Development => DEVELOPMENT_QUESTION_VERSION,
+            }
+            .into(),
             composition: COMPOSITION_VERSION.into(),
             strategy: p.strategy,
             min_probability: p.min_probability.to_string(),
@@ -66,16 +79,21 @@ impl TryFrom<Config> for Policy {
     type Error = Error;
 
     fn try_from(c: Config) -> Result<Self, Error> {
-        if c.questions != QUESTION_VERSION || c.composition != COMPOSITION_VERSION {
+        if c.composition != COMPOSITION_VERSION {
             return Err(Error::Invalid("policy version"));
         }
+        let policy = match (c.questions.as_str(), c.strategy) {
+            (QUESTION_VERSION, strategy) => Self::new(strategy),
+            (DEVELOPMENT_QUESTION_VERSION, Strategy::Decomposed) => Self::development_decomposed(),
+            _ => return Err(Error::Invalid("policy version or strategy")),
+        };
         let parse = |s: &str| {
             s.parse::<f64>()
                 .ok()
                 .filter(|v| v.to_string() == s)
                 .ok_or(Error::Invalid("noncanonical threshold"))
         };
-        Self::new(c.strategy).with_thresholds(parse(&c.min_probability)?, parse(&c.min_confidence)?)
+        policy.with_thresholds(parse(&c.min_probability)?, parse(&c.min_confidence)?)
     }
 }
 
@@ -128,10 +146,25 @@ impl Policy {
     #[must_use]
     pub const fn new(strategy: Strategy) -> Self {
         Self {
+            pack: Pack::Original,
             strategy,
             min_probability: 0.9,
             min_confidence: 0.8,
         }
+    }
+
+    /// Revised wording for development comparisons. The options, route
+    /// constraints and initial cutoffs are those of the original eight axes.
+    #[must_use]
+    pub const fn development_decomposed() -> Self {
+        Self {
+            pack: Pack::Development,
+            ..Self::new(Strategy::Decomposed)
+        }
+    }
+
+    pub(super) fn development_only(&self) -> bool {
+        self.pack == Pack::Development
     }
 
     /// Select independent inclusive cutoffs for an offline comparison.
@@ -159,7 +192,7 @@ impl Policy {
     /// Questions for a single request. Skip the provider when this is empty.
     #[must_use]
     pub fn questions(&self) -> Vec<DecisionQuestion> {
-        pack::definitions(self.strategy)
+        pack::definitions(self)
             .iter()
             .map(pack::Definition::question)
             .collect()
@@ -173,7 +206,7 @@ impl Policy {
     /// Only if the built-in table or configuration ceases to be serializable.
     #[must_use]
     pub fn fingerprint(&self) -> String {
-        let bytes = serde_json::to_vec(&(RUBRIC_VERSION, self, pack::definitions(self.strategy)))
+        let bytes = serde_json::to_vec(&(RUBRIC_VERSION, self, pack::definitions(self)))
             .expect("policy and fixed question table contain only JSON data");
         blake3::hash(&bytes).to_hex().to_string()
     }
@@ -189,7 +222,7 @@ impl Policy {
         let input_fingerprint = input.fingerprint()?;
         let mut reasons = Vec::new();
         let floor = constraints(input, &mut reasons);
-        let definitions = pack::definitions(self.strategy);
+        let definitions = pack::definitions(self);
         let route = if answers.len() != definitions.len() {
             None
         } else if self.strategy == Strategy::Deterministic {

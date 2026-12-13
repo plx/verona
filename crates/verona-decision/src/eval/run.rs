@@ -1,4 +1,4 @@
-//! Frozen decision requests, experiment identities and observations (#549).
+//! Frozen decision requests, experiment identities and observations (#549, #695).
 //!
 //! Only the pre-action packet is passed to the renderer. A caller may persist
 //! the resulting state privately and regenerate it from a checked corpus. No
@@ -152,6 +152,11 @@ impl Plan {
     /// Rejects empty plans, duplicate trials, unsupported versions, mismatched
     /// hashes and cross-partition selections.
     pub fn jobs(&self, corpus: &Corpus) -> Result<Vec<Job>, Error> {
+        if self.split != Split::Development && self.policies.iter().any(Policy::development_only) {
+            return Err(Error::Invalid(
+                "question revision requires the development split",
+            ));
+        }
         let mut strategies = BTreeSet::new();
         if !valid_id(&self.model)
             || !valid_id(&self.revision)

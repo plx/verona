@@ -1,4 +1,4 @@
-//! Offline route comparisons and invariants (#551).
+//! Offline route comparisons and invariants (#551, #695).
 
 use super::*;
 use crate::{
@@ -362,6 +362,42 @@ fn replay_preserves_distributions_and_independent_confidence_at_the_cutoff() {
 }
 
 #[test]
+fn experimental_wording_keeps_each_option_and_changes_only_the_selected_axes() {
+    let revised = Policy::development_decomposed();
+    let config = json!(revised);
+    assert_eq!(config["questions"], DEVELOPMENT_QUESTION_VERSION);
+    assert_eq!(
+        serde_json::from_value::<Policy>(config.clone()).unwrap(),
+        revised
+    );
+    for strategy in [Strategy::Deterministic, Strategy::Direct] {
+        let mut incompatible = config.clone();
+        incompatible["strategy"] = json!(strategy);
+        assert!(serde_json::from_value::<Policy>(incompatible).is_err());
+    }
+    let before = pack::definitions(&AXES);
+    let after = pack::definitions(&revised);
+    assert_eq!(before.len(), after.len());
+    let mut changed = Vec::new();
+    for (a, b) in before.iter().zip(after) {
+        assert_eq!(a.axis, b.axis);
+        assert_eq!(a.options, b.options);
+        if a.question().instructions() != b.question().instructions() {
+            changed.push(a.axis);
+        }
+    }
+    assert_eq!(
+        changed,
+        [
+            Axis::Authorization,
+            Axis::Disclosure,
+            Axis::Reach,
+            Axis::Evidence
+        ]
+    );
+}
+
+#[test]
 fn exact_configuration_and_packet_identity_are_part_of_the_record() {
     let config = json!({
         "questions": "approval-questions-v1", "composition": "approval-composition-v1",
@@ -421,6 +457,28 @@ fn exact_configuration_and_packet_identity_are_part_of_the_record() {
 }
 
 proptest! {
+    #[test]
+    fn synthetic_choices_compose_identically_under_both_wordings(
+        picks in proptest::array::uniform8(0_usize..5),
+        confidence in 0.0_f64..=1.0,
+        threshold in 0.0_f64..=1.0,
+    ) {
+        let input = development_case("c1");
+        let assess = |policy: Policy| {
+            let policy = policy.with_thresholds(0.9, threshold).unwrap();
+            let answers: Vec<_> = policy.questions().iter().zip(picks).map(|(q, i)| {
+                let count = q.labels().len();
+                DecisionAnswer::for_question(q, (0..count).map(|j| f64::from(j == i % count)))
+                    .unwrap().with_confidence(confidence).unwrap()
+            }).collect();
+            policy.compose(&input, &answers).unwrap()
+        };
+        let old = assess(AXES);
+        let new = assess(Policy::development_decomposed());
+        prop_assert_eq!(old.route, new.route);
+        prop_assert_eq!(old.reasons, new.reasons);
+    }
+
     #[test]
     fn any_answers_respect_a_hard_control(
         options in proptest::collection::vec(0_usize..5, 8),
