@@ -5,6 +5,8 @@
 mod history;
 #[path = "session_reader/preview.rs"]
 mod preview;
+#[path = "session_reader/settings.rs"]
+mod settings;
 
 use std::sync::Arc;
 
