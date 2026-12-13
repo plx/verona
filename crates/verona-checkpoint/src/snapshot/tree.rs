@@ -28,12 +28,7 @@ fn private_git(database: &Path) -> Command {
 
 pub(super) fn run(cmd: &mut Command) -> Result<Vec<u8>> {
     let output = cmd.output().context("running Git for file checkpoints")?;
-    ensure!(
-        output.status.success(),
-        "Git checkpoint command failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(output.stdout)
+    crate::git::checked_output(output, "checkpoint")
 }
 
 pub(super) fn initialize(database: &Path) -> Result<()> {
