@@ -213,6 +213,79 @@ fn check_transitions(history: &Value) {
     assert!(!history.to_string().contains(REJECTION));
 }
 
+// The first draft has no transition. Find both decisions by their issuing
+// invocation and use the returned positions to inspect a historical cut (#704).
+fn finish_proposal<'a>(view: &'a Value, invocation: &str) -> &'a Value {
+    view["proposals"]
+        .as_array()
+        .expect("proposal rows")
+        .iter()
+        .find(|p| p["kind"] == "finish" && p["proposed_by"]["invocation_id"] == invocation)
+        .expect("recorded finish proposal")
+}
+
+async fn check_decisions(fixture: &Fixture, session: &str, calls: &[String], history: &Value) {
+    let decisions = inspect(fixture, session, &["decisions"]).await;
+    assert_eq!(decisions["session_id"], session);
+    assert_eq!(decisions["as_of_seq"], history["as_of_seq"]);
+    assert_eq!(
+        decisions["proposals"]
+            .as_array()
+            .expect("proposal rows")
+            .len(),
+        3
+    );
+    assert_eq!(decisions["signals"], json!([]));
+    let rejected = finish_proposal(&decisions, &calls[2]);
+    let accepted = finish_proposal(&decisions, &calls[3]);
+    assert_ne!(rejected["proposal_id"], accepted["proposal_id"]);
+    assert!(rejected["attempt_id"].is_string());
+    assert_eq!(rejected["attempt_id"], accepted["attempt_id"]);
+    for (p, decision) in [(rejected, "reject"), (accepted, "accept")] {
+        assert_eq!(p["surface"], "tool_call");
+        assert_eq!(p["proposed_by"]["type"], "model");
+        assert_eq!(p["verdict"]["decision"], decision);
+        assert_eq!(p["verdict"]["mode"], "manual");
+        assert_eq!(p["verdict"]["decided_by"], json!({"type":"user"}));
+        assert_eq!(p["verdict"]["policy_id"], "pol_scope.approval@1");
+    }
+    assert_eq!(rejected.get("committed_by"), Some(&Value::Null));
+    assert!(rejected["verdict"]["reason_ref"].is_string());
+    let finish = history["transitions"]
+        .as_array()
+        .expect("transition rows")
+        .iter()
+        .find(|t| t["operation"] == "scope.finish")
+        .expect("carrying transition");
+    assert_eq!(accepted["proposal_id"], finish["decision"]["proposal_id"]);
+    assert_eq!(accepted["committed_by"]["seq"], finish["seq"]);
+    assert_eq!(accepted["committed_by"]["event_id"], finish["event_id"]);
+    let text = inspect_output(fixture, session, &["decisions"]).await;
+    for label in [
+        "Verdict reject  by user",
+        "Verdict accept  by user",
+        "No transition recorded",
+    ] {
+        assert!(text.contains(label), "{text}");
+    }
+    for private in [GOAL, EVIDENCE, REJECTION, RESULT, "Checked."] {
+        assert!(!text.contains(private));
+        assert!(!decisions.to_string().contains(private));
+    }
+    let at = |mark: &Value| mark["seq"].as_u64().expect("event position").to_string();
+    let proposed = at(&accepted["defined_by"]);
+    let before = inspect(fixture, session, &["decisions", "--through", &proposed]).await;
+    let pending = finish_proposal(&before, &calls[3]);
+    assert_eq!(pending.get("verdict"), Some(&Value::Null));
+    assert_eq!(pending.get("committed_by"), Some(&Value::Null));
+    assert_eq!(finish_proposal(&before, &calls[2]), rejected);
+    let verdict = at(&accepted["verdict"]["defined_by"]);
+    let after = inspect(fixture, session, &["decisions", "--through", &verdict]).await;
+    let approved = finish_proposal(&after, &calls[3]);
+    assert_eq!(approved["verdict"], accepted["verdict"]);
+    assert_eq!(approved.get("committed_by"), Some(&Value::Null));
+}
+
 fn check_closed(messages: &Value) {
     let calls: Vec<_> = blocks(messages)
         .filter(|b| b["type"] == "tool_use")
@@ -300,6 +373,7 @@ async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input()
 
     let history = inspect(&fixture, &session, &["transitions"]).await;
     check_transitions(&history);
+    check_decisions(&fixture, &session, &calls, &history).await;
 
     let archived = ["invocation", &calls[3]];
     let input = inspect(&fixture, &session, &archived).await;

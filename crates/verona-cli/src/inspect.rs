@@ -2,6 +2,7 @@
 //! scope/attempt tree. Owned by #114 (spec 3.5, 13.1 and 16.2).
 
 mod cache;
+mod decisions;
 mod diff;
 mod transitions;
 
@@ -36,7 +37,7 @@ use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator};
 /// Arguments shared by the inspector's views.
 #[derive(Debug, Args)]
 pub(crate) struct InspectArgs {
-    /// Select this session. Context, scopes and transitions default to the most recently used session.
+    /// Select this session. Context, scopes, decisions and transitions default to the most recently used session.
     #[arg(long, global = true, value_name = "ID")]
     session: Option<SessionId>,
 
@@ -70,6 +71,12 @@ enum View {
     Cache,
     /// Show the scope attempt tree and recorded outcomes.
     Scopes,
+    /// Show lifecycle proposals, verdicts, signals and resolutions.
+    Decisions {
+        /// Include events through this sequence number. Defaults to the current head.
+        #[arg(long, value_name = "SEQ")]
+        through: Option<verona_model::id::Seq>,
+    },
     /// List committed context changes, their revision links and estimated costs.
     Transitions,
     /// Compare two recorded context revisions or frozen invocation inputs.
@@ -129,20 +136,8 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
     match args.view {
         View::Git => unreachable!("live Git inspection runs before opening a session"),
         View::ApprovalShadow => {
-            use std::sync::Arc;
-            use verona_core::{
-                decisions::shadow,
-                session::{Session, SessionEnv},
-            };
-            use verona_store::journal::SqliteJournal;
-            let journal = SqliteJournal::open_read_only(
-                &project.join(session_file(first)),
-                &StoreOptions::default(),
-            )?;
-            let env = SessionEnv::new(
-                Arc::new(journal),
-                Arc::new(FsObjectStore::existing(objects)),
-            );
+            use verona_core::{decisions::shadow, session::Session};
+            let env = read_only_env(project, *first, &objects)?;
             let session = Session::open(env, *first)?;
             write_json(out, &shadow::export(&session)?)
         }
@@ -156,12 +151,32 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
         }
         View::Diff(target) => diff::show(out, args.json, target, project, &sessions, &objects),
         View::Cache => cache::show(out, args.json, project, *first, &objects),
+        View::Decisions { through } => {
+            decisions::show(out, args.json, project, *first, &objects, through)
+        }
         View::Transitions => transitions::show(out, args.json, project, *first),
         View::Scopes => {
             let state = state_at(project, *first, None)?;
             show_scopes(out, args.json, *first, &state, &objects)
         }
     }
+}
+
+fn read_only_env(
+    project: &Path,
+    session: SessionId,
+    objects: &Path,
+) -> Result<verona_core::session::SessionEnv> {
+    use std::sync::Arc;
+    use verona_store::journal::SqliteJournal;
+    let journal = SqliteJournal::open_read_only(
+        &project.join(session_file(&session)),
+        &StoreOptions::default(),
+    )?;
+    Ok(verona_core::session::SessionEnv::new(
+        Arc::new(journal),
+        Arc::new(FsObjectStore::existing(objects)),
+    ))
 }
 
 fn lookup_invocation(
