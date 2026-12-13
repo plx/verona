@@ -1,4 +1,4 @@
-//! Session reads and journal-backed client subscriptions (#116, #396, #661).
+//! Session reads and journal-backed client subscriptions (#116, #396, #661, #673).
 //!
 //! A reader can catch up on a closed writer or follow an active session.
 //! Sequence numbers always refer to the journal, including facts that do
@@ -83,6 +83,17 @@ pub enum ApiError {
     Unsupported(&'static str),
 }
 
+/// Why the settings at a journal position could not be reconstructed.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsReadError {
+    /// The position is unavailable or its history could not be reduced.
+    #[error(transparent)]
+    Read(#[from] ApiError),
+    /// A recorded layer or original parent task could not be interpreted.
+    #[error(transparent)]
+    Settings(#[from] crate::controls::SettingsError),
+}
+
 /// Read handle to a session. Clones can follow the same writer with
 /// independent cursors. Keeping a reader alive does not keep the writer alive.
 #[derive(Clone)]
@@ -150,6 +161,28 @@ impl SessionReader {
         self.state_observing(|_| {})
     }
 
+    /// Returns the effective session settings through the named event, inclusive.
+    ///
+    /// Uses the same recorded values as [`Session::settings`], including
+    /// user overrides and the original parent task's permission ceiling.
+    /// For layer sources and control state, call [`Self::state_at`] at the
+    /// same position and inspect `config.applied()` and `controls`.
+    ///
+    /// # Errors
+    ///
+    /// When the position is unavailable or a required event or object
+    /// cannot be read or interpreted.
+    pub fn settings_at(
+        &self,
+        through: Seq,
+    ) -> Result<crate::controls::SessionSettings, SettingsReadError> {
+        let state = self.state_at(through)?;
+        Ok(crate::controls::SessionSettings::recorded(
+            &state,
+            self.objects.as_ref(),
+        )?)
+    }
+
     /// Reconstructs the session through the named event, inclusive.
     ///
     /// Use a previously observed position, such as [`ContextPreview::as_of_seq`],
@@ -202,6 +235,39 @@ impl SessionReader {
             return Err(self.unavailable(through));
         }
         Ok(rows)
+    }
+
+    /// Returns durable client events in journal order, excluding `after`
+    /// and including `through`. Use [`Seq::ZERO`] to start at the beginning.
+    ///
+    /// This is the durable projection used by [`Self::subscribe`], without
+    /// live previews or waiting for more events. Positions are journal
+    /// sequences. Even a nonempty range can have no client events. Use
+    /// [`Self::events`] to read the underlying facts.
+    ///
+    /// # Errors
+    ///
+    /// When the range is reversed or extends past the head, the required
+    /// history cannot be reduced, or a selected event cannot be materialized.
+    pub fn transcript(&self, after: Seq, through: Seq) -> Result<Vec<ClientEvent>, ApiError> {
+        if after >= through {
+            // Validate even an empty interval without replaying any history.
+            self.events(after, through)?;
+            return Ok(Vec::new());
+        }
+        let mut state = SessionState::default();
+        let mut events = Vec::new();
+        // A settlement can refer to an operation started before the cursor (#672).
+        // Reduce the prefix without projecting those earlier objects.
+        for row in self.events(Seq::ZERO, through)? {
+            let visible = row.seq > after;
+            if let Some(event) =
+                transcript::project(self.objects.as_ref(), &mut state, row, visible)?
+            {
+                events.push(event);
+            }
+        }
+        Ok(events)
     }
 
     fn unavailable(&self, through: Seq) -> ApiError {
@@ -368,7 +434,7 @@ pub use engine::{
     ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus, Engine, EngineBuilder,
     SessionHandle,
 };
-pub(crate) use engine::{apply_child_profile, child_permission_ceiling};
+pub(crate) use engine::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
 
 #[cfg(test)]
 mod preview_tests {

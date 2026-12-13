@@ -1,4 +1,4 @@
-//! Journaled configuration and session controls. Owned by #108.
+//! Journaled configuration, session controls and initial policies (#108, #655).
 //!
 //! The reducer retains each `config.applied` in journal order. Its immutable
 //! object contains the values the engine observed. Reading these objects is
@@ -12,6 +12,7 @@
 mod trust;
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -19,11 +20,13 @@ use verona_config::layer::{KeyPath, Layer, LayerData, Origin};
 use verona_config::load::{Config, ConfigError, merge};
 use verona_model::apply::Payload;
 use verona_model::control::{ConfigApplied, ConfigLayer};
-use verona_model::id::ObjectRef;
+use verona_model::id::{ObjectRef, PolicyId};
+use verona_model::policy::PolicySet;
 use verona_model::refs::{ActorRef, EventRef, SourceRef};
+use verona_model::state::SessionState;
 use verona_protocol::command::{Control, Effort, PermissionMode};
 use verona_roles::config::{RolesConfigError, load_roles};
-use verona_store::objects::{Digest, ObjectError};
+use verona_store::objects::{Digest, ObjectError, ObjectStore};
 
 use crate::r#loop::LoopConfig;
 use crate::session::{EventDraft, Session, SessionError};
@@ -192,6 +195,34 @@ impl Default for SessionSettings {
 }
 
 impl SessionSettings {
+    // Writers and historical readers must fold exactly the same recorded
+    // inputs, including a child task only once it exists in this state (#673).
+    pub(crate) fn recorded(
+        state: &SessionState,
+        store: &dyn ObjectStore,
+    ) -> Result<Self, SettingsError> {
+        let mut settings = Self::default();
+        for layer in state.config.applied() {
+            // The store also accepts plain resolved layer objects (spec 3.1).
+            // Their fields merge in exactly the order recorded by the reducer.
+            let object = layer.config.values_ref;
+            let raw: serde_json::Value = read_stored_object(store, object)?;
+            let decode = |source| SettingsError::Decode { object, source };
+            if raw.get("verona_settings").is_some() {
+                settings.apply(serde_json::from_value(raw).map_err(decode)?)?;
+            } else {
+                settings.apply_layer(&serde_json::from_value(raw).map_err(decode)?)?;
+            }
+        }
+        // The initial task records the parent's authority even when the
+        // child's original configuration was already more restrictive.
+        if let Some(parent) = crate::api::recorded_child_ceiling(state, store)? {
+            settings.permission_mode = settings.permission_mode.limited_by(parent);
+            trust::limit_recorded_mode(&mut settings.ambient, parent)?;
+        }
+        Ok(settings)
+    }
+
     fn apply(&mut self, values: Values) -> Result<(), SettingsError> {
         match values {
             Values::Loop {
@@ -310,8 +341,34 @@ pub(crate) fn read_object<T: DeserializeOwned>(
     session: &Session,
     object: ObjectRef,
 ) -> Result<T, SettingsError> {
-    let bytes = session.store().get(&Digest::from_bytes(*object.digest()))?;
+    read_stored_object(session.store(), object)
+}
+
+pub(crate) fn read_stored_object<T: DeserializeOwned>(
+    store: &dyn ObjectStore,
+    object: ObjectRef,
+) -> Result<T, SettingsError> {
+    let bytes = store.get(&Digest::from_bytes(*object.digest()))?;
     serde_json::from_slice(&bytes.bytes).map_err(|source| SettingsError::Decode { object, source })
+}
+
+/// The engine's policies (spec 6.4 and 17). Older journals can have no
+/// selection, so their approval and signal decisions still use these IDs.
+/// Approval modes and grants are separate from these policy identities.
+pub(crate) fn session_policies(state: &SessionState) -> &PolicySet {
+    static DEFAULTS: LazyLock<PolicySet> = LazyLock::new(|| {
+        let v1 = |name| PolicyId::new(name, 1).expect("valid built-in policy name");
+        PolicySet {
+            scope_regime: v1("hierarchical-goals"),
+            approval: v1("scope.approval"),
+            signal_resolution: v1("scope.nearest_receiver"),
+            // Ordinary closures show the result, folds may select a trace.
+            projection: v1("projection.default"),
+            relief: verona_context::compaction::policy(),
+            capability: v1("capability.default"),
+        }
+    });
+    state.policies.as_ref().unwrap_or(&DEFAULTS)
 }
 
 impl Session {
@@ -322,26 +379,7 @@ impl Session {
     ///
     /// When a recorded object is missing or malformed.
     pub fn settings(&self) -> Result<SessionSettings, SettingsError> {
-        let mut settings = SessionSettings::default();
-        for layer in self.state().config.applied() {
-            // The store also accepts plain resolved layer objects (spec 3.1).
-            // Their fields merge in exactly the order recorded by the reducer.
-            let object = layer.config.values_ref;
-            let raw: serde_json::Value = read_object(self, object)?;
-            let decode = |source| SettingsError::Decode { object, source };
-            if raw.get("verona_settings").is_some() {
-                settings.apply(serde_json::from_value(raw).map_err(decode)?)?;
-            } else {
-                settings.apply_layer(&serde_json::from_value(raw).map_err(decode)?)?;
-            }
-        }
-        // The initial task records the parent's authority even when the
-        // child's original configuration was already more restrictive.
-        if let Some(parent) = crate::api::child_permission_ceiling(self)? {
-            settings.permission_mode = settings.permission_mode.limited_by(parent);
-            trust::limit_recorded_mode(&mut settings.ambient, parent)?;
-        }
-        Ok(settings)
+        SessionSettings::recorded(self.state(), self.store())
     }
 
     fn settings_draft(
@@ -377,7 +415,8 @@ impl Session {
         let trusted = ambient.is_some_and(Config::workspace_trusted);
         let trust_changed = existing.has_config_snapshot && trusted != existing.workspace_trusted;
         let mut drafts = Vec::new();
-        if existing.startup.is_none() {
+        let first_start = existing.startup.is_none();
+        if first_start {
             drafts.push(self.settings_draft(
                 &Values::Loop {
                     provider,
@@ -411,6 +450,16 @@ impl Session {
             && let Some(ambient) = ambient
         {
             drafts.extend(self.config_drafts(ambient)?);
+        }
+        // Select once in the same append as the initial configuration.
+        // A trust refresh or a loop attached to an existing epoch must
+        // not backfill or replace earlier policies.
+        if first_start && self.epoch().is_none() && self.state().policies.is_none() {
+            drafts.push(EventDraft::new(
+                self.next_id(),
+                ActorRef::Harness,
+                Payload::PolicySelected(session_policies(self.state()).clone()),
+            ));
         }
         self.commit(drafts)?;
         Ok(())
@@ -669,6 +718,101 @@ mod tests {
             .expect("config")
     }
 
+    fn selection_count(session: &Session) -> usize {
+        session
+            .env()
+            .journal
+            .read_events(&session.id(), verona_model::id::Seq::ZERO)
+            .expect("session journal")
+            .into_iter()
+            .filter(|e| e.kind == verona_model::event::EventKind::PolicySelected)
+            .count()
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+
+        #[test]
+        fn first_start_selects_once_and_preserves_host_policy_versions(
+            version in proptest::option::of(proptest::num::u32::ANY),
+        ) {
+            let env = env();
+            let mut session = Session::create(env.clone()).unwrap();
+            let mut expected = session_policies(session.state()).clone();
+            if let Some(version) = version {
+                expected.approval = PolicyId::new("host.reviewer", version).unwrap();
+                expected.signal_resolution = PolicyId::new("host.resolve", version).unwrap();
+                session.commit(vec![EventDraft::new(
+                    session.next_id(),
+                    ActorRef::Harness,
+                    Payload::PolicySelected(expected.clone()),
+                )]).unwrap();
+            }
+            let approval = session.state().controls.approval;
+            let grants = session.state().grants.clone();
+            let config = LoopConfig::new(ModelConfig::new("scripted"));
+            session.initialize_settings(ADAPTER_ID.into(), &config, None, None).unwrap();
+            let head = session.head();
+            let mut cold = Session::open(env.clone(), session.id()).unwrap();
+            cold.initialize_settings(ADAPTER_ID.into(), &config, None, None).unwrap();
+            proptest::prop_assert_eq!(cold.head(), head);
+            proptest::prop_assert_eq!(session_policies(cold.state()), &expected);
+            proptest::prop_assert_eq!(&cold.state().policies, &Some(expected));
+            proptest::prop_assert_eq!(cold.state().controls.approval, approval);
+            proptest::prop_assert_eq!(&cold.state().grants, &grants);
+            proptest::prop_assert_eq!(selection_count(&cold), 1);
+        }
+    }
+
+    #[test]
+    fn a_journal_without_policies_keeps_its_head_and_legacy_decision_ids() {
+        let env = env();
+        let mut old = Session::create(env.clone()).unwrap();
+        let setup = setup(Arc::new(ScriptedProvider::new(Script::new())), "scripted");
+        // An older engine wrote a loop snapshot and epoch without a selection.
+        let draft = old
+            .settings_draft(
+                &Values::Loop {
+                    provider: ADAPTER_ID.into(),
+                    config: setup.config.clone(),
+                    catalog_ref: None,
+                },
+                ConfigLayer::Invocation,
+                ActorRef::Harness,
+                "loop setup".into(),
+            )
+            .unwrap();
+        old.commit(vec![draft]).unwrap();
+        old.start_epoch(&setup.preamble).unwrap();
+        let cold = Session::open(env, old.id()).unwrap();
+        assert_eq!(cold.state(), old.state());
+        let resumed = AgentLoop::start(cold, setup).unwrap();
+        assert_eq!(resumed.session().head(), old.head());
+        let state = resumed.session().state();
+        assert!(state.policies.is_none());
+        assert_eq!(session_policies(state).approval.name(), "scope.approval");
+        assert_eq!(
+            session_policies(state).signal_resolution.name(),
+            "scope.nearest_receiver"
+        );
+    }
+
+    #[test]
+    fn attaching_a_loop_to_an_existing_epoch_never_backfills_a_selection() {
+        let env = env();
+        let mut session = Session::create(env.clone()).unwrap();
+        let setup = setup(Arc::new(ScriptedProvider::new(Script::new())), "scripted");
+        // A library host can have an epoch but no loop configuration.
+        let epoch = session.start_epoch(&setup.preamble).unwrap();
+        let cold = Session::open(env.clone(), session.id()).unwrap();
+        let attached = AgentLoop::start(cold, setup).unwrap();
+        assert_eq!(attached.session().epoch(), Some(&epoch));
+        assert!(attached.session().settings().unwrap().startup.is_some());
+        let reopened = Session::open(env, session.id()).unwrap();
+        assert_eq!(reopened.state(), attached.session().state());
+        assert_eq!(selection_count(&reopened), 0);
+    }
+
     #[test]
     fn resuming_after_a_trust_change_refreshes_execution_policy_and_preserves_other_settings() {
         let host = LayerData::from_toml(
@@ -694,6 +838,7 @@ mod tests {
             session
                 .initialize_settings("fixture".into(), &setup, Some(&config), None)
                 .unwrap();
+            assert_eq!(selection_count(&session), 1);
             let state = session.settings().unwrap();
             assert_eq!(state.permission_mode, mode);
             assert_eq!(
@@ -1104,6 +1249,12 @@ mod tests {
             })
             .expect("change mode");
         let before = stale.state().clone();
+        let setup = LoopConfig::new(ModelConfig::new("fixture"));
+        assert!(matches!(
+            stale.initialize_settings(ADAPTER_ID.into(), &setup, None, None),
+            Err(SettingsError::Session(SessionError::HeadMoved { .. }))
+        ));
+        assert_eq!(selection_count(&session), 0);
         assert!(matches!(
             stale.set_control(Control::PermissionMode {
                 mode: PermissionMode::Bypass

@@ -4,7 +4,7 @@
 use serde::de::DeserializeOwned;
 use verona_content::{
     block::{ContentBlock, MediaSource, ToolCallBlock},
-    item::Item,
+    item::{Item, Role},
 };
 use verona_model::{
     apply::{AnyEvent, Payload},
@@ -13,7 +13,8 @@ use verona_model::{
     id::{AttemptId, ObjectRef, OperationId},
     invocation::{InvocationInput, InvocationProgress, InvocationProgressed},
     operation::{OperationOutcomeUnknown, OperationSettled, OperationState},
-    refs::ActorRef,
+    outcome::{Outcome, Projection, Rung},
+    refs::{ActorRef, SourceRef},
     state::SessionState,
     transition::ContextTransition,
 };
@@ -336,6 +337,39 @@ fn unknown_tool(
     }))
 }
 
+// The first put of identical bytes fixes their shared media type. Use the
+// closure's recorded producer to recognize the model and repair-check item
+// encodings instead (#664). An older literal can itself look like JSON.
+fn item_headline(outcome: &Outcome, projection: &Projection, t: &ContextTransition) -> bool {
+    projection.first_hand
+        && projection.defined_by == outcome.defined_by
+        && match (&projection.authored_by, outcome.source_refs.as_slice()) {
+            (
+                ActorRef::Model {
+                    invocation_id: Some(author),
+                },
+                [SourceRef::Invocation { invocation_id }],
+            ) => author == invocation_id,
+            (ActorRef::Harness, [SourceRef::Operation { .. }]) => t
+                .trigger
+                .as_ref()
+                .is_some_and(|trigger| trigger.kind.as_str() == "check_passed"),
+            _ => false,
+        }
+}
+
+// Unwrap only one canonical text item. Keep richer records intact.
+fn headline_text(raw: String, is_item: bool) -> Result<String, ApiError> {
+    if is_item
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(text) = value["content"][0]["text"].as_str()
+        && value == serde_json::to_value(Item::text(Role::User, text))?
+    {
+        return Ok(text.to_owned());
+    }
+    Ok(raw)
+}
+
 fn scope_change(
     store: &dyn ObjectStore,
     state: &SessionState,
@@ -364,16 +398,16 @@ fn scope_change(
         };
         let disposition: Disposition =
             serde_json::from_value(serde_json::to_value(closure.disposition)?)?;
-        let headline_ref = closure
+        let headline = closure
             .outcome_id
             .and_then(|id| state.context.outcome(id))
-            .and_then(|o| o.projection(&verona_model::outcome::Rung::HEADLINE))
-            .and_then(|p| p.content_ref);
-        let headline = headline_ref
-            .map(|r| -> Result<_, ApiError> {
-                Ok(String::from_utf8(
-                    store.get(&Digest::from_bytes(*r.digest()))?.bytes,
-                )?)
+            .and_then(|outcome| {
+                let p = outcome.projection(&Rung::HEADLINE)?;
+                Some((p.content_ref?, item_headline(outcome, p, t)))
+            })
+            .map(|(reference, is_item)| {
+                let object = store.get(&Digest::from_bytes(*reference.digest()))?;
+                headline_text(String::from_utf8(object.bytes)?, is_item)
             })
             .transpose()?;
         Ok(Some(Durable::ScopeClosed {
@@ -422,4 +456,31 @@ fn invocation_started(
         model: frozen.config.model.to_string(),
         effort,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn canonical_headlines_unwrap_once_and_legacy_text_remains_literal(text: String) {
+            let raw = serde_json::to_string(&Item::text(Role::User, &text)).unwrap();
+            prop_assert_eq!(headline_text(raw.clone(), true).unwrap(), text);
+            prop_assert_eq!(headline_text(raw.clone(), false).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn headline_reading_leaves_other_records_intact() {
+        for original in [
+            r#"{"role":"user","content":[{"type":"text","text":"x","unknown":1}]}"#,
+            r#"{"role":"assistant","content":[{"type":"text","text":"x"}]}"#,
+            r#"{"role":"user","content":[{"type":"text","text":"x"},{"type":"text","text":"y"}]}"#,
+            "Already plain",
+        ] {
+            assert_eq!(headline_text(original.into(), true).unwrap(), original);
+        }
+    }
 }

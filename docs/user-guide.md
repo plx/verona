@@ -251,6 +251,14 @@ Use the ordinary `read` tool with a path such as `skill://guide/references/check
 
 ## Work inside a scope
 
+Before the first epoch, the engine records a `policy.selected` event in
+each new session, including child sessions. It names the versioned policies
+for scope boundaries, approval, signal resolution, result projection,
+context pressure and capability loading. An after-edit check records a
+separate selection for its repair scope and headline projection. These
+records describe how Verona ran. They grant no permissions. Reopening a
+session preserves its recorded choices and leaves older history intact.
+
 Engine clients can call `LoopSetup::with_scope_tools` before creating a session to advertise scope operations to the model. Pass a setup with the same tools when reopening the session. Tool permission rules and the session's lifecycle approval mode both apply. Under manual approval the client must answer the lifecycle request.
 
 When the advertised `scope_enter` schema includes `skill`, a single call
@@ -263,6 +271,13 @@ skill already active outside the new scope is rejected. To keep a skill
 for the current region, use `load_skill` as usual.
 
 Call `scope_enter` with a goal that includes its success criteria. An optional brief appears with the short attempt handle, and an optional JSON Schema specifies the structured outcome. Ordinary work then accumulates under that attempt. Call `scope_finish` with the narrative or structured result the parent needs. If the result fails the contract, the tool explains the mismatch and the attempt stays open. On success, the selected result replaces the attempt's region in subsequent model requests. Earlier requests and the full attempt remain available in the inspector.
+
+An optional `headline` on `scope_finish` or on a `scope_fold` with a cut
+saves one nonblank line alongside the result. For example, use
+`"headline": "Fixed the parser's handling of empty files"`. Verona keeps
+the exact line in the outcome. A single-attempt closure shows it to clients
+in `ScopeClosed.headline`. The parent still gets the result or the trace
+selected for a fold. Any structured outcome contract still applies.
 
 Inside an open scope, Verona shows the model which operations are still
 outstanding and how close the next request is to the selected model's input
@@ -295,11 +310,24 @@ the tool list they started with.
 
 Cut handles belong to the requesting operation. The engine checks the selected position against the current context before applying it. The available positions can include scope resume points, named checkpoints, the current user request and the position before a corrected tool call.
 
+The user-request position keeps the latest user message on the selected path. A later harness notice or message from another session leaves that position unchanged. If the path contains no user request, neither tool offers a cut by that name.
+
+When a scope tool cuts the live context, the journal records an estimate in
+`context.transition_committed`. The `cost.tokens_billed_again` field counts
+previously sent items that lose cache coverage, move with a carried
+correction or reappear in a selected native trace. The optional
+`cost.bound_content_dropped` list identifies original entries whose
+provider-bound content leaves the live path. A zero estimate is explicit.
+Older events can lack an estimate entirely. Use `verona usage` for
+provider-reported token counts.
+
 ### Continue under hard context pressure
 
 During a live session, Verona reuses up to 4,096 token counts for unchanged text. This in-memory cache stores only content digests, tokenizer families and counts. Each request still uses the selected model’s budget and current usage calibration. Reopening a session starts with an empty count cache. The byte-length fallback counts directly.
 
 Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. Attempt-scoped grants expire at their original boundary.
+
+The focus comes from the latest retained message sent by the user. A later reminder or message from another session travels with the rebuilt context without changing that focus. If no user input is present, Verona records a neutral instruction to continue the task and omits the user excerpt.
 
 The journal records the pressure measurement, policy version, estimated rebill and entry IDs behind each summary. Use `verona inspect --session <id> diff revisions <before> <after>` to see which entries an authored summary replaced. An input too large to carry, or a compaction role that cannot produce a fitting text handoff, stops the turn and leaves the previous working context available.
 
@@ -562,8 +590,17 @@ From the project that owns the session, use the context view to see the current 
 
 ```sh
 verona inspect context
+verona inspect scopes
 verona inspect scopes --json
 ```
+
+The scopes view shows each attempt’s goal or brief, its narrative and the
+available result projections. The context view shows the projection selected
+for that revision. Both commands display plain scope text on a single line,
+escaping control characters. Mixed content and unrecognized fields stay
+visible in their stored form. Add `--json` to retain the original scope
+strings, including serialized content items. Context estimates still use
+the recorded projection.
 
 These views default to the most recently used session in the project. Supply `--session` to choose another session or `-C` to locate the project from another directory. The example commands assume `verona` is on your `PATH`. For a local build, use `./target/debug/verona`.
 
@@ -573,6 +610,15 @@ Inspect a specific model request by the invocation ID from the session. This rea
 verona inspect invocation "$INVOCATION_ID" --json
 verona inspect context --session "$SESSION_ID" --revision "$REVISION_ID"
 ```
+
+To find the revisions around a scope change, list the committed transitions in journal order. Each row identifies the operation, epoch and attempts that opened or closed. The previous revision is the one the change replaced. The basis is the last **entry** the new path kept. A fold can keep an entry from much earlier in the session.
+
+```sh
+verona inspect transitions --session "$SESSION_ID"
+verona inspect transitions --session "$SESSION_ID" --json
+```
+
+Find the operation of interest, such as `scope.finish`. Use `revision.previous_head` from its JSON row for `BEFORE_REVISION` and `revision.id` for `AFTER_REVISION` below. The first change can have no previous revision. The report links each decision to its proposal or signal and distinguishes the transition policy from the decision policy. A recorded cost estimates tokens billed again and identifies provider-bound entries dropped from replay. A missing cost appears as `null`, distinct from an estimate of zero. This view needs only the journal and does not read the content objects.
 
 Compare two recorded context revisions in either order. The report lists entries removed from the first path and added to the second. It links folds and scope results to the changed entries they cover, and copied entries to their recorded sources. For a fold in the middle of a path, this shows which entries the result summarizes and which later entries were copied.
 
@@ -649,6 +695,7 @@ you can later compare that state with a newer one.
 let then = reader.state_at(view.as_of_seq)?;
 let end = reader.head()?;
 let changes = reader.events(view.as_of_seq, end)?;
+let transcript = reader.transcript(view.as_of_seq, end)?;
 let now = reader.state_at(end)?;
 ```
 
@@ -656,15 +703,71 @@ The event list starts just after the preview and includes the event at
 `end`. It contains the recorded envelopes, including internal facts and
 unrecognized versions. Treat them as private session data. Use
 `verona_model::id::Seq::ZERO` as the lower bound to start at the first
-event. Equal bounds return an empty list. A state needs a committed
+event.
+
+The transcript uses the same bounds. It shows durable client events,
+including earlier tool activity that has since left the context. Live
+previews are excluded. A range containing only internal records returns
+an empty transcript immediately, even with the writer still open.
+When reading in pages, use the upper bound as the next cursor.
+
+Equal bounds return an empty list. A state needs a committed
 position starting at 1. Reversed ranges and positions beyond the current
 head return errors. These reads do not restart work or change the session.
+
+### Inspect recorded settings from Rust
+
+Pass the same committed position to both reads to see which settings
+applied and where they came from.
+
+```rust
+let at = view.as_of_seq;
+let settings = reader.settings_at(at)?;
+let state = reader.state_at(at)?;
+let sources = state.config.applied().map(|layer| {
+    (layer.applied_by, &layer.config.source)
+});
+let approval = &state.controls.approval;
+```
+
+`settings` includes the selected role, model overrides, effective
+permission mode and recorded configuration. The layers in `sources`
+appear in journal order. A refresh can replace earlier ambient values
+while an explicit user choice remains in force. A child’s permission
+mode is capped by its original parent task once that task is recorded.
+The reader uses stored objects without opening a writer or consulting
+today’s settings files. Before loop initialization, `settings.loop_config()`
+reports that the starting configuration is missing.
 
 ### Retrieve archived work in a session
 
 In a headless session, ask the model to find a note or outcome from earlier work. The model can call `archive_search` with a literal phrase such as `{"query":"migration plan"}`. Each hit includes a short excerpt and a handle. Passing the handle to `archive_load` brings the indexed text into the current conversation as a fresh tool result. The result entry and the next invocation record the source event. A closed scope stays closed.
 
 Each load returns up to 8 KiB of UTF-8 text. Pass the page’s `next_offset` as `offset` with the same handle to continue. Both tools read only the current session in its assigned project. Engine clients can enable them with `EngineBuilder::with_archive_tools()` when building or reopening the engine. Existing sessions retain their frozen tool list.
+
+### Inspect lifecycle decisions from Rust
+
+A rejected proposal has no transition to follow. Start from a saved
+journal position to find the proposals that existed then, including
+those that had no verdict yet.
+
+```rust
+let state = reader.state_at(view.as_of_seq)?;
+for record in state.context.proposals() {
+    let requested_by = &record.proposal.proposed_by;
+    let decided_by = record.verdict.as_ref().map(|v| &v.decided_by);
+    let transition = record.committed_by;
+}
+for record in state.signals.iter() {
+    let resolution = &record.resolution;
+    let unwind = record.carried_out_by;
+}
+```
+
+Each list is in ID order. Each record has the latest verdict or
+resolution at that position. Use `reader.events(after, through)?` for
+chronological changes, including earlier escalations. An automatic
+acceptance can record a proposal and verdict inside the transition.
 
 ### Connect a JSON-RPC client
 
@@ -709,6 +812,18 @@ For example, an editor can send this `mcpServers` value to make a notes server's
 Use an absolute executable path, separate arguments and an array of environment entries with `name` and `value` fields. Verona strips host provider credential variables, including configured aliases. Server names must be unique and must not conflict with configured servers. The normal tool permission rules apply. HTTP and SSE transports are unavailable over ACP.
 
 The server runs only for the session that requested it. Verona saves the tool definitions in the session's fixed preamble and keeps launch arguments and environment values out of the journal. On a fresh connection, supply the servers again with the same tool definitions to resume the session. Start a new session to change the tool set.
+
+### Steer one turn from Rust
+
+Get a handle with `AgentLoop::steering()` before starting `run()`. A
+successful `send` returns the ID of a recorded message. It may reach the
+model in a later invocation. A successful `interrupt` acknowledges the
+recorded request. Await the run to know when cleanup has finished.
+
+A handle belongs to one run. If the writer finishes while a request is
+in flight, the caller receives the writer’s recorded result or
+`SteeringError::RunEnded` if the writer never took the request. Get a
+fresh handle for the next run. Earlier handles never forward work to it.
 
 ### Manage and transfer sessions from Rust
 

@@ -4,6 +4,7 @@ use super::{
     DEADLINE, Fixture, Mock, MockServer, ResponseTemplate, method, response, stdio, timeout,
 };
 use serde_json::{Value, json};
+use verona_content::item::{Item, Role};
 
 const GOAL: &str = "Check the local greeting report.";
 const EVIDENCE: &str = "GREETING fixture-729";
@@ -140,14 +141,14 @@ async fn run_scope(fixture: &Fixture, endpoint: &str) -> (String, Vec<String>) {
     )
 }
 
-async fn inspect(fixture: &Fixture, session: &str, args: &[&str]) -> Value {
+async fn inspect_output(fixture: &Fixture, session: &str, args: &[&str]) -> String {
     let output = timeout(
         DEADLINE,
         fixture
             .subcommand("", "inspect")
             .env_remove("ANTHROPIC_API_KEY")
             .args(args)
-            .args(["--session", session, "--json"])
+            .args(["--session", session])
             .output(),
     )
     .await
@@ -158,7 +159,13 @@ async fn inspect(fixture: &Fixture, session: &str, args: &[&str]) -> Value {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).expect("inspector JSON")
+    String::from_utf8(output.stdout).expect("inspector UTF-8")
+}
+
+async fn inspect(fixture: &Fixture, session: &str, args: &[&str]) -> Value {
+    let mut args = args.to_vec();
+    args.push("--json");
+    serde_json::from_str(&inspect_output(fixture, session, &args).await).expect("inspector JSON")
 }
 
 fn blocks(messages: &Value) -> impl Iterator<Item = &Value> {
@@ -178,6 +185,32 @@ fn result_for<'a>(messages: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("missing result for {id}"));
     assert!(results.next().is_none(), "duplicate result for {id}");
     result
+}
+
+fn check_transitions(history: &Value) {
+    let changes = history["transitions"].as_array().expect("transition rows");
+    let finishes: Vec<_> = changes
+        .iter()
+        .filter(|r| r["operation"] == "scope.finish")
+        .collect();
+    // The rejected draft must not create another committed finish.
+    assert_eq!(finishes.len(), 1);
+    let finish = finishes[0];
+    assert_eq!(finish["class"], "cut_and_extend");
+    assert!(finish["cost"]["tokens_billed_again"].is_u64());
+    let enter = changes
+        .iter()
+        .find(|row| row["operation"] == "scope.enter")
+        .expect("model opened an attempt");
+    assert_eq!(enter.get("cost"), Some(&Value::Null));
+    assert!(enter["opened"][0].is_string());
+    assert_eq!(enter["opened"], finish["closed"]);
+    let decision = &finish["decision"];
+    assert_eq!(decision["type"], "recorded");
+    assert_eq!(decision["policy_id"], "pol_scope.approval@1");
+    assert!(decision["proposal_id"].is_string());
+    assert!(!history.to_string().contains(EVIDENCE));
+    assert!(!history.to_string().contains(REJECTION));
 }
 
 fn check_closed(messages: &Value) {
@@ -202,18 +235,41 @@ fn check_closed(messages: &Value) {
     }
 }
 
-// Scope objects can be rendered as text or as the stored JSON string/Item.
-// Check the selected text independently of those storage representations.
-fn assert_result_text(view: &Value) {
-    let decoded = view
+// Human views unpack the stored text. JSON views keep the original values (#632).
+async fn check_display(
+    fixture: &Fixture,
+    session: &str,
+    attempt: &Value,
+    selected: &Value,
+) -> String {
+    assert_eq!(
+        attempt["goal"],
+        serde_json::to_string(GOAL).expect("goal object")
+    );
+    assert_eq!(
+        attempt["narrative"],
+        serde_json::to_string(RESULT).expect("narrative object")
+    );
+    let projection = selected["entry"]["projection_id"]
         .as_str()
-        .and_then(|text| serde_json::from_str::<Value>(text).ok());
-    let content = decoded.as_ref().unwrap_or(view);
-    if content.is_string() {
-        assert_eq!(content, RESULT);
-    } else {
-        assert_eq!(content["content"][0]["text"], RESULT, "{content}");
-    }
+        .expect("projection");
+    let stored = serde_json::to_string(&Item::text(Role::User, RESULT)).expect("stored projection");
+    assert_eq!(attempt["projection_contents"][projection], stored);
+    assert_eq!(selected["content"], stored);
+
+    let tree = inspect_output(fixture, session, &["scopes"]).await;
+    assert!(tree.lines().any(|line| line.ends_with(GOAL)), "{tree}");
+    assert_eq!(
+        tree.lines().filter(|line| line.ends_with(RESULT)).count(),
+        2,
+        "{tree}"
+    );
+    let context = inspect_output(fixture, session, &["context"]).await;
+    assert!(
+        context.lines().any(|line| line.trim() == RESULT),
+        "{context}"
+    );
+    tree
 }
 
 #[tokio::test]
@@ -242,6 +298,9 @@ async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input()
     assert!(draft["content"].to_string().contains(REJECTION));
     check_closed(&messages[4]);
 
+    let history = inspect(&fixture, &session, &["transitions"]).await;
+    check_transitions(&history);
+
     let archived = ["invocation", &calls[3]];
     let input = inspect(&fixture, &session, &archived).await;
     assert_eq!(input["request"]["encoding"], "utf-8");
@@ -265,7 +324,6 @@ async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input()
         json!({"type":"model","invocation_id":calls[0]})
     );
     assert_eq!(attempt["closure"]["disposition"], "completed");
-    assert_result_text(&attempt["narrative"]);
     let context = inspect(&fixture, &session, &["context"]).await;
     let entries = context["entries"].as_array().unwrap();
     assert!(!context["entries"].to_string().contains(EVIDENCE));
@@ -278,7 +336,7 @@ async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input()
         attempt["attempt"]["id"]
     );
     assert_eq!(selected["entry"]["outcome_id"], attempt["outcome"]["id"]);
-    assert_result_text(&selected["content"]);
+    let display = check_display(&fixture, &session, attempt, selected).await;
 
     let resumed = timeout(
         DEADLINE,
@@ -306,4 +364,8 @@ async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input()
     check_closed(&last["messages"]);
     assert_eq!(inspect(&fixture, &session, &archived).await, input);
     assert_eq!(inspect(&fixture, &session, &["scopes"]).await, scopes);
+    assert_eq!(
+        inspect_output(&fixture, &session, &["scopes"]).await,
+        display
+    );
 }

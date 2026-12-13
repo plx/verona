@@ -75,8 +75,15 @@ impl ScopeCall<'_> {
                 candidates.push((cp.after, label.clone(), Some(cp.id)));
             }
         }
-        if let Some(message)=path.iter_rev().find(|e|matches!(&e.body,EntryBody::Content{source_refs,..} if source_refs.iter().any(|r|matches!(r,SourceRef::Message{..})))) {
-            candidates.push((Some(message.id()),"Start of the current user request".into(),None));
+        let request = path
+            .iter_rev()
+            .find(|entry| crate::inputs::user_message_content(&state.inbox, &entry.body).is_some());
+        if let Some(entry) = request {
+            candidates.push((
+                Some(entry.id()),
+                "Start of the current user request".into(),
+                None,
+            ));
         }
         if let Some(after) = Self::corrected_call(s)? {
             candidates.push((

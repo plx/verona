@@ -6,7 +6,7 @@ use verona_content::item::Item;
 use verona_model::apply::Payload;
 use verona_model::control::ApprovalMode;
 use verona_model::entry::EntryBody;
-use verona_model::id::{AttemptId, InvocationId, OperationId, PolicyId, ProtocolGroupId};
+use verona_model::id::{AttemptId, InvocationId, OperationId, ProtocolGroupId};
 use verona_model::outcome::{ContractCheck, ContractResult};
 use verona_model::proposal::{
     Decision, InformedBy, Proposal, ProposalKind, ProposalSurface, Verdict,
@@ -69,6 +69,38 @@ impl From<verona_model::transition::TransitionError> for DraftError {
     }
 }
 
+// Freeze the estimate and verdict before committing the accepted cut (#654).
+fn accepted(
+    session: &Session,
+    at: EventRef,
+    mode: ApprovalMode,
+    mut transition: ContextTransition,
+    result: ToolResult,
+) -> Result<ScopeAction, LoopError> {
+    super::cost::record(session, session.state(), &mut transition)?;
+    let mut events = Vec::new();
+    if mode == ApprovalMode::Manual {
+        let Some(LifecycleDecision::Embedded { proposal, verdict }) = transition.decision.take()
+        else {
+            unreachable!("the validated scope command has an embedded decision");
+        };
+        transition.decision = Some(LifecycleDecision::Recorded {
+            proposal_id: proposal.id,
+        });
+        events = separate_decision(session, *proposal, *verdict);
+    }
+    events.push(EventDraft::new(
+        at.event_id,
+        ActorRef::Harness,
+        Payload::ContextTransitionCommitted(Box::new(transition)),
+    ));
+    Ok(ScopeAction {
+        result,
+        events,
+        replaces_result: true,
+    })
+}
+
 impl ScopeCall<'_> {
     pub(crate) fn propose(
         &self,
@@ -115,10 +147,9 @@ impl ScopeCall<'_> {
         } else {
             session.state().controls.approval.lifecycle_proposal
         };
-        let policy_id = session.state().policies.as_ref().map_or_else(
-            || PolicyId::new("scope.approval", 1).expect("valid static policy name"),
-            |policies| policies.approval.clone(),
-        );
+        let policy_id = crate::controls::session_policies(session.state())
+            .approval
+            .clone();
         let mut verdict = Verdict {
             proposal_id: proposal.id,
             mode,
@@ -142,29 +173,8 @@ impl ScopeCall<'_> {
                 verdict: Box::new(verdict.clone()),
             };
             match self.build(session, at, &author, top, decision) {
-                Ok((mut transition, result)) => {
-                    let mut events = Vec::new();
-                    if mode == ApprovalMode::Manual {
-                        let Some(LifecycleDecision::Embedded { proposal, verdict }) =
-                            transition.decision.take()
-                        else {
-                            unreachable!("the validated scope command has an embedded decision");
-                        };
-                        transition.decision = Some(LifecycleDecision::Recorded {
-                            proposal_id: proposal.id,
-                        });
-                        events = separate_decision(session, *proposal, *verdict);
-                    }
-                    events.push(EventDraft::new(
-                        at.event_id,
-                        ActorRef::Harness,
-                        Payload::ContextTransitionCommitted(Box::new(transition)),
-                    ));
-                    return Ok(ScopeAction {
-                        result,
-                        events,
-                        replaces_result: true,
-                    });
+                Ok((transition, result)) => {
+                    return accepted(session, at, mode, transition, result);
                 }
                 Err(DraftError::Refuse(message)) => refusal = Some(message),
                 Err(DraftError::Engine(e)) => return Err(*e),

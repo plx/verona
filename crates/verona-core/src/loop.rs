@@ -1964,6 +1964,7 @@ mod tests {
         let mut expected = vec![
             "session.created",
             "config.applied",
+            "policy.selected",
             "epoch.started",
             "message.received",
             "context.transition_committed",
@@ -2434,6 +2435,72 @@ mod tests {
             .map(|event| json!(event)["event"].clone())
             .collect();
         verona_testkit::assert_golden!("live_invocation", payloads);
+    }
+
+    // Queue work through the public handles, then leave the callers parked
+    // until the writer has retired the entire turn (#690).
+    #[tokio::test]
+    async fn steering_receipts_outlive_their_turn_and_old_handles_cannot_reach_the_next() {
+        use crate::interrupt::SteeringError;
+        use verona_protocol::command::{Control, PermissionMode};
+        let answer = Turn::new()
+            .expect(Matcher::contains_text("Continue tomorrow"))
+            .text("Done.");
+        let mut h = Harness::new(Script::new().turn(answer), 4);
+        let steering = h.agent.steering();
+        let user = steering.send(
+            Item::text(Role::User, "Continue tomorrow"),
+            Some("later".into()),
+        );
+        let control = steering.set_control(
+            Control::PermissionMode {
+                mode: PermissionMode::Default,
+            },
+            Some("mode".into()),
+        );
+        let stop = steering.interrupt(Some("stop".into()));
+        let host = steering.with_writer(|s| s.head());
+        tokio::pin!(user, control, stop, host);
+        assert!(futures::poll!(&mut user).is_pending());
+        assert!(futures::poll!(&mut control).is_pending());
+        assert!(futures::poll!(&mut stop).is_pending());
+        assert!(futures::poll!(&mut host).is_pending());
+        let first = h.agent.run().await.unwrap();
+        assert_eq!(first.stop, LoopStop::Interrupted);
+        assert_eq!(first.invocations, []);
+
+        let id = user.await.unwrap();
+        let changed = control.await.unwrap();
+        let interrupted = stop.await.unwrap();
+        let through_stop = host.await.unwrap();
+        let session = h.agent.session().id();
+        let reopened = Session::open(h.env.clone(), session).unwrap();
+        let receipt = reopened.state().inbox.get(id).unwrap();
+        assert_eq!(receipt.presented_in, []);
+        let events = h.env.journal.read_events(&session, Seq::ZERO).unwrap();
+        let find = |event: EventRef| {
+            events
+                .iter()
+                .find(|row| row.id == event.event_id)
+                .unwrap()
+                .seq
+        };
+        assert!(find(receipt.received_by) < find(changed));
+        assert!(find(changed) < find(interrupted));
+        assert_eq!(find(interrupted), through_stop);
+        let before = h.journal_head();
+        assert!(matches!(
+            steering.interrupt(None).await,
+            Err(SteeringError::RunEnded)
+        ));
+        assert_eq!(before, h.journal_head());
+        let second = h.agent.run().await.unwrap();
+        assert_eq!(second.stop, LoopStop::EndTurn);
+        assert_eq!(
+            h.state().inbox.get(id).unwrap().presented_in,
+            second.invocations
+        );
+        h.provider.assert_finished();
     }
 
     #[tokio::test]

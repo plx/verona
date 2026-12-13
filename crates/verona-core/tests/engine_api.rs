@@ -926,5 +926,7 @@ mod archive;
 mod bundle;
 #[path = "engine_api/commands.rs"]
 mod commands;
+#[path = "engine_api/proposals.rs"]
+mod proposals;
 #[path = "engine_api/scoped_skills.rs"]
 mod scoped_skills;
