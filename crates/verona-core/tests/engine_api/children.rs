@@ -325,6 +325,39 @@ async fn unjoined_child_reports_original_outcome_after_restart_and_inherits_plan
     assert_eq!(result.text, "planned change");
 }
 
+// The parent link precedes the task. The task alone supplies the ceiling
+// for all subsequent settings, even before the first loop snapshot (#673).
+fn assert_plan_history(child: &SessionHandle) {
+    let reader = child.reader();
+    let state = reader.state().expect("read child history");
+    let parent = state.session.parent.expect("recorded parent");
+    let task = state
+        .inbox
+        .messages()
+        .filter(|m| {
+            m.received.from
+                == ActorRef::Session {
+                    session_id: parent.parent_session_id,
+                }
+        })
+        .map(|m| m.received_seq)
+        .min()
+        .expect("initial parent task");
+    let before = reader
+        .settings_at(Seq::new(task.get() - 1))
+        .expect("before the task");
+    assert_eq!(before.permission_mode, PermissionMode::Default);
+    assert!(before.ambient.is_empty());
+    for at in [task, reader.head().expect("child head")] {
+        let settings = reader.settings_at(at).expect("parent-limited settings");
+        assert_eq!(settings.permission_mode, PermissionMode::Plan);
+        assert_eq!(
+            settings.ambient["permissions"]["default_mode"].as_str(),
+            Some("plan")
+        );
+    }
+}
+
 #[tokio::test]
 async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
     let f = Fixture::new();
@@ -358,6 +391,7 @@ async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
                 .await
                 .unwrap();
             child.handle().wait_idle().await.unwrap();
+            assert_plan_history(child.handle());
             child.handle().id()
         };
         for trusted in [true, false] {
@@ -390,6 +424,7 @@ async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
                 .await
                 .unwrap();
             child.wait_idle().await.unwrap();
+            assert_plan_history(&child);
             assert!(!f.0.join("effects").exists());
         }
     }
@@ -844,6 +879,16 @@ async fn agent_role_can_replace_one_inherited_pin_or_opt_out_of_inheritance() {
             .await
             .unwrap();
         child.join().await.unwrap();
+        let reader = child.handle().reader();
+        let settings = reader.settings_at(reader.head().unwrap()).unwrap();
+        assert_eq!(settings.role, "reviewer");
+        assert_eq!(
+            settings
+                .overrides
+                .get("reviewer")
+                .map(|pin| pin.model.as_str()),
+            inherit.then_some(expected)
+        );
         assert_eq!(
             child_resolutions(child.handle()),
             [("reviewer".into(), expected.into())]

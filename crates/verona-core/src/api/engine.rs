@@ -5,7 +5,7 @@ mod children;
 mod client_tools;
 mod wire;
 pub use children::{ChildLimits, ChildResult, ChildRole, ChildSession, ChildStatus};
-pub(crate) use children::{apply_child_profile, child_permission_ceiling};
+pub(crate) use children::{apply_child_profile, child_permission_ceiling, recorded_child_ceiling};
 
 use super::{SessionReader, approvals::Approvals};
 use crate::inputs::Incoming;
