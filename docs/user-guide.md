@@ -165,7 +165,9 @@ For Anthropic, a 200k-context model accepts up to 100 images and 100 PDF pages a
 
 An engine host can report a workspace change with `SessionHandle::notify(Notice::FileChanged { path, change })`. The session records that observation immediately and inserts the harness-labelled notice after any outstanding tool results, before preparing the next invocation. An idle session keeps the notice for its next turn.
 
-The default text output prints the final model reply. JSON output includes the session ID, status, final text and any turn error. Stream JSON writes one client event per line as it arrives, including live output deltas. Use the session ID to inspect the recorded run. Logs and diagnostics go to standard error.
+The default text output prints the final model reply. JSON output includes the session ID, status, final text and any turn error. If a turn stops during compaction or after a local tool call without a final answer, the text is empty. A refusal or partial reply to you can still appear when the turn fails. Check the exit code or JSON status.
+
+Stream JSON writes one client event per line as it arrives, including live output deltas, internal compaction and text accompanying tool calls. Use the session ID to inspect the recorded run. Logs and diagnostics go to standard error.
 
 To require JSON, pass a self-contained JSON Schema file. Relative paths resolve from the run's working directory. For example, save this contract as `count.schema.json`.
 
