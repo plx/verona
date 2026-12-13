@@ -718,6 +718,30 @@ In a headless session, ask the model to find a note or outcome from earlier work
 
 Each load returns up to 8 KiB of UTF-8 text. Pass the page’s `next_offset` as `offset` with the same handle to continue. Both tools read only the current session in its assigned project. Engine clients can enable them with `EngineBuilder::with_archive_tools()` when building or reopening the engine. Existing sessions retain their frozen tool list.
 
+### Inspect lifecycle decisions from Rust
+
+A rejected proposal has no transition to follow. Start from a saved
+journal position to find the proposals that existed then, including
+those that had no verdict yet.
+
+```rust
+let state = reader.state_at(view.as_of_seq)?;
+for record in state.context.proposals() {
+    let requested_by = &record.proposal.proposed_by;
+    let decided_by = record.verdict.as_ref().map(|v| &v.decided_by);
+    let transition = record.committed_by;
+}
+for record in state.signals.iter() {
+    let resolution = &record.resolution;
+    let unwind = record.carried_out_by;
+}
+```
+
+Each list is in ID order. Each record has the latest verdict or
+resolution at that position. Use `reader.events(after, through)?` for
+chronological changes, including earlier escalations. An automatic
+acceptance can record a proposal and verdict inside the transition.
+
 ### Connect a JSON-RPC client
 
 Run `verona serve` or `verona serve --stdio` as a subprocess for one client. Send one JSON-RPC frame per line on stdin and read replies and notifications on stdout. Use `-C DIR` to select the project. The following command negotiates protocol version 1 and then closes the input pipe.
