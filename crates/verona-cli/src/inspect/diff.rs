@@ -47,7 +47,7 @@ pub(super) fn show(
             // each endpoint also supports a comparison that crosses an epoch boundary.
             let session = sessions[0];
             let mut methods = BTreeMap::new();
-            let mut capture = |event: &verona_model::apply::AnyEvent| {
+            let mut capture = |_: &SessionState, event: &verona_model::apply::AnyEvent| {
                 if let verona_model::apply::AnyEvent::Known(e) = event
                     && let verona_model::apply::Payload::ContextTransitionCommitted(t) = &e.data
                     && let Some(r) = &t.rebuild
