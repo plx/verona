@@ -346,6 +346,8 @@ must remain observational. The [offline calibration check](decision-evaluation/c
 compares raw Snap eligibility probabilities with the independent labels.
 For the decomposed strategy, [review overlapping flags](decision-evaluation/questions.md)
 to see which questions missed their cutoffs together.
+[Compare confidence with the winning probability](decision-evaluation/confidence.md)
+to see how often the two cutoffs flagged different answers.
 
 ### Enable a bounded sample
 
