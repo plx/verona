@@ -2,6 +2,10 @@
 
 #[path = "inspect/diffs.rs"]
 mod diffs;
+#[path = "inspect/settings.rs"]
+mod settings;
+#[path = "inspect/transitions.rs"]
+mod transitions;
 
 use std::{fs, path::PathBuf, process::Command, sync::Arc};
 
@@ -275,7 +279,8 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
         .invocation_id
         .to_string();
     let session_id = session.id().to_string();
-    let outer = enter(&mut session, "Build");
+    // A plain-text goal can itself have the syntax of a JSON string.
+    let outer = enter(&mut session, r#""Build""#);
     let inner = enter(&mut session, "Verify");
     finish(&mut session, inner);
     let head = session.head();
@@ -329,7 +334,7 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
         "Check passed"
     );
     assert!(!tmp.exists());
-    assert!(fixture.output(&["scopes"]).contains("Outcome "));
+    check_plain_text(&fixture, attempts);
 
     // Now use projected invocation rows, and search across a second,
     // newer session that contains no such invocation.
@@ -341,6 +346,20 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
         current
     );
     assert_eq!(store.head(&session_id).unwrap(), head);
+}
+
+fn check_plain_text(fixture: &Fixture, attempts: &[Value]) {
+    assert_eq!(attempts[0]["goal"], r#""Build""#);
+    let display = fixture.output(&["scopes"]);
+    assert!(display.contains("Outcome "));
+    assert!(display.lines().any(|line| line.ends_with(r#"  "Build""#)));
+    assert!(display.lines().any(|line| line.ends_with("  Check passed")));
+    assert!(
+        fixture
+            .output(&["context"])
+            .lines()
+            .any(|line| line == "  Check passed")
+    );
 }
 
 #[test]

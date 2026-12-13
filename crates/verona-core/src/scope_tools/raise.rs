@@ -6,7 +6,7 @@ use super::retry::handles;
 use crate::session::{EventDraft, Session};
 use std::collections::BTreeMap;
 use verona_model::apply::Payload;
-use verona_model::id::{AttemptId, PolicyId};
+use verona_model::id::AttemptId;
 use verona_model::proposal::{ResolutionVerdict, Signal};
 use verona_model::refs::ActorRef;
 use verona_model::scope::ClosureDisposition;
@@ -44,10 +44,9 @@ impl ScopeCall<'_> {
         )];
         let state = s.preview(&events)?;
         let resolved = s.event_ref(s.next_id());
-        let policy = state.policies.as_ref().map_or_else(
-            || PolicyId::new("scope.nearest_receiver", 1).expect("static valid policy"),
-            |p| p.signal_resolution.clone(),
-        );
+        let policy = crate::controls::session_policies(&state)
+            .signal_resolution
+            .clone();
         let mut resolution = resolve_default(&state, signal_id, policy, resolved)?;
         resolution.resolver = decider.clone();
         let receiver = match resolution.verdict {
@@ -83,7 +82,7 @@ impl ScopeCall<'_> {
         let rules = StoreMaterializer::for_invocation(s.store(), &state, Some(self.invocation))
             .cut_rules()
             .with_outcome(&outcome, ClosureDisposition::Unwound);
-        let tx = unwind(
+        let mut tx = unwind(
             &state,
             Unwind {
                 expected_head: state.head_revision_id,
@@ -100,6 +99,7 @@ impl ScopeCall<'_> {
             &rules,
             &s.env().ids.as_ref(),
         )?;
+        super::cost::record(s, &state, &mut tx).map_err(|e| DraftError::Engine(Box::new(e)))?;
         events.push(EventDraft::new(
             at.event_id,
             ActorRef::Harness,

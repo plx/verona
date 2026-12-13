@@ -943,6 +943,16 @@ impl ContextState {
         self.outcomes.get(&id)
     }
 
+    /// All proposals recorded through this state's journal position, in
+    /// ascending proposal ID order (spec 7, 16). Includes embedded decisions,
+    /// proposals awaiting a verdict and rejections with no transition.
+    /// Each record has the latest verdict at this position, if any.
+    ///
+    /// See [`SessionState::signals`] for raised signals and their resolutions.
+    pub fn proposals(&self) -> impl ExactSizeIterator<Item = &ProposalRecord> {
+        self.proposals.values()
+    }
+
     /// A recorded proposal, with its verdict and commit.
     #[must_use]
     pub fn proposal(&self, id: ProposalId) -> Option<&ProposalRecord> {
@@ -2569,6 +2579,71 @@ mod tests {
             ApplyError::Transition(TransitionError::MalformedAttempt(_))
         ));
         assert_eq!(s.stack(), vec![a]);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn proposals_follow_id_order_across_insertion_orders(
+            numbers in proptest::collection::vec(1_u16..1000, 0..20),
+        ) {
+            let mut session = Session::new();
+            let mut expected = BTreeSet::new();
+            for number in numbers {
+                let proposal_id = id(u128::from(number));
+                if expected.insert(proposal_id) {
+                    let (mut proposal, _) = session.proposal(
+                        ProposalKind::Enter, None, ProposalSurface::Host, Decision::Accept,
+                    );
+                    proposal.id = proposal_id;
+                    session.commit(Payload::ProposalRecorded(proposal)).unwrap();
+                }
+            }
+            let context = &session.state.context;
+            proptest::prop_assert_eq!(context.proposals().len(), expected.len());
+            let observed: Vec<_> = context.proposals().map(|r| r.proposal.id).collect();
+            proptest::prop_assert_eq!(observed, expected.into_iter().collect::<Vec<_>>());
+            for record in context.proposals() {
+                proptest::prop_assert_eq!(context.proposal(record.proposal.id), Some(record));
+                proptest::prop_assert!(record.verdict.is_none() && record.committed_by.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn escalation_and_final_verdict_share_one_record_beside_an_embedded_decision() {
+        let mut s = Session::new();
+        let (proposal, mut verdict) = s.proposal(
+            ProposalKind::Enter,
+            None,
+            ProposalSurface::Host,
+            Decision::Escalate,
+        );
+        let pending = proposal.id;
+        s.commit(Payload::ProposalRecorded(proposal)).unwrap();
+        verdict.defined_by = s.next_at();
+        s.commit(Payload::VerdictRecorded(verdict.clone())).unwrap();
+        assert_eq!(
+            s.state.context.proposals().next().unwrap().verdict.as_ref(),
+            Some(&verdict)
+        );
+
+        verdict.defined_by = s.next_at();
+        verdict.decision = Decision::Reject;
+        verdict.decided_by = ActorRef::User;
+        verdict.reason_ref = Some(obj("declined"));
+        s.commit(Payload::VerdictRecorded(verdict.clone())).unwrap();
+        let (_, entered) = s.enter("accepted by rule");
+        let mut records = s.state.context.proposals();
+        assert_eq!(records.len(), 2);
+        let rejected = s.state.context.proposal(pending).unwrap();
+        assert_eq!(rejected.verdict.as_ref(), Some(&verdict));
+        assert!(rejected.committed_by.is_none());
+        let embedded = records.find(|r| r.proposal.id != pending).unwrap();
+        assert_eq!(embedded.committed_by, Some(entered.revision.defined_by));
+        assert_eq!(
+            embedded.verdict.as_ref().unwrap().decision,
+            Decision::Accept
+        );
     }
 
     /// Invariant 13: every lifecycle change has a recorded proposal and an

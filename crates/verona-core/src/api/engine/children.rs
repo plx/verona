@@ -24,13 +24,14 @@ use verona_model::{
     message::{MessageReceived, MessageSent},
     refs::{ActorRef, EventRef},
     session::{SessionChildOf, SessionChildStarted},
-    state::SentMessage,
+    state::{InboxMessage, SentMessage, SessionState},
 };
 use verona_protocol::{
     command::{ClientCommand, Command, PermissionMode},
     event::ErrorInfo,
 };
 use verona_roles::role::RoleId;
+use verona_store::objects::ObjectStore;
 
 /// Maximum nested depth and immediate children in a project engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,9 +406,9 @@ fn intersect_tools(
     }
 }
 
-fn initial_message(s: &Session) -> Option<&verona_model::state::InboxMessage> {
-    let parent = s.state().session.parent?;
-    s.state()
+fn initial_message(state: &SessionState) -> Option<&InboxMessage> {
+    let parent = state.session.parent?;
+    state
         .inbox
         .messages()
         .filter(|msg| {
@@ -419,9 +420,12 @@ fn initial_message(s: &Session) -> Option<&verona_model::state::InboxMessage> {
         .min_by_key(|msg| msg.received_seq)
 }
 
-fn initial_policy(s: &Session) -> Result<PolicyEnvelope, crate::controls::SettingsError> {
-    Ok(initial_message(s)
-        .map(|m| crate::controls::read_object(s, m.received.content_ref))
+fn initial_policy(
+    state: &SessionState,
+    store: &dyn ObjectStore,
+) -> Result<PolicyEnvelope, crate::controls::SettingsError> {
+    Ok(initial_message(state)
+        .map(|m| crate::controls::read_stored_object(store, m.received.content_ref))
         .transpose()?
         .unwrap_or_default())
 }
@@ -429,11 +433,18 @@ fn initial_policy(s: &Session) -> Result<PolicyEnvelope, crate::controls::Settin
 pub(crate) fn child_permission_ceiling(
     s: &Session,
 ) -> Result<Option<PermissionMode>, crate::controls::SettingsError> {
-    Ok(initial_policy(s)?.parent_mode)
+    recorded_child_ceiling(s.state(), s.store())
+}
+
+pub(crate) fn recorded_child_ceiling(
+    state: &SessionState,
+    store: &dyn ObjectStore,
+) -> Result<Option<PermissionMode>, crate::controls::SettingsError> {
+    Ok(initial_policy(state, store)?.parent_mode)
 }
 
 fn stored_policy(s: &Session) -> Result<Policy, crate::controls::SettingsError> {
-    Ok(initial_policy(s)?.verona_child_tools)
+    Ok(initial_policy(s.state(), s.store())?.verona_child_tools)
 }
 
 /// Apply the task's recorded tool ceiling to both declarations and dispatch.
@@ -480,8 +491,8 @@ pub(super) fn finish_turn(
     let Some(parent) = s.state().session.parent else {
         return Ok(());
     };
-    let initial =
-        initial_message(s).ok_or_else(|| invalid("child session has no initial parent task"))?;
+    let initial = initial_message(s.state())
+        .ok_or_else(|| invalid("child session has no initial parent task"))?;
     outcome::reply(
         s,
         parent.parent_session_id,

@@ -47,6 +47,7 @@ use std::{
     process::{Output, Stdio},
 };
 use tokio::{io::AsyncWriteExt, process::Command};
+use verona_model::event::{EventKind, RawEvent};
 use verona_model::id::{IdGen, SessionId, SystemIdGen};
 use verona_protocol::event::ClientEvent;
 use wiremock::{
@@ -691,11 +692,14 @@ async fn after_edit_check_opens_a_repair_scope_and_inspects_its_passing_headline
         .find(|row| row["entry"]["kind"] == "scope_result")
         .unwrap()["entry"]["projection_id"];
     assert_eq!(selected, &projections[1]["id"]);
-    assert_check_journal(&fixture, attempt);
+    let rows = session_events(
+        &fixture,
+        value["session_id"].as_str().expect("context session"),
+    );
+    assert_check_journal(&rows, attempt);
 }
 
-#[cfg(unix)]
-fn assert_check_journal(fixture: &Fixture, attempt: &Value) {
+fn session_events(fixture: &Fixture, session: &str) -> Vec<RawEvent> {
     use std::sync::Arc;
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_model::id::Seq;
@@ -705,17 +709,49 @@ fn assert_check_journal(fixture: &Fixture, attempt: &Value) {
         layout.project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture project"));
     let store =
         ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("open fixture store");
-    let rows = store
-        .read_events(&store.session_ids().expect("fixture session")[0], Seq::ZERO)
-        .expect("recorded events");
-    let policy = rows
+    store
+        .read_events(&session.parse().expect("fixture session"), Seq::ZERO)
+        .expect("recorded events")
+}
+
+// Check the real stored payload and its position before any model work (#655).
+fn policy_selections(rows: &[RawEvent]) -> Vec<&RawEvent> {
+    let selections: Vec<_> = rows
         .iter()
-        .find(|row| row.kind.as_str() == "policy.selected")
-        .expect("active policy set");
-    assert_eq!(policy.data.as_object().expect("policy set").len(), 6);
+        .filter(|row| row.kind == EventKind::PolicySelected)
+        .collect();
+    let initial = selections.first().expect("initial policy selection");
+    let epoch = rows
+        .iter()
+        .find(|e| e.kind == EventKind::EpochStarted)
+        .expect("first epoch");
+    assert!(initial.seq < epoch.seq);
+    assert_eq!(initial.actor, verona_model::refs::ActorRef::Harness);
+    assert_eq!(
+        initial.data,
+        json!({
+            "scope_regime": "pol_hierarchical-goals@1",
+            "approval": "pol_scope.approval@1",
+            "signal_resolution": "pol_scope.nearest_receiver@1",
+            "projection": "pol_projection.default@1",
+            "relief": "pol_context.pressure_handoff@1",
+            "capability": "pol_capability.default@1"
+        })
+    );
+    selections
+}
+
+#[cfg(unix)]
+fn assert_check_journal(rows: &[RawEvent], attempt: &Value) {
+    let selected = policy_selections(rows);
+    assert_eq!(selected.len(), 2);
+    let mut check = selected[0].data.clone();
+    check["scope_regime"] = json!("pol_scope.after_edit_check@1");
+    check["projection"] = json!("pol_scope.check_headline@1");
+    assert_eq!(selected[1].data, check);
     let mut commands = Vec::new();
     let mut transitions = Vec::new();
-    for event in &rows {
+    for event in rows {
         let name = event.kind.as_str();
         if name == "operation.requested"
             && event

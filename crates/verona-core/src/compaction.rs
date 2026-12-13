@@ -17,7 +17,6 @@ use verona_context::compaction::{self, Handoff};
 use verona_model::{
     apply::Payload,
     control::ApprovalMode,
-    entry::EntryBody,
     event::Attribution,
     id::{EntryId, ObjectRef, RevisionId},
     invocation::{InvocationInput, InvocationProgress, InvocationProgressed},
@@ -182,16 +181,10 @@ impl Pending {
                         visible(&item.request.item.content)
                     ));
                 } else if !e.body.is_scope_marker() {
-                    if let EntryBody::Content {
-                        content_ref,
-                        source_refs,
-                        ..
-                    } = &e.body
-                        && source_refs
-                            .iter()
-                            .any(|r| matches!(r, SourceRef::Message { .. }))
+                    if let Some(content) =
+                        crate::inputs::user_message_content(&s.state().inbox, &e.body)
                     {
-                        focus = Some((*content_ref, e.id(), visible(&item.request.item.content)));
+                        focus = Some((content, e.id(), visible(&item.request.item.content)));
                     }
                     kept.items.push(item.request);
                 }
@@ -582,6 +575,9 @@ fn fit_excerpts(
     inputs.reverse();
     inputs
 }
+
+#[cfg(test)]
+mod focus;
 
 #[cfg(test)]
 mod tests {
