@@ -6,7 +6,7 @@ use verona_content::item::Item;
 use verona_model::apply::Payload;
 use verona_model::control::ApprovalMode;
 use verona_model::entry::EntryBody;
-use verona_model::id::{AttemptId, InvocationId, OperationId, PolicyId, ProtocolGroupId};
+use verona_model::id::{AttemptId, InvocationId, OperationId, ProtocolGroupId};
 use verona_model::outcome::{ContractCheck, ContractResult};
 use verona_model::proposal::{
     Decision, InformedBy, Proposal, ProposalKind, ProposalSurface, Verdict,
@@ -147,10 +147,9 @@ impl ScopeCall<'_> {
         } else {
             session.state().controls.approval.lifecycle_proposal
         };
-        let policy_id = session.state().policies.as_ref().map_or_else(
-            || PolicyId::new("scope.approval", 1).expect("valid static policy name"),
-            |policies| policies.approval.clone(),
-        );
+        let policy_id = crate::controls::session_policies(session.state())
+            .approval
+            .clone();
         let mut verdict = Verdict {
             proposal_id: proposal.id,
             mode,

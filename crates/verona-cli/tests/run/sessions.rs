@@ -122,6 +122,11 @@ async fn sessions_list_show_and_resume_continue_the_selected_journal() {
             && history.contains("latest continued")
     );
     assert!(!history.contains("unrelated second prompt"));
+    // Both cold resumes use the original selection. Neither session ran a check.
+    let rows = session_events(&f, id);
+    assert_eq!(policy_selections(&rows).len(), 1);
+    let other = session_events(&f, second["session"].as_str().unwrap());
+    assert_eq!(policy_selections(&other).len(), 1);
 }
 
 fn archive_with_stale_catalog(f: &Fixture, archived: &str) -> (PathBuf, Vec<u8>) {
