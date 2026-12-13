@@ -401,6 +401,8 @@ Call `ChildSession::join` to deliver the outcome to the parent's inbox and obtai
 
 ## Resume after a writer stops
 
+Only one engine can write a session at a time. During normal operation the engine releases the writer lock once the last handle and its active work finish, even if another process is starting. Leave the lock file in place. Its presence alone does not indicate a running writer.
+
 Engine clients reopen a session with `resume_session`. The engine acquires its writer lock, replays the journal, and records what it can establish about interrupted work. A tool that was requested but never started is cancelled. A tool that was running has an unknown external outcome. Inspect its effect before deciding whether to repeat it. Earlier completed operations keep their recorded results.
 
 The next model request includes an answer for each call in an interrupted round, including siblings that never started. Recovery itself makes no tool calls or provider requests. A new user message continues the session.
@@ -708,6 +710,33 @@ When reading in pages, use the upper bound as the next cursor.
 Equal bounds return an empty list. A state needs a committed
 position starting at 1. Reversed ranges and positions beyond the current
 head return errors. These reads do not restart work or change the session.
+
+### Inspect recorded settings
+
+To see the role and permissions in force at a particular point, use the
+session ID and a committed event number from the session history.
+
+```sh
+verona inspect settings
+verona inspect settings --session "$SESSION_ID" --through "$EVENT_SEQ" --json
+```
+
+Without a session ID, the command selects the most recently used session
+in this project. `--through` includes the named event, starting at 1. Omit
+it to read the current head. The report gives the position it used, so
+you can repeat the same query after the session advances.
+
+The report lists the selected role, explicit model overrides and effort,
+the catalog reference when recorded, the effective tool permission mode,
+and the four approval modes. To check which provider actually received
+a request, use `verona inspect invocation` with its invocation ID.
+
+The configuration layers appear in journal order, with the event that
+applied each layer and the reference to its stored values. A refresh can
+replace earlier ambient settings. The inspector reads the recorded state
+without consulting current settings files. It omits the ambient values,
+external source locations and unrecognized source data. Role and model
+names are visible. Text output escapes control characters.
 
 ### Inspect recorded settings from Rust
 

@@ -4,6 +4,7 @@
 mod cache;
 mod decisions;
 mod diff;
+mod settings;
 mod transitions;
 
 use std::collections::BTreeMap;
@@ -37,7 +38,7 @@ use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator};
 /// Arguments shared by the inspector's views.
 #[derive(Debug, Args)]
 pub(crate) struct InspectArgs {
-    /// Select this session. Context, scopes, decisions and transitions default to the most recently used session.
+    /// Select this session. Context, scopes, decisions, settings and transitions default to the most recently used session.
     #[arg(long, global = true, value_name = "ID")]
     session: Option<SessionId>,
 
@@ -73,6 +74,12 @@ enum View {
     Scopes,
     /// Show lifecycle proposals, verdicts, signals and resolutions.
     Decisions {
+        /// Include events through this sequence number. Defaults to the current head.
+        #[arg(long, value_name = "SEQ")]
+        through: Option<verona_model::id::Seq>,
+    },
+    /// Show the recorded role, model overrides, permissions and configuration layers.
+    Settings {
         /// Include events through this sequence number. Defaults to the current head.
         #[arg(long, value_name = "SEQ")]
         through: Option<verona_model::id::Seq>,
@@ -153,6 +160,9 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
         View::Cache => cache::show(out, args.json, project, *first, &objects),
         View::Decisions { through } => {
             decisions::show(out, args.json, project, *first, &objects, through)
+        }
+        View::Settings { through } => {
+            settings::show(out, args.json, project, *first, &objects, through)
         }
         View::Transitions => transitions::show(out, args.json, project, *first),
         View::Scopes => {

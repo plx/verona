@@ -1,4 +1,4 @@
-//! Project engine, session command dispatch and the active writer (#116, #631).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693).
 
 mod child_tools;
 mod children;
@@ -286,6 +286,7 @@ impl Engine {
                     .open(store.dir().join("session-start.lock"))
                     .map_err(storage)?;
                 file.lock().map_err(storage)?;
+                let _start = EngineLock(file);
                 let mut existing = None;
                 for session in store.session_ids().map_err(storage)? {
                     let db =
@@ -356,10 +357,11 @@ impl Engine {
         Ok(self.attach(&mut sessions, agent, lease))
     }
 
-    fn lease(&self, id: SessionId) -> Result<File, ErrorInfo> {
+    fn lease(&self, id: SessionId) -> Result<EngineLock, ErrorInfo> {
         self.builder
             .store
             .try_session_writer(id)
+            .map(EngineLock)
             .map_err(|error| match error {
                 verona_store::sessions::SessionError::ActiveWriter(_) => invalid(error.to_string()),
                 other => storage(other),
@@ -372,7 +374,7 @@ impl Engine {
         command: &ClientCommand,
         child: Option<&children::Reservation>,
         client: Option<LoopSetup>,
-    ) -> Result<(AgentLoop, File), ErrorInfo> {
+    ) -> Result<(AgentLoop, EngineLock), ErrorInfo> {
         let Command::StartSession { cwd, controls } = &command.command else {
             return Err(invalid("expected start_session"));
         };
@@ -490,9 +492,11 @@ impl Engine {
     fn attach(
         &self,
         sessions: &mut BTreeMap<SessionId, Weak<Active>>,
-        mut agent: AgentLoop,
-        lease: File,
+        agent: AgentLoop,
+        lease: EngineLock,
     ) -> SessionHandle {
+        // On unwind, drop the agent before the lease parameter.
+        let mut agent = agent;
         agent.family.directory = Some(self.builder.store.dir().to_path_buf());
         let approvals = Arc::new(Approvals::default());
         let mut scheduler = self.builder.permissions.clone();
@@ -585,6 +589,44 @@ enum RunState {
     Idle(Result<Option<RunOutcome>, ErrorInfo>),
 }
 
+/// Keep the same lock file in place across normal releases and crashes.
+#[derive(Debug)]
+struct EngineLock(File);
+
+impl Drop for EngineLock {
+    fn drop(&mut self) {
+        // A concurrent launch can inherit a duplicate before exec. Closing
+        // our file alone would then keep a finished writer's lock alive.
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn an_inherited_descriptor_cannot_delay_or_release_the_next_writer() {
+    use verona_store::{catalog::ModelIndexer, sessions::SessionError};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProjectStore::open(dir.path(), Arc::new(ModelIndexer)).unwrap();
+    let id = SystemIdGen.next_id::<SessionId>();
+    let owner = EngineLock(store.try_session_writer(id).unwrap());
+    // Model a launch between fork and exec without depending on its timing.
+    let inherited = owner.0.try_clone().unwrap();
+    let busy = || {
+        assert!(matches!(
+            store.try_session_writer(id),
+            Err(SessionError::ActiveWriter(held)) if held == id
+        ));
+    };
+    busy();
+    drop(owner);
+    let successor = EngineLock(store.try_session_writer(id).unwrap());
+    drop(inherited);
+    busy();
+    drop(successor);
+    store.try_session_writer(id).unwrap();
+}
+
 #[derive(Debug)]
 struct Active {
     stopping: Arc<AtomicBool>,
@@ -597,10 +639,8 @@ struct Active {
     phase: watch::Sender<RunState>,
     submissions: Mutex<BTreeMap<CommandId, Vec<oneshot::Sender<CommandResult>>>>,
     received: Mutex<Receipts>,
-    // Keep the lock file itself across process restarts. The OS releases
-    // the advisory lock on close or crash; removing the inode could allow
-    // two independent writers to lock two different files at this path.
-    _lease: File,
+    // Drop last so the writer stays exclusive through cleanup.
+    _lease: EngineLock,
 }
 
 /// Cloneable handle for one session. When the last handle and its active run

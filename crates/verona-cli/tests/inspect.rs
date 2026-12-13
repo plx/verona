@@ -4,6 +4,8 @@
 mod decisions;
 #[path = "inspect/diffs.rs"]
 mod diffs;
+#[path = "inspect/settings.rs"]
+mod settings;
 #[path = "inspect/transitions.rs"]
 mod transitions;
 
