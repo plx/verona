@@ -668,6 +668,7 @@ you can later compare that state with a newer one.
 let then = reader.state_at(view.as_of_seq)?;
 let end = reader.head()?;
 let changes = reader.events(view.as_of_seq, end)?;
+let transcript = reader.transcript(view.as_of_seq, end)?;
 let now = reader.state_at(end)?;
 ```
 
@@ -675,7 +676,15 @@ The event list starts just after the preview and includes the event at
 `end`. It contains the recorded envelopes, including internal facts and
 unrecognized versions. Treat them as private session data. Use
 `verona_model::id::Seq::ZERO` as the lower bound to start at the first
-event. Equal bounds return an empty list. A state needs a committed
+event.
+
+The transcript uses the same bounds. It shows durable client events,
+including earlier tool activity that has since left the context. Live
+previews are excluded. A range containing only internal records returns
+an empty transcript immediately, even with the writer still open.
+When reading in pages, use the upper bound as the next cursor.
+
+Equal bounds return an empty list. A state needs a committed
 position starting at 1. Reversed ranges and positions beyond the current
 head return errors. These reads do not restart work or change the session.
 

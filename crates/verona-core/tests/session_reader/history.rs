@@ -1,4 +1,4 @@
-//! Reads pinned to a session's journal position (#661).
+//! Reads pinned to a session's journal position (#661, #672).
 
 use super::*;
 use verona_core::{api::ApiError, scheduler::SchedulerConfig, session::EventDraft};
@@ -67,6 +67,8 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
     let reader = agent.session().reader();
     let view = reader.preview(&model, provider.as_ref()).unwrap();
     let at = view.as_of_seq;
+    let prefix = reader.transcript(Seq::ZERO, at).unwrap();
+    assert!(prefix.iter().any(|e| e.kind() == "scope_entered"));
     let open = agent.session().state().clone();
     assert_eq!(open.context.stack().unwrap().len(), 1);
     assert_eq!(open.invocations.records().count(), 1);
@@ -85,6 +87,9 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
     assert_eq!(reader.state_at(at).unwrap(), open);
     assert_eq!(reader.state_at(end).unwrap(), finished);
     let closed = reader.events(at, end).unwrap();
+    let suffix = reader.transcript(at, end).unwrap();
+    assert!(suffix.iter().any(|e| e.kind() == "scope_closed"));
+    assert_eq!(reader.transcript(Seq::ZERO, at).unwrap(), prefix);
     assert!(
         closed
             .iter()
@@ -99,6 +104,14 @@ async fn a_preview_position_keeps_the_open_scope_after_finish_and_cold_reopen() 
     );
     let cold = SessionReader::open(&env, id).unwrap();
     assert_eq!(cold.events(at, end).unwrap(), closed);
+    assert_eq!(cold.transcript(at, end).unwrap(), suffix);
+    let replay: Vec<_> = cold
+        .subscribe(Seq::ZERO)
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!([prefix, suffix].concat(), replay);
     assert_eq!(cold.state_at(at).unwrap(), open);
     assert_eq!(cold.state().unwrap(), finished);
     assert_eq!(cold.head().unwrap(), end);
@@ -110,6 +123,7 @@ fn a_damaged_later_payload_does_not_change_a_valid_prefix() {
     let s = agent.session();
     let reader = s.reader();
     let at = s.head();
+    let transcript = reader.transcript(Seq::ZERO, at).unwrap();
     let mut future = env
         .journal
         .read_events(&s.id(), Seq::ZERO)
@@ -133,6 +147,11 @@ fn a_damaged_later_payload_does_not_change_a_valid_prefix() {
     assert!(matches!(reader.events(at, end),
             Err(ApiError::Journal(JournalError::CorruptRow { seq, .. })) if seq == end));
     assert_eq!(reader.state_at(at).unwrap(), *s.state());
+    assert_eq!(reader.transcript(Seq::ZERO, at).unwrap(), transcript);
+    assert_eq!(reader.transcript(end, end).unwrap(), []);
+    assert!(matches!(reader.transcript(at, end),
+        Err(ApiError::Journal(JournalError::CorruptRow { seq, .. })) if seq == end));
+    assert_eq!(reader.transcript(at, future.seq).unwrap(), []);
     assert_eq!(reader.events(at, future.seq).unwrap(), [future]);
 }
 
@@ -143,6 +162,7 @@ fn empty_ranges_are_distinct_from_unavailable_positions() {
     let head = r.head().unwrap();
     for at in [Seq::ZERO, head] {
         assert_eq!(r.events(at, at).unwrap(), []);
+        assert_eq!(r.transcript(at, at).unwrap(), []);
     }
     assert!(matches!(
         r.state_at(Seq::ZERO),
@@ -152,7 +172,19 @@ fn empty_ranges_are_distinct_from_unavailable_positions() {
         r.events(head, Seq::ZERO),
         Err(ApiError::ReversedRange { .. })
     ));
+    assert!(matches!(
+        r.transcript(head, Seq::ZERO),
+        Err(ApiError::ReversedRange { .. })
+    ));
     for future in [head.next().unwrap(), Seq::new(u64::MAX)] {
+        assert!(matches!(
+            r.transcript(future, future),
+            Err(ApiError::Unavailable { .. })
+        ));
+        assert!(matches!(
+            r.transcript(Seq::ZERO, future),
+            Err(ApiError::Unavailable { .. })
+        ));
         assert!(matches!(
             r.events(future, future),
             Err(ApiError::Unavailable { .. })
@@ -207,12 +239,16 @@ fn a_concurrent_change_cannot_move_the_selected_position() {
     let id = agent.session().id();
     let expected = agent.session().state().clone();
     let at = agent.session().head();
+    let events = agent.session().reader().transcript(Seq::ZERO, at).unwrap();
     drop(agent);
     let objects = Arc::new(MemoryObjectStore::new());
     let read_env = SessionEnv::new(Arc::new(Advancing(env.clone())), objects.clone());
     let reader = SessionReader::open(&read_env, id).unwrap();
     assert_eq!(reader.state_at(at).unwrap(), expected);
-    assert_eq!(reader.head().unwrap(), at.next().unwrap());
+    let advanced = at.next().unwrap();
+    assert_eq!(reader.head().unwrap(), advanced);
+    assert_eq!(reader.transcript(Seq::ZERO, at).unwrap(), events);
+    assert_eq!(reader.head().unwrap(), advanced.next().unwrap());
     assert_ne!(
         SessionReader::open(&env, id).unwrap().state().unwrap(),
         expected
@@ -243,11 +279,68 @@ proptest::proptest! {
         let a = start % (history.len() + 1);
         let b = end % (history.len() + 1);
         let (lo, hi) = (a.min(b), a.max(b));
-        let read = reader.events(Seq::new(lo as u64), Seq::new(hi as u64)).unwrap();
+        let (after, through) = (Seq::new(lo as u64), Seq::new(hi as u64));
+        let read = reader.events(after, through).unwrap();
         proptest::prop_assert_eq!(read.as_slice(), &history[lo..hi]);
+        let cold = SessionReader::open(&env, writer.id()).unwrap();
+        let replay = futures::executor::block_on(
+            cold.subscribe(after).unwrap().try_collect::<Vec<_>>()
+        ).unwrap();
+        let expected: Vec<_> = replay.into_iter()
+            .take_while(|event| event.seq().unwrap() <= through)
+            .collect();
+        proptest::prop_assert_eq!(reader.transcript(after, through).unwrap(), &expected[..]);
+        proptest::prop_assert_eq!(cold.transcript(after, through).unwrap(), expected);
         for (at, expected) in saved {
             proptest::prop_assert_eq!(reader.state_at(at).unwrap(), expected);
         }
         proptest::prop_assert_eq!(reader.head().unwrap(), writer.head());
     }
+}
+
+#[test]
+fn invisible_transitions_need_no_objects_but_visible_messages_require_their_own() {
+    use verona_store::objects::{ObjectError, ObjectStore};
+
+    let (env, mut agent) = session(Script::new());
+    let s = agent.session_mut();
+    let from = s.head();
+    s.receive_user_message(&Item::text(Role::User, "Earlier"))
+        .unwrap();
+    let mid = s.head();
+    let id = s.with_command(&CommandId::from("editor/α:2"), |s| {
+        s.receive_user_message(&Item::text(Role::User, "Selected"))
+            .unwrap()
+    });
+    let through = s.head();
+    let reference = s.state().inbox.get(id).unwrap().received.content_ref;
+    let selected = s.reader().object(reference).unwrap();
+    let objects = Arc::new(MemoryObjectStore::new());
+    let restricted = SessionEnv::new(env.journal.clone(), objects.clone());
+    let reader = SessionReader::open(&restricted, s.id()).unwrap();
+    let receipt = mid.next().unwrap();
+    assert!(receipt < through);
+    // The position after the receipt only commits a context extension.
+    // A live stream could block here until the next visible event.
+    assert_eq!(reader.transcript(receipt, through).unwrap(), []);
+    assert!(matches!(
+        reader.transcript(mid, through),
+        Err(ApiError::Object(ObjectError::NotFound(digest))) if digest == selected.meta.digest
+    ));
+    objects
+        .put(&selected.meta.media_type, &selected.bytes)
+        .unwrap();
+    let events = reader.transcript(mid, through).unwrap();
+    let [ClientEvent::Durable(event)] = events.as_slice() else {
+        panic!("expected the second message")
+    };
+    assert_eq!(event.seq, receipt);
+    assert_eq!(event.id, reader.events(mid, receipt).unwrap()[0].id);
+    assert_eq!(event.command, Some(CommandId::from("editor/α:2")));
+    assert!(matches!(
+        reader.transcript(from, through),
+        Err(ApiError::Object(ObjectError::NotFound(_)))
+    ));
+    assert_eq!(objects.len(), 1);
+    assert_eq!(s.head(), through);
 }
