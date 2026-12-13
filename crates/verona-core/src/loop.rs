@@ -93,12 +93,13 @@ use crate::stream::{self, InvocationEvents};
 use crate::structured::{OutputContract, OutputError};
 use verona_tools::validate::CompiledSchema;
 
-/// The frozen intent being sent, including the tool that owns any
-/// auxiliary response. A role name alone does not identify its audience.
+/// The frozen intent being sent, including the tool or compaction policy
+/// that owns any auxiliary response. A role alone cannot identify its audience.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Dispatch {
     pub(crate) invocation: InvocationId,
     pub(crate) operation: Option<OperationId>,
+    compaction: bool,
     pub(crate) intent: EventRef,
     pub(crate) deadline: ToolDeadline,
 }
@@ -1164,6 +1165,7 @@ impl AgentLoop {
         Ok(Dispatch {
             invocation: invocation_id,
             operation,
+            compaction,
             intent: self.session.event_ref(intent_id),
             deadline: ToolDeadline::default(),
         })
@@ -1298,7 +1300,7 @@ impl AgentLoop {
             .partial
             .as_ref()
             .is_some_and(|partial| partial.started);
-        let attribution = self.attribution(invocation_id, dispatch.operation)?;
+        let mut attribution = self.attribution(invocation_id, dispatch.operation)?;
         let mut drafts = Vec::new();
         let mut cause = observed;
         if started {
@@ -1316,6 +1318,11 @@ impl AgentLoop {
                 .attributed(attribution.clone()),
             );
             cause = self.session.event_ref(acknowledged);
+        }
+        // A failed stream can still carry partial output. Keep its owner
+        // consistent with finish_compaction even when no handoff is built.
+        if dispatch.compaction {
+            attribution.policy_id = Some(verona_context::compaction::policy());
         }
         let failed = self.session.next_id();
         drafts.push(

@@ -8,10 +8,12 @@ use std::{
     io::{Read, Write},
 };
 use verona_core::{
-    api::Engine,
+    api::{Engine, SessionReader},
     r#loop::{LoopStop, RunOutcome},
 };
-use verona_model::id::{CommandId as ModelCommandId, IdGen, Seq, SessionId, SystemIdGen};
+use verona_model::id::{
+    CommandId as ModelCommandId, EventId, IdGen, InvocationId, Seq, SessionId, SystemIdGen,
+};
 use verona_protocol::{
     command::{ClientCommand, Command, Control, InputPart},
     event::{ClientEvent, Durable, ErrorInfo, OutputPart, Rejection},
@@ -171,12 +173,13 @@ async fn drive(
     };
     let session = handle.id();
     let is_command = matches!(&input, RunInput::Command { .. });
-    let mut stream = handle.reader().subscribe(after)?;
+    let reader = handle.reader();
+    let mut stream = reader.subscribe(after)?;
     handle
         .submit(command(input.into_command(session)))
         .await
         .map_err(|e| rejection(&e))?;
-    let mut final_text = String::new();
+    let mut reply = None;
     let done = async {
         let turn = async {
             tokio::select! {
@@ -199,7 +202,7 @@ async fn drive(
                 result = &mut turn => return result,
                 event = stream.next() => {
                     let event = event.context("session stream closed before turn completion")??;
-                    render_event(&event,format,out,&mut final_text)?;
+                    render_event(&event,format,out,&mut reply)?;
                 }
             }
         }
@@ -215,13 +218,13 @@ async fn drive(
         }
     };
     let command_result = if is_command {
-        command_result(&handle.reader())?
+        command_result(&reader)?
     } else {
         CommandResult::Plain
     };
     drop(handle);
     while let Some(event) = stream.next().await {
-        render_event(&event?, format, out, &mut final_text)?;
+        render_event(&event?, format, out, &mut reply)?;
     }
     render_result(
         session,
@@ -229,7 +232,10 @@ async fn drive(
         format,
         require_structured,
         command_result,
-        final_text,
+        reply
+            .map(|reply| reply.visible_text(&reader))
+            .transpose()?
+            .unwrap_or_default(),
         out,
     )
 }
@@ -240,7 +246,7 @@ enum CommandResult {
     Valid(serde_json::Value),
 }
 
-fn command_result(reader: &verona_core::api::SessionReader) -> Result<CommandResult> {
+fn command_result(reader: &SessionReader) -> Result<CommandResult> {
     use verona_model::{outcome::ContractResult, refs::ActorRef};
     let state = reader.state()?;
     let Some(scope) = state
@@ -347,25 +353,75 @@ fn render_result(
     Ok(exit)
 }
 
+/// The only candidate for final output is the latest invocation's reply.
+/// The full event stream also contains intermediate and internal responses.
+struct Reply {
+    seq: Seq,
+    id: EventId,
+    invocation: InvocationId,
+    text: String,
+}
+
+impl Reply {
+    // Read just the candidate's receipt after draining the stream. Ordinary
+    // replies belong to their invocation alone. Tool summaries and pressure
+    // handoffs additionally name their owning operation or policy.
+    fn visible_text(self, reader: &SessionReader) -> Result<String> {
+        let after = Seq::new(self.seq.get().saturating_sub(1));
+        let rows = reader.events(after, self.seq)?;
+        let owner = rows
+            .first()
+            .filter(|row| row.id == self.id)
+            .and_then(|row| row.attribution.as_ref())
+            .filter(|owner| owner.invocation_id == Some(self.invocation))
+            .context("missing final invocation receipt")?;
+        if owner.operation_id.is_some()
+            || owner.policy_id == Some(verona_context::compaction::policy())
+        {
+            return Ok(String::new());
+        }
+        Ok(self.text)
+    }
+}
+
+fn reply_text(output: &[OutputPart]) -> Option<String> {
+    let mut text = String::new();
+    for part in output {
+        match part {
+            OutputPart::Text { text: fragment } => text.push_str(fragment),
+            // The loop runs local tools before asking for a final answer,
+            // even if their invocation also contained text.
+            OutputPart::ToolCall { .. } => return None,
+            _ => {}
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
 fn render_event(
     event: &ClientEvent,
     format: OutputFormat,
     out: &mut impl Write,
-    final_text: &mut String,
+    reply: &mut Option<Reply>,
 ) -> Result<()> {
     if format == OutputFormat::StreamJson {
         serde_json::to_writer(&mut *out, event)?;
         writeln!(out)?;
         out.flush()?;
-    }
-    if let ClientEvent::Durable(event) = event
-        && let Durable::InvocationFinished { output, .. } = &event.event
-    {
-        final_text.clear();
-        for part in output {
-            if let OutputPart::Text { text } = part {
-                final_text.push_str(text);
+    } else if let ClientEvent::Durable(event) = event {
+        match &event.event {
+            Durable::InvocationStarted { .. } => *reply = None,
+            Durable::InvocationFinished {
+                invocation, output, ..
+            } => {
+                *reply = reply_text(output).map(|text| Reply {
+                    seq: event.seq,
+                    id: event.id,
+                    invocation: *invocation,
+                    text,
+                });
             }
+            _ => {}
         }
     }
     Ok(())
@@ -389,26 +445,37 @@ mod tests {
     use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};
     use verona_tools::registry::ToolRegistry;
 
-    #[tokio::test]
-    async fn scripted_model_drives_the_cli_stream_through_two_invocations() {
+    proptest::proptest! {
+        #[test]
+        fn any_local_tool_call_makes_the_whole_response_intermediate(
+            before in ".{0,40}", after in ".{0,40}", position in 0usize..=4
+        ) {
+            let expected = format!("{before}{after}");
+            let mut parts = vec![
+                OutputPart::Text { text: before },
+                OutputPart::Reasoning { text: "hidden".into(), redacted: false },
+                OutputPart::Other { block_type: "server_tool_call".into() },
+                OutputPart::Text { text: after },
+            ];
+            proptest::prop_assert_eq!(reply_text(&parts), (!expected.is_empty()).then_some(expected));
+            parts.insert(position, OutputPart::ToolCall {
+                call: "c1".into(), tool: "read".into(), arguments: json!({}),
+            });
+            proptest::prop_assert_eq!(reply_text(&parts), None);
+        }
+    }
+
+    async fn scripted_output(
+        script: Script,
+        format: OutputFormat,
+        limit: usize,
+    ) -> (Exit, Vec<u8>) {
         let root = std::env::temp_dir().join(format!(
             "verona-run-scripted-{}",
             SystemIdGen.next_id::<SessionId>()
         ));
         let store = Arc::new(ProjectStore::open(&root, Arc::new(ModelIndexer)).unwrap());
-        let provider = Arc::new(ScriptedProvider::new(
-            Script::new()
-                .turn(
-                    Turn::new()
-                        .expect(Matcher::contains_text("scripted input"))
-                        .tool_call("c1", "unknown", json!({})),
-                )
-                .turn(
-                    Turn::new()
-                        .expect(Matcher::tool_result("c1"))
-                        .text("Script finished."),
-                ),
-        ));
+        let provider = Arc::new(ScriptedProvider::new(script));
         let project = SessionProjectAssigned {
             project_id: "test".into(),
             basis: ProjectBasis::Declared,
@@ -421,7 +488,8 @@ mod tests {
             tools: Arc::new(ToolRegistry::new()),
             preamble: RequestPreamble::default(),
             environment: None,
-            config: LoopConfig::new(ModelConfig::new("script")),
+            config: LoopConfig::new(ModelConfig::new("script"))
+                .with_max_iterations(std::num::NonZeroUsize::new(limit).unwrap()),
         };
         let engine = EngineBuilder::new(store, project, setup).build();
         let mut bytes = vec![];
@@ -429,31 +497,73 @@ mod tests {
             &engine,
             Opening::New(vec![]),
             RunInput::Message(vec![InputPart::text("scripted input")]),
-            OutputFormat::StreamJson,
+            format,
             false,
             &mut bytes,
             std::future::pending(),
         )
         .await
         .unwrap();
-        assert_eq!(exit, Exit::Success);
         provider.assert_finished();
+        drop(engine);
+        std::fs::remove_dir_all(root).unwrap();
+        (exit, bytes)
+    }
+
+    fn mixed_tool_call() -> Script {
+        Script::new().turn(
+            Turn::new()
+                .expect(Matcher::contains_text("scripted input"))
+                .text("I will check.")
+                .tool_call("c1", "unknown", json!({})),
+        )
+    }
+
+    #[tokio::test]
+    async fn tool_narration_is_never_the_reply_at_a_limit_or_before_an_empty_answer() {
+        let (exit, bytes) = scripted_output(mixed_tool_call(), OutputFormat::Json, 1).await;
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(exit, Exit::Failure);
+        assert_eq!(value["status"], "iteration_limit");
+        assert_eq!(value["text"], "");
+
+        let empty = mixed_tool_call().turn(Turn::new().expect(Matcher::tool_result("c1")));
+        let (exit, bytes) = scripted_output(empty, OutputFormat::Text, 2).await;
+        assert_eq!(exit, Exit::Success);
+        assert_eq!(bytes, b"");
+    }
+
+    #[tokio::test]
+    async fn scripted_model_drives_the_cli_stream_through_two_invocations() {
+        let script = mixed_tool_call().turn(
+            Turn::new()
+                .expect(Matcher::tool_result("c1"))
+                .text("Script finished."),
+        );
+        let (exit, bytes) = scripted_output(script, OutputFormat::StreamJson, 2).await;
+        assert_eq!(exit, Exit::Success);
         let rows: Vec<ClientEvent> = std::str::from_utf8(&bytes)
             .unwrap()
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(
-            rows.iter()
-                .filter(|e| e.kind() == "invocation_finished")
-                .count(),
-            2
-        );
         assert!(rows.iter().any(|e| e.kind() == "tool_call_finished"));
+        let mut answers = rows.iter().filter_map(|e| {
+            if let ClientEvent::Durable(row) = e
+                && let Durable::InvocationFinished { output, .. } = &row.event
+            {
+                Some(output.as_slice())
+            } else {
+                None
+            }
+        });
         assert!(
-            matches!(rows.last(),Some(ClientEvent::Durable(row)) if matches!(&row.event,Durable::InvocationFinished {output,..} if matches!(output.as_slice(),[OutputPart::Text{text}] if text=="Script finished.")))
+            matches!(answers.next(), Some([OutputPart::Text { text }, OutputPart::ToolCall { .. }]) if text == "I will check.")
         );
-        drop(engine);
-        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            matches!(answers.next(), Some([OutputPart::Text { text }]) if text == "Script finished.")
+        );
+        assert!(answers.next().is_none());
+        assert_eq!(rows.last().unwrap().kind(), "invocation_finished");
     }
 }

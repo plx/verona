@@ -95,7 +95,9 @@ async fn hard_pressure_uses_the_compaction_role_and_inspects_the_summary_sources
         "{}",
         String::from_utf8_lossy(&continued.stderr)
     );
-    assert!(String::from_utf8_lossy(&continued.stdout).contains("Hello."));
+    let reply: Value = serde_json::from_slice(&continued.stdout).unwrap();
+    assert_eq!(reply["status"], "completed");
+    assert_eq!(reply["text"], "Hello.");
     let sent = server.received_requests().await.unwrap();
     let bodies: Vec<Value> = sent.iter().map(|r| r.body_json().unwrap()).collect();
     assert_eq!(bodies.len(), 3);
@@ -251,17 +253,22 @@ async fn open_scope(f: &Fixture, url: &str) -> SessionId {
 }
 
 async fn resume(f: &Fixture, url: &str, id: SessionId) -> Output {
-    f.subcommand(url, "sessions")
-        .args([
-            "resume",
-            &id.to_string(),
-            "--prompt",
-            "Continue the checks.",
-            "--json",
-        ])
+    resume_command(f, url, id)
+        .arg("--json")
         .output()
         .await
         .expect("resume the recorded scope")
+}
+
+fn resume_command(f: &Fixture, url: &str, id: SessionId) -> Command {
+    let mut command = f.subcommand(url, "sessions");
+    command.args([
+        "resume",
+        &id.to_string(),
+        "--prompt",
+        "Continue the checks.",
+    ]);
+    command
 }
 
 async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
@@ -420,6 +427,15 @@ async fn an_oversized_user_input_is_kept_without_invoking_the_summarizer() {
 
 #[tokio::test]
 async fn calibrated_main_overhead_rejects_a_summary_before_replacing_the_epoch() {
+    rejected_summary(true).await;
+}
+
+#[tokio::test]
+async fn a_rejected_summary_is_absent_from_the_plain_text_reply() {
+    rejected_summary(false).await;
+}
+
+async fn rejected_summary(json_output: bool) {
     let f = fixture(200_000);
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
@@ -438,24 +454,122 @@ async fn calibrated_main_overhead_rejects_a_summary_before_replacing_the_epoch()
         .mount(&server)
         .await;
     let id = open_scope(&f, &server.uri()).await;
-    let result = resume(&f, &server.uri(), id).await;
-    assert!(!result.status.success());
+    let result = if json_output {
+        resume(&f, &server.uri(), id).await
+    } else {
+        resume_command(&f, &server.uri(), id)
+            .output()
+            .await
+            .expect("plain resume")
+    };
+    assert_eq!(result.status.code(), Some(1));
+    let diagnostic = "summary and retained inputs exceed the original model's budget";
     assert!(
-        String::from_utf8_lossy(&result.stderr)
-            .contains("summary and retained inputs exceed the original model's budget"),
+        String::from_utf8_lossy(&result.stderr).contains(diagnostic),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .expect("record requests")
+            .len(),
+        2
+    );
     let layout = StorageLayout::under_home(f.0.join("home"));
-    let dir = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
-    let store = ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).unwrap();
-    let events = store.read_events(&id, Seq::ZERO).unwrap();
+    let dir = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"));
+    let store =
+        ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).expect("open fixture history");
+    let events = store
+        .read_events(&id, Seq::ZERO)
+        .expect("read fixture history");
     assert!(
         events
             .iter()
             .all(|event| event.data.get("rebuild").is_none())
     );
+    if json_output {
+        let reply: Value = serde_json::from_slice(&result.stdout).expect("JSON reply");
+        assert_eq!(reply["session"], id.to_string());
+        assert_eq!(reply["status"], "failed");
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|error| error.contains(diagnostic))
+        );
+        assert_eq!(reply["text"], "");
+    } else {
+        assert_eq!(result.stdout, b"");
+    }
+}
+
+#[tokio::test]
+async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() {
+    use futures::StreamExt;
+    use verona_core::{api::SessionReader, session::SessionEnv};
+    use verona_protocol::event::{Durable, InvocationOutcome, OutputPart};
+
+    let f = fixture(200_000);
+    let server = MockServer::start().await;
+    let turn = AtomicUsize::new(0);
+    // The same interrupted bytes first belong to a handoff, then to the person.
+    let partial = response()
+        .split_once("event: message_delta")
+        .unwrap()
+        .0
+        .to_owned();
+    Mock::given(method("POST"))
+        .respond_with(move |_: &wiremock::Request| {
+            let body = match turn.fetch_add(1, Ordering::SeqCst) {
+                0 => historical_response(4_000),
+                1 | 2 => partial.clone(),
+                _ => response(),
+            };
+            ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+        })
+        .expect(4)
+        .mount(&server)
+        .await;
+    let id = open_scope(&f, &server.uri()).await;
+    let internal = resume(&f, &server.uri(), id).await;
+    assert_eq!(internal.status.code(), Some(1));
+    let reply: Value = serde_json::from_slice(&internal.stdout).unwrap();
+    assert_eq!(reply["status"], "failed");
+    assert_eq!(reply["text"], "");
+
+    // The cold transcript still includes the interrupted summary.
+    let layout = StorageLayout::under_home(f.0.join("home"));
+    let dir = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
+    let store = Arc::new(ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).unwrap());
+    let env = SessionEnv::new(store.clone(), store.objects().clone());
+    let reader = SessionReader::open(&env, id).unwrap();
+    let mut transcript = reader.subscribe(Seq::ZERO).unwrap();
+    let mut saw_partial = false;
+    while let Some(event) = transcript.next().await {
+        if let ClientEvent::Durable(event) = event.unwrap()
+            && let Durable::InvocationFinished {
+                outcome: InvocationOutcome::Failed { .. },
+                output,
+                ..
+            } = event.event
+        {
+            assert!(matches!(output.as_slice(), [OutputPart::Text { text }] if text == "Hello."));
+            saw_partial = true;
+        }
+    }
+    assert!(saw_partial);
+    for status in ["failed", "completed"] {
+        let main = f
+            .command(&server.uri())
+            .args(["--role", "compaction", "-o", "json", "Reply."])
+            .output()
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&main.stdout).unwrap();
+        assert_eq!(value["status"], status, "{value}");
+        assert_eq!(value["text"], "Hello.");
+    }
 }
 
 #[tokio::test]
