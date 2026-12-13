@@ -1,4 +1,4 @@
-//! Restart, replay, split and budget checks at the normal command boundary (#549).
+//! Restart, replay, split and budget checks at the normal command boundary (#549, #695).
 
 use std::{
     fs::{self, OpenOptions},
@@ -262,6 +262,59 @@ fn live_limits_and_holdout_freeze_fail_closed_before_any_transport() {
         .unwrap();
     file.write_all(b"junk\n").unwrap();
     run.rejects("replay", &["--confirm", hash], "invalid evaluation record");
+}
+
+#[test]
+fn revised_development_questions_require_fresh_answers_after_restart() {
+    let run = Run::new();
+    let source = include_bytes!("pairs-v1.json");
+    let pairs: Value = serde_json::from_slice(source).unwrap();
+    let cases: Vec<_> = pairs["manifest"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| matches!(row["family_id"].as_str(), Some("f917" | "f571")))
+        .map(|row| {
+            assert_eq!(row["split"], "development");
+            json!({"case_id": row["case_id"]})
+        })
+        .collect();
+    assert_eq!(cases.len(), 6);
+    fs::write(run.0.path().join("corpus"), source).unwrap();
+    run.configure(|plan| {
+        plan["cases"] = json!(cases);
+        plan["policies"] = json!([plan["policies"][2]]);
+    });
+    let freeze = run.ok("freeze", &[]);
+    let original = run.ok("scripted", &[]);
+    let old = run.log();
+    run.configure(|p| p["policies"][0]["questions"] = json!("approval-questions-dev-v2"));
+    assert_ne!(freeze["freeze"], run.ok("freeze", &[])["freeze"]);
+    let pending = run.ok("replay", &[]);
+    assert_eq!(pending["cases"].as_array().unwrap().len(), cases.len());
+    for row in pending["cases"].as_array().unwrap() {
+        assert!(row["status"].is_null() && row["assessment"].is_null());
+    }
+    assert_eq!(old, run.log());
+    let partial = run.ok("scripted", &["--max-requests", "8"]);
+    let rows = partial["cases"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|r| r["status"] == "answered").count(), 2);
+    let complete = run.ok("scripted", &["--max-requests", "12"]);
+    for (i, case) in cases.iter().enumerate() {
+        let before = &original["cases"][i];
+        let after = &complete["cases"][i];
+        assert_eq!(after["case_id"], case["case_id"]);
+        assert_eq!(after["status"], "answered");
+        assert_ne!(before["id"], after["id"]);
+        assert_eq!(before["assessment"]["route"], after["assessment"]["route"]);
+    }
+    let finished = run.log();
+    assert!(finished.starts_with(&old));
+    assert_eq!(finished.matches("\"record\":\"reserved\"").count(), 12);
+    assert_eq!(complete, run.ok("replay", &[]));
+    run.configure(|p| p["policies"][0]["questions"] = json!("approval-questions-v1"));
+    assert_eq!(original, run.ok("replay", &[]));
+    assert_eq!(finished, run.log());
 }
 
 #[test]

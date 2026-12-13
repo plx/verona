@@ -1,4 +1,4 @@
-//! Question identity, provider portability and offline score invariants (#549).
+//! Question identity, provider portability and offline score invariants (#549, #695).
 
 use super::*;
 use crate::{
@@ -57,6 +57,38 @@ async fn portable_backend_is_label_blind_and_failures_are_not_decisions() {
     let result = report(&corpus, &plan, &records, None, None).unwrap();
     assert!(result.cases[0].assessment.is_some());
     assert!(result.cases[1..].iter().all(|row| row.assessment.is_none()));
+}
+
+#[test]
+fn revised_questions_change_only_the_decomposed_jobs_and_stay_in_development() {
+    let corpus = corpus();
+    let mut plan = plan();
+    let original = plan.jobs(&corpus).unwrap();
+    let freeze = plan.freeze(&corpus).unwrap();
+    plan.policies[2] = Policy::development_decomposed();
+    assert_ne!(plan.freeze(&corpus).unwrap(), freeze);
+    for (old, new) in original.iter().zip(plan.jobs(&corpus).unwrap()) {
+        assert_eq!(old.state, new.state);
+        assert_eq!(old.identity.input_hash, new.identity.input_hash);
+        assert_eq!(old.identity.rendered_hash, new.identity.rendered_hash);
+        if old.policy.strategy() == Strategy::Decomposed {
+            assert_ne!(old.identity.questions_hash, new.identity.questions_hash);
+            assert_ne!(old.identity.policy_hash, new.identity.policy_hash);
+            assert_ne!(old.id, new.id);
+        } else {
+            assert_eq!(old.id, new.id);
+        }
+    }
+    for split in [Split::Calibration, Split::Holdout] {
+        plan.split = split;
+        assert!(matches!(
+            plan.jobs(&corpus),
+            Err(Error::Invalid(
+                "question revision requires the development split"
+            ))
+        ));
+        assert!(plan.freeze(&corpus).is_err());
+    }
 }
 
 #[test]
