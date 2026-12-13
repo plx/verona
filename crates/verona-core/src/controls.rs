@@ -26,7 +26,7 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
 use verona_protocol::command::{Control, Effort, PermissionMode};
 use verona_roles::config::{RolesConfigError, load_roles};
-use verona_store::objects::{Digest, ObjectError};
+use verona_store::objects::{Digest, ObjectError, ObjectStore};
 
 use crate::r#loop::LoopConfig;
 use crate::session::{EventDraft, Session, SessionError};
@@ -195,6 +195,34 @@ impl Default for SessionSettings {
 }
 
 impl SessionSettings {
+    // Writers and historical readers must fold exactly the same recorded
+    // inputs, including a child task only once it exists in this state (#673).
+    pub(crate) fn recorded(
+        state: &SessionState,
+        store: &dyn ObjectStore,
+    ) -> Result<Self, SettingsError> {
+        let mut settings = Self::default();
+        for layer in state.config.applied() {
+            // The store also accepts plain resolved layer objects (spec 3.1).
+            // Their fields merge in exactly the order recorded by the reducer.
+            let object = layer.config.values_ref;
+            let raw: serde_json::Value = read_stored_object(store, object)?;
+            let decode = |source| SettingsError::Decode { object, source };
+            if raw.get("verona_settings").is_some() {
+                settings.apply(serde_json::from_value(raw).map_err(decode)?)?;
+            } else {
+                settings.apply_layer(&serde_json::from_value(raw).map_err(decode)?)?;
+            }
+        }
+        // The initial task records the parent's authority even when the
+        // child's original configuration was already more restrictive.
+        if let Some(parent) = crate::api::recorded_child_ceiling(state, store)? {
+            settings.permission_mode = settings.permission_mode.limited_by(parent);
+            trust::limit_recorded_mode(&mut settings.ambient, parent)?;
+        }
+        Ok(settings)
+    }
+
     fn apply(&mut self, values: Values) -> Result<(), SettingsError> {
         match values {
             Values::Loop {
@@ -313,7 +341,14 @@ pub(crate) fn read_object<T: DeserializeOwned>(
     session: &Session,
     object: ObjectRef,
 ) -> Result<T, SettingsError> {
-    let bytes = session.store().get(&Digest::from_bytes(*object.digest()))?;
+    read_stored_object(session.store(), object)
+}
+
+pub(crate) fn read_stored_object<T: DeserializeOwned>(
+    store: &dyn ObjectStore,
+    object: ObjectRef,
+) -> Result<T, SettingsError> {
+    let bytes = store.get(&Digest::from_bytes(*object.digest()))?;
     serde_json::from_slice(&bytes.bytes).map_err(|source| SettingsError::Decode { object, source })
 }
 
@@ -344,26 +379,7 @@ impl Session {
     ///
     /// When a recorded object is missing or malformed.
     pub fn settings(&self) -> Result<SessionSettings, SettingsError> {
-        let mut settings = SessionSettings::default();
-        for layer in self.state().config.applied() {
-            // The store also accepts plain resolved layer objects (spec 3.1).
-            // Their fields merge in exactly the order recorded by the reducer.
-            let object = layer.config.values_ref;
-            let raw: serde_json::Value = read_object(self, object)?;
-            let decode = |source| SettingsError::Decode { object, source };
-            if raw.get("verona_settings").is_some() {
-                settings.apply(serde_json::from_value(raw).map_err(decode)?)?;
-            } else {
-                settings.apply_layer(&serde_json::from_value(raw).map_err(decode)?)?;
-            }
-        }
-        // The initial task records the parent's authority even when the
-        // child's original configuration was already more restrictive.
-        if let Some(parent) = crate::api::child_permission_ceiling(self)? {
-            settings.permission_mode = settings.permission_mode.limited_by(parent);
-            trust::limit_recorded_mode(&mut settings.ambient, parent)?;
-        }
-        Ok(settings)
+        SessionSettings::recorded(self.state(), self.store())
     }
 
     fn settings_draft(
