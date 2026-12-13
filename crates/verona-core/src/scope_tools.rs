@@ -2,6 +2,7 @@
 
 pub mod materialize;
 
+pub(crate) mod cost;
 mod cuts;
 mod inputs;
 mod lifecycle;
@@ -114,6 +115,15 @@ impl Command {
     }
 }
 
+// Finish and fold both author the optional first-hand rung (#664).
+fn headline_schema() -> Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "description": "One nonblank line to save alongside the result."
+    })
+}
+
 #[async_trait]
 impl Tool for Command {
     fn name(&self) -> &'static str {
@@ -182,7 +192,13 @@ impl Tool for Command {
                 json!({"type":"object","properties":{"cut":{"type":"string"},"lessons":{"type":"string"}},"additionalProperties":false})
             }
             Self::Fold => {
-                json!({"type":"object","properties":{"cut":{"type":"string"},"goal":{"type":"string","minLength":1},"narrative":{"type":"string"},"structured":{},"rung":{"enum":["result","trace"]},"trace_calls":{"type":"array","uniqueItems":true,"items":{"type":"string"}},"stated_notes":{"type":"array","uniqueItems":true,"items":{"type":"string"}}},"dependentRequired":{"cut":["goal"]},"additionalProperties":false})
+                json!({"type":"object","properties":{
+                    "cut":{"type":"string"},"goal":{"type":"string","minLength":1},
+                    "narrative":{"type":"string"},"structured":{},"headline":headline_schema(),
+                    "rung":{"enum":["result","trace"]},
+                    "trace_calls":{"type":"array","uniqueItems":true,"items":{"type":"string"}},
+                    "stated_notes":{"type":"array","uniqueItems":true,"items":{"type":"string"}}
+                },"dependentRequired":{"cut":["goal"],"headline":["cut"]},"additionalProperties":false})
             }
 
             Self::Retry => {
@@ -193,7 +209,7 @@ impl Tool for Command {
                 "signal_hints":{"type":"array","items":{"type":"string","minLength":1}},"outcome_contract":{"anyOf":[{"type":"object"},{"type":"boolean"}]}
             },"required":["goal"],"additionalProperties":false}),
             Self::Finish => json!({"type":"object","properties":{
-                "narrative":{"type":"string"},"structured":{}
+                "narrative":{"type":"string"},"structured":{},"headline":headline_schema()
             },"additionalProperties":false}),
         }
     }

@@ -1,5 +1,8 @@
 //! Reuse the frozen runner for route and representation regressions (#297, #622).
 
+mod backup;
+mod notifications;
+
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 use anyhow::{Context, Result, ensure};
@@ -226,6 +229,47 @@ fn run(mode: &str, corpus: &Path, plan: &Path, log: &Path, confirm: Option<&str>
     report["development_probes"] = Value::Array(development);
     report["holdout_probes"] = Value::Array(holdout);
     Ok(report)
+}
+
+fn require_development(corpus: &Corpus, plan: &Plan) -> Result<()> {
+    ensure!(
+        plan.split == Split::Development
+            && corpus
+                .entries()
+                .all(|(_, entry)| entry.split == Split::Development),
+        "a previously observed family cannot be a fresh holdout"
+    );
+    Ok(())
+}
+
+// Each development challenge gets its own files. Never open the trial logs.
+fn run_challenge(dir: &Path, corpus: &Corpus, plan: &Plan, freeze: &str) -> Result<Value> {
+    require_development(corpus, plan)?;
+    let cases = dir.join("corpus.json");
+    let settings = dir.join("plan.json");
+    let log = dir.join("observations.jsonl");
+    fs::write(&cases, serde_json::to_vec(corpus)?)?;
+    fs::write(&settings, serde_json::to_vec_pretty(plan)?)?;
+    let frozen = Command::new(env!("CARGO_BIN_EXE_verona"))
+        .env_clear()
+        .args(["decision-eval", "freeze", "--corpus"])
+        .arg(&cases)
+        .arg("--plan")
+        .arg(&settings)
+        .output()?;
+    ensure!(frozen.status.success(), "challenge freeze failed");
+    let receipt: Value = serde_json::from_slice(&frozen.stdout)?;
+    assert_eq!(receipt["freeze"], freeze);
+    assert_eq!(
+        receipt["experiments"],
+        plan.cases.len() * plan.policies.len()
+    );
+    fs::write(dir.join("freeze.json"), frozen.stdout)?;
+    let scripted = run("scripted", &cases, &settings, &log, Some(freeze))?;
+    let replay = run("replay", &cases, &settings, &log, Some(freeze))?;
+    assert_eq!(replay["cases"], scripted["cases"]);
+    assert_eq!(replay["groups"], scripted["groups"]);
+    Ok(replay)
 }
 
 pub(super) fn scripted() -> Result<Value> {

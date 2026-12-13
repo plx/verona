@@ -6,6 +6,7 @@ description: "golden(json!({\"journal\":journal, \"transcript\":events}))"
   "journal": [
     "session.created",
     "config.applied",
+    "policy.selected",
     "epoch.started",
     "message.received",
     "context.transition_committed",
@@ -42,7 +43,7 @@ description: "golden(json!({\"journal\":journal, \"transcript\":events}))"
       },
       "id": "[evt_2]",
       "recorded_at_ms": 1767225600000,
-      "seq": 4,
+      "seq": 5,
       "session": "[ses_1]"
     },
     {
@@ -56,7 +57,7 @@ description: "golden(json!({\"journal\":journal, \"transcript\":events}))"
       },
       "id": "[evt_3]",
       "recorded_at_ms": 1767225600000,
-      "seq": 6,
+      "seq": 7,
       "session": "[ses_1]"
     },
     {
@@ -80,7 +81,7 @@ description: "golden(json!({\"journal\":journal, \"transcript\":events}))"
       },
       "id": "[evt_4]",
       "recorded_at_ms": 1767225600000,
-      "seq": 11,
+      "seq": 12,
       "session": "[ses_1]"
     }
   ]

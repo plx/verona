@@ -3,6 +3,7 @@
 
 mod cache;
 mod diff;
+mod transitions;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -26,7 +27,7 @@ use verona_provider::adapter::SourceMap;
 use verona_store::{
     catalog::Catalog,
     layout::{CATALOG_FILE, OBJECTS_DIR, session_file},
-    objects::{Digest, FsObjectStore, Object},
+    objects::{Digest, FsObjectStore, MediaType, Object},
     projections::{ProjectionError, Projections, open_read_only, session_events},
     schema::StoreOptions,
 };
@@ -35,7 +36,7 @@ use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator};
 /// Arguments shared by the inspector's views.
 #[derive(Debug, Args)]
 pub(crate) struct InspectArgs {
-    /// Select this session. Context and scopes default to the most recently used session.
+    /// Select this session. Context, scopes and transitions default to the most recently used session.
     #[arg(long, global = true, value_name = "ID")]
     session: Option<SessionId>,
 
@@ -69,6 +70,8 @@ enum View {
     Cache,
     /// Show the scope attempt tree and recorded outcomes.
     Scopes,
+    /// List committed context changes, their revision links and estimated costs.
+    Transitions,
     /// Compare two recorded context revisions or frozen invocation inputs.
     #[command(subcommand)]
     Diff(diff::Target),
@@ -153,6 +156,7 @@ fn inspect(project: &Path, args: &InspectArgs, out: &mut impl Write) -> Result<(
         }
         View::Diff(target) => diff::show(out, args.json, target, project, &sessions, &objects),
         View::Cache => cache::show(out, args.json, project, *first, &objects),
+        View::Transitions => transitions::show(out, args.json, project, *first),
         View::Scopes => {
             let state = state_at(project, *first, None)?;
             show_scopes(out, args.json, *first, &state, &objects)
@@ -210,14 +214,14 @@ pub(super) fn state_at(
     id: SessionId,
     revision: Option<RevisionId>,
 ) -> Result<SessionState> {
-    replay_through(project, id, revision, |_| {})
+    replay_through(project, id, revision, |_, _| {})
 }
 
 fn replay_through(
     project: &Path,
     id: SessionId,
     revision: Option<RevisionId>,
-    mut inspect: impl FnMut(&verona_model::apply::AnyEvent),
+    mut inspect: impl FnMut(&SessionState, &verona_model::apply::AnyEvent),
 ) -> Result<SessionState> {
     let conn = open_read_only(&project.join(session_file(&id)), &StoreOptions::default())
         .with_context(|| format!("opening session {id}"))?;
@@ -226,7 +230,7 @@ fn replay_through(
     let mut state = SessionState::default();
     for event in &events {
         state.apply(event)?;
-        inspect(event);
+        inspect(&state, event);
         if revision.is_some() && state.head_revision_id == revision {
             return Ok(state);
         }
@@ -242,9 +246,65 @@ fn object(root: &Path, reference: ObjectRef) -> Result<Object> {
         .with_context(|| format!("reading object {reference}"))
 }
 
-fn text_object(root: &Path, reference: ObjectRef) -> Result<String> {
-    String::from_utf8(object(root, reference)?.bytes)
-        .with_context(|| format!("decoding text object {reference}"))
+// Scope tools store JSON strings for goals and narratives and a canonical
+// user Item for a projection. Older and harness-authored text can be plain.
+// Preserve the stored form for both JSON inspection and accounting (#632).
+struct ScopeText {
+    raw: String,
+    media_type: MediaType,
+}
+
+impl ScopeText {
+    fn read(root: &Path, reference: ObjectRef) -> Result<Self> {
+        let object = object(root, reference)?;
+        Ok(Self {
+            raw: String::from_utf8(object.bytes)
+                .with_context(|| format!("decoding text object {reference}"))?,
+            media_type: object.meta.media_type,
+        })
+    }
+
+    fn render(self, json_output: bool) -> String {
+        if json_output {
+            return self.raw;
+        }
+        let text = if self.media_type == MediaType::JSON {
+            decoded_scope_text(&self.raw).unwrap_or(self.raw)
+        } else {
+            self.raw
+        };
+        // Keep each scope tree row on one line, including untrusted text.
+        let mut line = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+                line.extend(ch.escape_debug());
+            } else {
+                line.push(ch);
+            }
+        }
+        line
+    }
+}
+
+fn decoded_scope_text(raw: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    if let Value::String(text) = value {
+        return Some(text);
+    }
+    // Unwrap only a pure text projection. Keep unknown fields, citations
+    // and non-text blocks visible in the original representation.
+    let blocks = value.get("content")?.as_array()?;
+    if value.as_object()?.len() != 2 || value.get("role")? != "user" || blocks.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        if block.as_object()?.len() != 2 || block.get("type")? != "text" {
+            return None;
+        }
+        parts.push(block.get("text")?.as_str()?);
+    }
+    Some(parts.join("\n"))
 }
 
 fn write_json(out: &mut impl Write, value: &impl Serialize) -> Result<()> {
@@ -358,6 +418,7 @@ fn context_row<'a>(
     state: &SessionState,
     objects: &Path,
     estimator: &dyn TokenEstimator,
+    json_output: bool,
 ) -> Result<ContextRow<'a>> {
     let (cost, content) = match &entry.body {
         EntryBody::Content { content_ref, .. } => {
@@ -380,10 +441,10 @@ fn context_row<'a>(
                 .with_context(|| format!("missing outcome projection {projection_id}"))?;
             match projection.content_ref {
                 Some(r) => {
-                    let text = text_object(objects, r)?;
+                    let text = ScopeText::read(objects, r)?;
                     (
-                        estimator.count_text(&text).tokens,
-                        Some(Value::String(text)),
+                        estimator.count_text(&text.raw).tokens,
+                        Some(Value::String(text.render(json_output))),
                     )
                 }
                 None => (0, None),
@@ -438,7 +499,7 @@ fn show_context(
         .head()
         .into_iter()
         .flat_map(|p| p.entries())
-        .map(|e| context_row(e, state, objects, estimator.as_ref()))
+        .map(|e| context_row(e, state, objects, estimator.as_ref(), json_output))
         .collect::<Result<Vec<_>>>()?;
     let total = entries
         .iter()
@@ -472,7 +533,10 @@ fn show_context(
             row.estimated_tokens
         )?;
         if let Some(content) = row.content {
-            writeln!(out, "  {content}")?;
+            match content {
+                Value::String(text) => writeln!(out, "  {text}")?,
+                other => writeln!(out, "  {other}")?,
+            }
         }
         if let EntryBody::ScopeResult {
             represented_attempt_id,
@@ -492,6 +556,7 @@ fn show_scopes(
     state: &SessionState,
     objects: &Path,
 ) -> Result<()> {
+    let text = |reference| ScopeText::read(objects, reference).map(|t| t.render(json_output));
     let mut children = BTreeMap::<Option<AttemptId>, Vec<&ScopeAttempt>>::new();
     for attempt in state.attempts.attempts() {
         children
@@ -512,7 +577,7 @@ fn show_scopes(
             .scopes
             .get(attempt.scope_id)
             .context("missing scope for attempt")?;
-        let goal = text_object(objects, scope.shown_goal_ref())?;
+        let goal = text(scope.shown_goal_ref())?;
         let closure = state.context.closure(attempt.id);
         let outcome = closure
             .and_then(|c| c.outcome_id)
@@ -525,12 +590,12 @@ fn show_scopes(
             .transpose()?;
         let narrative = outcome
             .and_then(|o| o.narrative_ref)
-            .map(|r| text_object(objects, r))
+            .map(text)
             .transpose()?;
         let mut renderings = BTreeMap::new();
         for projection in outcome.into_iter().flat_map(|o| &o.projections) {
             if let Some(reference) = projection.content_ref {
-                renderings.insert(projection.id, text_object(objects, reference)?);
+                renderings.insert(projection.id, text(reference)?);
             }
         }
         if json_output {
@@ -589,4 +654,52 @@ fn show_scopes(
         writeln!(out, "No scope attempts")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod scope_text_tests {
+    use super::*;
+    use proptest::prelude::*;
+    use verona_content::item::Role;
+
+    fn render(raw: &str, media_type: MediaType, json_output: bool) -> String {
+        ScopeText {
+            raw: raw.to_owned(),
+            media_type,
+        }
+        .render(json_output)
+    }
+
+    #[test]
+    fn only_pure_text_wrappers_are_unpacked() {
+        let item = json!({"role":"user","content":[
+            {"type":"text","text":"one"},
+            {"type":"text","text":"two"}
+        ]});
+        let raw = item.to_string();
+        assert_eq!(render(&raw, MediaType::JSON, false), "one\\ntwo");
+        assert_eq!(render(&raw, MediaType::TEXT_UTF8, false), raw);
+        let mut extra = item.clone();
+        extra["content"][0]["citations"] = json!([{"source":"keep"}]);
+        let mut mixed = item;
+        mixed["content"][1] = json!({"type":"future","text":"keep"});
+        for unknown in [extra.to_string(), mixed.to_string(), "{bad".to_owned()] {
+            assert_eq!(render(&unknown, MediaType::JSON, false), unknown);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn each_storage_format_keeps_its_original_json_view(text in any::<String>()) {
+            let literal = serde_json::to_string(&text).unwrap();
+            let projection = serde_json::to_string(&Item::text(Role::User, &text)).unwrap();
+            let line = render(&text, MediaType::TEXT_UTF8, false);
+            prop_assert!(!line.chars().any(char::is_control));
+            prop_assert_eq!(render(&text, MediaType::TEXT_UTF8, true), text);
+            for raw in [literal, projection] {
+                prop_assert_eq!(render(&raw, MediaType::JSON, false), line.as_str());
+                prop_assert_eq!(render(&raw, MediaType::JSON, true), raw);
+            }
+        }
+    }
 }
