@@ -401,6 +401,8 @@ Call `ChildSession::join` to deliver the outcome to the parent's inbox and obtai
 
 ## Resume after a writer stops
 
+Only one engine can write a session at a time. During normal operation the engine releases the writer lock once the last handle and its active work finish, even if another process is starting. Leave the lock file in place. Its presence alone does not indicate a running writer.
+
 Engine clients reopen a session with `resume_session`. The engine acquires its writer lock, replays the journal, and records what it can establish about interrupted work. A tool that was requested but never started is cancelled. A tool that was running has an unknown external outcome. Inspect its effect before deciding whether to repeat it. Earlier completed operations keep their recorded results.
 
 The next model request includes an answer for each call in an interrupted round, including siblings that never started. Recovery itself makes no tool calls or provider requests. A new user message continues the session.
