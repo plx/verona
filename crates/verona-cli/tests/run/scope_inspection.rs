@@ -1,10 +1,15 @@
-//! Model-entered scope history through serve, inspect and cold resume (#629).
+//! Model-entered scope history through serve, inspect and cold resume (#629, #683).
 
+use super::super::project_store;
 use super::{
     DEADLINE, Fixture, Mock, MockServer, ResponseTemplate, method, response, stdio, timeout,
 };
 use serde_json::{Value, json};
+use std::sync::Arc;
 use verona_content::item::{Item, Role};
+use verona_core::session::{Session, SessionEnv};
+use verona_store::objects::MediaType;
+use verona_tokens::estimator::{EstimatorRegistry, TokenizerFamily};
 
 const GOAL: &str = "Check the local greeting report.";
 const EVIDENCE: &str = "GREETING fixture-729";
@@ -272,16 +277,44 @@ async fn check_display(
     tree
 }
 
-#[tokio::test]
-async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input() {
+// Another session in the same project can legitimately put the exact bytes
+// of a model's scope records as a literal report. The first media type sticks.
+fn write_literals(fixture: &Fixture, expected: &MediaType) {
+    let store = Arc::new(project_store(fixture));
+    let writer = Session::create(SessionEnv::new(store.clone(), store.objects().clone()))
+        .expect("open plain-text writer");
+    for raw in [
+        serde_json::to_vec(GOAL).expect("serialized goal"),
+        serde_json::to_vec(RESULT).expect("serialized narrative"),
+        serde_json::to_vec(&Item::text(Role::User, RESULT)).expect("serialized projection"),
+    ] {
+        let id = writer
+            .put(&MediaType::TEXT_UTF8, &raw)
+            .expect("store literal text");
+        let object = writer.reader().object(id).expect("read shared object");
+        assert_eq!(object.bytes, raw);
+        assert_eq!(&object.meta.media_type, expected);
+    }
+}
+
+async fn exercise_scope(text_first: bool) {
     let server = provider().await;
     let fixture = Fixture::new();
+    if text_first {
+        write_literals(&fixture, &MediaType::TEXT_UTF8);
+    }
     let (session, calls) = run_scope(&fixture, &server.uri()).await;
-    let requests = server.received_requests().await.unwrap();
+    let first = if text_first {
+        MediaType::TEXT_UTF8
+    } else {
+        MediaType::JSON
+    };
+    write_literals(&fixture, &first);
+    let requests = server.received_requests().await.expect("model requests");
     assert_eq!(requests.len(), 5);
     let messages: Vec<_> = requests
         .iter()
-        .map(|r| r.body_json::<Value>().unwrap()["messages"].take())
+        .map(|r| r.body_json::<Value>().expect("Messages request")["messages"].take())
         .collect();
     for request in &messages[1..4] {
         let ack = result_for(request, "open")["content"].to_string();
@@ -305,39 +338,20 @@ async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input()
     let input = inspect(&fixture, &session, &archived).await;
     assert_eq!(input["request"]["encoding"], "utf-8");
     assert_eq!(
-        input["request"]["body"].as_str().unwrap().as_bytes(),
+        input["request"]["body"]
+            .as_str()
+            .expect("request bytes")
+            .as_bytes(),
         requests[3].body
     );
     assert_eq!(input["invocation"]["accepted"], true);
     let revision = input["invocation"]["input"]["context_revision_id"]
         .as_str()
-        .unwrap();
+        .expect("archived revision");
     let earlier = inspect(&fixture, &session, &["context", "--revision", revision]).await;
     assert!(earlier["entries"].to_string().contains(EVIDENCE));
 
-    let scopes = inspect(&fixture, &session, &["scopes"]).await;
-    let attempts = scopes["attempts"].as_array().unwrap();
-    assert_eq!(attempts.len(), 1);
-    let attempt = &attempts[0];
-    assert_eq!(
-        attempt["scope"]["goal_authority"],
-        json!({"type":"model","invocation_id":calls[0]})
-    );
-    assert_eq!(attempt["closure"]["disposition"], "completed");
-    let context = inspect(&fixture, &session, &["context"]).await;
-    let entries = context["entries"].as_array().unwrap();
-    assert!(!context["entries"].to_string().contains(EVIDENCE));
-    let selected = entries
-        .iter()
-        .find(|row| row["entry"]["kind"] == "scope_result")
-        .unwrap();
-    assert_eq!(
-        selected["entry"]["represented_attempt_id"],
-        attempt["attempt"]["id"]
-    );
-    assert_eq!(selected["entry"]["outcome_id"], attempt["outcome"]["id"]);
-    let display = check_display(&fixture, &session, attempt, selected).await;
-
+    let (scopes, display) = check_views(&fixture, &session, &calls[0]).await;
     let resumed = timeout(
         DEADLINE,
         fixture
@@ -346,8 +360,8 @@ async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input()
             .output(),
     )
     .await
-    .unwrap()
-    .unwrap();
+    .expect("cold resume deadline")
+    .expect("run cold resume");
     assert!(
         resumed.status.success(),
         "{}",
@@ -356,16 +370,60 @@ async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input()
     let last = server
         .received_requests()
         .await
-        .unwrap()
+        .expect("model requests")
         .pop()
-        .unwrap()
+        .expect("resumed request")
         .body_json::<Value>()
-        .unwrap();
+        .expect("resumed Messages request");
     check_closed(&last["messages"]);
     assert_eq!(inspect(&fixture, &session, &archived).await, input);
-    assert_eq!(inspect(&fixture, &session, &["scopes"]).await, scopes);
     assert_eq!(
-        inspect_output(&fixture, &session, &["scopes"]).await,
-        display
+        check_views(&fixture, &session, &calls[0]).await,
+        (scopes, display)
     );
+}
+
+async fn check_views(fixture: &Fixture, session: &str, opening: &str) -> (Value, String) {
+    let scopes = inspect(fixture, session, &["scopes"]).await;
+    let attempts = scopes["attempts"].as_array().expect("attempts");
+    assert_eq!(attempts.len(), 1);
+    let attempt = &attempts[0];
+    assert_eq!(
+        attempt["scope"]["goal_authority"],
+        json!({"type":"model","invocation_id":opening})
+    );
+    assert_eq!(attempt["closure"]["disposition"], "completed");
+    let context = inspect(fixture, session, &["context"]).await;
+    let entries = context["entries"].as_array().expect("context entries");
+    assert!(!context["entries"].to_string().contains(EVIDENCE));
+    let selected = entries
+        .iter()
+        .find(|row| row["entry"]["kind"] == "scope_result")
+        .expect("scope result");
+    assert_eq!(
+        selected["entry"]["represented_attempt_id"],
+        attempt["attempt"]["id"]
+    );
+    assert_eq!(selected["entry"]["outcome_id"], attempt["outcome"]["id"]);
+    let family = TokenizerFamily::new(context["estimator"].as_str().expect("estimator name"));
+    let estimator = EstimatorRegistry::default()
+        .estimator(&family)
+        .expect("known estimator");
+    let raw = selected["content"].as_str().expect("raw projection");
+    assert_eq!(
+        selected["estimated_tokens"],
+        estimator.count_text(raw).tokens
+    );
+    let display = check_display(fixture, session, attempt, selected).await;
+    (scopes, display)
+}
+
+#[tokio::test]
+async fn a_model_scope_collapses_only_after_approval_and_keeps_its_exact_input() {
+    exercise_scope(false).await;
+}
+
+#[tokio::test]
+async fn a_model_scope_stays_readable_when_an_earlier_session_stored_identical_text() {
+    exercise_scope(true).await;
 }

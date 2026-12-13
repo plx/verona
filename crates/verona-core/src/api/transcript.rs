@@ -382,6 +382,10 @@ fn scope_change(
         let object = store.get(&Digest::from_bytes(*scope.shown_goal_ref().digest()))?;
         let goal = if object.meta.media_type == verona_store::objects::MediaType::JSON {
             serde_json::from_slice(&object.bytes)?
+        } else if super::model_scope_goal(state, scope)
+            && let Ok(text) = serde_json::from_slice::<String>(&object.bytes)
+        {
+            text
         } else {
             String::from_utf8(object.bytes)?
         };
