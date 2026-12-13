@@ -75,20 +75,9 @@ impl ScopeCall<'_> {
                 candidates.push((cp.after, label.clone(), Some(cp.id)));
             }
         }
-        // A peer or harness notice can be rendered in the user role too.
-        // Look up the recorded sender, including for carried messages (#665).
-        let request = path.iter_rev().find(|entry| {
-            let EntryBody::Content { source_refs, .. } = &entry.body else {
-                return false;
-            };
-            source_refs.iter().any(|source| match source {
-                SourceRef::Message { message_id } => state
-                    .inbox
-                    .get(*message_id)
-                    .is_some_and(|message| message.received.from == ActorRef::User),
-                _ => false,
-            })
-        });
+        let request = path
+            .iter_rev()
+            .find(|entry| crate::inputs::user_message_content(&state.inbox, &entry.body).is_some());
         if let Some(entry) = request {
             candidates.push((
                 Some(entry.id()),

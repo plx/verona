@@ -25,7 +25,7 @@ use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::MediaTy
 
 use super::{Fixture, NoProtocolGroups, accepted, enter, finish, outcome, scope};
 
-fn session(store: &Arc<ProjectStore>) -> Session {
+pub(super) fn session(store: &Arc<ProjectStore>) -> Session {
     let mut session = Session::create(SessionEnv::new(store.clone(), store.objects().clone()))
         .expect("create fixture session");
     session
@@ -243,6 +243,24 @@ fn diff_tracks_planned_scope_and_reads_an_earlier_epoch_after_rebuild() {
     let chosen = s.id().to_string();
     // A more recent unrelated session cannot hide an explicitly selected history.
     let _later = session(&store);
+    let history = fixture.json(&["transitions", "--session", &chosen]);
+    assert_eq!(history["session_id"], chosen);
+    let rows = history["transitions"].as_array().unwrap();
+    let epoch_change = rows
+        .iter()
+        .find(|r| r["operation"] == "epoch.rebuild")
+        .unwrap();
+    assert_eq!(epoch_change["class"], "rebuild");
+    assert_eq!(epoch_change["revision"]["previous_head"], after);
+    assert_eq!(epoch_change["revision"]["basis"], Value::Null);
+    assert_eq!(epoch_change["revision"]["head"], Value::Null);
+    assert_eq!(epoch_change["trigger"]["kind"], "manual");
+    assert_eq!(epoch_change["cost"]["tokens_billed_again"], 0);
+    assert!(
+        fixture
+            .output(&["transitions", "--session", &chosen])
+            .contains("Estimated tokens billed again 0")
+    );
     let delta = fixture.json(&["diff", "revisions", &after, &rebuilt, "--session", &chosen]);
     assert_eq!(entry_ids(&delta["removed"]), vec![&json!(result)]);
     assert_eq!(entry_ids(&delta["added"]), vec![&json!(fresh)]);

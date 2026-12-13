@@ -344,6 +344,8 @@ The observer never supplies permission, adds a grant or changes a prompt.
 The [frozen trial](decision-evaluation/final.md) explains why assessments
 must remain observational. The [offline calibration check](decision-evaluation/calibration.md)
 compares raw Snap eligibility probabilities with the independent labels.
+For the decomposed strategy, [review overlapping flags](decision-evaluation/questions.md)
+to see which questions missed their cutoffs together.
 
 ### Enable a bounded sample
 
