@@ -1,4 +1,4 @@
-//! Converts client-visible Verona events to ACP v1 session updates (#287).
+//! Converts client-visible Verona events to ACP v1 session updates (#287, #701).
 
 use serde_json::{Value, json};
 use std::{
@@ -10,8 +10,8 @@ use verona_model::id::{InvocationId, Seq};
 use verona_protocol::{
     command::InputPart,
     event::{
-        ClientEvent, Durable, Ephemeral, OutputPart, Rendering, ToolCallStatus, ToolContent,
-        ToolOutput,
+        ClientEvent, Durable, Ephemeral, ErrorInfo, OutputPart, Rendering, ToolCallStatus,
+        ToolContent, ToolOutput,
     },
 };
 
@@ -21,7 +21,8 @@ pub(crate) struct Events {
     pub(crate) after: Seq,
     preview: BTreeMap<(InvocationId, u32), String>,
     tools: BTreeSet<String>,
-    finished: BTreeSet<InvocationId>,
+    // Internal invocations and completed live replies emit no further text.
+    silent: BTreeSet<InvocationId>,
     previews_paused: bool,
 }
 
@@ -44,9 +45,24 @@ impl Events {
         })
     }
 
-    pub(crate) fn map(&mut self, event: &ClientEvent, cwd: &Path, history: bool) -> Vec<Value> {
-        match event {
+    pub(crate) fn map(
+        &mut self,
+        event: &ClientEvent,
+        cwd: &Path,
+        history: bool,
+        internal: impl FnOnce(Seq, InvocationId, &str) -> Result<bool, ErrorInfo>,
+    ) -> Result<Vec<Value>, ErrorInfo> {
+        Ok(match event {
             ClientEvent::Durable(frame) if frame.seq > self.after => {
+                // The start can arrive on one feed and the finish during
+                // catch-up on another. Keep the decision with this cursor.
+                if let Durable::InvocationStarted {
+                    invocation, role, ..
+                } = &frame.event
+                    && internal(frame.seq, *invocation, role)?
+                {
+                    self.silent.insert(*invocation);
+                }
                 self.after = frame.seq;
                 self.durable(&frame.event, cwd, history)
             }
@@ -60,7 +76,7 @@ impl Events {
                     invocation,
                     index,
                     part: OutputPart::Text { text },
-                } if !text.is_empty() && !self.finished.contains(invocation) => {
+                } if !text.is_empty() && !self.silent.contains(invocation) => {
                     self.preview
                         .entry((*invocation, *index))
                         .or_default()
@@ -70,7 +86,7 @@ impl Events {
                 _ => vec![],
             },
             _ => vec![],
-        }
+        })
     }
 
     fn finish_output(&mut self, invocation: InvocationId, output: &[OutputPart]) -> Vec<Value> {
@@ -93,9 +109,12 @@ impl Events {
             Durable::InvocationFinished {
                 invocation, output, ..
             } => {
+                if self.silent.contains(invocation) {
+                    return vec![];
+                }
                 // Finite catch-up can run ahead of buffered live previews.
                 if !history {
-                    self.finished.insert(*invocation);
+                    self.silent.insert(*invocation);
                 }
                 self.finish_output(*invocation, output)
             }
@@ -280,7 +299,7 @@ mod tests {
     use proptest::prelude::*;
     use verona_model::id::{IdGen, SequentialIdGen};
     use verona_protocol::event::{
-        DurableEvent, EphemeralEvent, FileDiff, InvocationOutcome, StopReason, Usage,
+        DurableEvent, EphemeralEvent, ErrorKind, FileDiff, InvocationOutcome, StopReason, Usage,
     };
 
     fn text(updates: Vec<Value>) -> String {
@@ -293,37 +312,102 @@ mod tests {
             .collect()
     }
 
+    fn started(invocation: InvocationId) -> Durable {
+        Durable::InvocationStarted {
+            invocation,
+            attempt: None,
+            role: "compaction".into(),
+            provider: "fixture".into(),
+            model: "same".into(),
+            effort: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_lookup_keeps_the_cursor_before_the_start() {
+        let ids = SequentialIdGen::new();
+        let start = ClientEvent::Durable(DurableEvent::new(
+            ids.next_id(),
+            Seq::new(1),
+            ids.next_id(),
+            0,
+            started(ids.next_id()),
+        ));
+        let mut events = Events::default();
+        let cwd = Path::new("/project");
+        let error = ErrorInfo::new(ErrorKind::Storage, "failed read");
+        assert_eq!(
+            events.map(&start, cwd, false, |_, _, _| Err(error.clone())),
+            Err(error)
+        );
+        assert_eq!(events.after, Seq::ZERO);
+        events.map(&start, cwd, false, |_, _, _| Ok(true)).unwrap();
+        assert_eq!(events.after, Seq::new(1));
+        events
+            .map(&start, cwd, false, |_, _, _| panic!("repeated lookup"))
+            .unwrap();
+    }
+
     proptest! {
         #[test]
-        fn interleaved_live_prefix_and_replay_show_each_character_once(parts in prop::collection::vec(".{0,16}", 1..12), before in 0_usize..19) {
+        fn interleaved_live_prefix_and_replay_show_each_public_character_once(
+            parts in prop::collection::vec(".{0,16}", 1..12),
+            before in 0_usize..19,
+            gap in any::<bool>(),
+            internal in any::<bool>(),
+        ) {
             let ids = SequentialIdGen::new();
             let session = ids.next_id();
-            let invocation=ids.next_id();
-            let mut events=Events::default();
-            let mut shown=String::new();
-            for part in parts.iter().take(before) {
-                let preview=ClientEvent::Ephemeral(EphemeralEvent::new(session,Ephemeral::TextDelta{ invocation,index:0,text:part.clone() }));
-                shown+=&text(events.map(&preview,Path::new("/project"),false));
+            let invocation = ids.next_id();
+            let render = |events: &mut Events, event: &ClientEvent, history| {
+                text(events.map(event, Path::new("/project"), history, |seq, id, role| {
+                    assert_eq!((seq, id, role), (Seq::new(1), invocation, "compaction"));
+                    Ok(internal)
+                }).unwrap())
+            };
+            let start = ClientEvent::Durable(DurableEvent::new(
+                session, Seq::new(1), ids.next_id(), 0, started(invocation),
+            ));
+            let previews: Vec<_> = parts.iter().enumerate().map(|(index, part)| {
+                let event = if index == 0 {
+                    Ephemeral::BlockStarted {
+                        invocation, index: 0, part: OutputPart::Text { text: part.clone() },
+                    }
+                } else {
+                    Ephemeral::TextDelta { invocation, index: 0, text: part.clone() }
+                };
+                ClientEvent::Ephemeral(EphemeralEvent::new(session, event))
+            }).collect();
+            let full = parts.concat();
+            let finish = ClientEvent::Durable(DurableEvent::new(
+                session, Seq::new(9), ids.next_id(), 0, Durable::InvocationFinished {
+                    invocation, outcome: InvocationOutcome::Completed { stop: StopReason::EndTurn },
+                    output: vec![OutputPart::Text { text: full.clone() }], usage: Usage::default(),
+                },
+            ));
+            let mut live = Events::default();
+            let mut shown = render(&mut live, &start, false);
+            for preview in previews.iter().take(before) {
+                shown += &render(&mut live, preview, false);
             }
-            // A slow reader can miss an interior delta, then see a later one.
-            // Until replay fills the gap, none of those trailing deltas is authoritative.
-            events.pause_previews();
-            for part in parts.iter().skip(before.saturating_add(1)) {
-                let preview=ClientEvent::Ephemeral(EphemeralEvent::new(session,Ephemeral::TextDelta{ invocation,index:0,text:part.clone() }));
-                shown+=&text(events.map(&preview,Path::new("/project"),false));
+            // A reader can miss a delta, or catch-up can overtake buffered previews.
+            if gap {
+                live.pause_previews();
+                for preview in previews.iter().skip(before + 1) {
+                    shown += &render(&mut live, preview, false);
+                }
             }
-            let full=parts.concat();
-            let finished=ClientEvent::Durable(DurableEvent::new(session,Seq::new(9),ids.next_id(),0,Durable::InvocationFinished{
-                invocation,outcome:InvocationOutcome::Completed{stop:StopReason::EndTurn},output:vec![OutputPart::Text{text:full.clone()}],usage:Usage::default(),
-            }));
-            shown+=&text(events.map(&finished,Path::new("/project"),false));
-            shown+=&text(events.map(&finished,Path::new("/project"),false));
-            for part in parts.iter().skip(before) {
-                let delayed=ClientEvent::Ephemeral(EphemeralEvent::new(session,Ephemeral::TextDelta{ invocation,index:0,text:part.clone() }));
-                shown+=&text(events.map(&delayed,Path::new("/project"),false));
+            shown += &render(&mut live, &finish, false);
+            shown += &render(&mut live, &finish, false);
+            for preview in previews.iter().skip(before) {
+                shown += &render(&mut live, preview, false);
             }
-            prop_assert_eq!(shown.as_str(), full.as_str());
-            prop_assert_eq!(text(Events::default().map(&finished,Path::new("/project"),true)),full);
+            let expected = if internal { "" } else { &full };
+            prop_assert_eq!(shown, expected);
+            let mut loaded = Events::default();
+            let replay = render(&mut loaded, &start, true) + &render(&mut loaded, &finish, true);
+            prop_assert_eq!(replay, expected);
+            prop_assert_eq!((live.after, loaded.after), (Seq::new(9), Seq::new(9)));
         }
     }
 

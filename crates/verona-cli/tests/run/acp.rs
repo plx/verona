@@ -1,4 +1,6 @@
 //! Editor protocol exercised through the installed CLI invocation (#287).
+#[path = "acp_compaction.rs"]
+mod compaction;
 #[path = "acp_mcp.rs"]
 mod mcp;
 use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response, response_with};
@@ -59,6 +61,12 @@ impl Editor {
     }
 
     async fn until(&mut self, test: impl Fn(&Value) -> bool) -> Value {
+        let frame = self.until_or_error(test).await;
+        assert!(frame.get("error").is_none(), "{frame}");
+        frame
+    }
+
+    async fn until_or_error(&mut self, test: impl Fn(&Value) -> bool) -> Value {
         timeout(Duration::from_secs(20), async {
             loop {
                 let line = self
@@ -68,11 +76,10 @@ impl Editor {
                     .expect("read agent stdout")
                     .expect("agent closed");
                 let frame: Value = serde_json::from_str(&line).expect("ACP stdout is JSON-RPC");
-                assert!(frame.get("error").is_none(), "{frame}");
                 if frame["method"] == "session/update" {
                     self.updates.push(frame["params"]["update"].clone());
                 }
-                if test(&frame) {
+                if test(&frame) || frame.get("error").is_some() {
                     return frame;
                 }
             }

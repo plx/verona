@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
-use verona_model::id::{IdGen, RevisionId, Seq, SessionId, SystemIdGen};
+use verona_model::id::{IdGen, InvocationId, RevisionId, Seq, SessionId, SystemIdGen};
 use verona_protocol::{
     command::{ClientCommand, Command, InputPart},
     event::{ErrorInfo, ErrorKind},
@@ -96,6 +96,23 @@ pub trait SessionHost: WireEngine + 'static {
         &self,
         request: Subscribe,
     ) -> std::result::Result<Subscription<Self::Session>, ErrorInfo>;
+
+    /// Reports whether an invocation produces internal text. Called at its
+    /// recorded start, before any text is shown, for both live and loaded turns.
+    /// Hosts without internal invocations can use the default.
+    ///
+    /// # Errors
+    ///
+    /// Returns a read error if the recorded input cannot be inspected.
+    fn internal_output(
+        &self,
+        _session: &Self::Session,
+        _through: Seq,
+        _invocation: InvocationId,
+        _role: &str,
+    ) -> std::result::Result<bool, ErrorInfo> {
+        Ok(false)
+    }
 
     /// Resolves prompt attachments and durably accepts the message. Returns false
     /// when the client cancels during preparation, before the message is submitted.
@@ -214,7 +231,7 @@ impl<H: SessionHost> Project<H> {
         let id = handle.id();
         if load {
             let mut events = events::Events::default();
-            self.replay(peer, id, &mut events, true).await?;
+            self.replay(peer, &handle, &mut events, true).await?;
             let position = self.host.position(&handle).map_err(engine_error)?;
             send_revision(peer, id, position.revision).await?;
         }
@@ -249,21 +266,21 @@ impl<H: SessionHost> Project<H> {
     async fn replay(
         &self,
         peer: &Peer,
-        id: SessionId,
+        session: &H::Session,
         events: &mut events::Events,
         history: bool,
     ) -> Result<()> {
         let mut feed = self
             .host
             .history(Subscribe {
-                session: id,
+                session: session.id(),
                 after: events.after,
             })
             .map_err(engine_error)?
             .feed;
         while let Some(item) = feed.next().await {
             if let FeedItem::Event(event) = item.map_err(engine_error)? {
-                self.publish(peer, id, events, &event, history).await?;
+                self.publish(peer, session, events, &event, history).await?;
             }
         }
         Ok(())
@@ -272,13 +289,18 @@ impl<H: SessionHost> Project<H> {
     async fn publish(
         &self,
         peer: &Peer,
-        id: SessionId,
+        session: &H::Session,
         events: &mut events::Events,
         event: &verona_protocol::event::ClientEvent,
         history: bool,
     ) -> Result<()> {
-        for update in events.map(event, &self.cwd, history) {
-            peer.update(id, update).await?;
+        let updates = events
+            .map(event, &self.cwd, history, |seq, invocation, role| {
+                self.host.internal_output(session, seq, invocation, role)
+            })
+            .map_err(engine_error)?;
+        for update in updates {
+            peer.update(session.id(), update).await?;
         }
         Ok(())
     }

@@ -833,6 +833,8 @@ A Zed custom agent entry for one checkout can look like this. Replace both examp
 
 The adapter accepts ACP v1 text, images and resource links. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes and context revision IDs appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
 
+When context pressure triggers compaction, the handoff stays in the recorded invocation history. The editor shows the conversation without the internal summary, both during the turn and when you reopen the session.
+
 Verona uses its configured workspace, system instructions and provider credentials. An editor can add stdio MCP servers to a session with `mcpServers` on `session/new` and `session/load`. Leave the array empty to use just the configured tools. Each client server runs a program in the project directory, so review the editor's server settings and approve that checkout with `verona trust -C /path/to/project --yes` first.
 
 For example, an editor can send this `mcpServers` value to make a notes server's `search` tool available as `mcp__notes__search`.
