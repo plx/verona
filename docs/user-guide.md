@@ -327,6 +327,8 @@ During a live session, Verona reuses up to 4,096 token counts for unchanged text
 
 Before dispatch, Verona compares the estimated request size with the resolved model’s input budget. When the request exceeds that budget, the `compaction` role receives bounded excerpts of earlier work and the current user focus. Verona records the role’s answer in a new epoch, carries anchored inputs verbatim, and continues open scopes with successor attempts. Attempt-scoped grants expire at their original boundary.
 
+The focus comes from the latest retained message sent by the user. A later reminder or message from another session travels with the rebuilt context without changing that focus. If no user input is present, Verona records a neutral instruction to continue the task and omits the user excerpt.
+
 The journal records the pressure measurement, policy version, estimated rebill and entry IDs behind each summary. Use `verona inspect --session <id> diff revisions <before> <after>` to see which entries an authored summary replaced. An input too large to carry, or a compaction role that cannot produce a fitting text handoff, stops the turn and leaves the previous working context available.
 
 ### Find and load deferred tools
@@ -666,6 +668,7 @@ you can later compare that state with a newer one.
 let then = reader.state_at(view.as_of_seq)?;
 let end = reader.head()?;
 let changes = reader.events(view.as_of_seq, end)?;
+let transcript = reader.transcript(view.as_of_seq, end)?;
 let now = reader.state_at(end)?;
 ```
 
@@ -673,7 +676,15 @@ The event list starts just after the preview and includes the event at
 `end`. It contains the recorded envelopes, including internal facts and
 unrecognized versions. Treat them as private session data. Use
 `verona_model::id::Seq::ZERO` as the lower bound to start at the first
-event. Equal bounds return an empty list. A state needs a committed
+event.
+
+The transcript uses the same bounds. It shows durable client events,
+including earlier tool activity that has since left the context. Live
+previews are excluded. A range containing only internal records returns
+an empty transcript immediately, even with the writer still open.
+When reading in pages, use the upper bound as the next cursor.
+
+Equal bounds return an empty list. A state needs a committed
 position starting at 1. Reversed ranges and positions beyond the current
 head return errors. These reads do not restart work or change the session.
 
@@ -777,6 +788,18 @@ For example, an editor can send this `mcpServers` value to make a notes server's
 Use an absolute executable path, separate arguments and an array of environment entries with `name` and `value` fields. Verona strips host provider credential variables, including configured aliases. Server names must be unique and must not conflict with configured servers. The normal tool permission rules apply. HTTP and SSE transports are unavailable over ACP.
 
 The server runs only for the session that requested it. Verona saves the tool definitions in the session's fixed preamble and keeps launch arguments and environment values out of the journal. On a fresh connection, supply the servers again with the same tool definitions to resume the session. Start a new session to change the tool set.
+
+### Steer one turn from Rust
+
+Get a handle with `AgentLoop::steering()` before starting `run()`. A
+successful `send` returns the ID of a recorded message. It may reach the
+model in a later invocation. A successful `interrupt` acknowledges the
+recorded request. Await the run to know when cleanup has finished.
+
+A handle belongs to one run. If the writer finishes while a request is
+in flight, the caller receives the writer’s recorded result or
+`SteeringError::RunEnded` if the writer never took the request. Get a
+fresh handle for the next run. Earlier handles never forward work to it.
 
 ### Manage and transfer sessions from Rust
 
