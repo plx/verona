@@ -1,4 +1,4 @@
-//! Complete scripted sessions driven by client commands alone (#116).
+//! Complete scripted sessions driven by client commands alone (#116, #693).
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -362,6 +362,29 @@ async fn independent_engines_respect_the_writer_lease_and_reuse_the_original_sta
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn rejecting_a_sealed_session_returns_its_writer_lease_without_appending() {
+    let f = Fixture::new();
+    let engine = f.builder(Script::new()).build();
+    let owner = engine.open(start()).unwrap();
+    let id = owner.id();
+    let reader = owner.reader();
+    let store = ProjectStore::open(f.0.join("data"), Arc::new(ModelIndexer)).unwrap();
+    drop(owner);
+    store.archive_session(id, reader.head().unwrap()).unwrap();
+    let sealed = reader.head().unwrap();
+    let error = engine
+        .open(ClientCommand::new(
+            "resume-sealed",
+            Command::ResumeSession { session: id },
+        ))
+        .unwrap_err();
+    assert_eq!(error.error.kind, ErrorKind::InvalidCommand);
+    assert!(error.error.message.contains("sealed"));
+    let _lease = store.reserve_session(id).unwrap();
+    assert_eq!(reader.head().unwrap(), sealed);
 }
 
 #[tokio::test]
@@ -926,5 +949,7 @@ mod archive;
 mod bundle;
 #[path = "engine_api/commands.rs"]
 mod commands;
+#[path = "engine_api/proposals.rs"]
+mod proposals;
 #[path = "engine_api/scoped_skills.rs"]
 mod scoped_skills;

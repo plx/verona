@@ -4,6 +4,9 @@
 //! after the command's journal append. Input entries are added between
 //! complete provider protocol groups, including after reopening a session.
 
+#[cfg(test)]
+mod retirement;
+
 use std::future::Future;
 
 use tokio::sync::{mpsc, oneshot};
@@ -125,7 +128,7 @@ impl Steering {
             })
             .await
             .map_err(|_| SteeringError::RunEnded)?;
-        rx.await.map_err(|_| SteeringError::RunEnded)
+        self.acknowledgement(rx).await
     }
 
     async fn request<T>(
@@ -141,7 +144,21 @@ impl Steering {
             })
             .await
             .map_err(|_| SteeringError::RunEnded)?;
-        response.await.map_err(|_| SteeringError::RunEnded)?
+        self.acknowledgement(response).await?
+    }
+
+    async fn acknowledgement<T>(
+        &self,
+        mut response: oneshot::Receiver<T>,
+    ) -> Result<T, SteeringError> {
+        // A reserved send can land after RunInput's final drain. The queued
+        // command then keeps its own reply sender alive. All actions reply
+        // synchronously in apply(), so once the receiver is gone we can
+        // check for a racing reply without waiting for other handles to drop.
+        tokio::select! {
+            reply = &mut response => reply.map_err(|_| SteeringError::RunEnded),
+            () = self.0.closed() => response.try_recv().map_err(|_| SteeringError::RunEnded),
+        }
     }
 }
 
