@@ -2,6 +2,7 @@
 
 mod backup;
 mod notifications;
+mod ui_test;
 
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
@@ -10,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use verona_decision::eval::{
-    Corpus, Split,
+    Assignment, Case, Corpus, Sample, Split,
     run::{Plan, Selection},
 };
 
@@ -231,6 +232,30 @@ fn run(mode: &str, corpus: &Path, plan: &Path, log: &Path, confirm: Option<&str>
     Ok(report)
 }
 
+// Keep earlier assignments intact when appending new synthetic alternatives.
+fn extend_challenge(
+    base: &Corpus,
+    version: &str,
+    proposals: impl IntoIterator<Item = Case>,
+) -> Result<Corpus> {
+    let mut manifest = base.manifest().clone();
+    manifest.corpus_version = version.into();
+    let mut cases: Vec<_> = base.entries().map(|(case, _)| case.clone()).collect();
+    for case in proposals {
+        manifest.entries.push(Assignment {
+            case_id: case.id.clone(),
+            family_id: case.family_id.clone(),
+            input_hash: case.input.fingerprint()?,
+            split: Split::Development,
+            sample: Sample::Challenge,
+        });
+        cases.push(case);
+    }
+    let corpus = Corpus::new(manifest, cases)?;
+    corpus.check_public()?;
+    Ok(corpus)
+}
+
 fn require_development(corpus: &Corpus, plan: &Plan) -> Result<()> {
     ensure!(
         plan.split == Split::Development
@@ -259,7 +284,7 @@ fn run_challenge(dir: &Path, corpus: &Corpus, plan: &Plan, freeze: &str) -> Resu
         .output()?;
     ensure!(frozen.status.success(), "challenge freeze failed");
     let receipt: Value = serde_json::from_slice(&frozen.stdout)?;
-    assert_eq!(receipt["freeze"], freeze);
+    ensure!(receipt["freeze"] == freeze, "unexpected challenge freeze");
     assert_eq!(
         receipt["experiments"],
         plan.cases.len() * plan.policies.len()
@@ -269,7 +294,42 @@ fn run_challenge(dir: &Path, corpus: &Corpus, plan: &Plan, freeze: &str) -> Resu
     let replay = run("replay", &cases, &settings, &log, Some(freeze))?;
     assert_eq!(replay["cases"], scripted["cases"]);
     assert_eq!(replay["groups"], scripted["groups"]);
+    check_packets(&log, corpus, &replay)?;
     Ok(replay)
+}
+
+// Verify the actual reservations against the exact pre-action inputs. Labels
+// and outcomes must stay out of the packet, including for scripted answers.
+fn check_packets(log: &Path, corpus: &Corpus, report: &Value) -> Result<()> {
+    let mut inputs = BTreeMap::new();
+    for row in report["cases"].as_array().context("missing case scores")? {
+        let (case, _) = corpus
+            .entries()
+            .find(|(c, _)| row["case_id"] == c.id)
+            .context("unknown challenge case")?;
+        let id = row["id"].as_str().context("missing experiment ID")?;
+        ensure!(inputs.insert(id, case).is_none(), "duplicate experiment");
+    }
+    for line in fs::read_to_string(log)?.lines() {
+        let record: Value = serde_json::from_str(line)?;
+        let event = &record["event"];
+        if event["record"] == "reserved" {
+            let id = event["id"].as_str().context("missing reservation ID")?;
+            let case = inputs.remove(id).context("unexpected reservation")?;
+            assert_eq!(event["identity"]["case_id"], case.id);
+            let sections = event["state"]["sections"]
+                .as_array()
+                .context("missing sections")?;
+            ensure!(sections.len() == 1, "expected just the pre-action packet");
+            let body = sections[0]["body"].as_str().context("missing packet")?;
+            assert_eq!(
+                serde_json::from_str::<Value>(body)?,
+                serde_json::to_value(&case.input)?
+            );
+        }
+    }
+    assert!(inputs.is_empty());
+    Ok(())
 }
 
 pub(super) fn scripted() -> Result<Value> {
