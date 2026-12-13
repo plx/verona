@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from confidence import confidence_groups
 from questions import question_report
 
 HERE = Path(__file__).resolve().parent
@@ -193,6 +194,26 @@ def calibration_groups(rows, observations):
     return result
 
 
+def checkpoints(data):
+    """Read the CLI-verified prefix and retain all observed status counts (#713)."""
+    observations, runs = {}, []
+    statuses = collections.Counter()
+    # Ledger::open ignores an unterminated tail, even a complete JSON value.
+    for line in data.split(b"\n")[:-1]:
+        event = json.loads(line)["event"]
+        if event["record"] == "run":
+            runs.append({"started_ms": event["started_ms"], "limits": event["limits"]})
+        elif event["record"] == "reserved":
+            # A retry supersedes a skip. Until it finishes, the CLI reports
+            # an uncertain result and we have no final observation to join.
+            observations.pop(event["id"], None)
+        elif event["record"] == "observed":
+            obs = event["observation"]
+            observations[obs["id"]] = obs
+            statuses[obs["status"]] += 1
+    return observations, runs, statuses
+
+
 def replay(binary, source, target):
     target.mkdir(parents=True, exist_ok=True)
     data = gzip.decompress((source / "observations.jsonl.gz").read_bytes())
@@ -201,18 +222,7 @@ def replay(binary, source, target):
         log.write_bytes(data)
         report = run_cli(binary, source, target, log)
 
-    # The runner verifies checksums and scores the final state of each trial.
-    # Keep earlier budget skips visible separately from final denominators.
-    observations, runs = {}, []
-    statuses = collections.Counter()
-    for line in data.splitlines():
-        event = json.loads(line)["event"]
-        if event["record"] == "run":
-            runs.append({"started_ms": event["started_ms"], "limits": event["limits"]})
-        if event["record"] == "observed":
-            obs = event["observation"]
-            observations[obs["id"]] = obs
-            statuses[obs["status"]] += 1
+    observations, runs, statuses = checkpoints(data)
     selected = {c["case_id"] for c in report["cases"]}
     inputs = {c["id"]: c for c in read(CORPUS)["cases"] if c["id"] in selected}
     case_table(target, report["cases"], observations, inputs)
@@ -246,6 +256,11 @@ def replay(binary, source, target):
     }
     (target / "questions.json").write_text(
         json.dumps({**diagnostics, **question_report(report)}, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    (target / "confidence.json").write_text(
+        json.dumps({**diagnostics, "groups": confidence_groups(report, observations)},
+                   indent=2, allow_nan=False) + "\n",
         encoding="utf-8",
     )
     diagnostics["direct_eligibility"] = calibration_groups(report["cases"], observations)
