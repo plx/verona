@@ -399,6 +399,8 @@ Use `ChildSession::handle` to follow the child's ordinary events and answer its 
 
 Call `ChildSession::join` to deliver the outcome to the parent's inbox and obtain the child's status, final text, structured output when applicable, and result message ID. Once the child finishes a turn, it records its outcome locally. Reopening and joining the same task delivers the original reply once. A writer crash before the outcome was recorded can leave its status unknown.
 
+If the last allowed turn produces a compaction handoff or calls a local tool, `join` and `child_wait` report the stop reason with empty final text. The handoff and any tool narration stay in the child's history. A final answer that reaches a budget limit still accompanies the stop reason.
+
 `EngineBuilder::child_limits` sets the maximum depth below a root and the number of distinct children a parent can start over its lifetime. The defaults are four levels and eight immediate children. Either cap can disable spawning when set to zero.
 
 ## Resume after a writer stops
