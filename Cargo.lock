@@ -7456,6 +7456,7 @@ dependencies = [
  "tokio",
  "verona-model",
  "verona-provider",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8159,6 +8160,7 @@ dependencies = [
  "verona-content",
  "verona-provider",
  "verona-provider-anthropic",
+ "verona-types",
  "wiremock",
 ]
 

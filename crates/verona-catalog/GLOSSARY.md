@@ -41,14 +41,13 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-core/src/loop.rs`), so a refresh never changes a running
   session's catalog. `Loaded::version` is their `ObjectRef`.
 - **Base model id**: `base_model_id`
-  (`crates/verona-catalog/src/anthropic.rs`), a Claude model id without its
-  platform prefix, `@` or `:` version, `-v<n>` suffix and date suffix. Other
-  code parses the same names its own way: `ModelFamily::for_model_id`,
-  `ClaudeEstimator::for_model` (`crates/verona-tokens/src/ctok.rs`) and
+  (`crates/verona-catalog/src/anthropic.rs`), the base id that
+  [`ModelIdParts`](../../GLOSSARY.md#model-id-and-model-family) reads: the
+  model id without its routing prefix, platform prefix, or a Claude id's
+  date, `-latest` alias or Bedrock version. The capability tables key on it.
   Vertex's `Publisher::for_model`
-  (`crates/verona-provider-cloud/src/vertex/endpoint.rs`). A Bedrock profile
-  such as `us.anthropic.claude-sonnet-4-6` gets no family at all. #786 plans
-  one grammar.
+  (`crates/verona-provider-cloud/src/vertex/endpoint.rs`) still checks a
+  Vertex id's form by hand.
 - **Reasoning capabilities**: `Reasoning`, with `ThinkingModes` and
   `EffortLevels` (`crates/verona-catalog/src/anthropic.rs`), the Messages
   thinking and effort settings each Claude generation accepts. #778 merges

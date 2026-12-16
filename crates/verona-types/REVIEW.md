@@ -32,3 +32,7 @@ to `verona-types`.
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)
+- A change to `ModelIdParts` (`src/model_id.rs`) changes how the catalog,
+  the family selection and the Claude tokenizer read every model id. Its
+  table test keeps a row for each provider's form, and a grammar change
+  says in the PR which ids now parse differently.

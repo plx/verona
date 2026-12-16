@@ -258,7 +258,7 @@ gpt = "patch"
 claude = "exact-replace"
 ```
 
-A more specific family such as `claude-opus` overrides `claude`. The longest matching family takes precedence over `default`. A patch can add, update, move or delete multiple files. Protected paths and permission rules apply to every source and destination. Read existing files before patching them.
+A family matches the model ID on a hyphen boundary after any provider prefix, such as `openai/`, and any platform prefix, such as the `us.anthropic.` of the Bedrock inference profile `us.anthropic.claude-sonnet-4-6`, so `claude` applies to that profile too. A more specific family such as `claude-opus` overrides `claude`. The longest matching family takes precedence over `default`. A patch can add, update, move or delete multiple files. Protected paths and permission rules apply to every source and destination. Read existing files before patching them.
 
 ## Anthropic prompt cache
 

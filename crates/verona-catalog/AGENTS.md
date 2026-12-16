@@ -13,10 +13,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Model ids are parsed by one grammar. Today `base_model_id`,
-  `bedrock::claude`, `ModelFamily::for_model_id` and `verona-tokens`'
-  `ClaudeEstimator::for_model` each parse their own way, so
-  `us.anthropic.claude-sonnet-4-6` gets no family (#786).
+- Model ids are parsed by one grammar, `verona_types::ModelIdParts`. Read
+  a prefix, base id, line, version or date through it, never by slicing
+  the id.
 - `bedrock::claude` never infers or replaces a Bedrock inference profile.
 - `Catalog::thaw` reads every catalog a session has frozen. A PR that
   changes the serde form of `Model` says whether `Catalog::freeze` output

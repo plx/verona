@@ -57,5 +57,15 @@
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value. The
 //! workspace's secret type arrives with #755.
+//!
+//! # Model ids
+//!
+//! [`ModelIdParts`] is the one parser of provider model ids. It splits an id
+//! into its routing prefix, platform prefix, base id and suffix, and a Claude
+//! id's name into its model line, version and date ([`ClaudeParts`]). Code
+//! that needs a part of a model id calls it rather than slicing the text.
 
+mod model_id;
 mod newtype;
+
+pub use model_id::{ClaudeParts, ModelIdParts};
