@@ -776,3 +776,53 @@ async fn google_managed_claude_requires_inline_media_in_messages_and_results() {
     );
     assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn the_dialect_and_extras_key_follow_the_publisher() {
+    let server = MockServer::start().await;
+    let client = local(&server, Rotating::default());
+    let id = client.info().id;
+    for (model, dialect, key) in [
+        (CLAUDE, WireDialect::Messages, "anthropic"),
+        (
+            "claude-opus-4-1@20250805",
+            WireDialect::Messages,
+            "anthropic",
+        ),
+        (GEMINI, WireDialect::Gemini, "vertex"),
+    ] {
+        let found = client.dialect(&ModelId::new(model));
+        assert_eq!(found, dialect, "{model}");
+        assert_eq!(found.extras_key(&id), key, "{model}");
+    }
+
+    // The Anthropic lowerer sends unrecognized extras as top-level fields.
+    let key = client.dialect(&ModelId::new(CLAUDE)).extras_key(&id);
+    let mut request = question(CLAUDE);
+    request
+        .extras
+        .entry(key.to_owned())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    let (_, body) = prepare(&client, &request);
+    assert_eq!(body["temperature"], 0.25);
+
+    // The adapter id is not a Messages namespace.
+    let mut request = question(CLAUDE);
+    request
+        .extras
+        .entry(id.clone())
+        .or_default()
+        .insert("temperature".into(), json!(0.25));
+    assert!(matches!(
+        client.lower(&request),
+        Err(LowerError::Unsupported { .. })
+    ));
+    assert!(
+        server
+            .received_requests()
+            .await
+            .expect("no dispatch")
+            .is_empty()
+    );
+}

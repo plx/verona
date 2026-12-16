@@ -81,7 +81,7 @@ use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource
 use verona_credentials::secret::{ApiKey, ExposeSecret};
 use verona_provider::adapter::{
     AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-    ProviderStream, Secret,
+    ProviderStream, Secret, WireDialect,
 };
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
@@ -281,6 +281,10 @@ impl ProviderAdapter for AnthropicClient {
 
     fn info(&self) -> AdapterInfo {
         lower::adapter_info()
+    }
+
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Messages
     }
 
     /// What every current Claude model supports through the Messages API:
@@ -491,5 +495,8 @@ mod tests {
         assert!(capabilities.reasoning && capabilities.images && capabilities.documents);
         assert!(capabilities.parallel_tool_calls);
         assert_eq!(client.info(), lower::adapter_info());
+        let dialect = client.dialect(&"claude-opus-5-5".into());
+        assert_eq!(dialect, WireDialect::Messages);
+        assert_eq!(dialect.extras_key(&client.info().id), lower::PROVIDER);
     }
 }

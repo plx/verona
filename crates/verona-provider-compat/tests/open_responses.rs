@@ -7,7 +7,9 @@ use verona_content::{
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
+    adapter::{
+        CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret, WireDialect,
+    },
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
@@ -86,6 +88,9 @@ fn portable_history_preserves_roles_and_uses_only_the_deployments_options() {
         "Discover",
         json!({"type":"object"}),
     ));
+    let dialect = client.dialect(&request.model);
+    assert_eq!(dialect, WireDialect::Responses);
+    assert_eq!(dialect.extras_key(&client.info().id), "lab");
     let frozen = client.lower(&request).unwrap();
     assert_eq!(frozen.unaccounted_sources(&request).len(), 0);
     let wire = body(&frozen);

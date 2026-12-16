@@ -1009,7 +1009,7 @@ fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
     let responses_body = with_input(&s, |input, materializer| {
         let prepared = prepare(
             input,
-            &materializer.with_adapter(&responses.info().id),
+            &materializer.with_dialect(responses.dialect(&input.config.model)),
             &NoHooks,
             &responses,
             s.store(),
@@ -1029,6 +1029,51 @@ fn scopes_choose_the_protocol_of_the_recorded_invocation_after_reopening() {
             .any(|item| item["type"] == "function_call_output" && item["call_id"] == "a")
     );
     assert!(!responses_body.to_string().contains("cached account"));
+}
+
+#[test]
+fn live_rules_follow_the_adapter_dialect_rather_than_its_id() {
+    use verona_provider::adapter::{AdapterInfo, ProviderAdapter};
+    use verona_provider::request::ModelId;
+    use verona_testkit::scripted::{Script, ScriptedProvider};
+
+    // Responses pairs a call with its output anywhere later in the input.
+    // Messages needs the result in the user turn right after the call.
+    let mut s = session();
+    let group = s.next_id();
+    let call = Item::assistant(vec![ToolCallBlock::new("a", "read", json!({})).into()]);
+    let batch = vec![
+        content(&s, &call, Some(group)),
+        content(
+            &s,
+            &Item::text(Role::User, "Message before the completed result"),
+            None,
+        ),
+        content(&s, &answer("a", "finished"), Some(group)),
+    ];
+    append_items(&mut s, batch);
+    let entries = s.state().context.head().unwrap().entries();
+    let model = ModelId::new("team-chat");
+    for (id, dialect, complete) in [
+        ("azure.r.d", WireDialect::Responses, true),
+        ("bedrock", WireDialect::Messages, false),
+    ] {
+        let adapter = ScriptedProvider::new(
+            Script::new()
+                .adapter_info(AdapterInfo::new(id, "test"))
+                .dialect(dialect),
+        );
+        let rules = StoreMaterializer::new(s.store())
+            .with_state(s.state())
+            .with_dialect(adapter.dialect(&model))
+            .cut_rules();
+        assert_eq!(rules.group_complete(group, &entries), complete, "{id}");
+    }
+
+    // Until invocations record their dialect, replay keeps the id rule.
+    assert_eq!(recorded_dialect("openai"), WireDialect::Responses);
+    assert_eq!(recorded_dialect("azure.r.d"), WireDialect::Messages);
+    assert_eq!(recorded_dialect("anthropic"), WireDialect::Messages);
 }
 
 #[test]

@@ -14,7 +14,7 @@ use thiserror::Error;
 use verona_provider::{
     adapter::{
         AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        ProviderStream, WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError},
@@ -291,6 +291,9 @@ impl ProviderAdapter for OpenAiClient {
 
     fn info(&self) -> AdapterInfo {
         lower::adapter_info()
+    }
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Responses
     }
     fn capabilities(&self, model: &ModelId) -> Capabilities {
         Capabilities {
