@@ -1,7 +1,8 @@
 //! The shared HTTP client every provider adapter sends requests through.
 //!
-//! Owned by #53 (HTTP client and retry mechanics). The constructor options
-//! and `BlockingHttpClient` are owned by #749 (one client policy).
+//! Owned by #53 (HTTP client and retry mechanics). The constructor options,
+//! `BlockingHttpClient` and the bounded body reader are owned by #749 (one
+//! client policy).
 //!
 //! [`HttpClient`] wraps one [`reqwest::Client`] built from an [`HttpConfig`]:
 //! rustls for TLS, a connect timeout, the proxy choice, and a
@@ -22,6 +23,11 @@
 //! status becomes [`HttpError::Status`], with the `retry-after` hint and the
 //! `x-should-retry` header already parsed, so [`crate::retry`] can classify it
 //! through [`Retryable`].
+//!
+//! A success body is read whole only up to a limit the caller chooses
+//! ([`HttpResponse::bytes_limited`] and [`HttpResponse::text_limited`]), which
+//! fail with [`BodyError::TooLarge`] rather than buffer an unbounded body. A
+//! streaming decoder reads [`HttpResponse::into_byte_stream`] instead.
 
 use std::fmt;
 use std::sync::Arc;
@@ -228,6 +234,24 @@ impl HttpError {
             }
         }
     }
+}
+
+/// An error from reading a whole response body within a size limit, as
+/// [`HttpResponse::bytes_limited`] and [`HttpResponse::text_limited`] do.
+#[derive(Debug, thiserror::Error)]
+pub enum BodyError {
+    /// The body is longer than the limit. Reading stopped before the body
+    /// went past it: at once if the response's `content-length` declared a
+    /// longer body, or else at the first chunk that would have crossed it.
+    #[error("response body exceeds {limit} bytes")]
+    TooLarge {
+        /// The limit, in bytes.
+        limit: usize,
+    },
+    /// The body could not be read: [`HttpError::IdleTimeout`] or
+    /// [`HttpError::Transport`].
+    #[error(transparent)]
+    Read(#[from] HttpError),
 }
 
 /// Whether a status is worth retrying when the server gives no
@@ -613,28 +637,39 @@ impl HttpResponse {
         .boxed()
     }
 
-    /// Reads the whole body, applying the idle timeout between chunks.
+    /// Reads the whole body, at most `max` bytes of it, applying the idle
+    /// timeout between chunks.
+    ///
+    /// A response whose `content-length` declares a longer body fails before
+    /// any of it is read. Otherwise reading stops at the first chunk that
+    /// would take the body past `max`, so no more than `max` bytes are ever
+    /// held.
     ///
     /// # Errors
     ///
-    /// [`HttpError::IdleTimeout`] or [`HttpError::Transport`] if the body
-    /// could not be read.
-    pub async fn bytes(self) -> Result<Bytes, HttpError> {
-        let mut stream = self.into_byte_stream();
-        let mut body = BytesMut::new();
-        while let Some(chunk) = stream.next().await {
-            body.extend_from_slice(&chunk?);
+    /// [`BodyError::TooLarge`] if the body is longer than `max` bytes, and
+    /// [`BodyError::Read`] with [`HttpError::IdleTimeout`] or
+    /// [`HttpError::Transport`] if it could not be read.
+    pub async fn bytes_limited(self, max: usize) -> Result<Bytes, BodyError> {
+        if self
+            .inner
+            .content_length()
+            .is_some_and(|declared| !usize::try_from(declared).is_ok_and(|n| n <= max))
+        {
+            return Err(BodyError::TooLarge { limit: max });
         }
-        Ok(body.freeze())
+        collect_limited(self.into_byte_stream(), max).await
     }
 
-    /// Reads the whole body as UTF-8, replacing invalid sequences.
+    /// Reads the whole body as [`Self::bytes_limited`] does, then decodes it
+    /// as UTF-8, replacing invalid sequences.
     ///
     /// # Errors
     ///
-    /// As for [`HttpResponse::bytes`].
-    pub async fn text(self) -> Result<String, HttpError> {
-        let body = self.bytes().await?;
+    /// As for [`Self::bytes_limited`]. The limit counts bytes as received,
+    /// before decoding.
+    pub async fn text_limited(self, max: usize) -> Result<String, BodyError> {
+        let body = self.bytes_limited(max).await?;
         Ok(String::from_utf8_lossy(&body).into_owned())
     }
 
@@ -672,6 +707,26 @@ impl HttpResponse {
             body: String::from_utf8_lossy(&body).into_owned(),
         }))
     }
+}
+
+/// Collects `chunks` into one body, failing at the first chunk that would
+/// take it past `max` bytes, before that chunk is copied or another is read.
+async fn collect_limited(mut chunks: ByteStream, max: usize) -> Result<Bytes, BodyError> {
+    let mut body = BytesMut::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk?;
+        if !fits(body.len(), chunk.len(), max) {
+            return Err(BodyError::TooLarge { limit: max });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
+}
+
+/// Whether `chunk` more bytes fit after `held` within `max`. The sum is
+/// checked, so a length near `usize::MAX` cannot wrap it below the limit.
+fn fits(held: usize, chunk: usize, max: usize) -> bool {
+    held.checked_add(chunk).is_some_and(|total| total <= max)
 }
 
 /// The first of `names` present in `headers`, as a string.
@@ -898,6 +953,102 @@ mod tests {
         assert!(error(503, None).is_retryable());
         assert!(!error(503, Some(false)).is_retryable());
         assert!(error(400, Some(true)).is_retryable());
+    }
+
+    #[test]
+    fn fits_counts_to_the_limit_without_overflowing() {
+        // At the limit, in one chunk or after earlier ones.
+        assert!(fits(0, 16, 16));
+        assert!(fits(15, 1, 16));
+        assert!(fits(16, 0, 16));
+        assert!(fits(0, usize::MAX, usize::MAX));
+        // One byte over.
+        assert!(!fits(0, 17, 16));
+        assert!(!fits(16, 1, 16));
+        assert!(!fits(usize::MAX, 1, usize::MAX));
+        // A chunk whose length overflows the sum: unchecked, `2 + usize::MAX`
+        // wraps to 1, under the limit.
+        assert!(!fits(2, usize::MAX, 16));
+        assert!(!fits(1, usize::MAX, usize::MAX));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn fits_agrees_with_wide_arithmetic(held: usize, chunk: usize, max: usize) {
+            let wide = |n: usize| u128::try_from(n).expect("usize fits in u128");
+            proptest::prop_assert_eq!(fits(held, chunk, max), wide(held) + wide(chunk) <= wide(max));
+        }
+
+        #[test]
+        fn collect_limited_keeps_whole_bodies_up_to_the_limit(
+            sizes in proptest::collection::vec(0..64_usize, 0..8),
+            max in 0..256_usize,
+        ) {
+            let parts: Vec<Bytes> = (0_u8..)
+                .zip(&sizes)
+                .map(|(fill, &size)| Bytes::from(vec![fill; size]))
+                .collect();
+            let stream = futures::stream::iter(parts.clone().into_iter().map(Ok)).boxed();
+            let result = futures::executor::block_on(collect_limited(stream, max));
+            if sizes.iter().sum::<usize>() <= max {
+                proptest::prop_assert_eq!(result.expect("within the limit"), parts.concat());
+            } else {
+                let refused = matches!(result, Err(BodyError::TooLarge { limit }) if limit == max);
+                proptest::prop_assert!(refused, "{:?}", result);
+            }
+        }
+    }
+
+    fn chunks(parts: &[&'static [u8]]) -> ByteStream {
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|part| Ok(Bytes::from_static(part)))
+            .collect();
+        futures::stream::iter(parts).boxed()
+    }
+
+    #[tokio::test]
+    async fn collect_limited_takes_the_limit_and_refuses_one_byte_more() {
+        let body = collect_limited(chunks(&[b"abc", b"", b"de"]), 5)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"abcde");
+        let error = collect_limited(chunks(&[b"abc", b"def"]), 5)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, BodyError::TooLarge { limit: 5 }),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), "response body exceeds 5 bytes");
+
+        assert!(collect_limited(chunks(&[]), 0).await.unwrap().is_empty());
+        assert!(matches!(
+            collect_limited(chunks(&[b"x"]), 0).await,
+            Err(BodyError::TooLarge { limit: 0 })
+        ));
+    }
+
+    #[tokio::test]
+    async fn collect_limited_stops_at_the_chunk_that_crosses_the_limit() {
+        let stalled = || HttpError::IdleTimeout {
+            after: Duration::from_secs(1),
+            request_id: Some("req_1".to_owned()),
+        };
+        // The read error after the oversized chunk is never reached.
+        let stream = futures::stream::iter([Ok(Bytes::from_static(b"abcdef")), Err(stalled())]);
+        assert!(matches!(
+            collect_limited(stream.boxed(), 5).await,
+            Err(BodyError::TooLarge { limit: 5 })
+        ));
+        // A read error within the limit is reported as one.
+        let stream = futures::stream::iter([Ok(Bytes::from_static(b"abc")), Err(stalled())]);
+        let error = collect_limited(stream.boxed(), 5).await.unwrap_err();
+        let BodyError::Read(error) = error else {
+            panic!("expected a read error, got {error:?}");
+        };
+        assert!(matches!(error, HttpError::IdleTimeout { .. }), "{error:?}");
+        assert_eq!(error.request_id(), Some("req_1"));
     }
 
     #[test]

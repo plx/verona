@@ -6,7 +6,6 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use tokio::time::{Instant, timeout_at};
 use verona_config::load::Config;
@@ -16,7 +15,7 @@ use verona_credentials::{
 };
 use verona_provider::{
     adapter::{Credentials, Secret},
-    http::{HttpClient, HttpConfig, HttpError},
+    http::{BodyError, HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
 };
 
@@ -187,16 +186,15 @@ impl JevBackend {
             )
             .await
             .map_err(transport)?;
-        let mut stream = response.into_byte_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(transport)?;
-            if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
-                return Err(invalid());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+        let bytes =
+            response
+                .bytes_limited(MAX_RESPONSE_BYTES)
+                .await
+                .map_err(|error| match error {
+                    BodyError::TooLarge { .. } => invalid(),
+                    BodyError::Read(error) => transport(error),
+                })?;
+        Ok(bytes.into())
     }
 }
 

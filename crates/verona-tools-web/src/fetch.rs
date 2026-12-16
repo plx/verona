@@ -10,13 +10,12 @@ use std::{
 };
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use htmd::{HtmlToMarkdown, node::Node};
 use http::{Method, header};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use verona_permissions::domain::{WEB_FETCH, destination};
-use verona_provider::http::{HttpClient, HttpConfig, HttpError};
+use verona_provider::http::{BodyError, HttpClient, HttpConfig, HttpError};
 use verona_tools::{
     context::ToolContext,
     meta::{ConcurrencyClass, ToolMeta},
@@ -141,17 +140,14 @@ impl WebFetch {
                 ));
             }
         };
-        let mut body = Vec::new();
-        let mut stream = response.into_byte_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk =
-                chunk.map_err(|_| ToolError::failed("Web fetch stopped during download."))?;
-            if chunk.len() > MAX_BODY - body.len() {
-                return Err(too_large());
-            }
-            body.extend_from_slice(&chunk);
-        }
-        let text = String::from_utf8(body)
+        let body = response
+            .bytes_limited(MAX_BODY)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge { .. } => too_large(),
+                BodyError::Read(_) => ToolError::failed("Web fetch stopped during download."),
+            })?;
+        let text = String::from_utf8(body.into())
             .map_err(|_| ToolError::failed("Expected UTF-8 web content."))?;
         let mut markdown = if html {
             // A timed-out task may finish off-thread. Hold the permit inside

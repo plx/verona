@@ -2,14 +2,13 @@
 
 use std::{fmt, sync::Arc};
 
-use futures::TryStreamExt;
 use reqwest::header::{ACCEPT, HeaderValue};
 use serde::Deserialize;
 use serde_json::Value;
 use verona_provider::{
     adapter::{CancelToken, LoweredRequest, ProviderAdapter},
     error::{ErrorDetail, LowerError, ProviderError},
-    http::HttpResponse,
+    http::{BodyError, HttpResponse},
     ratelimit::TokenBudget,
     request::CanonicalRequest,
 };
@@ -179,14 +178,13 @@ async fn read(response: HttpResponse) -> Result<Compaction, ProviderError> {
             ..ErrorDetail::new(message)
         })
     };
-    let mut body = Vec::new();
-    let mut stream = response.into_byte_stream();
-    while let Some(chunk) = stream.try_next().await.map_err(map_http_error)? {
-        if chunk.len() > MAX_BYTES - body.len() {
-            return Err(fail("compaction response exceeds 16 MiB"));
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = response
+        .bytes_limited(MAX_BYTES)
+        .await
+        .map_err(|error| match error {
+            BodyError::TooLarge { .. } => fail("compaction response exceeds 16 MiB"),
+            BodyError::Read(error) => map_http_error(error),
+        })?;
     let invalid = || fail("invalid compaction response");
     let resource: Resource = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if resource.object != "response.compaction"

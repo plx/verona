@@ -7,7 +7,6 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep, sleep_until};
 use verona_config::load::Config;
@@ -17,7 +16,7 @@ use verona_credentials::{
 };
 use verona_provider::{
     adapter::{CancelToken, Credentials, Secret},
-    http::{HttpClient, HttpConfig, HttpError},
+    http::{BodyError, HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
     retry::{RetryPolicy, Retryable},
 };
@@ -390,16 +389,14 @@ impl SubqBackend {
             .await?;
         attempt.status = Some(response.status().as_u16());
         attempt.request_id = response.request_id().and_then(|id| self.safe_id(id));
-        let mut stream = response.into_byte_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            if bytes.len() + chunk.len() > RESPONSE_LIMIT {
-                return Err(Failed::Invalid);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+        let bytes = response
+            .bytes_limited(RESPONSE_LIMIT)
+            .await
+            .map_err(|error| match error {
+                BodyError::TooLarge { .. } => Failed::Invalid,
+                BodyError::Read(error) => Failed::Send(error),
+            })?;
+        Ok(bytes.into())
     }
 }
 

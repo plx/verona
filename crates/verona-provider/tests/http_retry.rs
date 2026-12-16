@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use futures::StreamExt;
-use verona_provider::http::{HttpClient, HttpConfig, HttpError, ProxyConfig, USER_AGENT};
+use verona_provider::http::{
+    BodyError, HttpClient, HttpConfig, HttpError, ProxyConfig, USER_AGENT,
+};
 use verona_provider::retry::{
     AttemptOutcome, AttemptRecord, DelaySource, GiveUpReason, RetryPolicy,
 };
@@ -89,7 +91,15 @@ async fn call(client: &HttpClient, url: &str, log: &Mutex<Vec<Seen>>) -> Result<
         .run(
             |_attempt| async {
                 let response = client.send(client.post(url).body("{}")).await?;
-                response.text().await
+                response
+                    .text_limited(1024)
+                    .await
+                    .map_err(|error| match error {
+                        BodyError::Read(error) => error,
+                        BodyError::TooLarge { limit } => {
+                            panic!("test bodies stay within {limit} bytes")
+                        }
+                    })
             },
             recorder(log),
         )
