@@ -135,7 +135,7 @@ With the Claude source enabled, Verona also reads `mcpServers` from the host's C
 
 Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root.
 
-Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. Verona refuses calls when the latest catalogue removes a tool or changes its input schema. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
+Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A notification that reaches Verona before a tool’s result is seen by the check that follows that result. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. Verona refuses calls when the latest catalogue removes a tool or changes its input schema. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
 
 ### Reviewing MCP tool changes
 
