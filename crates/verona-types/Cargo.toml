@@ -11,12 +11,16 @@ publish.workspace = true
 # Every crate in the workspace may depend on this one, so it depends on
 # nothing in the workspace and only on what
 # `crates/verona-core/tests/workspace_layout.rs` allows (`TYPES_ALLOWED`).
-[dependencies]
-serde = { workspace = true }
-thiserror = { workspace = true }
-
+#
+# The library itself uses no dependency yet: the macros name `serde` at the
+# call site, so the calling crate depends on it, and only the tests and
+# doctests use `serde` and `thiserror`. The first item here that uses one
+# moves it to [dependencies], because cargo's `unused_dependencies` lint is
+# `deny`.
 [dev-dependencies]
+serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 
 [lints]
 workspace = true
