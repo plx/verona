@@ -16,6 +16,16 @@
 //! On Windows the roots sit under the known folders that `etcetera` reports,
 //! with state and logs under the data root.
 //!
+//! `~` in the table is the user's home directory as [`home_dir`] resolves
+//! it. That function is the one place Verona finds the home directory, so
+//! the storage roots, `~` in permission rules, key file paths and instruction
+//! imports, and the other harnesses' user directories all agree. It accepts
+//! [`std::env::home_dir`] only when that is an absolute path. On Unix that is
+//! `HOME` when it is set and not empty, and otherwise the account's home
+//! directory from the user database. A relative `HOME` is not used, and the
+//! home directory is then unknown: the platform roots need `VERONA_HOME`, and
+//! nothing expands `~`.
+//!
 //! Each project gets a state directory, `<state>/projects/<key>`, where the
 //! key is derived from a hash of the project's canonical root (see
 //! [`project_key`]). The key depends only on that path, so it is the same on
@@ -32,8 +42,9 @@
 //! every clone of one repository shares a data directory.
 //! [`ProjectDataPaths`] names the files inside it.
 //!
-//! Everything here is a pure path computation except [`StorageLayout::from_env`]
-//! (which reads the environment and the home directory),
+//! Everything here is a pure path computation except [`home_dir`] and
+//! [`StorageLayout::from_env`] (which read the environment and the home
+//! directory),
 //! [`StorageLayout::project`] (which canonicalizes the root),
 //! [`ProjectSource::infer`] and [`StorageLayout::project_data`] (which read
 //! the repository's git config), and the `ensure` methods (which create
@@ -89,12 +100,31 @@ const PROJECT_KEY_HASH_HEX_LEN: usize = 16;
 /// The longest readable prefix a project key keeps from the root's name.
 const PROJECT_KEY_NAME_MAX: usize = 32;
 
+/// The user's home directory, or `None` if it is unknown.
+///
+/// Verona resolves the home directory here and nowhere else (see the
+/// [module documentation](self)). The value is [`std::env::home_dir`],
+/// accepted only if it is an absolute path. On Unix that is `HOME` when it is
+/// set and not empty, and otherwise the account's home directory. A relative
+/// `HOME`, or an empty home directory in the user database, gives `None`
+/// rather than a path that would resolve against the working directory.
+#[must_use]
+pub fn home_dir() -> Option<PathBuf> {
+    absolute_home(std::env::home_dir())
+}
+
+/// The rule [`home_dir`] applies: a home directory must be absolute. An empty
+/// path is relative, so it is refused too.
+fn absolute_home(candidate: Option<PathBuf>) -> Option<PathBuf> {
+    candidate.filter(|path| path.is_absolute())
+}
+
 /// An error from resolving or creating Verona's directories.
 #[derive(Debug, thiserror::Error)]
 pub enum PathsError {
-    /// No `VERONA_HOME` was set and the user's home directory is unknown.
+    /// No `VERONA_HOME` was set and [`home_dir`] found no home directory.
     #[error(
-        "could not locate the home directory; set {HOME_ENV} to choose where Verona keeps its files"
+        "could not locate an absolute home directory; set {HOME_ENV} to choose where Verona keeps its files"
     )]
     NoHomeDir,
     /// `VERONA_HOME` was set to a relative path.
@@ -137,8 +167,8 @@ impl StorageLayout {
     /// # Errors
     ///
     /// Returns [`PathsError::RelativeHome`] if `VERONA_HOME` is relative, and
-    /// [`PathsError::NoHomeDir`] if it is unset and the home directory cannot
-    /// be found.
+    /// [`PathsError::NoHomeDir`] if it is unset and [`home_dir`] finds no home
+    /// directory.
     pub fn from_env() -> Result<Self, PathsError> {
         let verona_home = std::env::var_os(HOME_ENV);
         Self::resolve(verona_home.as_deref(), BaseDirs::native)
@@ -690,7 +720,13 @@ struct BaseDirs {
 
 impl BaseDirs {
     /// Reads the base directories for this platform through `etcetera`.
+    ///
+    /// Fails with [`PathsError::NoHomeDir`] when [`home_dir`] finds no home,
+    /// before `etcetera` can build roots from an empty or relative one.
+    /// `etcetera` reads the same [`std::env::home_dir`] value, so its
+    /// directories sit under the accepted home.
     fn native() -> Result<Self, PathsError> {
+        let home = home_dir().ok_or(PathsError::NoHomeDir)?;
         let strategy =
             etcetera::base_strategy::choose_native_strategy().map_err(|_| PathsError::NoHomeDir)?;
         let style = if cfg!(windows) {
@@ -700,16 +736,16 @@ impl BaseDirs {
         } else {
             DirStyle::Xdg
         };
-        Ok(Self::from_strategy(style, &strategy))
+        Ok(Self::from_strategy(style, home, &strategy))
     }
 
     /// Copies the directories out of an `etcetera` strategy. Strategies
     /// without a state directory fall back to the data directory.
-    fn from_strategy(style: DirStyle, strategy: &impl BaseStrategy) -> Self {
+    fn from_strategy(style: DirStyle, home: PathBuf, strategy: &impl BaseStrategy) -> Self {
         let data = strategy.data_dir();
         Self {
             style,
-            home: strategy.home_dir().to_path_buf(),
+            home,
             config: strategy.config_dir(),
             state: strategy.state_dir().unwrap_or_else(|| data.clone()),
             data,
@@ -904,6 +940,72 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn home_must_be_absolute() {
+        let absolute = std::env::temp_dir();
+        assert!(absolute.is_absolute());
+        assert_eq!(absolute_home(Some(absolute.clone())), Some(absolute));
+        assert_eq!(absolute_home(Some(PathBuf::new())), None);
+        assert_eq!(absolute_home(Some(PathBuf::from("relative/home"))), None);
+        assert_eq!(absolute_home(None), None);
+    }
+
+    /// Runs this test binary again with each `HOME`, so that `home_dir` and
+    /// `from_env` read a real environment without mutating this process's.
+    #[cfg(unix)]
+    #[test]
+    fn home_dir_and_platform_roots_refuse_a_relative_home() {
+        const CHILD: &str = "VERONA_PATHS_TEST_HOME_CHILD";
+        if let Some(expected) = std::env::var_os(CHILD) {
+            let layout = StorageLayout::from_env();
+            if expected.is_empty() {
+                assert_eq!(home_dir(), None);
+                assert!(matches!(layout, Err(PathsError::NoHomeDir)), "{layout:?}");
+            } else {
+                let expected = PathBuf::from(expected);
+                assert_eq!(home_dir().as_ref(), Some(&expected));
+                let layout = layout.expect("platform roots");
+                for root in [
+                    layout.config_dir(),
+                    layout.data_dir(),
+                    layout.state_dir(),
+                    layout.cache_dir(),
+                    layout.log_dir(),
+                ] {
+                    assert!(root.starts_with(&expected), "{root:?}");
+                }
+            }
+            return;
+        }
+        let exe = std::env::current_exe().expect("current exe");
+        for (home, expected) in [
+            ("/srv/verona-user", "/srv/verona-user"),
+            ("relative/home", ""),
+        ] {
+            let output = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "paths::tests::home_dir_and_platform_roots_refuse_a_relative_home",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, expected)
+                .env("HOME", home)
+                .env_remove(HOME_ENV)
+                .env_remove("XDG_CONFIG_HOME")
+                .env_remove("XDG_DATA_HOME")
+                .env_remove("XDG_STATE_HOME")
+                .env_remove("XDG_CACHE_HOME")
+                .output()
+                .expect("run child test");
+            assert!(
+                output.status.success(),
+                "child test with HOME={home:?} failed:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     }
 
     #[test]

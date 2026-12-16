@@ -12,7 +12,6 @@ use verona_commands::{
     registry::{CommandInfo, Invocation, Registry, Source, discover_local},
 };
 use verona_config::paths::StorageLayout;
-use verona_instructions::layouts::HarnessHomes;
 
 /// Options shared by slash-command operations.
 #[derive(Debug, Args)]
@@ -78,7 +77,7 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
 }
 
 pub(crate) fn registry(layout: &StorageLayout, cwd: &Path, claude: bool) -> Registry {
-    let homes = HarnessHomes::from_env();
+    let homes = settings::harness_homes();
     let sources = Sources::default();
     let (registry, diagnostics) = discover_local(
         layout,

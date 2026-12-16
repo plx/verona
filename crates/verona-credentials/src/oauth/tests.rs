@@ -109,8 +109,9 @@ async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() 
     })
     .await
     .unwrap();
-    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new())
-        .with_store(store.clone());
+    let resolver =
+        CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new(), None)
+            .with_store(store.clone());
     let credential = resolver.resolve("service").unwrap();
     assert_eq!(credential.key.expose_secret(), "synthetic-access");
     assert_eq!(credential.source, KeySource::OAuth(account.clone()));

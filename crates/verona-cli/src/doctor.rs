@@ -125,6 +125,17 @@ pub(crate) fn run(args: &DoctorArgs, out: &mut impl Write) -> anyhow::Result<Exi
 
 fn diagnose(args: &DoctorArgs) -> Report {
     let mut report = Report::default();
+    // Permission rules, key files and the default storage roots below all
+    // use this one home directory.
+    match settings::permission_home() {
+        Some(home) => report.add("home", Status::Ok, home.display(), None),
+        None => report.add(
+            "home",
+            Status::Warning,
+            "No absolute home directory. Permission rules anchored at ~ are rejected, and ~ in key file paths and instruction imports is not expanded.",
+            Some("Set HOME to an absolute path."),
+        ),
+    }
     let layout = match StorageLayout::from_env() {
         Ok(layout) => layout,
         Err(err) => {

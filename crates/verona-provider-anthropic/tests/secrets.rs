@@ -128,7 +128,7 @@ async fn secrets_stay_out_of_debug_output_and_logs() {
 
     // Credentials from the credentials crate, as the engine will get them.
     let env = BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), SECRET.to_owned())]);
-    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env);
+    let resolver = CredentialResolver::with_env(CredentialsConfig::default(), env, None);
     let credentials = resolve_credentials(&resolver).expect("the key resolves");
     let bearer = Credentials::BearerToken(Secret::new(SECRET));
 

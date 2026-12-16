@@ -500,6 +500,8 @@ A double underscore separates nested configuration keys. For example, `VERONA_PR
 
 `VERONA_HOME` relocates the configuration, data, state, cache and log roots together. `VERONA_LOG` controls logging. The loader reserves those names and uses `VERONA_PROFILE` to select a named profile. The platform table in the storage module gives the default paths for each root. [Storage layout](../crates/verona-config/src/paths.rs)
 
+Verona finds your home directory one way for the default storage roots, `~` in permission rules and key file paths, `@~/` instruction imports, and the personal Claude and Codex directories. On macOS and Linux it uses `HOME` when that is set and not empty, and otherwise your account's home directory. A relative `HOME` is ignored, and Verona then has no home directory: set `VERONA_HOME` to choose where it keeps its files. Permission rules anchored at `~` are then rejected, and `~` in key file paths and instruction imports is not expanded. `verona doctor` reports the home directory it found.
+
 ## Anthropic reasoning controls
 
 A role’s `effort` setting is checked against the selected Messages model before Verona sends the request. For example, `high` works on Opus 4.5, but that model rejects `max` and `xhigh`. Sonnet 4.6 and Opus 4.6 accept `max` and reject `xhigh`. On a deployment that Verona does not recognize, omit explicit reasoning settings to use the provider defaults.
