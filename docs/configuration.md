@@ -277,6 +277,17 @@ An interactive approver can allow one tool call and remember the suggested rule.
 
 New sessions in a running engine can use grants saved in user or personal settings, and shared-project grants in a trusted checkout. The engine checks that each new grant still appears in its file. When an active profile defines its own rule array, Verona writes the grant to that array. A profile that inherits the base rules continues to use the base array. Verona preserves existing TOML comments, serializes simultaneous approvals for the same file and skips duplicate rules. The operation records the user's decision before updating configuration. If the write fails, the operation records the error and the tool does not run.
 
+## Approval timeout
+
+`verona serve` and ACP editors ask a person before a call that needs approval. By default Verona waits for the answer as long as it takes. To deny the call when no one answers in time, set `approval_timeout_ms`.
+
+```toml
+[permissions]
+approval_timeout_ms = 300000
+```
+
+The value is a whole number of milliseconds from 1 through 86400000, which is one day. When it passes, Verona denies the call and removes the question from the pending approvals that [protocol clients](protocol.md) see. The model learns that no one approved the call in time. An ACP editor may keep showing its dialog, but an answer after the timeout has no effect. A timeout never allows a call or remembers a rule, so project and checkout-local files can set it like any other restriction. A headless run has no one to ask, so it denies such calls at once. `verona config validate` and `verona doctor` report a value out of range.
+
 ## Rules for untrusted observations
 
 Use `when_untrusted = true` on an `ask` or `deny` rule to require extra

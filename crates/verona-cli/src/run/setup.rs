@@ -209,6 +209,10 @@ fn permission_settings(
         )?,
         approval_files: Some(settings::approval_files(cwd, layout, config)?),
         home: settings::permission_home(),
+        // Interactive engines keep this config. Headless runs deny at once.
+        approvals: verona_permissions::approval::ApprovalFlow::headless(
+            verona_permissions::approval::ApprovalConfig::from_config(config)?,
+        ),
         ..SchedulerConfig::default()
     })
 }

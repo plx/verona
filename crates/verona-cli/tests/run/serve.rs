@@ -1,4 +1,6 @@
 //! Real process pipes, shutdown, read-only replay and Unix clients (#295).
+#[path = "approval_timeout.rs"]
+mod approval_timeout;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "sandbox/network.rs"]
 mod egress_sandbox;

@@ -87,7 +87,10 @@ pub struct SchedulerConfig {
     pub rules: RuleSet,
     /// Pre-approved grants for explicitly selected skill manifests (#249).
     pub skill_grants: verona_skills::grants::Policy,
-    /// The approver for calls that require a decision.
+    /// The approver for calls that require a decision. An engine built with
+    /// `EngineBuilder::interactive_approvals` keeps this flow's
+    /// [`ApprovalConfig`], so its timeout bounds how long a client's
+    /// approval may stay pending before the call is denied.
     pub approvals: ApprovalFlow,
     /// Settings destinations for approvals remembered beyond this session.
     pub approval_files: Option<ApprovalFiles>,

@@ -331,11 +331,12 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
     if settings::rules(config).is_err()
         || settings::permission_mode(config).is_err()
         || settings::permission_mode(host).is_err()
+        || verona_permissions::approval::ApprovalConfig::from_config(config).is_err()
     {
         report.failed(
             "permissions",
-            "The permission rules or default mode are invalid.",
-            "Correct permissions.rules and permissions.default_mode in your settings.",
+            "The permission rules, default mode or approval timeout are invalid.",
+            "Correct permissions.rules, permissions.default_mode and permissions.approval_timeout_ms in your settings.",
         );
     }
     if let Some(section) = config.values().get("mcp") {
