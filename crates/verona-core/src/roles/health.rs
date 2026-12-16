@@ -9,7 +9,7 @@ use verona_model::refs::Timestamp;
 use verona_provider::error::ProviderError;
 use verona_provider::ratelimit::RateLimitError;
 use verona_provider::retry::GiveUpReason;
-use verona_roles::prefs::ProviderId;
+use verona_types::ProviderId;
 
 use crate::r#loop::InvocationFailure;
 

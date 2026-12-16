@@ -71,11 +71,12 @@ mod tests {
     use verona_catalog::model::{Catalog, Modality, ModelKind};
     use verona_config::layer::Layer;
     use verona_config::load::{Config, Loader};
+    use verona_types::{ModelId, ProviderId, RoleId};
 
     use super::*;
-    use crate::prefs::{Effort, ModelId, ProviderId, ProviderPreferences, ProviderPriority};
+    use crate::prefs::{Effort, ProviderPreferences, ProviderPriority};
     use crate::resolve::{ModelInfo, Resolver, ResolverInput};
-    use crate::role::{RoleDef, RoleId, RoleKind};
+    use crate::role::{RoleDef, RoleKind};
 
     /// Reads the resolver's input from merged configuration, in the shape
     /// the module docs describe.
@@ -127,13 +128,7 @@ mod tests {
                     reasoning: model.features.reasoning,
                     context_window: Some(model.context_window),
                 };
-                (
-                    (
-                        ProviderId::new(model.provider.as_str()),
-                        ModelId::new(model.id.as_str()),
-                    ),
-                    info,
-                )
+                ((model.provider.clone(), model.id.clone()), info)
             })
             .collect()
     }
@@ -216,11 +211,9 @@ mod tests {
                     .roles
                     .get(role_id)
                     .unwrap_or_else(|| panic!("{provider} prefers an undefined role {role_id}"));
-                let model = catalog
-                    .get(provider.as_str(), pref.model.as_str())
-                    .unwrap_or_else(|| {
-                        panic!("{provider}/{} is not in the bundled catalog", pref.model)
-                    });
+                let model = catalog.get(provider, &pref.model).unwrap_or_else(|| {
+                    panic!("{provider}/{} is not in the bundled catalog", pref.model)
+                });
                 assert_eq!(
                     model.id.as_str(),
                     pref.model.as_str(),
@@ -299,7 +292,7 @@ mod tests {
 
         let price = |provider: &ProviderId, model: &ModelId| {
             bundled
-                .get(provider.as_str(), model.as_str())
+                .get(provider, model)
                 .and_then(|m| m.pricing)
                 .map(|p| p.output)
                 .expect("priced")

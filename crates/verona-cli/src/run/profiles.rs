@@ -21,7 +21,7 @@ pub(super) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
                     name.clone(),
                     ModelPin {
                         provider: "anthropic".into(),
-                        model: model.id.as_str().into(),
+                        model: model.id.clone(),
                     },
                 )
             })

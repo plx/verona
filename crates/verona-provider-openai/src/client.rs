@@ -18,8 +18,9 @@ use verona_provider::{
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError},
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
 };
+use verona_types::ModelId;
 
 use crate::{error::map_http_error, lower, stream::StreamDecoder};
 

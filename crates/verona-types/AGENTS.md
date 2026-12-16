@@ -7,6 +7,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns shared vocabulary that the data-model spec does not name, and the
   `string_id!` and `validated_string!` macros
   (`crates/verona-types/src/newtype.rs`).
+- Owns `ProviderId`, `ModelId` (`crates/verona-types/src/provider.rs`) and
+  `RoleId` (`crates/verona-types/src/role.rs`).
 - The ids of spec section 2 stay in `verona_model::id`. A spec-named type
   that moves here keeps its `verona_model` path, as #762 plans for
   `Timestamp`.
@@ -16,8 +18,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A new dependency joins `TYPES_ALLOWED` in
   `crates/verona-core/tests/workspace_layout.rs`. That test checks the
   list, not whether the dependency does I/O.
-- A macro change reaches every generated type, in `verona-roles` and
-  `verona-protocol` too. Keep the shapes the crate docs define
+- A macro change reaches every generated type, here and in
+  `verona-protocol`. Keep the shapes the crate docs define
   (`crates/verona-types/src/lib.rs`): a bare-string serde form, no
   `Deref`, and no `From<String>` on a validated string.
 - Macro bodies name every path absolutely (`::core`, `::std`, `::serde`,

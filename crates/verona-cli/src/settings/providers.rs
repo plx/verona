@@ -14,10 +14,10 @@ use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_compat::gemini::{self, GeminiClient};
 use verona_provider_openai::client::OpenAiClient;
 use verona_roles::{
-    prefs::{ProviderId, SessionOverride},
+    prefs::SessionOverride,
     resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
-    role::RoleId,
 };
+use verona_types::{ProviderId, RoleId};
 
 pub(crate) const SUPPORTED: [&str; 3] = [
     verona_provider_anthropic::lower::PROVIDER,

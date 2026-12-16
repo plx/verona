@@ -84,7 +84,7 @@ impl InvocationUsage {
     #[must_use]
     pub fn cost_usd(&self, catalog: &Catalog) -> Option<f64> {
         catalog
-            .get(&self.provider, &self.model)?
+            .get(self.provider.as_str(), self.model.as_str())?
             .pricing?
             .token_cost_usd(&self.usage)
     }

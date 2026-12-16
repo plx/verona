@@ -22,5 +22,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+verona-types = { workspace = true }
+
 [lints]
 workspace = true

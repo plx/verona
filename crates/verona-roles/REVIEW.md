@@ -25,5 +25,4 @@ definitions, provider preferences and the resolver.
   added to one is added to all three and to the conversions in
   `crates/verona-core/src/roles.rs` and `stream.rs`.
 - "Provider" here always means the registration key, `ProviderId`, never an
-  adapter id. Today `ProviderId` and `ModelId` in `src/prefs.rs` copy the
-  catalog's (#759). ([GLOSSARY.md](../../GLOSSARY.md#provider))
+  adapter id. ([GLOSSARY.md](../../GLOSSARY.md#provider))

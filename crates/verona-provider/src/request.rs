@@ -72,42 +72,9 @@ impl From<String> for SourceRef {
     }
 }
 
-/// A provider's model id, such as `claude-opus-5-5`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ModelId(String);
-
-impl ModelId {
-    /// A model id with the given text.
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    /// The id's text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for ModelId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl From<&str> for ModelId {
-    fn from(value: &str) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<String> for ModelId {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
+/// Moved to [`verona_types::ModelId`].
+#[deprecated(note = "use verona_types::ModelId (#759)")]
+pub type ModelId = verona_types::ModelId;
 
 /// Everything needed to prepare one model invocation, in provider-neutral form.
 ///
@@ -123,7 +90,7 @@ impl From<String> for ModelId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanonicalRequest {
     /// The model to invoke.
-    pub model: ModelId,
+    pub model: verona_types::ModelId,
     /// System instructions and tool definitions, fixed for an epoch.
     pub preamble: Preamble,
     /// The sequence, in order.
@@ -155,7 +122,7 @@ impl CanonicalRequest {
     /// An empty request for `model`, with provider defaults for everything
     /// else.
     #[must_use]
-    pub fn new(model: impl Into<ModelId>) -> Self {
+    pub fn new(model: impl Into<verona_types::ModelId>) -> Self {
         Self {
             model: model.into(),
             preamble: Preamble::default(),

@@ -1,7 +1,7 @@
 //! Vertex publisher and deployment selection (#223).
 
 use url::Url;
-use verona_provider::request::ModelId;
+use verona_types::ModelId;
 
 use super::ClientError;
 

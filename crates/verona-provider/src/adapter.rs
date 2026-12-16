@@ -32,7 +32,8 @@
 //! };
 //! use verona_provider::error::LowerError;
 //! use verona_provider::event::{Delta, ProviderEvent, ResponseAccumulator, StopReason};
-//! use verona_provider::request::{CanonicalRequest, ModelId, RequestItem, SystemBlock};
+//! use verona_provider::request::{CanonicalRequest, RequestItem, SystemBlock};
+//! use verona_types::ModelId;
 //!
 //! #[derive(Debug)]
 //! struct Echo;
@@ -124,10 +125,11 @@ use bytes::Bytes;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+use verona_types::ModelId;
 
 use crate::error::{LowerError, ProviderError};
 use crate::event::ProviderEvent;
-use crate::request::{CanonicalRequest, ModelId, SourceRef};
+use crate::request::{CanonicalRequest, SourceRef};
 
 /// The stream [`ProviderAdapter::stream`] returns.
 pub type ProviderStream = BoxStream<'static, Result<ProviderEvent, ProviderError>>;
@@ -189,7 +191,10 @@ pub trait ProviderAdapter: Send + Sync + fmt::Debug {
 /// Identifies the adapter that prepared a request (spec section 13.1).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AdapterInfo {
-    /// A stable name, such as `"anthropic"`.
+    /// The adapter id: a stable name for this adapter instance, such as
+    /// `"anthropic"`. It is not always the registration key the adapter is
+    /// registered under, as for the Bedrock, Vertex, Azure and compatible
+    /// transports.
     pub id: String,
     /// The adapter's version. A different version may lower the same request
     /// differently.

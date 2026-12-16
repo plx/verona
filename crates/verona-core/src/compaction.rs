@@ -255,7 +255,7 @@ impl Pending {
         choice: &Resolution,
     ) {
         let catalog_limit = catalog
-            .get(choice.provider.as_str(), choice.model.as_str())
+            .get(&choice.provider, &choice.model)
             .and_then(|m| u32::try_from(m.output_limit).ok())
             .unwrap_or(u32::MAX);
         let max_tokens = self

@@ -28,9 +28,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Use `ModelId` (this crate keeps a copy until #759), `Usage`,
-  `ReasoningEffort` (#777) and `Secret` (a plain `String` until #755).
-  Adapter ids stay `String` until #785.
+- Use `verona_types::ModelId`, not the deprecated `request::ModelId`
+  (#759), and `Usage`, `ReasoningEffort` (#777) and `Secret` (a plain
+  `String` until #755). Adapter ids stay `String` until #785. The `quota`
+  of `HttpClient::execute_model` is a quota scope, not a registration key.
 
 ## Tests
 

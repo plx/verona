@@ -6,9 +6,9 @@ use futures::future::{join_all, poll_immediate};
 use http::HeaderValue;
 use proptest::prelude::*;
 
-fn key(provider: &str, secret: Option<&str>) -> RateLimitKey {
+fn key(quota: &str, secret: Option<&str>) -> RateLimitKey {
     RateLimitKey::new(
-        provider,
+        quota,
         &reqwest::Url::parse("http://localhost/v1").unwrap(),
         &secret.map_or(Credentials::None, |value| {
             Credentials::ApiKey(Secret::new(value))

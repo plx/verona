@@ -321,6 +321,9 @@ impl EstimatorRegistry {
     }
 
     /// The tokenizer family mapped for `provider` and `model`, if any.
+    ///
+    /// `provider` is the adapter id of the adapter that lowers the request,
+    /// such as `anthropic`, not a provider's registration key.
     #[must_use]
     pub fn family_for(&self, provider: &str, model: &str) -> Option<&TokenizerFamily> {
         if let Some(family) = self.models.get(&(provider.to_owned(), model.to_owned())) {
@@ -358,6 +361,8 @@ impl EstimatorRegistry {
 
     /// The estimator to use for `provider` and `model`, falling back when
     /// no family is mapped or no estimator is registered for it.
+    ///
+    /// `provider` is an adapter id, as for [`Self::family_for`].
     #[must_use]
     pub fn estimator_for(&self, provider: &str, model: &str) -> Arc<dyn TokenEstimator> {
         self.family_for(provider, model)

@@ -227,7 +227,7 @@ fn startup_model(
             .candidates(&recorded.settings, &recorded.settings.role.as_str().into())?
             .primary);
     }
-    let role = verona_roles::role::RoleId::from(args.role.as_deref().unwrap_or("main"));
+    let role = verona_types::RoleId::from(args.role.as_deref().unwrap_or("main"));
     providers.select(config, &role, args.model.as_deref())
 }
 

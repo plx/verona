@@ -538,15 +538,14 @@ mod tests {
     use std::cell::Cell;
     use std::num::NonZeroUsize;
 
-    use verona_catalog::model::{
-        Features, Modalities, ModelId, ModelKind, ModelStatus, ProviderId,
-    };
+    use verona_catalog::model::{Features, Modalities, ModelKind, ModelStatus};
     use verona_model::entry::{EntryBase, Retention};
     use verona_model::id::{EpochId, IdGen, ObjectRef, SequentialIdGen};
     use verona_model::pressure::measure;
     use verona_model::refs::EventRef;
     use verona_model::tree::EntryTree;
     use verona_tokens::heuristic::HeuristicEstimator;
+    use verona_types::{ModelId, ProviderId};
 
     use super::*;
 
