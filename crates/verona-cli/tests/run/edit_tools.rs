@@ -19,10 +19,7 @@ fn assert_frozen_choice(fixture: &Fixture, style: &str, count: usize) {
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_model::{id::Seq, invocation::InvocationInput};
     use verona_store::{
-        catalog::ModelIndexer,
-        journal::Journal,
-        layout::ProjectStore,
-        objects::{Digest, ObjectStore},
+        catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
     };
     let layout = StorageLayout::under_home(fixture.0.join("home"));
     let project = layout
@@ -44,7 +41,7 @@ fn assert_frozen_choice(fixture: &Fixture, style: &str, count: usize) {
             serde_json::from_value(event.data).expect("recorded invocation input");
         let object = store
             .objects()
-            .get(&Digest::from_bytes(*input.model_config_ref.digest()))
+            .get(input.model_config_ref.as_digest())
             .expect("frozen model config object");
         let config: Value =
             serde_json::from_slice(&object.bytes).expect("frozen model config JSON");

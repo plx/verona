@@ -29,6 +29,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolError;
 use verona_tools::tool::Tool;
+use verona_types::Blake3Digest;
 
 use super::*;
 use crate::r#loop::{LoopConfig, LoopSetup, LoopStop};
@@ -167,8 +168,8 @@ fn two_turns(turn: Turn, last: &str) -> Script {
 
 fn recorded(agent: &AgentLoop, id: OperationId) -> Value {
     let record = agent.session().state().operations.get(id).unwrap();
-    let digest = Digest::from_bytes(*record.result_ref.unwrap().digest());
-    let object = agent.session().store().get(&digest).unwrap();
+    let reference = record.result_ref.unwrap();
+    let object = agent.session().store().get(reference.as_digest()).unwrap();
     serde_json::from_slice(&object.bytes).unwrap()
 }
 
@@ -685,7 +686,7 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
     let trace = Arc::new(Timeline::default());
     let original = "0123456789".repeat(1000);
     let scrubbed = original.replace("3456", "[REDACTED]");
-    let handle = SpillHandle::from_digest(Digest::of(scrubbed.as_bytes()));
+    let handle = SpillHandle::from_digest(Blake3Digest::of(scrubbed.as_bytes()));
     let script = Script::new()
         .turn(Turn::new().tool_call("a", "probe", json!({"label":"large"})))
         .turn(
@@ -698,8 +699,12 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
     agent.scheduler.spill = SpillPolicy::new(SpillLimits::new(400, 200));
     let outcome = agent.run().await.unwrap();
     let store = agent.session.store();
-    assert!(!store.exists(&Digest::of(original.as_bytes())).unwrap());
-    let bytes = store.get(&Digest::of(scrubbed.as_bytes())).unwrap();
+    assert!(
+        !store
+            .exists(&Blake3Digest::of(original.as_bytes()))
+            .unwrap()
+    );
+    let bytes = store.get(&Blake3Digest::of(scrubbed.as_bytes())).unwrap();
     assert_eq!(bytes.bytes.as_slice(), scrubbed.as_bytes());
     let stored = recorded(&agent, outcome.operations[0]);
     assert!(!stored.to_string().contains("0123456789"));
@@ -710,8 +715,8 @@ async fn spill_objects_and_journal_results_contain_only_redacted_output() {
 async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
     let trace = Arc::new(Timeline::default());
     let output = "0123456789".repeat(1000);
-    let handle = SpillHandle::from_digest(Digest::of(output.as_bytes()));
-    let other = SpillHandle::from_digest(Digest::of(b"unrelated stored object"));
+    let handle = SpillHandle::from_digest(Blake3Digest::of(output.as_bytes()));
+    let other = SpillHandle::from_digest(Blake3Digest::of(b"unrelated stored object"));
     let script = Script::new()
         .turn(
             Turn::new()

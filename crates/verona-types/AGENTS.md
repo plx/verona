@@ -4,9 +4,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Owns shared vocabulary that the data-model spec does not name, and the
+- Owns shared vocabulary that the data-model spec does not name, the
   `string_id!` and `validated_string!` macros
-  (`crates/verona-types/src/newtype.rs`).
+  (`crates/verona-types/src/newtype.rs`), and `Blake3Digest`
+  (`crates/verona-types/src/digest.rs`), the one BLAKE3 digest type.
 - The ids of spec section 2 stay in `verona_model::id`. A spec-named type
   that moves here keeps its `verona_model` path, as #762 plans for
   `Timestamp`.
@@ -30,10 +31,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Neither macro is for secrets: both derive `Debug` and display the value.
   A secret type here shows its value through neither `Debug` nor
   `Display` (#755).
+- `Blake3Digest`'s `Display`, `FromStr` and serde stay bare hex, the form
+  that names object files and decision hashes. The `blake3:` form is
+  reached only by name: `to_prefixed`, `parse_prefixed` and
+  `digest::prefixed`. Both parsers accept only 64 lowercase hex digits.
 
 ## Tests
 
-- Unit tests and doctests: `crates/verona-types/src/newtype.rs`.
+- Unit tests and doctests: `crates/verona-types/src/newtype.rs` and
+  `crates/verona-types/src/digest.rs`.
 - `cargo test -p verona-types`
 - `cargo clippy -p verona-types --all-targets -- -D warnings`
 - After a macro change, `just protocol-bindings` must leave no diff.

@@ -59,6 +59,10 @@ pub trait EntrySource {
 /// The object store names objects by BLAKE3 digest, so this is the same key
 /// a [`CountCache`] uses, and no content is read to compute it.
 #[must_use]
+#[expect(
+    deprecated,
+    reason = "#760 makes ContentDigest the shared digest, which ObjectRef converts to"
+)]
 pub fn content_digest(entry: &ContextEntry) -> Option<ContentDigest> {
     match &entry.body {
         EntryBody::Content { content_ref, .. } => {
@@ -558,6 +562,10 @@ mod tests {
     }
 
     impl Texts {
+        #[expect(
+            deprecated,
+            reason = "#760 makes ContentDigest the shared digest, which ObjectRef converts to"
+        )]
         fn add(&mut self, text: &str) -> ObjectRef {
             let object = ObjectRef::of(text.as_bytes());
             self.by_digest

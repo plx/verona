@@ -12,6 +12,7 @@ publish.workspace = true
 # nothing in the workspace and only on what
 # `crates/verona-core/tests/workspace_layout.rs` allows (`TYPES_ALLOWED`).
 [dependencies]
+blake3 = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

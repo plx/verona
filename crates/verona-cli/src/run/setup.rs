@@ -328,9 +328,10 @@ fn catalog(
 ) -> Result<verona_catalog::model::Catalog> {
     Ok(
         if let Some(reference) = recorded.and_then(|r| r.settings.catalog_ref) {
-            let digest = verona_store::objects::Digest::from_bytes(*reference.digest());
-            let object =
-                verona_store::objects::FsObjectStore::read_existing(&paths.objects_dir(), &digest)?;
+            let object = verona_store::objects::FsObjectStore::read_existing(
+                &paths.objects_dir(),
+                reference.as_digest(),
+            )?;
             verona_catalog::model::Catalog::thaw(&object.bytes)?
         } else {
             chat.catalog(

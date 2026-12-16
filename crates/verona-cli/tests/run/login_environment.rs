@@ -18,10 +18,7 @@ use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_exec::login::LoginSnapshot;
 use verona_model::{event::SnapshotRecorded, id::Seq};
 use verona_store::{
-    catalog::ModelIndexer,
-    journal::Journal,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
 fn executable(path: &Path, source: &str) {
@@ -117,7 +114,7 @@ fn snapshots(f: &Fixture, id: SessionId) -> Vec<LoginSnapshot> {
         .map(|record| {
             let object = store
                 .objects()
-                .get(&Digest::from_bytes(*record.snapshot_ref.digest()))
+                .get(record.snapshot_ref.as_digest())
                 .expect("snapshot object");
             serde_json::from_slice(&object.bytes).expect("redacted snapshot")
         })

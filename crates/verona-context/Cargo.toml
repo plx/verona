@@ -17,6 +17,7 @@ verona-content = { workspace = true }
 verona-tokens = { workspace = true }
 verona-catalog = { workspace = true }
 verona-store = { workspace = true }
+verona-types = { workspace = true }
 verona-tools = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

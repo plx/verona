@@ -20,7 +20,7 @@ use verona_model::{
 use verona_protocol::event::ClientEvent;
 use verona_store::{
     journal::{Journal, JournalError},
-    objects::{Digest, Object, ObjectError, ObjectStore},
+    objects::{Object, ObjectError, ObjectStore},
 };
 
 use crate::session::{Session, SessionEnv};
@@ -327,7 +327,7 @@ impl SessionReader {
     ///
     /// When the object is missing or corrupt.
     pub fn object(&self, reference: ObjectRef) -> Result<Object, ApiError> {
-        Ok(self.objects.get(&Digest::from_bytes(*reference.digest()))?)
+        Ok(self.objects.get(reference.as_digest())?)
     }
 
     /// The last committed journal sequence number.

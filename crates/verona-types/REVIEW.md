@@ -10,9 +10,9 @@ to `verona-types`.
 - A type here is shared vocabulary that the data-model spec does not name. The
   ids of spec section 2 stay in `verona_model::id`. A spec-named type whose
   definition moves here stays reachable at its `verona_model` path, as #762
-  plans for `Timestamp` (a plain re-export from `verona_model::refs`). #760
-  does not move `ObjectRef`: it stays in `verona_model` and wraps a new digest
-  type from this crate.
+  plans for `Timestamp` (a plain re-export from `verona_model::refs`).
+  `ObjectRef` stays in `verona_model` and wraps `Blake3Digest` from this
+  crate (#760).
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
 - A change to `string_id!` or `validated_string!` changes every type they
   generate, in every crate. The serde form stays a bare string, a
@@ -29,6 +29,10 @@ to `verona-types`.
   `$crate`), so they expand in any crate whatever it imports. A calling
   crate needs only a `serde` dependency. Callers use the two public
   macros, not the hidden `__string_newtype_common!`.
+- `Blake3Digest` keeps its bare-hex `Display`, `FromStr` and serde, which
+  stored object paths and decision hashes use, and offers the `blake3:` form
+  only by name. A change to either form or to what the parsers accept shows
+  that stored values still read. (#760)
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)

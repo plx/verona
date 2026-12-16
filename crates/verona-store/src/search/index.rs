@@ -14,7 +14,7 @@ use verona_model::{
 };
 
 use crate::{
-    objects::{Digest, Object, ObjectError, ObjectStore},
+    objects::{Object, ObjectError, ObjectStore},
     projections::{ProjectionError, from_sql_seq, read_events, to_sql_seq},
 };
 
@@ -179,8 +179,7 @@ impl Record {
             if !seen.insert(reference) {
                 continue;
             }
-            let digest = Digest::from_bytes(*reference.digest());
-            match objects.get(&digest) {
+            match objects.get(reference.as_digest()) {
                 Ok(obj) => {
                     if let Some(part) = extract(&obj, *format)
                         && !part.is_empty()

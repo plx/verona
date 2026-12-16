@@ -15,10 +15,7 @@ use verona_model::{
     refs::SourceRef,
 };
 use verona_store::{
-    catalog::ModelIndexer,
-    journal::Journal,
-    layout::ProjectStore,
-    objects::{Digest, ObjectStore},
+    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
 };
 
 const QUESTION: &str = "Which day is the event?";
@@ -92,7 +89,7 @@ args=[{domain='127.0.0.1'}]
 fn object<T: serde::de::DeserializeOwned>(store: &ProjectStore, reference: ObjectRef) -> T {
     let object = store
         .objects()
-        .get(&Digest::from_bytes(*reference.digest()))
+        .get(reference.as_digest())
         .expect("journal object");
     serde_json::from_slice(&object.bytes).expect("decode journal object")
 }

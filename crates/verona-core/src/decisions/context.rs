@@ -10,8 +10,8 @@ use verona_model::{
 };
 use verona_permissions::provenance::Observations;
 use verona_provider::event::DecodedResponse;
-use verona_store::objects::Digest;
 use verona_telemetry::init::{Redact, SecretList};
+use verona_types::Blake3Digest;
 
 use super::{Error, Session, hash};
 use crate::{
@@ -77,7 +77,7 @@ pub struct Boundary {
     pub control_revision: EventRef,
     /// Active grants, applied configuration, policies, received messages and
     /// their dispositions, and the originating invocation's dispatch status.
-    pub evidence_hash: Digest,
+    pub evidence_hash: Blake3Digest,
 }
 
 impl Boundary {

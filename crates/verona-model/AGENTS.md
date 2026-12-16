@@ -31,8 +31,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - `Timestamp` keeps its `verona_model::refs` path when #762 moves it to
-  `verona-types`. `ObjectRef` stays here and wraps the digest type that
-  #760 adds there.
+  `verona-types`. `ObjectRef` stays here and wraps
+  `verona_types::Blake3Digest`; convert with `as_digest` and `From`, never
+  by copying bytes.
 
 ## Tests
 

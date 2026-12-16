@@ -22,10 +22,7 @@ pub(super) fn assert_recorded(fixture: &Fixture, actor: &ActorRef, expected: &st
     use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
     use verona_model::{id::Seq, message::MessageReceived};
     use verona_store::{
-        catalog::ModelIndexer,
-        journal::Journal,
-        layout::ProjectStore,
-        objects::{Digest, ObjectStore},
+        catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::ObjectStore,
     };
     let layout = StorageLayout::under_home(fixture.0.join("home"));
     let project =
@@ -43,7 +40,7 @@ pub(super) fn assert_recorded(fixture: &Fixture, actor: &ActorRef, expected: &st
                     serde_json::from_value(row.data).expect("typed message receipt");
                 let object = store
                     .objects()
-                    .get(&Digest::from_bytes(*receipt.content_ref.digest()))
+                    .get(receipt.content_ref.as_digest())
                     .expect("read message object");
                 let value = String::from_utf8(object.bytes).expect("UTF-8 content object");
                 if value.contains("answer to ask_user") {

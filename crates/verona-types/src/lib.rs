@@ -56,5 +56,13 @@
 //! A type that holds a secret never derives `Debug`, and implements neither
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value.
+//!
+//! # Types
+//!
+//! - [`Blake3Digest`], a BLAKE3 digest, with its bare-hex and `blake3:`
+//!   text forms ([`digest`]).
 
+pub mod digest;
 mod newtype;
+
+pub use digest::{Blake3Digest, ParseDigestError};

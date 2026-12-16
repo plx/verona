@@ -55,7 +55,6 @@ use verona_permissions::provenance::{Authority, Observations, Source};
 use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
 use verona_provider::request::{CanonicalRequest, ToolSpec};
-use verona_store::objects::Digest;
 use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
 use verona_tools::context::{ReadPathFilter, ToolContext};
@@ -860,7 +859,7 @@ impl AgentLoop {
             let object = self
                 .session
                 .store()
-                .get(&Digest::from_bytes(*grant.permits_ref.digest()))
+                .get(grant.permits_ref.as_digest())
                 .map_err(SessionError::from)?;
             if let Ok(rule) = serde_json::from_slice::<ToolGrant>(&object.bytes) {
                 rule.remembered_tool_rule.apply(&mut rules);

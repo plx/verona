@@ -7588,6 +7588,7 @@ dependencies = [
  "verona-store",
  "verona-tokens",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7638,6 +7639,7 @@ dependencies = [
  "verona-tools-patch",
  "verona-tools-session",
  "verona-tools-web",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7802,6 +7804,7 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "verona-content",
+ "verona-types",
 ]
 
 [[package]]
@@ -8074,6 +8077,7 @@ dependencies = [
  "thiserror 2.0.21",
  "verona-content",
  "verona-model",
+ "verona-types",
 ]
 
 [[package]]
@@ -8264,6 +8268,7 @@ dependencies = [
 name = "verona-types"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
