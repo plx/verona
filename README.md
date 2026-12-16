@@ -64,7 +64,9 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
   full test suite.
 
 CI runs the same `hk check --all` alongside separate fmt, clippy, test (Linux
-and macOS), docs, MSRV and dependency audit jobs. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
+and macOS), docs, MSRV, dependency audit and `compile_fail` error code jobs.
+The `compile_fail` job runs the doctests on a pinned nightly, because only
+nightly rustdoc checks the error code that a `compile_fail` example names. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
 
 ## License
 

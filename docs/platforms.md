@@ -3,7 +3,7 @@
 | Environment | Support | CI coverage |
 | --- | --- | --- |
 | macOS | First tier | The `macos-latest` job builds all targets and runs the workspace tests. |
-| Linux | First tier | The `ubuntu-latest` job builds all targets and runs the workspace tests. Linux also runs Clippy, rustdoc, formatting, hooks and the minimum supported Rust check. |
+| Linux | First tier | The `ubuntu-latest` job builds all targets and runs the workspace tests. Linux also runs Clippy, rustdoc, formatting, hooks, the minimum supported Rust check and the `compile_fail` error code check, which runs on a pinned nightly. |
 | Windows with WSL | Run the Linux build inside a WSL distribution. Use the distribution's Rust toolchain and shell. | The Linux job exercises the Unix implementation. WSL host integration has no dedicated runner. |
 | Native Windows | Outside the initial support matrix | The gaps below track the work needed for native support. |
 

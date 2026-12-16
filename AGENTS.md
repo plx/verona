@@ -20,6 +20,8 @@ tracks the build, and each task issue names the crate and files it owns.
   needs a follow-up issue.
 - Run `just ci` before pushing. Warnings are errors, and `unsafe` is
   forbidden.
+- A `compile_fail` doctest names its error code, as in `compile_fail,E0308`,
+  and has a compiling twin that differs only in the failing line.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.

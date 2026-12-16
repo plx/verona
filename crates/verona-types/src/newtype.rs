@@ -189,7 +189,7 @@ macro_rules! string_id {
 ///
 /// but the tuple constructor is private:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0603
 /// # mod word {
 /// #     #[derive(Debug)]
 /// #     pub struct NotAWord;
@@ -217,7 +217,7 @@ macro_rules! string_id {
 ///
 /// and there is no `From<String>`:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// # mod word {
 /// #     #[derive(Debug)]
 /// #     pub struct NotAWord;

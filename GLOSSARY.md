@@ -692,7 +692,7 @@ by line, so every row keeps this format:
      `&str` row, the issues that give the concept its own type or name.
 - A type that a macro generates counts as defined in the file that invokes
   the macro. A `string_id!` call spells out `pub struct Name(String);`, but
-  `define_id!` takes the name as its first argument, so a text search for
+  `define_id!` takes each id's bare name, so a text search for
   `struct SessionId` finds nothing. A `pub use` re-export is not a
   definition and is not listed.
 - Two rows share a type name only when they are different concepts, as the

@@ -6,7 +6,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns the types of [the data-model spec](../../docs/spec/data-model.md)
   and the reducer `apply` (`crates/verona-model/src/apply.rs`).
-- Generated ids are defined only with `define_id!` in
+- Generated ids are defined only in the one `define_id!` call in
   `crates/verona-model/src/id.rs`, each under a prefix of its own.
 
 ## Rules
@@ -21,10 +21,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   payload older readers would misread raises its version in
   `version_for_kind`, and unknown data is written back unchanged.
 - A value whose constructor proves a check (`LegalCut::validate`, `Scope`)
-  gains no other way to be built, and each `compile_fail` doctest has a
-  compiling twin. Today the doctests in `crates/verona-model/src/scope.rs`
-  and `crates/verona-model/src/cut.rs` lack one, and `Id` is not sealed
-  (#729).
+  gains no other way to be built, and `Id` stays sealed.
 - A new id prefix also goes in `VERONA_ID_PREFIXES`
   (`crates/verona-testkit/src/golden.rs`). Today it lacks six (#743).
 
