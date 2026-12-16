@@ -60,7 +60,7 @@ Source files must be UTF-8 and at most 2 MiB. Queries have a 30-second deadline.
 
 ## Feedback after edits
 
-Enable diagnostics in host configuration for the headless run. The default mode is `off`.
+Enable diagnostics in your user settings, or in the project settings of a checkout you have trusted, as for server commands. An untrusted checkout cannot change them. The default mode is `off`.
 
 ```toml
 [lsp.diagnostics]

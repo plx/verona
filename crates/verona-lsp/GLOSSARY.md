@@ -39,5 +39,6 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-lsp/src/diagnostics.rs`) compares a `Baseline` taken before
   an edit with the settled diagnostics after it, and reports the new ones as a
   `Report`. `diagnostics::Mode` (`off`, `auto` or `on_request`) says when the
-  model sees it. In `[lsp.diagnostics]`, `quiet_ms` is a `u64` and
-  `timeout_ms` a `NonZeroUsize`; #774 reads both as durations.
+  model sees it. `diagnostics::Settings` is `[lsp.diagnostics]`, read from
+  the execution settings like server definitions. Its `quiet_ms` is a `u64`
+  and `timeout_ms` a `NonZeroUsize`; #774 reads both as durations.

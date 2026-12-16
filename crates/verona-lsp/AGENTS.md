@@ -15,9 +15,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
-- Only the host chooses what runs: definitions from the execution settings,
-  `lsp.tools` from host settings, commands without a shell, installers only
-  with `with_installation(true)`.
+- Only the host chooses what runs: definitions and `[lsp.diagnostics]`
+  from the execution settings, `lsp.tools` from host settings, commands
+  without a shell, installers only with `with_installation(true)`.
 - The tool reads only the approved file, canonicalized before and after
   opening, hides results outside the read filter, and never applies an
   edit or runs a server command.

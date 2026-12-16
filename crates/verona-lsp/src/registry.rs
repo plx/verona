@@ -54,7 +54,8 @@ pub enum RegistryError {
 pub struct Registry {
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     pub(crate) definitions: BTreeMap<String, Definition>,
-    /// Host policy for diagnostic feedback after an edit.
+    /// Diagnostic feedback after an edit, from `[lsp.diagnostics]` in the
+    /// execution settings, so a trusted checkout can set it.
     pub diagnostics: crate::diagnostics::Settings,
     /// Explicit host opt-in for the symbol query tool. Project server
     /// definitions cannot turn this on, even in a trusted checkout.
@@ -64,7 +65,8 @@ pub struct Registry {
 
 impl Registry {
     /// Load built-ins and host definitions. An explicitly trusted checkout may
-    /// also supply server definitions. Installation requires manager opt-in.
+    /// also supply server definitions and `[lsp.diagnostics]`. Installation
+    /// requires manager opt-in.
     ///
     /// # Errors
     /// Reports invalid host configuration or overlapping file extensions.
