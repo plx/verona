@@ -11,8 +11,9 @@ use std::{
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_types::Blake3Digest;
 
-use crate::state::{ContentDigest, FileSnapshot, FileStateTracker};
+use crate::state::{FileSnapshot, FileStateTracker};
 
 /// The change to a previously read workspace file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -286,7 +287,7 @@ impl FileWatch {
                         .unwrap_or(usize::MAX)
                         .saturating_add(1);
                     match env.read_prefix(&target, cap).await {
-                        Ok(bytes) if ContentDigest::of(&bytes) == observed.snapshot.digest => {
+                        Ok(bytes) if Blake3Digest::of(&bytes) == observed.snapshot.digest => {
                             observed.checked_modified = metadata.modified;
                             Seen::Original
                         }

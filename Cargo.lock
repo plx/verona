@@ -7743,7 +7743,9 @@ dependencies = [
  "proptest",
  "pulldown-cmark",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "verona-types",
 ]
 
 [[package]]
@@ -7844,6 +7846,7 @@ dependencies = [
  "verona-exec",
  "verona-model",
  "verona-tools-fs",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8150,7 +8153,6 @@ name = "verona-tokens"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "blake3",
  "ctok-rs",
  "futures",
  "proptest",
@@ -8163,6 +8165,7 @@ dependencies = [
  "verona-content",
  "verona-provider",
  "verona-provider-anthropic",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8190,7 +8193,6 @@ dependencies = [
  "async-trait",
  "atomic-write-file",
  "base64 0.23.1",
- "blake3",
  "chardetng",
  "encoding_rs",
  "globset",
@@ -8212,6 +8214,7 @@ dependencies = [
  "verona-exec",
  "verona-syntax",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]

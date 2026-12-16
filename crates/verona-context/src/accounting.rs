@@ -30,8 +30,9 @@ use verona_model::pressure::{
     Measurement, PressureThresholds, PressureTier, ThresholdError, TokenCosts,
 };
 use verona_model::tree::{AttemptStack, Path, StackError};
-use verona_tokens::cache::{ContentDigest, CountCache};
+use verona_tokens::cache::CountCache;
 use verona_tokens::estimator::{Precision, TokenEstimate, TokenEstimator, TokenizerFamily};
+use verona_types::Blake3Digest;
 
 /// Says what an entry shows the model, and loads it on a cache miss.
 ///
@@ -43,14 +44,14 @@ pub trait EntrySource {
     /// The digest of the content this entry adds to a prepared request, or
     /// `None` when the entry has no model-visible tokens, such as a scope
     /// marker by default (spec 4.1).
-    fn digest(&self, entry: &ContextEntry) -> Option<ContentDigest>;
+    fn digest(&self, entry: &ContextEntry) -> Option<Blake3Digest>;
 
     /// The text whose tokens the entry adds, as the model will see it.
     ///
     /// # Errors
     ///
     /// [`AccountingError`] when the content cannot be loaded.
-    fn text(&self, entry: &ContextEntry, digest: ContentDigest) -> Result<String, AccountingError>;
+    fn text(&self, entry: &ContextEntry, digest: Blake3Digest) -> Result<String, AccountingError>;
 }
 
 /// The digest of a content entry's content object, or `None` for every other
@@ -59,15 +60,9 @@ pub trait EntrySource {
 /// The object store names objects by BLAKE3 digest, so this is the same key
 /// a [`CountCache`] uses, and no content is read to compute it.
 #[must_use]
-#[expect(
-    deprecated,
-    reason = "#760 makes ContentDigest the shared digest, which ObjectRef converts to"
-)]
-pub fn content_digest(entry: &ContextEntry) -> Option<ContentDigest> {
+pub fn content_digest(entry: &ContextEntry) -> Option<Blake3Digest> {
     match &entry.body {
-        EntryBody::Content { content_ref, .. } => {
-            Some(ContentDigest::from_bytes(*content_ref.digest()))
-        }
+        EntryBody::Content { content_ref, .. } => Some(Blake3Digest::from(*content_ref)),
         _ => None,
     }
 }
@@ -82,7 +77,7 @@ pub enum AccountingError {
         /// The entry being measured.
         entry_id: EntryId,
         /// The content's digest.
-        digest: ContentDigest,
+        digest: Blake3Digest,
         /// What went wrong.
         message: String,
     },
@@ -192,7 +187,7 @@ impl<S: EntrySource> Accountant<S> {
     fn count(
         &self,
         entry: &ContextEntry,
-        digest: ContentDigest,
+        digest: Blake3Digest,
     ) -> Result<TokenEstimate, AccountingError> {
         let family = self.estimator.family();
         if let Some(estimate) = self.cache.get(digest, family) {
@@ -557,32 +552,27 @@ mod tests {
     /// Content texts by digest; counts how often text was loaded.
     #[derive(Debug, Default)]
     struct Texts {
-        by_digest: HashMap<ContentDigest, String>,
+        by_digest: HashMap<Blake3Digest, String>,
         loads: Cell<usize>,
     }
 
     impl Texts {
-        #[expect(
-            deprecated,
-            reason = "#760 makes ContentDigest the shared digest, which ObjectRef converts to"
-        )]
         fn add(&mut self, text: &str) -> ObjectRef {
             let object = ObjectRef::of(text.as_bytes());
-            self.by_digest
-                .insert(ContentDigest::from_bytes(*object.digest()), text.to_owned());
+            self.by_digest.insert(object.into(), text.to_owned());
             object
         }
     }
 
     impl EntrySource for &Texts {
-        fn digest(&self, entry: &ContextEntry) -> Option<ContentDigest> {
+        fn digest(&self, entry: &ContextEntry) -> Option<Blake3Digest> {
             content_digest(entry)
         }
 
         fn text(
             &self,
             entry: &ContextEntry,
-            digest: ContentDigest,
+            digest: Blake3Digest,
         ) -> Result<String, AccountingError> {
             self.loads.set(self.loads.get() + 1);
             self.by_digest

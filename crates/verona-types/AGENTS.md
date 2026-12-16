@@ -7,7 +7,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns shared vocabulary that the data-model spec does not name, the
   `string_id!` and `validated_string!` macros
   (`crates/verona-types/src/newtype.rs`), and `Blake3Digest`
-  (`crates/verona-types/src/digest.rs`), the one BLAKE3 digest type.
+  (`crates/verona-types/src/digest.rs`), the one BLAKE3 digest type, with
+  `SpillHandle`, its `spill:` form.
 - The ids of spec section 2 stay in `verona_model::id`. A spec-named type
   that moves here keeps its `verona_model` path, as #762 plans for
   `Timestamp`.
@@ -35,6 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   that names object files and decision hashes. The `blake3:` form is
   reached only by name: `to_prefixed`, `parse_prefixed` and
   `digest::prefixed`. Both parsers accept only 64 lowercase hex digits.
+- `SpillHandle` writes `spill:<64 hex>`, which the model sees and writes
+  back. Keep it byte-identical, and keep its parser taking the bare digest.
 
 ## Tests
 

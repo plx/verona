@@ -19,8 +19,8 @@ session model; this file points to it instead of repeating it.
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
 - Shared vocabulary types belong in `verona-types`. It defines
-  `Blake3Digest` and two macros: `string_id!` for a tagging name and
-  `validated_string!` for a validated string. Its crate documentation
+  `Blake3Digest`, `SpillHandle` and two macros: `string_id!` for a tagging
+  name and `validated_string!` for a validated string. Its crate documentation
   (`crates/verona-types/src/lib.rs`) defines both shapes. The issues in the
   Planned change column move more types there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
@@ -308,34 +308,42 @@ All are 32-byte BLAKE3 digests. The one digest type is `Blake3Digest`
 the one it writes: bare hex, 64 lowercase hex digits (`to_hex`,
 `from_hex`, and its `Display`, `FromStr` and serde), and prefixed, `blake3:`
 followed by the same digits (`to_prefixed`, `parse_prefixed`, and
-`#[serde(with = "verona_types::digest::prefixed")]`). #760 folds the other
-digest types into it and keeps stored forms byte-identical.
+`#[serde(with = "verona_types::digest::prefixed")]`). A type that wraps one
+converts with `as_digest` and `From`, never by copying bytes.
 
 - **Object reference**: `ObjectRef` (`verona_model::id`, spec 3.2), a
   `Blake3Digest` written in the prefixed form. `as_digest` returns the
   digest, and `From` converts both ways. `TemplateDigest`
-  (`crates/verona-prompt/src/template.rs`) uses the same form.
+  (`crates/verona-prompt/src/template.rs`), the digest of a template's
+  source, wraps one the same way and uses the same form.
 - **Store digest**: the `Blake3Digest` that addresses an object, written as
   the bare hex. It names the object's file: `FsObjectStore::object_path`
   uses the first two digits as a directory. `ObjectMeta::object_ref`
   (`crates/verona-store/src/objects.rs`) gives the journal's reference to a
-  stored object. `verona_store::objects::Digest` is a deprecated alias.
-- **Spill handle**: `SpillHandle` (`crates/verona-context/src/spill.rs`),
+  stored object.
+- **Spill handle**: `SpillHandle` (`crates/verona-types/src/digest.rs`),
   written `spill:` followed by the store digest's 64 hex digits; parsing also
-  accepts the bare digest. The model reads spilled output with it.
-  `crates/verona-store/src/bundle/edges.rs` strips the prefix by hand.
-- Two types named `ContentDigest` (`crates/verona-tokens/src/cache.rs`,
-  `crates/verona-tools-fs/src/state.rs`) display as bare hex and are not
-  serialized.
-- Some digests are a `String`. `InstructionSnapshot.digest`
-  (`crates/verona-instructions/src/snapshot.rs`) uses the `blake3:` form; #760
-  types it. These hold bare hex, and #761 types them: `mcp_description_id` on
-  `ToolDefinition` (`crates/verona-tools/src/tool.rs`) and `Rule`
-  (`crates/verona-permissions/src/rule.rs`), `Attachment.source_digest`
-  (`crates/verona-prompt/src/attachments.rs`), the `LoginSnapshot` digest
-  (`crates/verona-exec/src/login.rs`), the decision-evaluation hashes
-  (`crates/verona-decision/src/eval/run.rs`) and the script stub fingerprint
-  (`ToolStubs::fingerprint`, `crates/verona-script/src/stubs.rs`).
+  accepts the bare digest. The model reads spilled output with it. A session
+  bundle follows only the `spill:` form to the stored output
+  (`crates/verona-store/src/bundle/edges.rs`).
+- **Content digest**: the `Blake3Digest` of some text or file contents. It
+  keys `CountCache` (`crates/verona-tokens/src/cache.rs`) and records what a
+  file tool saw (`FileSnapshot.digest`, `crates/verona-tools-fs/src/state.rs`).
+  Neither is serialized.
+- Other digests are written in the prefixed form: an instruction file's and
+  an instruction snapshot's (`InstructionFile.digest` and
+  `InstructionSnapshot.digest`, `crates/verona-instructions/src/snapshot.rs`),
+  and a session bundle's trailer (`content_digest`,
+  `crates/verona-store/src/bundle.rs`), a hash of the bundle rather than the
+  address of an object.
+- Some digests are a `String`. These hold bare hex, and #761 types them:
+  `mcp_description_id` on `ToolDefinition` (`crates/verona-tools/src/tool.rs`)
+  and `Rule` (`crates/verona-permissions/src/rule.rs`),
+  `Attachment.source_digest` (`crates/verona-prompt/src/attachments.rs`), the
+  `LoginSnapshot` digest (`crates/verona-exec/src/login.rs`), the
+  decision-evaluation hashes (`crates/verona-decision/src/eval/run.rs`) and the
+  script stub fingerprint (`ToolStubs::fingerprint`,
+  `crates/verona-script/src/stubs.rs`).
 
 ### Time
 
@@ -741,11 +749,10 @@ by line, so every row keeps this format:
 | Workspace roots | `Roots` | `crates/verona-exec/src/env.rs` |  |  |  |
 | Captured workspace state | `WorkspaceRef` | `crates/verona-model/src/workspace.rs` |  |  |  |
 | Path that the permission policy allowed | `CheckedPath` | `crates/verona-permissions/src/paths.rs` |  |  |  |
-| BLAKE3 digest, and the address of a stored object | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits; by name, `blake3:` followed by them | #760 |
+| BLAKE3 digest: the address of a stored object, and the content digest that keys cached counts and file state | `Blake3Digest` | `crates/verona-types/src/digest.rs` |  | 64 lowercase hex digits; by name, `blake3:` followed by them |  |
 | Object reference | `ObjectRef` | `crates/verona-model/src/id.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
-| Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits | #760 |
-| Content digest for caches and file state | `ContentDigest` | `crates/verona-tokens/src/cache.rs` | `crates/verona-tools-fs/src/state.rs` (duplicate, removed by #760) | 64 lowercase hex digits, by `Display` only | #760 |
-| Spill handle | `SpillHandle` | `crates/verona-context/src/spill.rs` |  | `spill:` followed by 64 lowercase hex digits | #760 |
+| Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits |  |
+| Spill handle | `SpillHandle` | `crates/verona-types/src/digest.rs` |  | `spill:` followed by 64 lowercase hex digits |  |
 | Wall-clock instant | `Timestamp` | `crates/verona-model/src/refs.rs` |  | a number: milliseconds since the Unix epoch, UTC | #762 |
 | Wall-clock instant in the journal | `UnixMillis` | `crates/verona-store/src/journal.rs` |  |  | #762 |
 | Injectable clock | `Clock` | `crates/verona-core/src/session.rs` |  |  | #762 |

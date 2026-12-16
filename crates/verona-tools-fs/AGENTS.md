@@ -37,8 +37,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - `LineEnding` here is the line-ending type; #746 deletes the patch copy.
-  `ContentDigest` (`crates/verona-tools-fs/src/state.rs`) duplicates
-  `verona-tokens`' until #760, and paths are `PathBuf` until #771.
+  `FileSnapshot.digest` is a `verona_types::Blake3Digest`, and paths are
+  `PathBuf` until #771.
 
 ## Tests
 

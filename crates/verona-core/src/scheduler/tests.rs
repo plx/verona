@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use tokio::sync::Notify;
 use verona_content::item::Role;
-use verona_context::spill::{SpillHandle, SpillLimits};
+use verona_context::spill::SpillLimits;
 use verona_exec::local::LocalEnvironment;
 use verona_model::id::Seq;
 use verona_model::operation::OperationState;
@@ -29,7 +29,7 @@ use verona_tools::meta::ToolMeta;
 use verona_tools::registry::ToolOrigin;
 use verona_tools::result::ToolError;
 use verona_tools::tool::Tool;
-use verona_types::Blake3Digest;
+use verona_types::{Blake3Digest, SpillHandle};
 
 use super::*;
 use crate::r#loop::{LoopConfig, LoopSetup, LoopStop};

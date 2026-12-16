@@ -6,13 +6,14 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use verona_context::spill::{ReadWindow, SpillHandle, Spiller};
+use verona_context::spill::{ReadWindow, Spiller};
 use verona_provider::request::ToolDefinition;
 use verona_tools::context::{EnvironmentHandle, ToolContext};
 use verona_tools::meta::ToolMeta;
 use verona_tools::registry::{RegistryError, ToolOrigin};
 use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::SpillHandle;
 
 use crate::r#loop::LoopSetup;
 use crate::session::Session;

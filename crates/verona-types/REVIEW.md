@@ -31,8 +31,10 @@ to `verona-types`.
   macros, not the hidden `__string_newtype_common!`.
 - `Blake3Digest` keeps its bare-hex `Display`, `FromStr` and serde, which
   stored object paths and decision hashes use, and offers the `blake3:` form
-  only by name. A change to either form or to what the parsers accept shows
-  that stored values still read. (#760)
+  only by name. `SpillHandle` keeps its `spill:` form, which model-visible
+  markers and stored tool results hold, and its parser still takes the bare
+  digest the model may write back. A change to any form or to what a parser
+  accepts shows that stored values still read. (#760)
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)

@@ -23,11 +23,12 @@
 //!
 //! # Digest
 //!
-//! [`InstructionSnapshot::digest`] is a BLAKE3 hash, written
+//! [`InstructionSnapshot::digest`] is a BLAKE3 hash, serialized
 //! `blake3:<hex>`, over a versioned, length-prefixed encoding of the cap,
-//! every file record, every skipped record, and the text. It depends only
-//! on those values, so the same files at the same paths always give the
-//! same digest.
+//! every file record, every skipped record, and the text. The encoding
+//! writes each file's digest in that prefixed form. It depends only on
+//! those values, so the same files at the same paths always give the same
+//! digest.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -35,14 +36,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use verona_types::Blake3Digest;
 
 use crate::discover::{Candidate, DiscoverError, InstructionScope, SearchPlan, SkippedFile};
 
 /// The default cap on instruction content: 32 KiB.
 pub const DEFAULT_CAP_BYTES: u64 = 32 * 1024;
-
-/// The prefix of every digest this crate writes.
-pub const DIGEST_PREFIX: &str = "blake3:";
 
 /// Domain separator for the snapshot digest encoding. Change it when the
 /// encoding changes.
@@ -55,8 +54,10 @@ pub struct InstructionFile {
     pub path: PathBuf,
     /// Where the file came from.
     pub scope: InstructionScope,
-    /// BLAKE3 digest of the file's full raw bytes, as `blake3:<hex>`.
-    pub digest: String,
+    /// BLAKE3 digest of the file's full raw bytes, serialized as
+    /// `blake3:<hex>`.
+    #[serde(with = "verona_types::digest::prefixed")]
+    pub digest: Blake3Digest,
     /// The file's size in bytes.
     pub size: u64,
     /// Bytes of the file's decoded text placed in the snapshot text.
@@ -92,8 +93,10 @@ pub struct InstructionSnapshot {
     pub cap_bytes: u64,
     /// Present when the cap cut anything.
     pub truncation: Option<Truncation>,
-    /// Digest of the snapshot, as `blake3:<hex>`. See the module docs.
-    pub digest: String,
+    /// Digest of the snapshot, serialized as `blake3:<hex>`. See the module
+    /// docs.
+    #[serde(with = "verona_types::digest::prefixed")]
+    pub digest: Blake3Digest,
 }
 
 impl InstructionSnapshot {
@@ -160,16 +163,16 @@ impl InstructionSnapshot {
             omitted_bytes: requested - included_total,
         });
 
-        let mut snapshot = Self {
+        let text = sections.join("\n");
+        let digest = snapshot_digest(cap_bytes, &files, &skipped, &text);
+        Self {
             files,
             skipped,
-            text: sections.join("\n"),
+            text,
             cap_bytes,
             truncation,
-            digest: String::new(),
-        };
-        snapshot.digest = snapshot.compute_digest();
-        snapshot
+            digest,
+        }
     }
 
     /// Computes the snapshot digest from the snapshot's other fields.
@@ -177,27 +180,8 @@ impl InstructionSnapshot {
     /// [`InstructionSnapshot::digest`] holds this value for a snapshot built
     /// by this crate, so comparing the two detects a changed record.
     #[must_use]
-    pub fn compute_digest(&self) -> String {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(SNAPSHOT_DIGEST_DOMAIN);
-        put_u64(&mut hasher, self.cap_bytes);
-        put_u64(&mut hasher, len_u64(self.files.len()));
-        for file in &self.files {
-            put_path(&mut hasher, &file.path);
-            put_scope(&mut hasher, file.scope);
-            put_str(&mut hasher, &file.digest);
-            put_u64(&mut hasher, file.size);
-            put_u64(&mut hasher, file.included_bytes);
-            hasher.update(&[u8::from(file.truncated)]);
-        }
-        put_u64(&mut hasher, len_u64(self.skipped.len()));
-        for skipped in &self.skipped {
-            put_path(&mut hasher, &skipped.path);
-            put_scope(&mut hasher, skipped.scope);
-            put_str(&mut hasher, &skipped.reason);
-        }
-        put_str(&mut hasher, &self.text);
-        format!("{DIGEST_PREFIX}{}", hasher.finalize().to_hex())
+    pub fn compute_digest(&self) -> Blake3Digest {
+        snapshot_digest(self.cap_bytes, &self.files, &self.skipped, &self.text)
     }
 
     /// Whether the snapshot loaded nothing.
@@ -239,7 +223,7 @@ pub enum LoadError {
 /// let snapshot = InstructionLoader::new("/work/repo/crate")
 ///     .with_user_dir("/home/me/.config/verona")
 ///     .load()?;
-/// println!("{} ({} files)", snapshot.digest, snapshot.files.len());
+/// println!("{} ({} files)", snapshot.digest.to_prefixed(), snapshot.files.len());
 /// # Ok::<(), verona_instructions::LoadError>(())
 /// ```
 #[derive(Debug, Clone)]
@@ -411,10 +395,39 @@ impl InstructionLoader {
     }
 }
 
-/// The BLAKE3 digest of `bytes`, as `blake3:<hex>`.
+/// The BLAKE3 digest of `bytes`, as an [`InstructionFile`] records it.
 #[must_use]
-pub fn digest_bytes(bytes: &[u8]) -> String {
-    format!("{DIGEST_PREFIX}{}", blake3::hash(bytes).to_hex())
+pub fn digest_bytes(bytes: &[u8]) -> Blake3Digest {
+    Blake3Digest::of(bytes)
+}
+
+/// The snapshot digest of these fields. See the module docs.
+fn snapshot_digest(
+    cap_bytes: u64,
+    files: &[InstructionFile],
+    skipped: &[SkippedFile],
+    text: &str,
+) -> Blake3Digest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(SNAPSHOT_DIGEST_DOMAIN);
+    put_u64(&mut hasher, cap_bytes);
+    put_u64(&mut hasher, len_u64(files.len()));
+    for file in files {
+        put_path(&mut hasher, &file.path);
+        put_scope(&mut hasher, file.scope);
+        put_str(&mut hasher, &file.digest.to_prefixed());
+        put_u64(&mut hasher, file.size);
+        put_u64(&mut hasher, file.included_bytes);
+        hasher.update(&[u8::from(file.truncated)]);
+    }
+    put_u64(&mut hasher, len_u64(skipped.len()));
+    for skipped in skipped {
+        put_path(&mut hasher, &skipped.path);
+        put_scope(&mut hasher, skipped.scope);
+        put_str(&mut hasher, &skipped.reason);
+    }
+    put_str(&mut hasher, text);
+    hasher.finalize().into()
 }
 
 fn len_u64(len: usize) -> u64 {

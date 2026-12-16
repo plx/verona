@@ -10,6 +10,7 @@ use verona_model::{
     id::{IdGen, SystemIdGen},
     session::{ProjectBasis, SessionProjectAssigned},
 };
+use verona_types::SpillHandle;
 
 fn store(dir: &tempfile::TempDir, name: &str) -> ProjectStore {
     ProjectStore::open(dir.path().join(name), Arc::new(ModelIndexer)).unwrap()
@@ -104,7 +105,7 @@ fn rehash(records: &mut [Value]) {
             }
             Record::End { .. } => {
                 value["objects"] = json!(objects);
-                value["content_digest"] = json!(ObjectRef::from(hash.finalize()));
+                value["content_digest"] = json!(Blake3Digest::from(hash.finalize()).to_prefixed());
             }
         }
     }
@@ -257,6 +258,64 @@ fn nested_runtime_receipts_include_their_typed_dependencies() {
         BTreeSet::from([blob, trace, resolution, model, error, retry, spill])
     );
     assert!(counts.values().all(|n| *n == 1));
+}
+
+#[test]
+fn only_the_spill_form_of_a_truncation_handle_is_an_edge() {
+    use super::edges::Kind;
+    let dir = tempfile::tempdir().unwrap();
+    let project = store(&dir, "spill");
+    let blob = put(&project, &MediaType::TEXT_UTF8, b"whole tool output");
+    let hex = blob.as_digest().to_hex();
+    let walk = |handle: Value| {
+        let result = put(
+            &project,
+            &MediaType::JSON,
+            &serde_json::to_vec(&json!({
+                "content": [], "decision": {}, "truncation": {"handle": handle}
+            }))
+            .unwrap(),
+        );
+        let mut edges = Edges::default();
+        edges.pending.insert((result, Kind::ToolResult));
+        edges.walk(project.objects().as_ref(), |_, _| Ok(()))
+    };
+    let objects = walk(json!(SpillHandle::from_digest(blob.into()))).unwrap();
+    assert!(objects.contains(&blob));
+    // `SpillHandle` parses the bare digest and trims whitespace, because the
+    // model writes handles back. A stored record holds only the form it
+    // writes.
+    for handle in [
+        json!(hex),
+        json!(format!("blake3:{hex}")),
+        json!(format!(" spill:{hex}")),
+        json!(format!("spill:{}", hex.to_uppercase())),
+        json!(format!("spill:{}", &hex[1..])),
+        json!(7),
+    ] {
+        assert!(
+            matches!(walk(handle.clone()), Err(BundleError::Invalid(_))),
+            "{handle} was followed"
+        );
+    }
+}
+
+#[test]
+fn the_trailer_writes_its_digest_with_the_blake3_prefix() {
+    let digest = Blake3Digest::of(b"");
+    let end = Record::End {
+        content_digest: digest,
+        objects: 2,
+    };
+    // The trailer main wrote for the same digest, when it was an `ObjectRef`.
+    let json = r#"{"record":"end","content_digest":"blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262","objects":2}"#;
+    assert_eq!(serde_json::to_string(&end).unwrap(), json);
+    assert!(matches!(
+        serde_json::from_str::<Record>(json).unwrap(),
+        Record::End { content_digest, objects: 2 } if content_digest == digest
+    ));
+    let bare = json.replace("blake3:", "");
+    assert!(serde_json::from_str::<Record>(&bare).is_err());
 }
 
 #[test]

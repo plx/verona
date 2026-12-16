@@ -1,4 +1,5 @@
-//! [`Blake3Digest`], the one BLAKE3 digest type, and its two text forms.
+//! [`Blake3Digest`], the one BLAKE3 digest type, its two text forms, and
+//! the [`SpillHandle`] that names a stored digest to the model.
 //!
 //! Owned by the issue "One BLAKE3 digest type" (#760).
 //!
@@ -15,6 +16,11 @@
 //!
 //! Both parsers accept only lowercase digits, so each digest has exactly one
 //! spelling in each form.
+//!
+//! A [`SpillHandle`] writes a digest a third way, `spill:` followed by the
+//! bare form, for the model to read spilled tool output with. It lives here
+//! so that `verona-context`, which writes handles, and `verona-store`, which
+//! follows them when it bundles a session, share one definition.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -228,6 +234,76 @@ pub mod prefixed {
     }
 }
 
+/// The handle the model uses to read spilled output: the digest of the full
+/// text in the object store.
+///
+/// Displays as `spill:` followed by the digest's 64 hexadecimal characters,
+/// and serializes as that string. Parsing also accepts the bare digest.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SpillHandle(Blake3Digest);
+
+impl SpillHandle {
+    /// The prefix of a handle's text form.
+    pub const PREFIX: &'static str = "spill:";
+
+    /// The handle for the object with this digest.
+    #[must_use]
+    pub const fn from_digest(digest: Blake3Digest) -> Self {
+        Self(digest)
+    }
+
+    /// The digest of the full output in the object store.
+    #[must_use]
+    pub const fn digest(&self) -> Blake3Digest {
+        self.0
+    }
+}
+
+impl fmt::Display for SpillHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", Self::PREFIX, self.0)
+    }
+}
+
+impl fmt::Debug for SpillHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SpillHandle({self})")
+    }
+}
+
+/// The error returned when a string is not a valid [`SpillHandle`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "invalid spill handle {input:?}: expected `spill:` and 64 lowercase hexadecimal characters"
+)]
+pub struct ParseSpillHandleError {
+    input: String,
+}
+
+impl FromStr for SpillHandle {
+    type Err = ParseSpillHandleError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let hex = s.trim().strip_prefix(Self::PREFIX).unwrap_or(s.trim());
+        hex.parse().map(Self).map_err(|_| ParseSpillHandleError {
+            input: s.to_owned(),
+        })
+    }
+}
+
+impl Serialize for SpillHandle {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for SpillHandle {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 /// Which text form a parser expected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TextForm {
@@ -273,7 +349,7 @@ impl ParseDigestError {
 mod tests {
     use serde::{Deserialize, Serialize};
 
-    use super::{Blake3Digest, ParseDigestError, TextForm};
+    use super::{Blake3Digest, ParseDigestError, SpillHandle, TextForm};
 
     /// The digest of no bytes, from `ObjectRef`'s test on main.
     const EMPTY_HEX: &str = "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262";
@@ -446,6 +522,61 @@ mod tests {
             assert!(
                 serde_json::from_str::<Prefixed>(&bad).is_err(),
                 "{bad} parsed"
+            );
+        }
+    }
+
+    #[test]
+    fn handles_display_parse_and_serialize() {
+        let handle = SpillHandle::from_digest(Blake3Digest::of(b"output"));
+        let text = handle.to_string();
+        assert_eq!(text, format!("spill:{}", Blake3Digest::of(b"output")));
+        assert_eq!(text.parse::<SpillHandle>(), Ok(handle));
+        assert_eq!(handle.digest().to_hex().parse::<SpillHandle>(), Ok(handle));
+        assert!("spill:nope".parse::<SpillHandle>().is_err());
+        assert_eq!(
+            serde_json::to_value(handle).expect("serializes"),
+            serde_json::json!(text)
+        );
+        let back: SpillHandle =
+            serde_json::from_value(serde_json::json!(text)).expect("deserializes");
+        assert_eq!(back, handle);
+    }
+
+    #[test]
+    fn a_handle_is_spill_and_the_bare_form() {
+        // The text main's `SpillHandle` wrote for the same bytes.
+        let handle = SpillHandle::from_digest(Blake3Digest::of(b"hello"));
+        assert_eq!(handle.to_string(), format!("spill:{HELLO_HEX}"));
+        assert_eq!(
+            format!("{handle:?}"),
+            format!("SpillHandle(spill:{HELLO_HEX})")
+        );
+        assert_eq!(
+            serde_json::to_string(&handle).unwrap(),
+            format!("\"spill:{HELLO_HEX}\"")
+        );
+        // The model writes handles back, so parsing trims and also takes the
+        // bare digest, but nothing else.
+        for good in [
+            format!("spill:{HELLO_HEX}"),
+            format!("  spill:{HELLO_HEX}\n"),
+            HELLO_HEX.to_owned(),
+        ] {
+            assert_eq!(good.parse::<SpillHandle>(), Ok(handle), "{good:?}");
+        }
+        for bad in [
+            format!("blake3:{HELLO_HEX}"),
+            format!("spill:{}", HELLO_HEX.to_uppercase()),
+            format!("spill:spill:{HELLO_HEX}"),
+            format!("spill:{}", &HELLO_HEX[1..]),
+        ] {
+            let error = bad.parse::<SpillHandle>().unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "invalid spill handle {bad:?}: expected `spill:` and 64 lowercase hexadecimal characters"
+                )
             );
         }
     }

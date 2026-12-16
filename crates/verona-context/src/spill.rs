@@ -52,14 +52,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::str::FromStr;
 use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use verona_store::objects::{MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::{TokenEstimator, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
-use verona_types::Blake3Digest;
+use verona_types::SpillHandle;
 
 /// When a tool's text output is truncated, and how the kept part is split.
 ///
@@ -165,76 +164,6 @@ impl SpillPolicy {
     #[must_use]
     pub fn limits_for(&self, tool: &str) -> SpillLimits {
         self.overrides.get(tool).copied().unwrap_or(self.default)
-    }
-}
-
-/// The handle the model uses to read spilled output: the digest of the full
-/// text in the object store.
-///
-/// Displays as `spill:` followed by the digest's 64 hexadecimal characters,
-/// and serializes as that string. Parsing also accepts the bare digest.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SpillHandle(Blake3Digest);
-
-impl SpillHandle {
-    /// The prefix of a handle's text form.
-    pub const PREFIX: &'static str = "spill:";
-
-    /// The handle for the object with this digest.
-    #[must_use]
-    pub const fn from_digest(digest: Blake3Digest) -> Self {
-        Self(digest)
-    }
-
-    /// The digest of the full output in the object store.
-    #[must_use]
-    pub const fn digest(&self) -> Blake3Digest {
-        self.0
-    }
-}
-
-impl fmt::Display for SpillHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", Self::PREFIX, self.0)
-    }
-}
-
-impl fmt::Debug for SpillHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SpillHandle({self})")
-    }
-}
-
-/// The error returned when a string is not a valid [`SpillHandle`].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "invalid spill handle {input:?}: expected `spill:` and 64 lowercase hexadecimal characters"
-)]
-pub struct ParseSpillHandleError {
-    input: String,
-}
-
-impl FromStr for SpillHandle {
-    type Err = ParseSpillHandleError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let hex = s.trim().strip_prefix(Self::PREFIX).unwrap_or(s.trim());
-        hex.parse().map(Self).map_err(|_| ParseSpillHandleError {
-            input: s.to_owned(),
-        })
-    }
-}
-
-impl Serialize for SpillHandle {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for SpillHandle {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
-        s.parse().map_err(serde::de::Error::custom)
     }
 }
 
@@ -424,7 +353,7 @@ impl Spiller {
             .put(&MediaType::TEXT_UTF8, text.as_bytes())?
             .meta
             .digest;
-        let handle = SpillHandle(digest);
+        let handle = SpillHandle::from_digest(digest);
         Ok(Some(self.truncate(tool, text, handle, limits, original)))
     }
 
@@ -474,7 +403,7 @@ impl Spiller {
     /// fails to read it, or [`SpillError::NotText`] if the object is not
     /// UTF-8 text.
     pub fn resolve(&self, handle: &SpillHandle) -> Result<String, SpillError> {
-        let object = self.store.get(&handle.0)?;
+        let object = self.store.get(&handle.digest())?;
         String::from_utf8(object.bytes).map_err(|_| SpillError::NotText(*handle))
     }
 
@@ -732,6 +661,7 @@ mod tests {
     use serde_json::json;
     use verona_store::objects::MemoryObjectStore;
     use verona_tokens::heuristic::HeuristicEstimator;
+    use verona_types::Blake3Digest;
 
     use super::*;
 
@@ -1068,22 +998,6 @@ mod tests {
         assert_eq!(page.offset, 2, "an offset inside a character moves back");
         assert_eq!(page.text, "é".repeat(7));
         assert!(page.cut_short);
-    }
-
-    #[test]
-    fn handles_display_parse_and_serialize() {
-        let handle = SpillHandle::from_digest(Blake3Digest::of(b"output"));
-        let text = handle.to_string();
-        assert_eq!(text, format!("spill:{}", Blake3Digest::of(b"output")));
-        assert_eq!(text.parse::<SpillHandle>(), Ok(handle));
-        assert_eq!(handle.digest().to_hex().parse::<SpillHandle>(), Ok(handle));
-        assert!("spill:nope".parse::<SpillHandle>().is_err());
-        assert_eq!(
-            serde_json::to_value(handle).expect("serializes"),
-            json!(text)
-        );
-        let back: SpillHandle = serde_json::from_value(json!(text)).expect("deserializes");
-        assert_eq!(back, handle);
     }
 
     #[test]

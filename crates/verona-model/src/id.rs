@@ -610,13 +610,6 @@ impl ObjectRef {
     pub const fn as_digest(&self) -> &Blake3Digest {
         &self.0
     }
-
-    /// The 32 digest bytes.
-    #[deprecated(note = "use `ObjectRef::as_digest`, and `as_bytes` on it for the bytes (#760)")]
-    #[must_use]
-    pub const fn digest(&self) -> &[u8; 32] {
-        self.0.as_bytes()
-    }
 }
 
 impl From<blake3::Hash> for ObjectRef {

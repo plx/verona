@@ -61,8 +61,10 @@
 //!
 //! - [`Blake3Digest`], a BLAKE3 digest, with its bare-hex and `blake3:`
 //!   text forms ([`digest`]).
+//! - [`SpillHandle`], the `spill:` form of a stored digest that the model
+//!   reads spilled tool output with ([`digest`]).
 
 pub mod digest;
 mod newtype;
 
-pub use digest::{Blake3Digest, ParseDigestError};
+pub use digest::{Blake3Digest, ParseDigestError, ParseSpillHandleError, SpillHandle};
