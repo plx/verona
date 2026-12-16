@@ -7,7 +7,10 @@ tracks the build, and each task issue names the crate and files it owns.
 ## Working agreement
 
 - A PR that changes user-visible behavior updates the relevant page in [the documentation](docs/README.md).
-- One issue, one pull request. The PR description says `Closes #N`.
+- An issue may land in more than one PR. Each PR for an earlier slice says
+  `Part of #N`, and the PR that completes the issue says `Closes #N`. A
+  "Depends on" entry names a whole issue: when work needs only part of
+  another issue, that part is its own issue.
 - Stay inside the crate and files the issue names. If you must change
   something elsewhere, keep it minimal and call it out in the PR. You may
   also move an existing definition to its canonical home, such as
@@ -17,6 +20,9 @@ tracks the build, and each task issue names the crate and files it owns.
   needs a follow-up issue.
 - Run `just ci` before pushing. Warnings are errors, and `unsafe` is
   forbidden.
+- Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
+  and the `REVIEW.md` of each crate the PR changes. Check both before you
+  ask for review.
 - CI fails a PR that adds a copy of 50 or more tokens of code that another
   crate already has. The fix is to move the code to one home, and `just dupes`
   runs the same check locally. A copy that has to stay is wrapped in
@@ -52,8 +58,11 @@ dependencies for `verona-types` and for the two pure crates.
 
 ## Types and shared definitions
 
-- One concept has one definition. Search the workspace before you add a
-  type or helper.
+- One concept has one definition. Check [the glossary](GLOSSARY.md) for the
+  concept's name and type, and search the workspace, before you add a type
+  or helper.
+- A PR that adds, moves, renames or retires a type in the glossary's Types
+  table updates its row in the same PR.
 - Never copy a definition from another crate. Move it down instead.
 - Ids that the data-model spec names come from `verona_model::id`. Other
   shared vocabulary comes from `verona-types`, whose crate documentation
