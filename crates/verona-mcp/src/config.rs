@@ -238,6 +238,8 @@ pub enum ManifestError {
     TooLarge,
     /// The file could not be opened or read.
     Read(std::io::Error),
+    /// The file is not UTF-8, so it cannot be JSON.
+    NotUtf8,
     /// The file is not valid JSON.
     InvalidJson,
     /// A project manifest has no top-level `mcpServers` member.
@@ -255,6 +257,7 @@ impl std::fmt::Display for ManifestError {
             Self::NotAFile => "not a regular file",
             Self::TooLarge => "the file exceeds 1 MiB",
             Self::Read(_) => "cannot read the file",
+            Self::NotUtf8 => "the file is not UTF-8",
             Self::InvalidJson => "invalid MCP JSON",
             Self::MissingServers => "project MCP manifest requires mcpServers",
             Self::InvalidServers => "mcpServers must be an object",
@@ -356,7 +359,8 @@ fn manifest(path: &Path) -> Result<Option<Value>, ManifestError> {
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return Err(ManifestError::TooLarge);
     }
-    serde_json::from_slice(&bytes)
+    let text = std::str::from_utf8(&bytes).map_err(|_| ManifestError::NotUtf8)?;
+    serde_json::from_str(text)
         .map(Some)
         .map_err(|_| ManifestError::InvalidJson)
 }
@@ -654,6 +658,13 @@ mod tests {
             );
             assert!(!err.to_string().contains(sentinel));
         }
+        let mut bytes = b"{\"mcpServers\":{\"\xff".to_vec();
+        bytes.extend_from_slice(sentinel.as_bytes());
+        bytes.extend_from_slice(b"\":{}}}");
+        std::fs::write(&path, bytes).unwrap();
+        let err = inspect_project_manifest(&path).unwrap_err();
+        assert!(matches!(err, ManifestError::NotUtf8), "{err:?}");
+        assert!(!err.to_string().contains(sentinel));
         std::fs::remove_file(&path).unwrap();
         assert!(inspect_project_manifest(&path).unwrap().is_none());
         std::fs::create_dir(&path).unwrap();

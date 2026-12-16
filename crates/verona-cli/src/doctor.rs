@@ -580,7 +580,8 @@ fn check_manifest(report: &mut Report, path: &Path, trusted: bool) {
                     "The MCP manifest exceeds 1 MiB.".to_owned(),
                     "Reduce the size of the project MCP manifest.",
                 ),
-                ManifestError::InvalidJson
+                ManifestError::NotUtf8
+                | ManifestError::InvalidJson
                 | ManifestError::MissingServers
                 | ManifestError::InvalidServers => (
                     format!("{} has no valid mcpServers object.", path.display()),

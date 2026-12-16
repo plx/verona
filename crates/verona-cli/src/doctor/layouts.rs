@@ -144,7 +144,12 @@ fn mcp_names(item: &LayoutPath, project: &Path) -> Result<BTreeSet<String>, &'st
     let servers = match verona_mcp::config::inspect_claude_state(&item.path, project) {
         Ok(Some(servers)) => servers,
         Ok(None)
-        | Err(ManifestError::Inaccessible(_) | ManifestError::NotAFile | ManifestError::Read(_)) => {
+        | Err(
+            ManifestError::Inaccessible(_)
+            | ManifestError::NotAFile
+            | ManifestError::Read(_)
+            | ManifestError::NotUtf8,
+        ) => {
             return Err("cannot read configuration as UTF-8");
         }
         Err(ManifestError::TooLarge) => return Err("MCP discovery file exceeds 1 MiB"),

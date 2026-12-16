@@ -448,6 +448,17 @@ fn claude_state_declarations_are_read_with_the_session_startup_rules() {
                 .contains("private-value")
         );
     }
+    fs::write(setup.0.join("home/.claude.json"), b"{\"mcpServers\":\xff}").unwrap();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let state = check(&checks, "layouts.claude.mcp");
+    assert_eq!(state["status"], "warning");
+    assert!(
+        state["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read configuration as UTF-8"),
+        "{state}"
+    );
 }
 
 #[test]
