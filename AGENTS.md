@@ -113,7 +113,7 @@ dependencies for `verona-types` and for the two pure crates.
 | `verona-tokens` | Token estimation. |
 | `verona-prompt` | Templates, system prompt, notices, attachments. |
 | `verona-instructions` | AGENTS.md and CLAUDE.md loading. |
-| `verona-context` | Accounting, output spill, cache placement, compaction. |
+| `verona-context` | Model limits, output spill, cache placement, compaction. |
 | `verona-tools` | Tool trait, registry, schemas, results. |
 | `verona-tools-fs` | Read, edit, write, glob, list, grep. |
 | `verona-tools-patch` | Patch tool. |
