@@ -6,7 +6,8 @@ use lsp_types::{
     request::{DocumentSymbolRequest, Request},
 };
 use serde_json::{Value, json};
-use tokio::process::Command;
+use verona_credentials::environment::SecretEnvironment;
+use verona_exec::process::long_lived_command;
 use verona_lsp::client::{Client, ClientOptions, Error};
 
 enum Probe {}
@@ -17,10 +18,15 @@ impl Request for Probe {
 }
 
 async fn fixture() -> Client {
-    let mut command = Command::new("python3");
-    command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"));
+    let command = long_lived_command(
+        "python3",
+        |command| {
+            command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"));
+        },
+        &SecretEnvironment::default(),
+    );
     Client::spawn(
-        &mut command,
+        command,
         ClientOptions {
             folders: vec![WorkspaceFolder {
                 uri: "file:///workspace".parse().expect("workspace URI"),
@@ -135,9 +141,14 @@ async fn request_ids_survive_out_of_order_replies_cancellation_timeout_and_disco
 #[tokio::test]
 #[ignore = "requires clangd on PATH; CI runs this test explicitly"]
 async fn clangd_reports_diagnostics_and_symbols_after_a_real_edit() {
-    let mut command = Command::new("clangd");
-    command.args(["--background-index=false", "--log=error"]);
-    let mut client = Client::spawn(&mut command, ClientOptions::default())
+    let command = long_lived_command(
+        "clangd",
+        |command| {
+            command.args(["--background-index=false", "--log=error"]);
+        },
+        &SecretEnvironment::default(),
+    );
+    let mut client = Client::spawn(command, ClientOptions::default())
         .await
         .unwrap();
     let uri: Uri = "file:///tmp/verona-clangd-fixture.c".parse().unwrap();

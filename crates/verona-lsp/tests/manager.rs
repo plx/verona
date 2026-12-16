@@ -149,6 +149,95 @@ async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
     manager.shutdown().await.unwrap();
 }
 
+/// Wait for a background job to write its process ID to `path`.
+#[cfg(unix)]
+async fn wait_for_pid(path: &Path) {
+    let read = async {
+        loop {
+            if let Ok(pid) = fs::read_to_string(path)
+                && pid.trim().parse::<u32>().is_ok()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), read)
+        .await
+        .expect("the background job should start");
+}
+
+/// Check that a background job that would create `marker` two seconds after
+/// it started did not survive.
+#[cfg(unix)]
+async fn assert_no_survivor(marker: &Path) {
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        !marker.exists(),
+        "a background job outlived its parent and wrote {}",
+        marker.display()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dropping_the_manager_kills_the_servers_process_tree() {
+    let space = Workspace::new();
+    // `exec` replaces the shell, so the background job becomes a child of the
+    // server. It runs in the root, the server's working directory.
+    let def: Definition = serde_json::from_value(json!({
+        "command": "/bin/sh",
+        "args": [
+            "-c",
+            r#"(sleep 2; touch survived) </dev/null >/dev/null 2>&1 & echo $! > grandchild; exec python3 "$0""#,
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"),
+        ],
+        "languages": {"plaintext": ["txt"]}
+    }))
+    .expect("decode the server definition");
+    let mut manager = Manager::new(registry(def), [space.0.clone()])
+        .unwrap()
+        .with_timeout(Duration::from_secs(4));
+    manager
+        .open(&space.0.join("notes.txt"), "text".into())
+        .await
+        .unwrap();
+    wait_for_pid(&space.0.join("grandchild")).await;
+    drop(manager);
+    assert_no_survivor(&space.0.join("survived")).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_timed_out_installer_leaves_no_process_behind() {
+    let space = Workspace::new();
+    let marker = space.0.join("survived");
+    let pid = space.0.join("grandchild");
+    let mut def = definition();
+    def.command = space.0.join("never-installed");
+    // The installer runs in the system temporary directory, so its paths are
+    // absolute.
+    def.install = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        r#"(sleep 2; touch "$0") </dev/null >/dev/null 2>&1 & echo $! > "$1"; sleep 30"#.into(),
+        marker.to_str().unwrap().into(),
+        pid.to_str().unwrap().into(),
+    ];
+    let mut manager = Manager::new(registry(def), [space.0.clone()])
+        .unwrap()
+        .with_installation(true)
+        .with_timeout(Duration::from_secs(1));
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        manager.client(&space.0.join("text.txt")).await,
+        Err(Error::Install(installer)) if installer == "/bin/sh"
+    ));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    wait_for_pid(&pid).await;
+    assert_no_survivor(&marker).await;
+}
+
 #[test]
 fn host_config_selects_server_definitions_and_project_commands_cannot_replace_them() {
     let space = Workspace::new();

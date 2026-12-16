@@ -57,13 +57,15 @@ impl ClientTransport {
                 cwd,
                 secrets,
             } => {
-                let mut command = tokio::process::Command::new(program);
-                command
-                    .current_dir(cwd)
-                    .args(args)
-                    .envs(child_env)
-                    .kill_on_drop(true);
-                secrets.scrub(command.as_std_mut());
+                // The server gets its own process tree, which is killed when
+                // the transport drops the child, even after a graceful exit.
+                let command = verona_exec::process::long_lived_command(
+                    program,
+                    |command| {
+                        command.current_dir(cwd).args(args).envs(child_env);
+                    },
+                    secrets,
+                );
                 let (transport, _) = TokioChildProcess::builder(command)
                     .stderr(Stdio::null())
                     .spawn()

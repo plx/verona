@@ -7759,6 +7759,7 @@ dependencies = [
  "url",
  "verona-config",
  "verona-credentials",
+ "verona-exec",
  "verona-permissions",
  "verona-tools",
 ]
@@ -7785,6 +7786,7 @@ dependencies = [
  "verona-commands",
  "verona-config",
  "verona-credentials",
+ "verona-exec",
  "verona-roles",
  "verona-tools",
  "verona-tools-session",
