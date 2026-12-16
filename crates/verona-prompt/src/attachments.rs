@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, str::FromStr, time::Duration};
 use verona_content::block::ContentBlock;
 use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_types::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
 
 mod content;
 
@@ -43,13 +44,16 @@ pub enum Mention {
         path: PathBuf,
     },
     /// Selected lines of a text file.
+    ///
+    /// It serializes as one object with `path`, `start` and `end`, the form
+    /// frozen [`Attachment`] objects hold, and deserializing checks the
+    /// range as the parser does.
     Selection {
         /// The file as entered by the user.
         path: PathBuf,
-        /// First line to include.
-        start: usize,
-        /// Last line to include.
-        end: usize,
+        /// The lines to include, both ends included.
+        #[serde(flatten)]
+        lines: LineRange,
     },
     /// An explicit HTTP or HTTPS URL.
     Url {
@@ -75,20 +79,29 @@ impl FromStr for Mention {
         if let Some((file, range)) = input.rsplit_once("#L")
             && range.starts_with(|c: char| c.is_ascii_digit())
         {
-            let (start, end) = range.split_once("-L").unwrap_or((range, range));
-            let start = start.parse().map_err(|_| AttachmentError::Range)?;
-            let end = end.parse().map_err(|_| AttachmentError::Range)?;
-            if file.is_empty() || start == 0 || end < start {
+            if file.is_empty() {
                 return Err(AttachmentError::Range);
             }
             return Ok(Self::Selection {
                 path: file.into(),
-                start,
-                end,
+                lines: line_range(range)?,
             });
         }
         Ok(Self::Path { path: input.into() })
     }
+}
+
+/// Parses the `2-L7` or `2` that follows `#L` in a selection.
+fn line_range(range: &str) -> Result<LineRange, AttachmentError> {
+    let (start, end) = range.split_once("-L").unwrap_or((range, range));
+    // `Range` names no cause: text that is not a number, line 0 and a
+    // reversed range are all the same mistake to the user.
+    let line = |text: &str| {
+        let number = text.parse().map_err(|_| AttachmentError::Range)?;
+        LineNumber::new(number).map_err(|ZeroLineNumber| AttachmentError::Range)
+    };
+    LineRange::new(line(start)?, line(end)?)
+        .map_err(|ReversedLineRange { .. }| AttachmentError::Range)
 }
 
 /// Where an attachment was resolved. This accompanies the exact included content.
@@ -302,7 +315,9 @@ impl<'a> AttachmentResolver<'a> {
             }
         };
         let label = match mention {
-            Mention::Selection { start, end, .. } => format!("{label}#L{start}-L{end}"),
+            Mention::Selection { lines, .. } => {
+                format!("{label}#L{}-L{}", lines.start(), lines.end())
+            }
             _ => label,
         };
         let rendered = self.templates.render(

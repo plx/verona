@@ -7588,6 +7588,7 @@ dependencies = [
  "verona-store",
  "verona-tokens",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7841,6 +7842,7 @@ dependencies = [
  "verona-exec",
  "verona-model",
  "verona-tools-fs",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8208,6 +8210,7 @@ dependencies = [
  "verona-exec",
  "verona-syntax",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]

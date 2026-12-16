@@ -37,6 +37,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - `LineEnding` here is the line-ending type; #746 deletes the patch copy.
+- read's `offset` is a `LineNumber` once `Request::new` checks it. grep's
+  `offset` counts results to skip and is not a line number.
   `ContentDigest` (`crates/verona-tools-fs/src/state.rs`) duplicates
   `verona-tokens`' until #760, and paths are `PathBuf` until #771.
 

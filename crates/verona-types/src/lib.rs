@@ -57,5 +57,16 @@
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value. The
 //! workspace's secret type arrives with #755.
+//!
+//! # Types
+//!
+//! - [`LineNumber`], a line number that counts from 1, and [`LineRange`], an
+//!   inclusive range of them that never ends before it starts. Both are
+//!   numeric: a line number serializes as a plain integer, and a range as
+//!   `start` and `end`. A count of lines or of results to skip is not a line
+//!   number and stays an integer.
 
+mod line;
 mod newtype;
+
+pub use line::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};

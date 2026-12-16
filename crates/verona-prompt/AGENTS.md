@@ -34,8 +34,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - Template digests are `TemplateDigest`, which wraps the shared digest after
-  #760. `Attachment.source_digest` is a hex `String` until #761, and
-  selection lines are `usize` until #776.
+  #760. `Attachment.source_digest` is a hex `String` until #761. A
+  selection holds a `LineRange` (`verona-types`).
 
 ## Tests
 

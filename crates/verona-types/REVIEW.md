@@ -29,6 +29,13 @@ to `verona-types`.
   `$crate`), so they expand in any crate whatever it imports. A calling
   crate needs only a `serde` dependency. Callers use the two public
   macros, not the hidden `__string_newtype_common!`.
+- `LineNumber` serializes as a plain integer and `LineRange` as `start` and
+  `end`, the form frozen `Attachment` objects hold, so neither form
+  changes. Every constructor and `Deserialize` rejects 0 and a range that
+  ends before it starts. A field whose stored or model-facing form writes 0
+  for "no line" holds an `Option<LineNumber>` with a serde helper at the
+  field, as `SpillPage` (`crates/verona-context/src/spill.rs`) does.
+  ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)
