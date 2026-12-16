@@ -475,20 +475,6 @@ impl SqliteJournal {
         )?))
     }
 
-    /// Wraps an existing connection, preparing it with [`schema::prepare`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`JournalError::Schema`] if the database cannot be configured
-    /// or migrated.
-    pub fn from_connection(
-        mut conn: Connection,
-        options: &StoreOptions,
-    ) -> Result<Self, JournalError> {
-        schema::prepare(&mut conn, options)?;
-        Ok(Self::from_prepared(conn))
-    }
-
     fn from_prepared(conn: Connection) -> Self {
         Self {
             conn: Mutex::new(conn),

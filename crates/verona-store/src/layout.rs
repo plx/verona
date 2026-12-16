@@ -182,12 +182,6 @@ impl ProjectStore {
         self.dir.join(session_file(session))
     }
 
-    /// The path of the catalog database.
-    #[must_use]
-    pub fn catalog_path(&self) -> PathBuf {
-        self.dir.join(CATALOG_FILE)
-    }
-
     /// The project's object store, shared by its sessions.
     #[must_use]
     pub fn objects(&self) -> &Arc<FsObjectStore> {

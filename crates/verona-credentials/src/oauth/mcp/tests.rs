@@ -140,9 +140,10 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
         let alias = advertised_target(&servers[1]);
         let other_resource = Target::new(&server.issuer, "https://service.example/other").unwrap();
         let other_issuer = Target::new(&format!("{}/", server.issuer), AUDIENCE).unwrap();
+        let active = || true;
         let mut browser = None;
         store
-            .sign_in(&original, &server, &client, &[], |url| {
+            .sign_in_while(&original, &server, &client, &[], active, |url| {
                 browser = Some(callback(url, DOCUMENT, Some(&server.issuer)));
                 Ok(())
             })
@@ -185,7 +186,7 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
         assert!(reopened.access_token(&other_resource).unwrap().is_none());
         assert_eq!(OAuthAccount::names(&native).unwrap(), Vec::<String>::new());
         assert!(matches!(
-            store.sign_in(&other_issuer, &server, &client, &[], |_| panic!(
+            store.sign_in_while(&other_issuer, &server, &client, &[], active, |_| panic!(
                 "wrong issuer"
             )),
             Err(McpError::Issuer)
@@ -278,11 +279,12 @@ async fn issuer_mismatch_or_missing_required_issuer_prevents_code_exchange() {
     let metadata = metadata(&web.uri(), true);
     tokio::task::spawn_blocking(move || {
         let target = Target::new(&metadata.issuer, AUDIENCE).unwrap();
+        let active = || true;
         for (value, required) in [(Some("https://other.example"), false), (None, true)] {
             let mut server = metadata.clone();
             server.authorization_response_iss_parameter_supported = required;
             let mut browser = None;
-            let result = store.sign_in(&target, &server, &client, &[], |url| {
+            let result = store.sign_in_while(&target, &server, &client, &[], active, |url| {
                 browser = Some(callback(url, DOCUMENT, value));
                 Ok(())
             });

@@ -8,6 +8,9 @@
 //!   except each other, and only on dependencies that do no I/O.
 //! - `verona-cli` is the only binary crate, and its binary is named `verona`.
 //! - Every crate opts into the workspace lints.
+//! - Test helpers stay out of production builds: only `verona-testkit` may
+//!   enable a test feature through a normal or build dependency, or depend on
+//!   `verona-testkit` that way.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -28,6 +31,14 @@ const PURE_ALLOWED: &[&str] = &[
     "verona-model",
     "verona-content",
 ];
+
+/// Features that switch on test helpers or replay fixtures. Only a
+/// `[dev-dependencies]` entry may enable one.
+const TEST_FEATURES: &[&str] = &["test-support", "replay", "testing", "test-util"];
+
+/// The test kit. It is only ever a dev-dependency, so it may use the test
+/// features of the crates it wraps.
+const TESTKIT: &str = "verona-testkit";
 
 fn metadata() -> Value {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
@@ -165,4 +176,38 @@ fn every_crate_uses_workspace_lints() {
             name(pkg)
         );
     }
+}
+
+#[test]
+fn only_dev_dependencies_enable_test_features() {
+    let meta = metadata();
+    let mut found = Vec::new();
+    for pkg in packages(&meta) {
+        let n = name(pkg);
+        if n == TESTKIT {
+            continue;
+        }
+        for dep in pkg["dependencies"].as_array().expect("dependencies array") {
+            let kind = dep["kind"].as_str().unwrap_or("normal");
+            if kind == "dev" {
+                continue;
+            }
+            let dep_name = dep["name"].as_str().expect("dependency name");
+            if dep_name == TESTKIT {
+                found.push(format!("{n} has a {kind} dependency on {TESTKIT}"));
+            }
+            for feature in dep["features"].as_array().expect("features array") {
+                let feature = feature.as_str().expect("feature name");
+                if TEST_FEATURES.contains(&feature) {
+                    found.push(format!(
+                        "{n} enables {dep_name}/{feature} through a {kind} dependency"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "move these to [dev-dependencies]: {found:#?}"
+    );
 }

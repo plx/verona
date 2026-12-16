@@ -174,7 +174,9 @@ impl ScriptedBackend {
         self
     }
 
-    /// Appends a step that fails with `error`.
+    /// Appends a step that fails with `error`. Available to this crate's
+    /// tests and with the `test-support` feature.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn then_fail(self, error: DecisionError) -> Self {
         self.push(ScriptStep::Fail { error });
