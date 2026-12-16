@@ -353,7 +353,7 @@ fn item_headline(outcome: &Outcome, projection: &Projection, t: &ContextTransiti
             (ActorRef::Harness, [SourceRef::Operation { .. }]) => t
                 .trigger
                 .as_ref()
-                .is_some_and(|trigger| trigger.kind.as_str() == "check_passed"),
+                .is_some_and(|trigger| trigger.kind.as_str() == crate::checks::CHECK_PASSED),
             _ => false,
         }
 }

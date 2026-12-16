@@ -430,6 +430,7 @@ mod tests {
 
     use verona_model::event::EventKind;
     use verona_model::id::{EventId, IdGen, SequentialIdGen};
+    use verona_model::state::SessionStatus;
 
     use super::*;
     use crate::catalog::{CatalogFact, IndexError, LinkKind, SessionLink};
@@ -463,13 +464,13 @@ mod tests {
         }
     }
 
-    /// Reads `title:<text>`, `status:<text>`, `cwd:<path>` and
+    /// Reads `title:<text>`, `status:<status>`, `cwd:<path>` and
     /// `from:<session>` payloads.
     fn indexer(event: &StoredEvent) -> Result<Vec<CatalogFact>, IndexError> {
         let payload = std::str::from_utf8(&event.payload)?;
         Ok(match payload.split_once(':') {
             Some(("title", title)) => vec![CatalogFact::Title(title.to_owned())],
-            Some(("status", status)) => vec![CatalogFact::Status(status.to_owned())],
+            Some(("status", status)) => vec![CatalogFact::Status(status.parse()?)],
             Some(("cwd", dir)) => vec![CatalogFact::WorkingDir(dir.to_owned())],
             Some(("from", to)) => vec![CatalogFact::Link {
                 kind: LinkKind::ContinuedFrom,
@@ -516,12 +517,12 @@ mod tests {
                 Seq::ZERO,
                 &[
                     event(1, 200, &format!("from:{a}")),
-                    event(2, 210, "status:open"),
+                    event(2, 210, "status:active"),
                 ],
             )
             .expect("append b");
         store
-            .append(&a, Seq::new(2), &[event(3, 300, "status:handed_off")])
+            .append(&a, Seq::new(2), &[event(3, 300, "status:sealed")])
             .expect("append a again");
         (a, b)
     }
@@ -571,7 +572,7 @@ mod tests {
         assert_eq!(a_record.head, Seq::new(3));
         assert_eq!(a_record.created_at, Some(UnixMillis(100)));
         assert_eq!(a_record.last_used_at, Some(UnixMillis(300)));
-        assert_eq!(a_record.status.as_deref(), Some("handed_off"));
+        assert_eq!(a_record.status, Some(SessionStatus::Sealed));
         assert_eq!(a_record.title.as_deref(), Some("first"));
         assert_eq!(a_record.working_dir.as_deref(), Some("/work"));
 
