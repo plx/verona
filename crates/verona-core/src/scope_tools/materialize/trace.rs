@@ -10,6 +10,7 @@ use verona_model::scope::ClosureDisposition;
 use verona_provider::request::{Provenance, RequestItem};
 
 use verona_store::objects::{Digest, MediaType};
+use verona_types::error::ErrorChain;
 
 use super::StoreMaterializer;
 use crate::prepare::{MaterializeError, MaterializedItem, ResultLowering, load_item, sequence};
@@ -166,7 +167,7 @@ impl StoreMaterializer<'_> {
             let object = self
                 .store
                 .get(&Digest::from_bytes(*note.text_ref.digest()))
-                .map_err(|e| MaterializeError(e.to_string()))?;
+                .map_err(|e| MaterializeError(ErrorChain::new(&e).to_string()))?;
             let text = if object.meta.media_type == MediaType::JSON {
                 serde_json::from_slice::<String>(&object.bytes)
                     .map_err(|e| MaterializeError(format!("trace note {}: {e}", note.id)))?

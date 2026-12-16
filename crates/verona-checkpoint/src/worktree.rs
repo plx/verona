@@ -88,14 +88,17 @@ pub fn create_session(
     match writer.create(start) {
         Ok(state) => Ok(state),
         Err(error) => {
+            let error = anyhow::Error::from(error);
             // A failed commit can have an uncertain outcome. Never remove
             // a checkout already assigned in a session's journal.
             if store.head(&id.to_string())? != Seq::ZERO {
                 return Err(error).context("session journal changed, worktree retained");
             }
+            // The context message is text, so it carries the creation
+            // failure's whole chain; the cleanup failure is its source.
             remove_owned(&owner.root, id)
-                .with_context(|| format!("session creation failed ({error}), cleanup failed"))?;
-            Err(error.into())
+                .with_context(|| format!("session creation failed ({error:#}), cleanup failed"))?;
+            Err(error)
         }
     }
 }
