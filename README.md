@@ -44,6 +44,7 @@ Common commands (run `just` for the full list):
 | `just ci`      | Run what CI runs: fmt check, clippy, tests, docs     |
 | `just ready`   | Format, apply clippy fixes, then run `just ci`       |
 | `just audit`  | Check dependency licenses, RustSec advisories and bans |
+| `just conventions-report` | Print every finding of the conventions test |
 | `just lint`    | Run every hk check against all files                 |
 
 The engine interleaving tests run offline with a virtual clock. They exercise a user message racing an interrupt while a tool completes cleanup. The following command replays a failing seed and checks every journal prefix.

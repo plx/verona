@@ -8,8 +8,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   session writer (`Session`, `crates/verona-core/src/session.rs`), the loop,
   the scheduler, scope tools and recovery, and converts domain types to
   `verona-protocol`'s wire mirrors.
-- Owns `crates/verona-core/tests/workspace_layout.rs`. Editing it changes a
-  workspace rule, so update the root `AGENTS.md` in the same PR.
+- Owns `crates/verona-core/tests/workspace_layout.rs` and
+  `crates/verona-core/tests/conventions/`. A change to their rules changes
+  a workspace rule, so update the root `AGENTS.md` in the same PR.
 - Does not own the qualified tool name grammar (`ToolOrigin`,
   `crates/verona-tools/src/registry.rs`): never spell `mcp__` by hand.
   Today `crates/verona-core/src/prepare.rs` does (#767).
