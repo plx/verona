@@ -156,9 +156,8 @@ fn diagnose(args: &DoctorArgs) -> Report {
             return report;
         }
     };
-    match ProjectIdentity::resolve(&cwd) {
-        Ok(project) => {
-            let paths = layout.project_data(&project);
+    match ProjectIdentity::resolve(&cwd).and_then(|project| layout.project_data(&project)) {
+        Ok(paths) => {
             report.path("project", paths.dir());
             report.path("sessions", &paths.sessions_dir());
             let objects = paths.objects_dir();

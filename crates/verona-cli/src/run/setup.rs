@@ -73,7 +73,7 @@ async fn builder(
     let project = ProjectIdentity::resolve(&cwd)?;
     let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
     crate::trust::before_run(&cwd, &layout, &mut config, &host, args)?;
-    let paths = layout.project_data(&project);
+    let paths = layout.project_data(&project)?;
     let recorded = existing.map(|id| Recorded::open(id, &paths)).transpose()?;
     let chat = settings::providers::chat::Clients::load(&host)?;
     let catalog = catalog(&layout, &paths, recorded.as_ref(), &chat)?;

@@ -46,7 +46,7 @@ pub(crate) struct ServeArgs {
 
 pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
-    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?);
+    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
     let host = Arc::new(Host {
         project: project.dir().to_owned(),
         args: RunArgs {

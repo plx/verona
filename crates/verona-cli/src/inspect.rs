@@ -129,7 +129,7 @@ pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
         writeln!(out, "{git}")?;
         return Ok(());
     }
-    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(cwd)?);
+    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(cwd)?)?;
     inspect(project.dir(), args, out)
 }
 

@@ -39,6 +39,7 @@
 //! the repository's git config), and the `ensure` methods (which create
 //! directories).
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -418,24 +419,32 @@ impl ProjectSource {
     /// by its root. A linked worktree's identity already points into its main
     /// checkout, so it shares the main checkout's source. With no repository
     /// at all, the source is the identity's path.
-    #[must_use]
-    pub fn infer(identity: &ProjectIdentity) -> Self {
+    ///
+    /// Only a missing `.git` entry or `.git/config` counts as absent. The
+    /// config is read as bytes, so a byte that is not UTF-8 elsewhere in the
+    /// file does not change the origin. An origin URL that is not valid UTF-8
+    /// is not usable, so such a repository is identified by its root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathsError::Io`] if a `.git` entry at or above the path, or
+    /// the repository's `.git/config`, exists but cannot be read.
+    pub fn infer(identity: &ProjectIdentity) -> Result<Self, PathsError> {
         let path = identity.path();
         for dir in path.ancestors() {
             let dot_git = dir.join(".git");
-            match fs::symlink_metadata(&dot_git) {
-                Ok(meta) if meta.is_dir() => {
-                    return fs::read_to_string(dot_git.join("config"))
-                        .ok()
-                        .and_then(|config| origin_url(&config))
-                        .and_then(|url| normalize_origin_url(&url))
-                        .map_or_else(|| Self::RepositoryRoot(dir.to_path_buf()), Self::Origin);
-                }
-                Ok(_) => return Self::RepositoryRoot(dir.to_path_buf()),
-                Err(_) => {}
+            let Some(meta) = if_exists(fs::symlink_metadata(&dot_git), READ_GIT, &dot_git)? else {
+                continue;
+            };
+            if !meta.is_dir() {
+                return Ok(Self::RepositoryRoot(dir.to_path_buf()));
             }
+            let config = dot_git.join("config");
+            let origin = if_exists(fs::read(&config), READ_GIT, &config)?
+                .and_then(|bytes| config_origin(&bytes));
+            return Ok(origin.map_or_else(|| Self::RepositoryRoot(dir.to_path_buf()), Self::Origin));
         }
-        Self::WorkingDirectory(path.to_path_buf())
+        Ok(Self::WorkingDirectory(path.to_path_buf()))
     }
 
     /// The project id this source gives: a readable name, a dash, and 16 hex
@@ -452,6 +461,20 @@ impl ProjectSource {
             Self::RepositoryRoot(path) | Self::WorkingDirectory(path) => project_key(path),
         }
     }
+}
+
+/// The normalized origin URL in the bytes of a git config file, if it has a
+/// usable one. Bytes that are not UTF-8 are replaced before parsing, so they
+/// affect only the value they are in: an origin URL that decoding changed is
+/// not usable. A file that is valid UTF-8 is parsed exactly as written.
+fn config_origin(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let replaced = matches!(text, Cow::Owned(_));
+    let url = origin_url(&text)?;
+    if replaced && url.contains(char::REPLACEMENT_CHARACTER) {
+        return None;
+    }
+    normalize_origin_url(&url)
 }
 
 /// The `url` of `[remote "origin"]` in the text of a git config file, if it
@@ -613,9 +636,13 @@ impl StorageLayout {
 
     /// The data paths for the project that `identity` names, with its source
     /// inferred by [`ProjectSource::infer`].
-    #[must_use]
-    pub fn project_data(&self, identity: &ProjectIdentity) -> ProjectDataPaths {
-        self.project_data_for(ProjectSource::infer(identity))
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathsError::Io`] if the project's Git metadata exists but
+    /// cannot be read, as [`ProjectSource::infer`] describes.
+    pub fn project_data(&self, identity: &ProjectIdentity) -> Result<ProjectDataPaths, PathsError> {
+        Ok(self.project_data_for(ProjectSource::infer(identity)?))
     }
 
     /// The data paths for a project with a known source, such as one the user
@@ -647,6 +674,27 @@ fn path_bytes(path: &Path) -> Vec<u8> {
     #[cfg(not(any(unix, windows)))]
     {
         path.to_string_lossy().into_owned().into_bytes()
+    }
+}
+
+/// The action [`PathsError::Io`] names when Git metadata cannot be read.
+pub(crate) const READ_GIT: &str = "read Git metadata";
+
+/// The value of an I/O operation on `path`, `None` if the path does not
+/// exist, and [`PathsError::Io`] for any other error.
+pub(crate) fn if_exists<T>(
+    result: io::Result<T>,
+    action: &'static str,
+    path: &Path,
+) -> Result<Option<T>, PathsError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(PathsError::Io {
+            action,
+            path: path.to_path_buf(),
+            source,
+        }),
     }
 }
 
@@ -1092,16 +1140,17 @@ mod tests {
         std::fs::create_dir_all(&plain).expect("mkdir plain");
 
         let identity = |dir: &Path| ProjectIdentity::resolve(dir).expect("identity");
-        let source_a = ProjectSource::infer(&identity(&clone_a));
+        let infer = |dir: &Path| ProjectSource::infer(&identity(dir)).expect("infer");
+        let source_a = infer(&clone_a);
         assert_eq!(
             source_a,
             ProjectSource::Origin("github.com/plx/verona".to_owned())
         );
-        assert_eq!(ProjectSource::infer(&identity(&clone_b)), source_a);
+        assert_eq!(infer(&clone_b), source_a);
 
         let local_root = local.canonicalize().expect("canonical");
         assert_eq!(
-            ProjectSource::infer(&identity(&local.join("sub/dir"))),
+            infer(&local.join("sub/dir")),
             ProjectSource::RepositoryRoot(local_root)
         );
 
@@ -1113,10 +1162,63 @@ mod tests {
             .any(|dir| dir.join(".git").exists())
         {
             assert_eq!(
-                ProjectSource::infer(&plain_identity),
+                ProjectSource::infer(&plain_identity).expect("infer"),
                 ProjectSource::WorkingDirectory(plain_identity.path().to_path_buf())
             );
         }
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf8_affect_only_their_own_value() {
+        let tmp = TempDir::new("latin1");
+        let repo = tmp.0.join("repo");
+        git_repo(&repo, None);
+        let mut config = b"[core]\n\tbare = false\n[user]\n\tname = Ren\xe9e\n".to_vec();
+        config
+            .extend_from_slice(b"[remote \"origin\"]\n\turl = https://github.com/plx/verona.git\n");
+        std::fs::write(repo.join(".git/config"), &config).expect("write config");
+        let identity = ProjectIdentity::resolve(&repo).expect("identity");
+        assert_eq!(
+            ProjectSource::infer(&identity).expect("infer"),
+            ProjectSource::Origin("github.com/plx/verona".to_owned())
+        );
+
+        // An origin URL that is not UTF-8 itself is unusable, as before.
+        std::fs::write(
+            repo.join(".git/config"),
+            b"[remote \"origin\"]\n\turl = https://example.com/caf\xe9.git\n",
+        )
+        .expect("write config");
+        assert_eq!(
+            ProjectSource::infer(&identity).expect("infer"),
+            ProjectSource::RepositoryRoot(identity.path().to_path_buf())
+        );
+    }
+
+    #[test]
+    fn unreadable_git_config_is_an_error() {
+        let tmp = TempDir::new("unreadable-config");
+        let repo = tmp.0.join("repo");
+        // A directory gives an I/O error other than "not found" when read,
+        // even for root, which file permissions would not stop.
+        std::fs::create_dir_all(repo.join(".git/config")).expect("config directory");
+        let identity = ProjectIdentity::resolve(&repo).expect("identity");
+        let err = ProjectSource::infer(&identity).expect_err("unreadable config");
+        let config = identity.path().join(".git/config");
+        assert!(
+            matches!(&err, PathsError::Io { path, .. } if *path == config),
+            "{err}"
+        );
+        assert!(err.to_string().contains(".git/config"), "{err}");
+        let layout = StorageLayout::under_home(tmp.0.join("vh"));
+        assert!(layout.project_data(&identity).is_err());
+
+        // A repository without a config file has no origin.
+        std::fs::remove_dir(&config).expect("remove config directory");
+        assert_eq!(
+            ProjectSource::infer(&identity).expect("infer"),
+            ProjectSource::RepositoryRoot(identity.path().to_path_buf())
+        );
     }
 
     #[test]
@@ -1167,7 +1269,7 @@ mod tests {
         );
         let layout = StorageLayout::under_home(tmp.0.join("vh"));
         let identity = ProjectIdentity::resolve(tmp.0.join("repo")).expect("identity");
-        let paths = layout.project_data(&identity);
+        let paths = layout.project_data(&identity).expect("project data");
         assert_eq!(
             paths.source(),
             &ProjectSource::Origin("example.com/team/app".to_owned())

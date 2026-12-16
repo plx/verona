@@ -207,6 +207,32 @@ fn broken_session_directories_and_catalog_are_reported_even_if_their_parent_is_w
 }
 
 #[test]
+fn unreadable_git_metadata_fails_the_project_storage_check() {
+    let setup = Setup::new();
+    // A directory gives an I/O error other than "not found" when read, even
+    // for root, which file permissions would not stop.
+    fs::create_dir_all(setup.0.join("project/.git/config")).expect("obstruct Git config");
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
+    let project = check(&checks, "storage.project");
+    assert_eq!(project["status"], "failed");
+    assert!(
+        project["message"]
+            .as_str()
+            .expect("message")
+            .contains(".git/config"),
+        "{project}"
+    );
+    assert_eq!(
+        project["fix"],
+        "Check that the project and its Git metadata are readable."
+    );
+    assert!(
+        checks.iter().all(|c| c["name"] != "storage.sessions"),
+        "no project paths without a project: {checks:?}"
+    );
+}
+
+#[test]
 fn an_obstruction_under_the_object_store_fails_the_setup_check() {
     let setup = Setup::new();
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);

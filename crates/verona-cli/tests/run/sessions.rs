@@ -135,7 +135,8 @@ fn archive_with_stale_catalog(f: &Fixture, archived: &str) -> (PathBuf, Vec<u8>)
     use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
     let id: SessionId = archived.parse().expect("session archive fixture");
     let project = StorageLayout::under_home(f.0.join("home"))
-        .project_data(&ProjectIdentity::resolve(&f.0).expect("session archive fixture"));
+        .project_data(&ProjectIdentity::resolve(&f.0).expect("session archive fixture"))
+        .expect("project data");
     // Capture the catalog at the moment both sessions were active. Replace
     // it below after the seal commits to simulate the crash window.
     let catalog = project.dir().join(verona_store::layout::CATALOG_FILE);
