@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use verona_types::BilledTokens;
 
 /// A provider identifier, such as `anthropic` or `openai`.
 ///
@@ -289,13 +290,14 @@ pub struct Model {
     pub name: String,
     /// What the model is used for.
     pub kind: ModelKind,
-    /// The context window in tokens: input and output together.
-    pub context_window: u64,
+    /// The context window in the provider's billed tokens: input and output
+    /// together.
+    pub context_window: BilledTokens,
     /// The most input tokens, when the provider caps input below the context
     /// window.
-    pub input_limit: Option<u64>,
+    pub input_limit: Option<BilledTokens>,
     /// The most output tokens in one response.
-    pub output_limit: u64,
+    pub output_limit: BilledTokens,
     /// Prices per million tokens, when known.
     pub pricing: Option<Pricing>,
     /// What the model accepts and produces.
@@ -502,9 +504,9 @@ mod tests {
             aliases: aliases.iter().map(ToString::to_string).collect(),
             name: id.to_owned(),
             kind: ModelKind::Llm,
-            context_window: 1000,
+            context_window: BilledTokens::new(1000),
             input_limit: None,
-            output_limit: 100,
+            output_limit: BilledTokens::new(100),
             pricing: None,
             modalities: Modalities::text(),
             features: Features::default(),
@@ -513,6 +515,19 @@ mod tests {
             deprecation_date: None,
             status: ModelStatus::Stable,
         }
+    }
+
+    #[test]
+    fn limits_keep_their_bare_number_form() {
+        let mut limited = model("p", "m-1", &[]);
+        limited.input_limit = Some(BilledTokens::new(900));
+        let json = serde_json::to_value(&limited).unwrap();
+        assert_eq!(json["context_window"], 1000);
+        assert_eq!(json["input_limit"], 900);
+        assert_eq!(json["output_limit"], 100);
+        assert_eq!(serde_json::from_value::<Model>(json).unwrap(), limited);
+        let unlimited = serde_json::to_value(model("p", "m-2", &[])).unwrap();
+        assert_eq!(unlimited.get("input_limit"), Some(&serde_json::Value::Null));
     }
 
     #[test]

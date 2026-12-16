@@ -12,6 +12,7 @@ use verona_provider_compat::chat::{
     ChatClient,
     local::{LocalServer, suggested_output_limit},
 };
+use verona_types::BilledTokens;
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +35,8 @@ struct Deployment {
     models: BTreeMap<String, Limits>,
 }
 
+/// A model's limits as the host settings give them, in the provider's billed
+/// tokens. [`Clients::load`] checks them and converts each once.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Limits {
@@ -95,9 +98,9 @@ impl Clients {
                     aliases: vec![],
                     name: id,
                     kind: ModelKind::Llm,
-                    context_window: limits.context_window,
+                    context_window: BilledTokens::new(limits.context_window),
                     input_limit: None,
-                    output_limit,
+                    output_limit: BilledTokens::new(output_limit),
                     pricing: None,
                     modalities: Modalities::text(),
                     features: Features {

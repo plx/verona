@@ -94,7 +94,7 @@ use verona_tools::{
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
-use verona_types::{BaselineTokens, BilledTokens};
+use verona_types::BaselineTokens;
 
 mod counts;
 mod pdf;
@@ -891,10 +891,8 @@ pub fn fit_thresholds(
     output: &OutputLimits,
     soft_percent: u8,
 ) -> Result<PressureThresholds, ThresholdError> {
-    let reserve = output
-        .max_output_tokens
-        .map_or(model.output_limit, u64::from);
-    ModelLimits::of(model).thresholds(BilledTokens::new(reserve), soft_percent)
+    let reserve = output.max_output_tokens.unwrap_or(model.output_limit);
+    ModelLimits::of(model).thresholds(reserve, soft_percent)
 }
 
 /// Where [`ContextFit`] takes its thresholds from.
@@ -1663,6 +1661,7 @@ mod tests {
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Script, ScriptedProvider, Turn, collect};
     use verona_tokens::estimator::{Precision, TokenEstimate, TokenizerFamily};
+    use verona_types::BilledTokens;
 
     use super::*;
 
@@ -2409,9 +2408,9 @@ mod tests {
             aliases: Vec::new(),
             name: "Scripted".into(),
             kind: verona_catalog::model::ModelKind::default(),
-            context_window,
+            context_window: BilledTokens::new(context_window),
             input_limit: None,
-            output_limit,
+            output_limit: BilledTokens::new(output_limit),
             pricing: None,
             modalities: verona_catalog::model::Modalities::text(),
             features: verona_catalog::model::Features::default(),
@@ -2530,13 +2529,13 @@ mod tests {
         assert_eq!((fit.soft_tokens(), fit.budget_tokens()), (640, 800));
 
         let capped = OutputLimits {
-            max_output_tokens: Some(100),
+            max_output_tokens: Some(BilledTokens::new(100)),
             ..OutputLimits::default()
         };
         let fit = fit_thresholds(&model, &capped, 50).expect("thresholds");
         assert_eq!((fit.soft_tokens(), fit.budget_tokens()), (450, 900));
 
-        model.input_limit = Some(500);
+        model.input_limit = Some(BilledTokens::new(500));
         let fit = fit_thresholds(&model, &capped, 200).expect("thresholds");
         assert_eq!((fit.soft_tokens(), fit.budget_tokens()), (500, 500));
     }

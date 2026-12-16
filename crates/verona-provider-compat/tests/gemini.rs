@@ -18,6 +18,7 @@ use verona_provider::{
     },
 };
 use verona_provider_compat::gemini::GeminiClient;
+use verona_types::BilledTokens;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path, query_param},
@@ -62,7 +63,7 @@ fn question() -> CanonicalRequest {
         effort: Some(ReasoningEffort::High),
         ..Default::default()
     });
-    req.output.max_output_tokens = Some(768);
+    req.output.max_output_tokens = Some(BilledTokens::new(768));
     req.tool_choice = ToolChoice::Tool {
         name: "read".into(),
     };
@@ -359,7 +360,7 @@ fn lowering_maps_native_controls_media_and_cache_evidence() {
     request.model = "gemini-2.5-flash-lite".into();
     assert!(adapter.lower(&request).is_err());
     request.reasoning = Some(ReasoningControls {
-        budget_tokens: Some(512),
+        budget_tokens: Some(BilledTokens::new(512)),
         ..Default::default()
     });
     let (_, body) = lower(&adapter, &request);

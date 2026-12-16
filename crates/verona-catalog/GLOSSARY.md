@@ -13,10 +13,12 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   `decision`. `RoleKind` (`crates/verona-roles/src/role.rs`) has the same two
   values, and `verona-core` converts one to the other by hand
   (`crates/verona-core/src/roles.rs`). #777 defines the kind once.
-- **Context window, input limit and output limit**: token counts on `Model`.
-  `context_window` holds input and output together; `input_limit` is set only
-  when the provider caps input below the window; `output_limit` caps one
-  response.
+- **Context window, input limit and output limit**: billed token counts
+  (`BilledTokens`) on `Model`. `context_window` holds input and output
+  together; `input_limit` is set only when the provider caps input below the
+  window; `output_limit` caps one response. The models.dev `limit` object
+  stays a `u64` mirror (`RawLimit`, `crates/verona-catalog/src/snapshot.rs`)
+  and converts once.
 - **Features**: `Features` (`crates/verona-catalog/src/model.rs`), what
   models.dev and overrides say a model supports: tools, reasoning, caching and
   structured output. What an adapter can send is its `Capabilities`

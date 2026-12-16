@@ -51,6 +51,7 @@ verona-tools-fs = { workspace = true }
 verona-tools-patch = { workspace = true }
 verona-tools-session = { workspace = true }
 verona-tools-web = { workspace = true }
+verona-types = { workspace = true }
 httpdate = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }

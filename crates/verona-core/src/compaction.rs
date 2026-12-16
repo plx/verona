@@ -259,22 +259,21 @@ impl Pending {
     ) {
         let catalog_limit = catalog
             .get(choice.provider.as_str(), choice.model.as_str())
-            .and_then(|m| u32::try_from(m.output_limit).ok())
-            .unwrap_or(u32::MAX);
-        let max_tokens = self
-            .output_limit()
-            .min(catalog_limit)
-            .min(model.output.max_output_tokens.unwrap_or(u32::MAX))
-            .max(1);
+            .map(|m| m.output_limit);
+        let max_tokens = [catalog_limit, model.output.max_output_tokens]
+            .into_iter()
+            .flatten()
+            .fold(self.output_limit(), BilledTokens::min)
+            .max(BilledTokens::new(1));
         cap_summary_output(model, max_tokens);
         model.output_schema = None;
         model.tool_choice = ToolChoice::None;
     }
-    pub(crate) fn output_limit(&self) -> u32 {
+    pub(crate) fn output_limit(&self) -> BilledTokens {
         let remaining = self
             .budget
             .saturating_sub(self.main_estimate.at_baseline(self.retained));
-        u32::try_from((remaining.get() / 2).clamp(1, 2048)).expect("bounded output")
+        BilledTokens::new((remaining.get() / 2).clamp(1, 2048))
     }
     pub(crate) fn selection(
         &self,
@@ -519,7 +518,7 @@ fn summary_item(session: &Session, input: &InvocationInput, summary: &str) -> It
     Item::text(Role::User, text)
 }
 
-fn cap_summary_output(model: &mut crate::prepare::ModelConfig, max_tokens: u32) {
+fn cap_summary_output(model: &mut crate::prepare::ModelConfig, max_tokens: BilledTokens) {
     model.output.max_output_tokens = Some(max_tokens);
     // A manual budget must leave room for the handoff text. When the
     // inherited allocation consumes the whole response, use provider defaults
@@ -538,7 +537,7 @@ fn cap_summary_output(model: &mut crate::prepare::ModelConfig, max_tokens: u32) 
             thinking["type"] == "enabled"
                 && thinking["budget_tokens"]
                     .as_u64()
-                    .is_some_and(|budget| budget >= u64::from(max_tokens))
+                    .is_some_and(|budget| BilledTokens::new(budget) >= max_tokens)
         })
     {
         options.remove("thinking");
@@ -613,11 +612,11 @@ mod tests {
                     );
                 } else {
                     model.reasoning = Some(ReasoningControls {
-                        budget_tokens: Some(4096),
+                        budget_tokens: Some(BilledTokens::new(4096)),
                         ..Default::default()
                     });
                 }
-                cap_summary_output(&mut model, limit);
+                cap_summary_output(&mut model, BilledTokens::new(limit));
                 let mut request = CanonicalRequest::new(model.model.clone());
                 model.apply_to(&mut request);
                 request.items.push(RequestItem::new(

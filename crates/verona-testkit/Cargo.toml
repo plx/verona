@@ -38,6 +38,7 @@ bolero = { workspace = true }
 verona-skills = { workspace = true }
 verona-syntax = { workspace = true, features = ["bash"] }
 verona-tools-patch = { workspace = true }
+verona-types = { workspace = true }
 
 [lints]
 workspace = true

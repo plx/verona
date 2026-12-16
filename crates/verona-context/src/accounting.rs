@@ -462,12 +462,9 @@ impl ModelLimits {
     #[must_use]
     pub const fn of(model: &Model) -> Self {
         Self {
-            context_window: BilledTokens::new(model.context_window),
-            input_limit: match model.input_limit {
-                Some(limit) => Some(BilledTokens::new(limit)),
-                None => None,
-            },
-            output_limit: BilledTokens::new(model.output_limit),
+            context_window: model.context_window,
+            input_limit: model.input_limit,
+            output_limit: model.output_limit,
         }
     }
 
@@ -922,9 +919,9 @@ mod tests {
             aliases: vec![],
             name: "Test".into(),
             kind: ModelKind::Llm,
-            context_window: 100_000,
-            input_limit: Some(90_000),
-            output_limit: 8_000,
+            context_window: billed(100_000),
+            input_limit: Some(billed(90_000)),
+            output_limit: billed(8_000),
             pricing: None,
             modalities: Modalities::text(),
             features: Features::default(),

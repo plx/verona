@@ -17,6 +17,7 @@ use verona_provider::{
     request::{CanonicalRequest, RequestItem},
 };
 use verona_provider_cloud::bedrock::Bedrock;
+use verona_types::BilledTokens;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 const PROFILE: &str = "us.anthropic.claude-sonnet-4-6";
@@ -43,7 +44,7 @@ fn client(url: &str) -> Bedrock {
 
 fn request(model: &str) -> CanonicalRequest {
     let mut request = CanonicalRequest::new(model);
-    request.output.max_output_tokens = Some(128);
+    request.output.max_output_tokens = Some(BilledTokens::new(128));
     request.items.push(RequestItem::new(
         "input",
         Item::text(Role::User, "Say hello."),

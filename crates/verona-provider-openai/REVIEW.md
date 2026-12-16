@@ -31,3 +31,7 @@ also use.
 - Media types are compared without regard to case or parameters. Today
   `src/lower.rs` tests `starts_with("image/")` and picks a file name by exact
   match (#772).
+- The request's output cap reaches its 32-bit wire field only through
+  `max_output_tokens` (`src/lower.rs`), which returns
+  `Rejection::TokensOutOfRange` for a count that does not fit. No `as` cast
+  truncates it. (#773, [GLOSSARY.md](../../GLOSSARY.md#tokens))

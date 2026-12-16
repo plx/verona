@@ -8,6 +8,7 @@ use verona_provider::{
     error::LowerError,
     request::{CanonicalRequest, RequestItem, SourceRef, ToolChoice, ToolSpec},
 };
+use verona_types::BilledTokens;
 
 fn unsupported(what: impl Into<String>) -> LowerError {
     LowerError::Unsupported { what: what.into() }
@@ -243,7 +244,9 @@ pub(super) fn request(
     local: Option<super::local::LocalServer>,
 ) -> Result<LoweredRequest, LowerError> {
     input.validate()?;
-    if input.model.as_str().trim().is_empty() || input.output.max_output_tokens == Some(0) {
+    if input.model.as_str().trim().is_empty()
+        || input.output.max_output_tokens == Some(BilledTokens::ZERO)
+    {
         return Err(unsupported("empty model or zero output budget"));
     }
     if input.reasoning.is_some() || input.output_schema.is_some() {

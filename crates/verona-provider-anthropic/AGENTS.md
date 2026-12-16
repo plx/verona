@@ -35,6 +35,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `Usage`, `StopReason` and `ReasoningEffort` come from `verona-provider`.
   The same names in `wire` are the API's mirrors: write `wire::Usage`.
+- The request caps are `BilledTokens`; `max_tokens` and
+  `thinking.budget_tokens` in `wire` stay `u32`. Fill them only through
+  `Lowering::narrow`, which records `Violation::TokensOutOfRange` for a count
+  that does not fit.
 
 ## Tests
 

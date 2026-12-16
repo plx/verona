@@ -27,6 +27,7 @@ use verona_provider::request::{
 use verona_provider_anthropic::client::{AnthropicClient, resolve_credentials};
 use verona_provider_anthropic::error::REQUEST_TOO_LARGE;
 use verona_provider_anthropic::wire::API_VERSION;
+use verona_types::BilledTokens;
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -644,7 +645,7 @@ async fn live_smoke_test() {
         std::env::var("VERONA_SMOKE_MODEL").unwrap_or_else(|_| "claude-opus-5-5".to_owned());
 
     let mut request = CanonicalRequest::new(model);
-    request.output.max_output_tokens = Some(1024);
+    request.output.max_output_tokens = Some(BilledTokens::new(1024));
     request.reasoning = Some(ReasoningControls {
         effort: Some(ReasoningEffort::Low),
         ..ReasoningControls::default()

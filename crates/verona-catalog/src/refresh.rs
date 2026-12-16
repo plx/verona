@@ -11,6 +11,7 @@ use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{IdGen, ObjectRef, SessionId, SystemIdGen};
 use verona_provider::http::{HttpClient, HttpError};
+use verona_types::BilledTokens;
 
 use crate::{
     model::{Catalog, CatalogError, Model},
@@ -268,7 +269,9 @@ fn validate(bytes: &[u8]) -> Result<Catalog, RefreshError> {
     // tokens. They cannot serve a role yet. Keep the usable models from
     // the same feed, and reject an entirely unusable replacement.
     let usable = |m: &Model| {
-        m.context_window > 0 && m.output_limit > 0 && m.output_limit <= m.context_window
+        m.context_window > BilledTokens::ZERO
+            && m.output_limit > BilledTokens::ZERO
+            && m.output_limit <= m.context_window
     };
     if catalog.models().any(|m| !usable(m)) {
         let available = Catalog::new(None, catalog.models().filter(|m| usable(m)).cloned())?;

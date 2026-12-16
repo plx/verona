@@ -14,6 +14,7 @@ use verona_catalog::{
 };
 use verona_content::block::{ContentBlock, MediaSource};
 use verona_provider::request::{CanonicalRequest, SourceRef};
+use verona_types::BilledTokens;
 
 pub(crate) const MAX_REQUEST_BYTES: usize = 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -34,7 +35,7 @@ pub(crate) fn support(model: &str) -> Support {
     Support {
         images: model.is_some_and(|m| m.modalities.accepts(&Modality::Image)),
         documents: model.is_some_and(|m| m.modalities.accepts(&Modality::Pdf)),
-        count_limit: if model.is_some_and(|m| m.context_window >= 1_000_000) {
+        count_limit: if model.is_some_and(|m| m.context_window >= BilledTokens::new(1_000_000)) {
             600
         } else {
             100

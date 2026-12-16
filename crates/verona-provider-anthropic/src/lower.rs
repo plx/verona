@@ -86,6 +86,7 @@ use verona_provider::request::{
     CacheBreakpoint, CacheTtl, CanonicalRequest, Provenance, ReasoningControls, ReasoningEffort,
     ReasoningSummary, RequestItem, SourceRef, ToolChoice, ToolSpec,
 };
+use verona_types::BilledTokens;
 
 use crate::wire::{
     API_VERSION, CacheControl, Caller, ContentBlockParam, CustomToolParam, Effort, MessageParam,
@@ -270,6 +271,15 @@ pub enum Violation {
     TooManyCacheBreakpoints {
         /// How many it carries.
         count: usize,
+    },
+    /// A token count the request sets does not fit the API's 32-bit field.
+    /// The adapter reports it rather than truncate it.
+    #[error("{field} is {tokens} tokens, above the API's limit of {}", u32::MAX)]
+    TokensOutOfRange {
+        /// The field, such as `max_tokens`.
+        field: &'static str,
+        /// The count the request set.
+        tokens: BilledTokens,
     },
     /// A thinking budget below the minimum or above the allowed output budget.
     #[error(
@@ -496,10 +506,12 @@ impl<'a> Lowering<'a> {
 
     fn run(mut self) -> Result<LoweredRequest, Rejection> {
         let request = self.request;
-        let max_tokens = request
-            .output
-            .max_output_tokens
-            .unwrap_or(DEFAULT_MAX_TOKENS);
+        // A cap that does not fit refuses the request, so the largest value
+        // the field holds stands in for it only in the checks that follow.
+        let max_tokens = match request.output.max_output_tokens {
+            Some(max) => self.narrow("max_tokens", max).unwrap_or(u32::MAX),
+            None => DEFAULT_MAX_TOKENS,
+        };
         let mut body = MessagesRequest::new(request.model.as_str(), max_tokens);
         body.system = self.lower_system();
         body.tools = self.lower_tools();
@@ -756,11 +768,14 @@ impl<'a> Lowering<'a> {
             Some(ReasoningEffort::Max) => Some(Effort::Max),
             None => None,
         };
-        let thinking = if let Some(budget_tokens) = budget_tokens {
-            Some(ThinkingParam::Enabled {
-                budget_tokens,
-                display,
-            })
+        let thinking = if let Some(budget) = budget_tokens {
+            // A budget that does not fit is reported, and the request is
+            // refused, so no thinking setting is lowered for it.
+            self.narrow("thinking.budget_tokens", budget)
+                .map(|budget_tokens| ThinkingParam::Enabled {
+                    budget_tokens,
+                    display,
+                })
         } else if display.is_none()
             && Reasoning::for_model(self.model())
                 .is_some_and(|profile| profile.modes == ThinkingModes::Manual)
@@ -772,6 +787,20 @@ impl<'a> Lowering<'a> {
             None
         };
         (thinking, effort)
+    }
+
+    /// Narrows a billed token count to the API's 32-bit field. A count that
+    /// does not fit is recorded as a [`Violation::TokensOutOfRange`], never
+    /// truncated, so the request is refused.
+    fn narrow(&mut self, field: &'static str, tokens: BilledTokens) -> Option<u32> {
+        if let Ok(narrowed) = u32::try_from(tokens.get()) {
+            return Some(narrowed);
+        }
+        // The conversion error says only that the count does not fit, which
+        // the violation says with the count and the field.
+        self.violations
+            .push(Violation::TokensOutOfRange { field, tokens });
+        None
     }
 
     // A loaded function may be defined by value on the Claude API. Do not
@@ -1871,7 +1900,7 @@ mod tests {
             user("e3", "What is 2 + 2?"),
         ];
         request.output = OutputLimits {
-            max_output_tokens: Some(1024),
+            max_output_tokens: Some(BilledTokens::new(1024)),
             stop_sequences: vec!["END".into()],
         };
         insta::assert_snapshot!(snapshot(&request).1);
@@ -2435,7 +2464,7 @@ mod tests {
             request.model = "claude-opus-4-6".into();
             request.reasoning = Some(ReasoningControls {
                 effort,
-                budget_tokens,
+                budget_tokens: budget_tokens.map(BilledTokens::new),
                 summary,
             });
             let body = body(&checked(&request));
@@ -2489,7 +2518,7 @@ mod tests {
             req.model = model.into();
             req.reasoning = Some(ReasoningControls {
                 effort,
-                budget_tokens,
+                budget_tokens: budget_tokens.map(BilledTokens::new),
                 summary: None,
             });
             assert_eq!(
@@ -2585,13 +2614,13 @@ mod tests {
                 }
                 let mut req = with_extras(&extra);
                 req.model = model.into();
-                req.output.max_output_tokens = Some(8192);
+                req.output.max_output_tokens = Some(BilledTokens::new(8192));
                 if !tools {
                     req.preamble.tools.clear();
                 }
                 if !raw {
                     req.reasoning = Some(ReasoningControls {
-                        budget_tokens: Some(16000),
+                        budget_tokens: Some(BilledTokens::new(16000)),
                         ..ReasoningControls::default()
                     });
                 }
@@ -2610,22 +2639,64 @@ mod tests {
             date in "[0-9]{8}", budget in 0u32..100_000, max in 1u32..100_000
         ) {
             let mut req=request(vec![user("input","ok")]);
-            req.output.max_output_tokens=Some(max);
+            req.output.max_output_tokens=Some(BilledTokens::new(max.into()));
             req.model = format!("anthropic.claude-opus-4-6-{date}-v1:0").into();
-            req.reasoning=Some(ReasoningControls{budget_tokens:Some(budget),..ReasoningControls::default()});
+            req.reasoning=Some(ReasoningControls{budget_tokens:Some(BilledTokens::new(budget.into())),..ReasoningControls::default()});
             proptest::prop_assert_eq!(lower(&req).is_ok(), (MIN_THINKING_BUDGET..max).contains(&budget));
         }
+    }
+
+    #[test]
+    fn a_token_count_too_wide_for_the_api_is_a_violation_not_truncated() {
+        let largest = BilledTokens::new(u32::MAX.into());
+        let above = BilledTokens::new(u64::from(u32::MAX) + 1);
+        let mut request = request(vec![user("e1", "Hi.")]);
+        request.output.max_output_tokens = Some(largest);
+        assert_eq!(body(&checked(&request))["max_tokens"], u32::MAX);
+
+        for tokens in [above, BilledTokens::new(u64::MAX)] {
+            request.output.max_output_tokens = Some(tokens);
+            assert_eq!(
+                violations(&request),
+                [Violation::TokensOutOfRange {
+                    field: "max_tokens",
+                    tokens,
+                }]
+            );
+        }
+
+        request.model = "claude-opus-4-6".into();
+        request.output.max_output_tokens = Some(BilledTokens::new(8192));
+        request.reasoning = Some(ReasoningControls {
+            budget_tokens: Some(above),
+            ..ReasoningControls::default()
+        });
+        assert_eq!(
+            violations(&request),
+            [Violation::TokensOutOfRange {
+                field: "thinking.budget_tokens",
+                tokens: above,
+            }]
+        );
+        assert_eq!(
+            Violation::TokensOutOfRange {
+                field: "max_tokens",
+                tokens: above,
+            }
+            .to_string(),
+            "max_tokens is 4294967296 tokens, above the API's limit of 4294967295"
+        );
     }
 
     #[test]
     fn contradictory_reasoning_is_rejected() {
         let mut request = request(vec![user("e1", "Hi.")]);
         request.model = "claude-opus-4-6".into();
-        request.output.max_output_tokens = Some(2048);
+        request.output.max_output_tokens = Some(BilledTokens::new(2048));
         for (budget, max) in [(512, 2048), (2048, 2048)] {
             request.reasoning = Some(ReasoningControls {
                 effort: None,
-                budget_tokens: Some(budget),
+                budget_tokens: Some(BilledTokens::new(budget.into())),
                 summary: None,
             });
             assert_eq!(
@@ -2638,7 +2709,7 @@ mod tests {
         }
         request.reasoning = Some(ReasoningControls {
             effort: Some(ReasoningEffort::None),
-            budget_tokens: Some(1024),
+            budget_tokens: Some(BilledTokens::new(1024)),
             summary: Some(ReasoningSummary::Auto),
         });
         assert_eq!(
@@ -2861,7 +2932,7 @@ mod tests {
         request.tool_choice = ToolChoice::Required;
         request.reasoning = Some(ReasoningControls {
             effort: None,
-            budget_tokens: Some(2048),
+            budget_tokens: Some(BilledTokens::new(2048)),
             summary: None,
         });
         assert_eq!(

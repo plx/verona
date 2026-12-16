@@ -31,6 +31,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use `ModelId` (this crate keeps a copy until #759), `Usage`,
   `ReasoningEffort` (#777) and `Secret` (a plain `String` until #755).
   Adapter ids stay `String` until #785.
+- The request caps (`OutputLimits.max_output_tokens`,
+  `ReasoningControls.budget_tokens`) are `BilledTokens`. An adapter whose
+  API field is narrower narrows a cap once and refuses a count that does not
+  fit, never truncating it.
 
 ## Tests
 

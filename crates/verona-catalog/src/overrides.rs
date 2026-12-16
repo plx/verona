@@ -199,8 +199,8 @@ mod tests {
         let model = catalog.get("acme", "rocket").unwrap();
         assert_eq!(model.id.as_str(), "rocket-1");
         assert_eq!(model.name, "Rocket 1");
-        assert_eq!(model.context_window, 1000);
-        assert_eq!(model.output_limit, 64);
+        assert_eq!(model.context_window.get(), 1000);
+        assert_eq!(model.output_limit.get(), 64);
         assert!(model.features.tools);
         assert_eq!(model.modalities.input.len(), 2);
         assert_eq!(
@@ -215,7 +215,14 @@ mod tests {
         assert!(!model.features.caching);
         assert!(model.is_deprecated());
         assert_eq!(catalog.snapshot_date(), Some("2026-12-10"));
-        assert_eq!(catalog.get("acme", "rocket-0").unwrap().context_window, 500);
+        assert_eq!(
+            catalog
+                .get("acme", "rocket-0")
+                .unwrap()
+                .context_window
+                .get(),
+            500
+        );
     }
 
     #[test]
@@ -281,8 +288,8 @@ mod tests {
         let catalog = bundled_with_overrides(&overrides).unwrap();
         let opus = catalog.get("anthropic", "opus").unwrap();
         assert_eq!(opus.id.as_str(), "claude-opus-5-5");
-        assert_eq!(opus.output_limit, 64_000);
-        assert_eq!(opus.context_window, 1_000_000);
+        assert_eq!(opus.output_limit.get(), 64_000);
+        assert_eq!(opus.context_window.get(), 1_000_000);
         assert_eq!(catalog.snapshot_date(), Some(SNAPSHOT_DATE));
     }
 
