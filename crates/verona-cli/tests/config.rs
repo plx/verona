@@ -144,6 +144,51 @@ fn explain_a_key_or_subtree_across_files_env_and_flags() {
 }
 
 #[test]
+fn overrides_and_explain_accept_quoted_key_segments() {
+    let p = Project::new();
+    p.write(
+        "work/.verona/config.toml",
+        "[roles.\"my role\"]\nmodel = \"file\"\n",
+    );
+    let key = r#"roles."my role".model"#;
+    let data = report(
+        &mut p.run(&["explain", key, "-c", r#"roles."my role".model=x"#]),
+        0,
+    );
+    assert_eq!(data["key"], key);
+    let leaves = data["values"].as_array().unwrap();
+    assert_eq!(leaves.len(), 1);
+    assert_eq!(leaves[0]["key"], key);
+    assert_eq!(leaves[0]["value"], "x");
+    assert_eq!(leaves[0]["effective"]["layer"], "flags");
+    assert_eq!(leaves[0]["overridden"][0]["layer"], "project");
+    assert_eq!(leaves[0]["overridden"][0]["line"], 2);
+
+    // A diagnostic names the override with the key as the user wrote it,
+    // trimmed, rather than as the key path displays it.
+    p.write(
+        "work/.verona/config.toml",
+        "[roles.\"my role\"]\ndescription = \"d\"\n",
+    );
+    let flag = "providers.anthropic.roles.'my role'.effort=extreme";
+    let spaced = flag.replace("'.effort=", "'.effort =");
+    let invalid = report(&mut p.run(&["validate", "-c", &format!(" {spaced}")]), 1);
+    let error = invalid["error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!("command-line override `{flag}`")),
+        "{error}"
+    );
+
+    for args in [&["explain", "a b"][..], &["explain", "a..b"]] {
+        let out = p.run(args).output().expect("execute CLI");
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        assert_eq!(out.stdout, b"", "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("invalid key `"), "{args:?} {stderr}");
+    }
+}
+
+#[test]
 fn merged_toml_and_json_preserve_arrays_dates_special_floats_and_empty_tables() {
     let p = Project::new();
     p.write(

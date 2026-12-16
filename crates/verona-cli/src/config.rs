@@ -41,7 +41,7 @@ enum View {
     /// Show the effective and overridden sources of a dotted key.
     Explain {
         /// Dotted TOML key, including quoted segments when needed.
-        key: String,
+        key: KeyPath,
     },
     /// Check the configuration and report warnings.
     Validate,
@@ -82,12 +82,11 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             }
         }
         View::Explain { key } => {
-            let key = KeyPath::parse(key)?;
             config
-                .get(&key)
+                .get(key)
                 .with_context(|| format!("configuration key {key} is unset"))?;
             let mut leaves = Vec::new();
-            for (leaf, provenance) in config.provenance_under(&key) {
+            for (leaf, provenance) in config.provenance_under(key) {
                 let value = config
                     .get(leaf)
                     .context("missing configuration value for recorded source")?;
