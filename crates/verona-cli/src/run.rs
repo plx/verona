@@ -288,8 +288,7 @@ fn render_result(
     let mut structured_output = None;
     let (exit, status, error) = match done {
         Ok(Some(outcome)) => match outcome.stop {
-            LoopStop::EndTurn
-            | LoopStop::Stopped(verona_provider::event::StopReason::StopSequence { .. }) => {
+            LoopStop::EndTurn => {
                 if matches!(command_result, CommandResult::Incomplete) {
                     final_text.clear();
                     (

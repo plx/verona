@@ -40,7 +40,7 @@ Embedded hosts can also authorize a remote MCP server with its approved OAuth is
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
 
-`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
+`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
 All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
@@ -203,8 +203,13 @@ timeout_secs = 10
 The [command protocol](../crates/verona-hooks/README.md#command-hooks)
 supports `session_start`, `session_end`, `user_message`, `before_tool`,
 `after_tool` and `stop`. The CLI starts handlers on the first run of a new
-session. Session end requires explicit termination by the host. Closing a
-client or stopping a turn leaves the session resumable.
+session. Only an explicit end of the session runs `session_end` handlers,
+and `verona run` and `verona serve` cannot end a session yet
+([#399](https://github.com/plx/verona/issues/399)). They accept
+`session_end` handlers, including imported Claude Code `SessionEnd` hooks,
+but never run them. `verona config validate` and `verona doctor` name
+these handlers in a warning. Closing a client or stopping a turn leaves the
+session resumable.
 
 Use `type = "verify_until_green"` without a point to check a natural turn
 ending. A failed check requests another invocation with a short diagnostic.
@@ -247,7 +252,7 @@ see the [settings guide](../crates/verona-hooks/README.md#settings-files).
 
 ## Editing tools by model
 
-By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. Each invocation records the interface sent to the selected model.
+By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. `apply_patch`, `edit` and `multi_edit` all write inserted lines in the file's most common line ending. Each invocation records the interface sent to the selected model.
 
 ```toml
 [editing]

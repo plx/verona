@@ -258,6 +258,16 @@ interleaved argument fragments and trailing usage. It requests
 `[DONE]`. Missing usage stays unknown. Explicit reasoning controls, native
 media and provider-specific tools are outside this portable subset.
 
+A chunk with a non-null `error` member or an SSE `error` event ends the
+stream with an error. As with a rejected request, Verona recognizes
+`context_length_exceeded`, `insufficient_quota` and
+`billing_hard_limit_reached` in the error's `code` or `type`. The first
+reports a request too long for the context window. The others count as
+account credit or spend-limit errors for
+[runtime provider health](#runtime-provider-health). Verona does not retry
+these three. Other error chunks and events count as server errors. The
+provider's message stays out of the reported error.
+
 ### Local server profiles
 
 Read serving metadata before setting the limits of a local model. Supply the
