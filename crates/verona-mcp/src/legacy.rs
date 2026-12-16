@@ -20,7 +20,7 @@
 //! # Ok(())
 //! # }
 //! ```
-#![allow(
+#![expect(
     deprecated,
     reason = "Only this adapter speaks the deprecated MCP client methods"
 )]

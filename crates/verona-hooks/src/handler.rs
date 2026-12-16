@@ -53,7 +53,7 @@ pub enum Stop {
 
 /// The event as seen by one handler. Tool input replacements are visible to
 /// subsequent handlers, while the model's original output stays immutable.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "point", rename_all = "snake_case")]
 pub enum Event {
     /// The initial session startup.
@@ -147,7 +147,7 @@ impl Event {
 }
 
 /// Immutable request recorded before invoking the handler.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     /// The host-provided registration name.
     pub handler: String,
@@ -160,7 +160,7 @@ pub struct Request {
 }
 
 /// One handler's decision. Handlers cannot approve tool execution.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
     /// Continue to the next handler.

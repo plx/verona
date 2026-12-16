@@ -547,7 +547,7 @@ impl TreeGuard {
     /// exit, then kill everything that is left.
     #[cfg_attr(
         not(unix),
-        allow(clippy::unused_async, reason = "only the Unix version awaits")
+        expect(clippy::unused_async, reason = "only the Unix version awaits")
     )]
     async fn terminate(&mut self, grace: Duration) {
         #[cfg(unix)]

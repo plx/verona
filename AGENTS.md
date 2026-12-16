@@ -12,6 +12,8 @@ tracks the build, and each task issue names the crate and files it owns.
   something elsewhere, keep it minimal and call it out in the PR.
 - Run `just ci` before pushing. Warnings are errors, and `unsafe` is
   forbidden.
+- A lint exception is `#[expect(lint, reason = "...")]` on the smallest
+  enclosing item, never `#[allow]`.
 - Add dependencies through `[workspace.dependencies]` in the root
   `Cargo.toml`, at the versions the epics name unless there is a reason, and
   say why in the PR. Crate manifests refer to them with `workspace = true`.

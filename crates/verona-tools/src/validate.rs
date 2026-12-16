@@ -354,7 +354,7 @@ fn coerce_string(text: &str, expected: JsonTypeSet) -> Option<(Value, RepairKind
 }
 
 /// Arguments that passed validation, possibly after repair.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
     /// The arguments to give the tool.
     pub arguments: Value,

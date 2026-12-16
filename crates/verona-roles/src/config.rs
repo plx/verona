@@ -217,9 +217,10 @@ impl RolesConfigError {
         }
     }
 
-    /// Where the faulty value was set, when it is known.
+    /// Where the faulty value was set, when it is known. Not
+    /// [`std::error::Error::source`], which gives the underlying error.
     #[must_use]
-    pub fn source(&self) -> Option<&Source> {
+    pub fn location(&self) -> Option<&Source> {
         match self {
             Self::Config(ConfigError::Invalid { at, .. })
             | Self::UnknownFallback { at, .. }

@@ -387,6 +387,10 @@ impl ToolRegistry {
     /// An unknown name, a cancelled context, and every [`ToolError`] lower
     /// to an error result. Argument validation (#62) belongs before this
     /// call.
+    #[expect(
+        clippy::same_name_method,
+        reason = "this call lowers every error into a result for the model; the ToolSource impl returns the typed error from try_call, as every source does"
+    )]
     pub async fn call(&self, name: &str, ctx: &ToolContext, args: Value) -> ToolResult {
         self.try_call(name, ctx, args)
             .await

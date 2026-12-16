@@ -200,7 +200,7 @@ fn accounting_key(owner: Option<SessionId>, scope: Option<ScopeId>, metric: Metr
     }
 }
 
-#[allow(
+#[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "catalog cost is a nonnegative USD estimate rounded down to whole microdollars"

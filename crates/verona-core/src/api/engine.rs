@@ -230,6 +230,10 @@ impl Engine {
     /// Returns a correlated rejection if the command is invalid, the session
     /// is sealed, missing or owned by another writer, or its journal or
     /// configuration cannot be used.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireEngine impl in engine/wire.rs forwards to it"
+    )]
     pub fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
         self.open_inner(&command, None)
             .map_err(|error| Rejection::new(command.id, command.command.session(), error))
@@ -653,6 +657,10 @@ pub struct SessionHandle {
 impl SessionHandle {
     /// The durable session ID used in subsequent commands.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireSession impl in engine/wire.rs forwards to it"
+    )]
     pub fn id(&self) -> SessionId {
         self.inner.reader.id()
     }
@@ -675,6 +683,10 @@ impl SessionHandle {
     /// enables interactive questions for this session. Drops and reconnects
     /// observe the current outstanding list until the configured deadline.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireSession impl in engine/wire.rs turns this receiver into the wire stream"
+    )]
     pub fn questions(&self) -> watch::Receiver<Vec<verona_protocol::wire::PendingQuestion>> {
         self.inner.questions.subscribe()
     }
@@ -742,6 +754,10 @@ impl SessionHandle {
     /// The submitting client receives a correlated rejection for invalid,
     /// unsupported or uncommitted commands. Shutdown semantics are tracked
     /// in issue #399.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireSession impl in engine/wire.rs forwards to it"
+    )]
     pub async fn submit(&self, command: ClientCommand) -> Result<(), Rejection> {
         let id = command.id.clone();
         let session = command.command.session();

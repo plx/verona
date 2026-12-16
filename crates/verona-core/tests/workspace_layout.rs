@@ -8,6 +8,9 @@
 //!   except each other, and only on dependencies that do no I/O.
 //! - `verona-cli` is the only binary crate, and its binary is named `verona`.
 //! - Every crate opts into the workspace lints.
+//! - A lint exception is an `expect` attribute, never `allow`. Clippy's
+//!   `allow_attributes` enforces this for compiled outer attributes, and a
+//!   test here covers the rest: inner attributes and `cfg_attr`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -165,4 +168,230 @@ fn every_crate_uses_workspace_lints() {
             name(pkg)
         );
     }
+}
+
+/// Every `.rs` file under `dir`, skipping build output and hidden
+/// directories.
+fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("source dir") {
+        let entry = entry.expect("dir entry");
+        let path = entry.path();
+        let kind = entry.file_type().expect("file type");
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if kind.is_dir() {
+            if name != "target" && !name.starts_with('.') {
+                rust_sources(&path, out);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+const fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// `src` with comments and the contents of string and character literals
+/// replaced by spaces, keeping line breaks so that line numbers still match.
+fn code_only(src: &str) -> Vec<char> {
+    let mut chars: Vec<char> = src.chars().collect();
+    let blank = |chars: &mut [char], from: usize, to: usize| {
+        let to = to.min(chars.len());
+        for c in &mut chars[from..to] {
+            if *c != '\n' {
+                *c = ' ';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < chars.len() {
+        let next = chars.get(i + 1).copied();
+        match chars[i] {
+            '/' if next == Some('/') => {
+                let end = chars[i..]
+                    .iter()
+                    .position(|&c| c == '\n')
+                    .map_or(chars.len(), |n| i + n);
+                blank(&mut chars, i, end);
+                i = end;
+            }
+            '/' if next == Some('*') => {
+                let (mut j, mut depth) = (i + 2, 1);
+                while j < chars.len() && depth > 0 {
+                    match (chars[j], chars.get(j + 1)) {
+                        ('/', Some('*')) => (depth, j) = (depth + 1, j + 2),
+                        ('*', Some('/')) => (depth, j) = (depth - 1, j + 2),
+                        _ => j += 1,
+                    }
+                }
+                blank(&mut chars, i, j);
+                i = j;
+            }
+            '"' => {
+                // A raw string is `r`, any number of `#`, then the quote,
+                // optionally after a `b` or `c` prefix.
+                let hashes = chars[..i].iter().rev().take_while(|&&c| c == '#').count();
+                let r = i - hashes;
+                let prefix_start = if r >= 2 && matches!(chars[r - 2], 'b' | 'c') {
+                    r - 2
+                } else {
+                    r.saturating_sub(1)
+                };
+                let raw = r >= 1
+                    && chars[r - 1] == 'r'
+                    && (prefix_start == 0 || !is_ident_char(chars[prefix_start - 1]));
+                let mut j = i + 1;
+                if raw {
+                    while j < chars.len()
+                        && !(chars[j] == '"'
+                            && chars[j + 1..].iter().take_while(|&&c| c == '#').count() >= hashes)
+                    {
+                        j += 1;
+                    }
+                    j += 1 + hashes;
+                } else {
+                    while j < chars.len() && chars[j] != '"' {
+                        j += if chars[j] == '\\' { 2 } else { 1 };
+                    }
+                    j += 1;
+                }
+                blank(&mut chars, i + 1, j.saturating_sub(1));
+                i = j;
+            }
+            '\'' => {
+                // A character literal, as opposed to a lifetime or a label.
+                let end = if next == Some('\\') {
+                    chars[i + 2..]
+                        .iter()
+                        .skip(1)
+                        .position(|&c| c == '\'')
+                        .map(|n| i + 3 + n)
+                } else if chars.get(i + 2) == Some(&'\'') {
+                    Some(i + 2)
+                } else {
+                    None
+                };
+                if let Some(end) = end {
+                    blank(&mut chars, i + 1, end);
+                    i = end + 1;
+                } else {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    chars
+}
+
+/// The tokens of `code`: identifiers and single punctuation characters, each
+/// with its 1-based line.
+fn tokens(code: &[char]) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let (mut line, mut i) = (1, 0);
+    while i < code.len() {
+        let c = code[i];
+        if c == '\n' {
+            line += 1;
+            i += 1;
+        } else if c.is_whitespace() {
+            i += 1;
+        } else if is_ident_char(c) {
+            let len = code[i..].iter().take_while(|&&c| is_ident_char(c)).count();
+            out.push((line, code[i..i + len].iter().collect()));
+            i += len;
+        } else {
+            out.push((line, c.to_string()));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Lint suppressions that `clippy::allow_attributes` does not report: an
+/// inner `allow` attribute, and an `allow` inside `cfg_attr`, whose
+/// condition may be false on the platform clippy runs on. Each finding is a
+/// 1-based line and what was found there.
+fn unreported_allows(src: &str) -> Vec<(usize, &'static str)> {
+    let tokens = tokens(&code_only(src));
+    let text = |i: usize| tokens.get(i).map(|(_, t)| t.as_str());
+    let mut found = Vec::new();
+    for (i, (line, token)) in tokens.iter().enumerate() {
+        if token == "#"
+            && text(i + 1) == Some("!")
+            && text(i + 2) == Some("[")
+            && text(i + 3) == Some("allow")
+        {
+            found.push((*line, "inner allow attribute"));
+        }
+        if token == "cfg_attr" && text(i + 1) == Some("(") {
+            let mut depth = 0;
+            for (j, (line, token)) in tokens.iter().enumerate().skip(i + 1) {
+                match token.as_str() {
+                    "(" => depth += 1,
+                    ")" => depth -= 1,
+                    "allow" if text(j + 1) == Some("(") => {
+                        found.push((*line, "allow inside cfg_attr"));
+                    }
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn lint_exceptions_are_expectations() {
+    // The scan finds both forms and skips comments and literals.
+    let sample = r##"
+        //! A crate.
+        #![allow(dead_code)]
+        mod m {
+            #![ allow (unused)]
+        }
+        #[cfg_attr(windows, expect(clippy::allow_attributes), allow(dead_code))]
+        // #![allow(dead_code)] #[cfg_attr(windows, allow(dead_code))]
+        /* #![allow(dead_code)] /* nested */ #![allow(dead_code)] */
+        const S: &str = "#![allow(dead_code)]";
+        const R: &str = r#"#![allow(dead_code)] "quoted" "#;
+        const Q: char = '"';
+        fn f<'a>(_: &'a str) -> char { '\'' }
+        #[cfg_attr(all(), expect(dead_code, reason = "allow(x)"))]
+        #[expect(clippy::allow_attributes, reason = "shared fixture")]
+        #[allow(dead_code)]
+        #![cfg_attr(windows, allow(unused))]
+    "##;
+    assert_eq!(
+        unreported_allows(sample),
+        [
+            (3, "inner allow attribute"),
+            (5, "inner allow attribute"),
+            (7, "allow inside cfg_attr"),
+            (17, "allow inside cfg_attr"),
+        ]
+    );
+
+    let root = workspace_root();
+    let mut files = Vec::new();
+    rust_sources(&root.join("crates"), &mut files);
+    assert!(files.len() > 100, "found only {} source files", files.len());
+    let mut found = Vec::new();
+    for file in &files {
+        let src = std::fs::read_to_string(file).expect("read source file");
+        for (line, what) in unreported_allows(&src) {
+            let path = file.strip_prefix(&root).expect("under the workspace");
+            found.push(format!("{}:{line}: {what}", path.display()));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "write #[expect(lint, reason = \"...\")] on the smallest enclosing item instead:\n{}",
+        found.join("\n")
+    );
 }

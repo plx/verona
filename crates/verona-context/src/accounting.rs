@@ -228,7 +228,7 @@ impl<S: EntrySource> Accountant<S> {
             attempts: BTreeMap::new(),
             scopes: BTreeMap::new(),
             unscoped_tokens: 0,
-            entry_tokens: 0,
+            entries_total_tokens: 0,
         };
         for entry in path.entries() {
             stack.apply(entry)?;
@@ -258,7 +258,7 @@ pub struct AttemptTotals {
 ///
 /// - [`total_tokens`](Self::total_tokens) is the fixed tokens plus every
 ///   entry.
-/// - [`entry_tokens`](Self::entry_tokens) is the sum of
+/// - [`entries_total_tokens`](Self::entries_total_tokens) is the sum of
 ///   [`entries`](Self::entries), and equals the unscoped tokens plus the own
 ///   tokens of every attempt.
 /// - An attempt's inclusive total is the sum of the entries inside its
@@ -275,7 +275,7 @@ pub struct PathAccount {
     attempts: BTreeMap<AttemptId, AttemptTotals>,
     scopes: BTreeMap<ScopeId, u64>,
     unscoped_tokens: u64,
-    entry_tokens: u64,
+    entries_total_tokens: u64,
 }
 
 impl PathAccount {
@@ -286,7 +286,7 @@ impl PathAccount {
         let tokens = cost.tokens;
         self.index.insert(cost.entry_id, self.entries.len());
         self.entries.push(cost);
-        self.entry_tokens = self.entry_tokens.saturating_add(tokens);
+        self.entries_total_tokens = self.entries_total_tokens.saturating_add(tokens);
 
         let frames = stack.frames();
         match frames.last() {
@@ -358,23 +358,18 @@ impl PathAccount {
         self.unscoped_tokens
     }
 
-    /// The sum of every entry's cost.
+    /// The sum of every entry's cost. [`TokenCosts::entry_tokens`] is the
+    /// cost of one entry.
     #[must_use]
-    pub const fn entry_tokens(&self) -> u64 {
-        self.entry_tokens
-    }
-
-    /// The fixed tokens every request carries.
-    #[must_use]
-    pub const fn fixed_tokens(&self) -> u64 {
-        self.fixed_tokens
+    pub const fn entries_total_tokens(&self) -> u64 {
+        self.entries_total_tokens
     }
 
     /// The estimated size of a prepared request for the whole path: the
     /// fixed tokens plus every entry.
     #[must_use]
     pub const fn total_tokens(&self) -> u64 {
-        self.fixed_tokens.saturating_add(self.entry_tokens)
+        self.fixed_tokens.saturating_add(self.entries_total_tokens)
     }
 
     /// The least trustworthy precision among the entries with model-visible
@@ -710,7 +705,7 @@ mod tests {
         assert_eq!(account.entry(e_inner2).unwrap().tokens, 7);
 
         let sum: u64 = account.entries().iter().map(|c| c.tokens).sum();
-        assert_eq!(account.entry_tokens(), sum);
+        assert_eq!(account.entries_total_tokens(), sum);
         assert_eq!(sum, 23);
         assert_eq!(account.total_tokens(), 123);
 
@@ -722,7 +717,10 @@ mod tests {
         assert_eq!(inner_totals.own_tokens, 9);
         assert_eq!(inner_totals.inclusive_tokens, 9);
         let own_sum: u64 = account.attempts().map(|(_, t)| t.own_tokens).sum();
-        assert_eq!(account.unscoped_tokens() + own_sum, account.entry_tokens());
+        assert_eq!(
+            account.unscoped_tokens() + own_sum,
+            account.entries_total_tokens()
+        );
 
         assert_eq!(account.scope_tokens(scope_outer), 19);
         assert_eq!(account.scope_tokens(scope_inner), 9);
@@ -784,7 +782,7 @@ mod tests {
         let x = per_byte.account(&path, |_| None).unwrap();
         let y = heuristic.account(&path, |_| None).unwrap();
         assert_eq!(texts.loads.get(), 2);
-        assert_eq!(x.entry_tokens(), 14);
+        assert_eq!(x.entries_total_tokens(), 14);
         assert_eq!(y.family(), &TokenizerFamily::HEURISTIC);
         assert_eq!(y.precision(), Some(Precision::Heuristic));
     }
