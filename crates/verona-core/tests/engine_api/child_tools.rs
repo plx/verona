@@ -357,7 +357,7 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
 }
 
 /// The parent's file tools, with both editing interfaces.
-fn file_tools() -> verona_tools::registry::ToolRegistry {
+fn file_tools() -> ToolRegistry {
     use verona_tools_fs::{
         edit::{EditTool, MultiEditTool},
         read::ReadTool,
@@ -365,7 +365,7 @@ fn file_tools() -> verona_tools::registry::ToolRegistry {
         write::WriteTool,
     };
     let files = Arc::new(FileStateTracker::new());
-    let mut tools = verona_tools::registry::ToolRegistry::new();
+    let mut tools = ToolRegistry::new();
     let builtins: [Arc<dyn Tool>; 5] = [
         Arc::new(ReadTool::new(files.clone())),
         Arc::new(EditTool::new(files.clone())),
@@ -382,7 +382,7 @@ fn file_tools() -> verona_tools::registry::ToolRegistry {
 }
 
 /// A Claude agent that disallows `Edit`, imported against the parent's tools.
-fn reviewer_without_edit(tools: &verona_tools::registry::ToolRegistry) -> Agent {
+fn reviewer_without_edit(tools: &ToolRegistry) -> Agent {
     use verona_commands::{
         agent::ModelPin,
         claude::{Sources, agent},
