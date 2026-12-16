@@ -11,12 +11,12 @@ words.
   `TRACE` on the `verona::content` target (`CONTENT_TARGET`), and only when
   `LogConfig::log_content` is set. At `info` and above, use
   `ContentSummary`, which shows only bytes and lines.
-- **Redaction hook**: a `Redact` that rewrites every formatted line before
-  any sink sees it. `SecretList` replaces known secrets with `[REDACTED]`,
-  also in their JSON-escaped and `Debug`-escaped forms. `add` ignores values
-  shorter than `MIN_LEN` (8 bytes); `add_credential` takes any nonblank
-  value. It is one of three scrubbers ([secrets](../../GLOSSARY.md#secrets));
-  {{KEY:secrets}} keeps one.
+- **Redaction hook**: a `Redact` that rewrites every formatted line before any
+  sink sees it. `SecretList` replaces known secrets with `[REDACTED]`, also in
+  their JSON-escaped and `Debug`-escaped forms. `add` ignores values shorter
+  than `MIN_LEN` (8 bytes); `add_credential` takes any nonblank value. It is
+  one of three scrubbers ([secrets](../../GLOSSARY.md#secrets)); #755 keeps
+  one.
 - **Filter source**: `FilterSource`, where the level directives came from:
   `LogConfig::filter`, else a nonzero `LogConfig::verbosity`, else
   `VERONA_LOG`, else `RUST_LOG`, else `info`. The CLI computes its own level
@@ -29,12 +29,11 @@ words.
   [registration key](../../GLOSSARY.md#provider) from the recorded role
   resolution (`crates/verona-telemetry/src/export/fields.rs`), and
   `input_tokens` is billed input including cache reads and writes.
-- **Span outcome**: `Outcome` (`crates/verona-telemetry/src/span.rs`):
-  `ok`, `error` or `cancelled`. It is not `verona_model::outcome::Outcome`,
-  an attempt's outcome (spec 9). The OTLP export also ends spans as
-  `transferred` or `detached`, as bare strings
-  (`crates/verona-telemetry/src/export.rs`); {{KEY:store-vocab}} closes the
-  set.
+- **Span outcome**: `Outcome` (`crates/verona-telemetry/src/span.rs`): `ok`,
+  `error` or `cancelled`. It is not `verona_model::outcome::Outcome`, an
+  attempt's outcome (spec 9). The OTLP export also ends spans as `transferred`
+  or `detached`, as bare strings (`crates/verona-telemetry/src/export.rs`);
+  #782 closes the set.
 - **Operation kind**: `OperationKind`: `tool`, `script`, `job` or `other`.
   The export records `tool` only for a registered tool name, and otherwise
   `other` with the name `unknown`.
@@ -44,10 +43,9 @@ words.
   lifecycle changes of the events being appended, and `Writer::commit`
   applies them once the append succeeds. It is not the session's writer
   ([core glossary](../verona-core/GLOSSARY.md)).
-- **Exporter**: `Exporter` sends spans as OTLP/HTTP to one endpoint. It
-  checks the URL by hand when built (`Exporter::otlp`);
-  {{KEY:otel-endpoint}} validates the CLI flag when parsed and
-  {{KEY:http-endpoint}} replaces the check.
+- **Exporter**: `Exporter` sends spans as OTLP/HTTP to one endpoint. It checks
+  the URL by hand when built (`Exporter::otlp`); #736 validates the CLI flag
+  when parsed and #768 replaces the check.
 - **Trace parent**: `Writer::traceparent`, the W3C `traceparent` of one live
   operation's exported span, which the scheduler hands to the tool
   (`crates/verona-core/src/scheduler.rs`).

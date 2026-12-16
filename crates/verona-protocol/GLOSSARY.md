@@ -8,11 +8,11 @@ Shared terms, including the two command ids, and the Types table are in the
 - **Client event**: `ClientEvent`, tagged by `delivery`
   (`crates/verona-protocol/src/event.rs`). A durable event (`DurableEvent`)
   shows one journal event and carries its `Seq`; numbers skip, because not
-  every journal event is shown. An ephemeral event (`EphemeralEvent`), such
-  as a text delta, has no `Seq` and is never replayed. A `Rejection`
-  answers a command the engine did not carry out, and recorded nothing.
-  `DurableEvent.recorded_at_ms: i64` is for display only; {{KEY:time}}
-  makes it a `Timestamp` with the same JSON.
+  every journal event is shown. An ephemeral event (`EphemeralEvent`), such as
+  a text delta, has no `Seq` and is never replayed. A `Rejection` answers a
+  command the engine did not carry out, and recorded nothing.
+  `DurableEvent.recorded_at_ms: i64` is for display only; #762 makes it a
+  `Timestamp` with the same JSON.
 - **Resume point**: a client asks for durable events strictly after the last
   `Seq` it saw, `Subscribe.after` (`crates/verona-protocol/src/wire.rs`);
   zero replays everything. `Cursor::observe`
@@ -27,10 +27,9 @@ Shared terms, including the two command ids, and the Types table are in the
   (`crates/verona-protocol/src/wire/rpc.rs`). A retry reuses `command_id`.
   `kind()` on commands and events returns the serde `type` tag.
 - **Session control**: `Control` (`crates/verona-protocol/src/command.rs`):
-  `role`, `model_override`, `clear_model_override` or `permission_mode`.
-  Its `role`, `provider` and `model`, like those of
-  `Durable::InvocationStarted`, are `String`; {{KEY:shared-ids}} types them
-  without changing the schema.
+  `role`, `model_override`, `clear_model_override` or `permission_mode`. Its
+  `role`, `provider` and `model`, like those of `Durable::InvocationStarted`,
+  are `String`; #759 types them without changing the schema.
 - **Output part and index**: `OutputPart` is one block of a finished model
   output. The `index: u32` of `BlockStarted` and the deltas is the part's
   position in `InvocationFinished.output`, copied from the provider's block
@@ -49,10 +48,10 @@ Shared terms, including the two command ids, and the Types table are in the
     `Usage` and `ProviderError` (`crates/verona-core/src/stream.rs`),
     dropping a refusal's category and explanation.
   - `ToolContent`, `Rendering` and `Disposition` from the tools and model
-    types (`crates/verona-core/src/api/transcript.rs`); the last two through
-    a serde JSON round trip, so a new variant fails at run time.
-    {{KEY:non-exhaustive}} replaces the `Rendering` round trip with an
-    exhaustive match; no issue in the epic changes the `Disposition` one.
+    types (`crates/verona-core/src/api/transcript.rs`); the last two through a
+    serde JSON round trip, so a new variant fails at run time. #758 replaces
+    the `Rendering` round trip with an exhaustive match; no issue in the epic
+    changes the `Disposition` one.
 - **Approval shapes**: only `PendingApproval`
   (`crates/verona-protocol/src/wire.rs`) is built in production, from
   permissions' `ApprovalRequest` (`crates/verona-core/src/api/engine/wire.rs`).

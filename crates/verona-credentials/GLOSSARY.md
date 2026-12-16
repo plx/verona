@@ -14,24 +14,23 @@ are in the [root glossary](../../GLOSSARY.md).
   registration key, passed as `&str`.
 - **Key source**: `KeySource`, where a key came from, never the key.
   `ResolvedKey` pairs it with the `ApiKey`. Errors name sources only.
-- **Credentials section**: `CredentialsConfig`, the `[credentials]` table,
-  one `ProviderCredentials` (`env`, `file`, `helper`,
-  `helper_timeout_secs`) per registration key. `DEFAULT_ENV_VARS` holds the
-  default variable names, such as `GEMINI_API_KEY` for `google`. The CLI
-  reads the section but it is not registered; {{KEY:config-sections}}
-  registers it.
-- **Helper**: a program whose standard output is the key, run without a
-  shell, in its own process group, and killed at its timeout (`run_helper`).
-  {{KEY:process-spawn}} moves this to `verona-exec`.
+- **Credentials section**: `CredentialsConfig`, the `[credentials]` table, one
+  `ProviderCredentials` (`env`, `file`, `helper`, `helper_timeout_secs`) per
+  registration key. `DEFAULT_ENV_VARS` holds the default variable names, such
+  as `GEMINI_API_KEY` for `google`. The CLI reads the section but it is not
+  registered; #732 registers it.
+- **Helper**: a program whose standard output is the key, run without a shell,
+  in its own process group, and killed at its timeout (`run_helper`). #751
+  runs it on the process-tree primitive it shares with `verona-exec`.
 - **Credential store and backend**: `CredentialStore`
   (`crates/verona-credentials/src/keychain.rs`), host-owned storage under
   `<data>/credentials`. Its `Backend` is chosen at the first add and
   recorded in a `backend` file: the OS keychain, or owner-only files on
   headless Linux without Secret Service.
-- **Credential name**: the `&str` a stored credential is filed under: 1 to
-  120 ASCII letters, digits, `.`, `_` or `-`, starting with a letter or
-  digit (`check_name`). The resolver uses the registration key.
-  {{KEY:validated-names}} adds `CredentialName`.
+- **Credential name**: the `&str` a stored credential is filed under: 1 to 120
+  ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit
+  (`check_name`). The resolver uses the registration key. #775 adds
+  `CredentialName`.
 - **Native vault**: a sibling of `credentials` that always uses the OS
   keychain (`CredentialStore::native_vault`): `oauth` for OAuth accounts,
   and `mcp-grants` and `mcp-clients` for MCP servers.
@@ -52,4 +51,4 @@ are in the [root glossary](../../GLOSSARY.md).
   [verona-exec glossary](../verona-exec/GLOSSARY.md).
 - **Redactor**: `Redactor` (`crates/verona-credentials/src/secret.rs`)
   replaces known keys in text with `[REDACTED]`. No code outside that file
-  calls it. {{KEY:secrets}} keeps one scrubber.
+  calls it. #755 keeps one scrubber.

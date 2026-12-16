@@ -25,8 +25,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Dominant line ending**: `LineEndingCounts::dominant`, the most common
   style; ties go to `\n`, then `\r\n`. Edits write new line breaks in it.
   `apply_patch` uses the first style in the file instead
-  (`crates/verona-tools-patch/src/text_file.rs`); {{KEY:line-endings}}
-  gives both tools this policy.
+  (`crates/verona-tools-patch/src/text_file.rs`); #746 gives both tools this
+  policy.
 - **Binary**: what `classify` (`crates/verona-tools-fs/src/detect.rs`) calls
   a file whose first `SNIFF_LEN` (8 KiB) bytes hold a zero byte outside
   UTF-16, many control characters, or a PDF header. `FileLimits` caps a
@@ -37,7 +37,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   tool may still read it by name. `AgentIgnored` (`.veronaignore`,
   `DEFAULT_AGENT_IGNORE_FILE`) asks tools never to read or change it. Only
   grep, glob and list check it; read, edit, write and `apply_patch` do not,
-  though the module doc names read and edit as users of `IgnoreMatcher`.
+  though the module doc names read and edit as users of `IgnoreMatcher`. #745
+  makes them check it.
 - **Near match**: `NearMatch` (`crates/verona-tools-fs/src/edit.rs`), why an
   `old_string` matched nowhere: it carries the read tool's line-number
   prefixes, or differs only in indentation and trailing whitespace.
@@ -49,7 +50,6 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   reports a `FileChange` (`Modified`, `Removed`, `Created`) to a file the
   session has read. Native notifications are only hints; it compares the
   file with the tracker's record.
-- **Byte caps in KiB**: grep states its byte caps in whole KiB, rounded
-  down, so a cap under 1 KiB reads "0 KiB"
-  (`crates/verona-tools-fs/src/grep.rs`). {{KEY:sizes-durations}} adds a
-  byte size with an exact display.
+- **Byte caps in KiB**: grep states its byte caps in whole KiB, rounded down,
+  so a cap under 1 KiB reads "0 KiB" (`crates/verona-tools-fs/src/grep.rs`).
+  #774 adds a byte size with an exact display.

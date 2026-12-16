@@ -10,13 +10,12 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Decision model**: a small model that answers typed questions about the
   agent's state with a probability per option, so the engine can skip or
   advise the LLM. It is not the LLM and never grants a tool permission.
-- **Decision point**: a place in the engine that may consult a decision
-  model, named by a `DecisionPointKey` (`crates/verona-decision/src/mode.rs`):
-  any non-empty text without whitespace, such as `stop_check`, so
-  configuration can add points. Code builds keys from literals with the
-  fallible `DecisionPointKey::new`, as
-  `crates/verona-core/src/decisions/shadow.rs` does;
-  {{KEY:validated-names}} adds `DecisionPointKey::from_static`.
+- **Decision point**: a place in the engine that may consult a decision model,
+  named by a `DecisionPointKey` (`crates/verona-decision/src/mode.rs`): any
+  non-empty text without whitespace, such as `stop_check`, so configuration
+  can add points. Code builds keys from literals with the fallible
+  `DecisionPointKey::new`, as `crates/verona-core/src/decisions/shadow.rs`
+  does; #775 adds `DecisionPointKey::from_static`.
 - **Question and state**: a `DecisionQuestion`
   (`crates/verona-decision/src/question.rs`) is a `choice` among labelled
   `DecisionOption`s or a `yes_no` question, with instructions a person could
@@ -47,7 +46,6 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Approval evaluation**: `eval` (`crates/verona-decision/src/eval/mod.rs`)
   holds offline data for comparing approval routes: a `Case` with its
   pre-action `Input` and an independent `Label` naming a `Route`
-  (`eligible_within_policy`, `independent_review`, `ask_human` or `deny`).
-  No route grants a permission. `eval::policy::Policy` takes its thresholds
-  as raw `f64` values; {{KEY:validated-names}} uses `Threshold` there and
-  for the CLI flags.
+  (`eligible_within_policy`, `independent_review`, `ask_human` or `deny`). No
+  route grants a permission. `eval::policy::Policy` takes its thresholds as
+  raw `f64` values; #775 uses `Threshold` there and for the CLI flags.

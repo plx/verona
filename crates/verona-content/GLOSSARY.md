@@ -21,13 +21,13 @@ Shared terms and the Types table are in the
   `ProviderBinding::readable_by` checks the reader, and the caller checks
   the entry and epoch. The binding's `provider` is the
   [binding namespace](../../GLOSSARY.md#provider).
-- **Format provider**: the `provider` field of `NativePayload`,
-  `OpaqueBlock`, `ServerToolCallBlock`, `ServerToolResultBlock` and
-  `MediaSource::File` (`crates/verona-content/src/block.rs`): the provider
-  whose JSON format, or file store, the value is in. A lowerer omits a
-  block from another provider and records the omission (`lower_opaque`,
+- **Format provider**: the `provider` field of `NativePayload`, `OpaqueBlock`,
+  `ServerToolCallBlock`, `ServerToolResultBlock` and `MediaSource::File`
+  (`crates/verona-content/src/block.rs`): the provider whose JSON format, or
+  file store, the value is in. A lowerer omits a block from another provider
+  and records the omission (`lower_opaque`,
   `crates/verona-provider-anthropic/src/lower.rs`). It is a `String` today;
-  {{KEY:shared-ids}} retypes `provider` fields.
+  #785 gives these `provider` fields a type.
 - **Native payload**: `NativePayload`
   (`crates/verona-content/src/block.rs`), provider JSON kept verbatim so the
   same provider gets it back unchanged, as in `Citation.native` and
@@ -42,5 +42,5 @@ Shared terms and the Types table are in the
   `MediaSource` (`crates/verona-content/src/block.rs`): `base64`, `text`,
   `url` or `file`. Its `media_type` is a `String`. The Anthropic lowerer
   compares it case-sensitively, so `image/PNG` fails to lower
-  (`crates/verona-provider-anthropic/src/lower/media.rs`).
-  {{KEY:media-type}} gives it a type that compares case-insensitively.
+  (`crates/verona-provider-anthropic/src/lower/media.rs`). #772 gives it a
+  type that compares case-insensitively.

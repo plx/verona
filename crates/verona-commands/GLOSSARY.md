@@ -15,8 +15,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `Invocation`.
 - **Command name**: a native file's stem, a `String` with no whitespace or
   path separator (`definition_name`, `crates/verona-commands/src/command.rs`).
-  An imported Claude command joins its subdirectories with `:`.
-  {{KEY:validated-names}} adds `CommandName` and `AgentName`.
+  An imported Claude command joins its subdirectories with `:`. #775 adds
+  `CommandName` and `AgentName`.
 - **Native command**: `Command`, a Markdown file in `.verona/commands/` or
   `<config>/commands/` (`Origin`: `project` or `user`,
   `crates/verona-commands/src/discover.rs`), with YAML `Metadata` and a
@@ -32,10 +32,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `agents/<name>.md` plus the `TemplateDigest` of the whole file, front
   matter included.
 - **Agent definition**: `Agent` (`crates/verona-commands/src/agent.rs`), a
-  named child-agent profile: a prompt, a `role` (default `child`), an
-  optional `ModelPin`, `inherit_overrides`, and `tools`, an exact allow
-  list. `ModelPin.provider` is the `verona-roles` `ProviderId`, though its
-  doc calls it the registered adapter name; see
+  named child-agent profile: a prompt, a `role` (default `child`), an optional
+  `ModelPin`, `inherit_overrides`, and `tools`, an exact allow list.
+  `ModelPin.provider` is the `verona-roles` `ProviderId`, though its doc calls
+  it the registered adapter name (#759 fixes the doc); see
   [provider](../../GLOSSARY.md#provider).
 - **Claude import**: `claude::command` and `claude::agent`
   (`crates/verona-commands/src/claude.rs`) read Claude Code files into the
@@ -43,8 +43,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   through `verona_permissions::claude::builtin_name`: `Agent` and `Task`
   become `child_spawn`, `child_send` and `child_wait`, a denied `Edit` adds
   `multi_edit`, and a denied `Read` adds `view_image`
-  (`crates/verona-commands/src/claude/tools.rs`). The permission importer
-  maps `Edit` differently; {{KEY:tool-capabilities}} replaces both.
+  (`crates/verona-commands/src/claude/tools.rs`). The permission importer maps
+  `Edit` differently; #744 defines each group once for both.
 - **MCP prompt**: a prompt a connected server advertises (`Prompt`,
   `crates/verona-commands/src/registry/mcp.rs`). Its `Role` is the prompt
   message author, not a model role.

@@ -10,11 +10,10 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   (`Metadata`) and a Markdown body, parsed by `Skill::parse`
   (`crates/verona-skills/src/skill.rs`).
 - **Skill name**: `Metadata.name`, a `String` normalized to NFKC: 1 to 64
-  characters, lowercase letters, digits and single inner hyphens, equal to
-  its directory's name. Lookups such as `Snapshot::package` compare the
-  model's text without normalizing it; {{KEY:validated-names}} adds
-  `SkillName`. `verona-commands` copies the front matter split;
-  {{KEY:small-helpers}} keeps one.
+  characters, lowercase letters, digits and single inner hyphens, equal to its
+  directory's name. Lookups such as `Snapshot::package` compare the model's
+  text without normalizing it; #775 adds `SkillName`. `verona-commands` copies
+  the front matter split; #757 keeps one.
 - **Root and boundary**: a `Root` (`crates/verona-skills/src/discover.rs`)
   is a directory whose children may be skills, plus the boundary that every
   resolved file must stay inside. `standard_roots` lists `.verona`,

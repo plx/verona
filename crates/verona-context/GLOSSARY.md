@@ -22,8 +22,7 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   pressure tier at a percentage of that budget.
 - **Headroom**: `Headroom`, a request size against a budget.
   `PathAccount::headroom` fills its `estimated_tokens` with a baseline sum,
-  not an estimate in the root glossary's sense; {{KEY:token-kinds}}
-  separates the two.
+  not an estimate in the root glossary's sense; #773 separates the two.
 - **Spill**: `Spiller` (`crates/verona-context/src/spill.rs`) stores a
   tool's text output whole in the object store when it exceeds
   `SpillLimits`: `max_bytes` or `max_tokens` (baseline tokens), 32 KiB and

@@ -12,10 +12,9 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   The harness never confines itself. `Settings::open` probes the worker
   before a session opens.
 - **Sandbox**: `Sandbox`, the checked launcher for one workspace root, which
-  it pins by device and inode. `Settings` is the `[sandbox]` section. The
-  CLI reads it, but it is not a registered section, so a `[sandbox]` table
-  draws an "unknown configuration key" warning; {{KEY:config-sections}}
-  registers it.
+  it pins by device and inode. `Settings` is the `[sandbox]` section. The CLI
+  reads it, but it is not a registered section, so a `[sandbox]` table draws
+  an "unknown configuration key" warning; #732 registers it.
 - **Binding**: `Sandbox::bind` returns the `ConfinedShell`
   (`crates/verona-exec/src/shell_tool.rs`) for one shell call. Plan mode
   gets the worker's read profile and every other mode its write profile.
@@ -33,7 +32,7 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   with the plain write profile, and `Sandbox::approved_retry` adds it to a
   new binding only after a live `AllowOnce` answer. `likely_denial` reads
   the exit code and output as a hint, never as authority.
-- **Approval match**: `bind_egress` and `approved_retry` accept an answer
-  only when `ApprovalOutcome.id` equals the operation id's text, passed as
-  `&str`. The scheduler mints approval ids that way;
-  {{KEY:engine-boundary-ids}} types both ids at this boundary.
+- **Approval match**: `bind_egress` and `approved_retry` accept an answer only
+  when `ApprovalOutcome.id` equals the operation id's text, passed as `&str`.
+  The scheduler mints approval ids that way; #779 types both ids at this
+  boundary.

@@ -20,7 +20,7 @@ Shared terms and the Types table are in the
 - **Tree**: `Snapshot.tree`, the full Git object id of a tree in the
   checkpoint database, held as a `String`. `WorkspaceRef.reference`
   (`crates/verona-model/src/workspace.rs`) carries it, with `kind` set to
-  `git_tree`. {{KEY:store-vocab}} adds a Git object id type.
+  `git_tree`. #783 adds a Git object id type.
 - **Covered, skipped and excluded**: a covered file is in the tree. A
   skipped file is untracked and larger than the untracked limit,
   `DEFAULT_UNTRACKED_LIMIT` (10,000,000 bytes); `skipped` lists its
@@ -35,7 +35,7 @@ Shared terms and the Types table are in the
   `Workspace` trait: it takes a snapshot, stores the `Snapshot` as a JSON
   descriptor object, and returns a `WorkspaceRef`. Its `capture` returns
   `None` on any failure, and a skipped path that is not UTF-8 makes every
-  capture fail ({{KEY:checkpoint-non-utf8}}).
+  capture fail (#737).
 - **Session worktree**: a detached Git worktree for one session, at
   `session-worktrees/<session_id>` in the project data directory
   (`worktree::create_session`, `crates/verona-checkpoint/src/worktree.rs`).
@@ -44,5 +44,4 @@ Shared terms and the Types table are in the
   branch, commit and change counts of one checkout. `inspect` fails both
   outside a working tree and when Git metadata cannot be read, and the CLI
   treats any failure as no repository (`git_state`,
-  `crates/verona-cli/src/run/setup.rs`); {{KEY:false-facts}} tells them
-  apart.
+  `crates/verona-cli/src/run/setup.rs`); #740 tells them apart.

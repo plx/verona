@@ -46,12 +46,11 @@ words.
   one in `crates/verona-tools-fs/src/watch.rs`.
 - **Mention and attachment**: a `Mention`
   (`crates/verona-prompt/src/attachments.rs`) is a path, a line selection
-  (`path#L2-L7` or `path#L2`, lines from 1, inclusive) or an HTTP(S) URL,
-  with an optional leading `@`. `AttachmentResolver` turns it into an
-  `Attachment`: the mention, its `Origin` (environment id and resolved
-  path, or the final URL), whether a limit cut it, and the content blocks.
-  `AttachmentLimits` caps source bytes and model-facing text, 5 MiB and
-  100 KiB by default. A literal path that contains `#L` and a digit parses as a
-  selection; {{KEY:attachment-ref}} carries literal paths apart.
-  `Attachment.source_digest` is BLAKE3 as a hex `String`; {{KEY:digest}}
-  files the issue that types it.
+  (`path#L2-L7` or `path#L2`, lines from 1, inclusive) or an HTTP(S) URL, with
+  an optional leading `@`. `AttachmentResolver` turns it into an `Attachment`:
+  the mention, its `Origin` (environment id and resolved path, or the final
+  URL), whether a limit cut it, and the content blocks. `AttachmentLimits`
+  caps source bytes and model-facing text, 5 MiB and 100 KiB by default. A
+  literal path that contains `#L` and a digit parses as a selection; #734
+  carries literal paths apart. `Attachment.source_digest` is BLAKE3 as a hex
+  `String`; #761 types it.

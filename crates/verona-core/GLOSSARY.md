@@ -32,8 +32,8 @@ Shared terms and the Types table are in the
   `EndTurn`, `Interrupted`, `Stopped(StopReason)`, `IterationLimit` or
   `BudgetLimit`. API docs call one run a turn (`SessionHandle::wait_idle`).
   Only `StopReason::EndTurn` gives `LoopStop::EndTurn`; the CLI, child
-  outcomes and the ACP host count a stop sequence as completed, but stop
-  hooks see a provider stop. {{KEY:turn-completion}} decides it once.
+  outcomes and the ACP host count a stop sequence as completed, but stop hooks
+  see a provider stop. #754 decides it once.
 - **Iteration and budget**: an iteration is one model invocation.
   `LoopConfig::max_iterations` caps one run. `Quota`
   (`crates/verona-core/src/budgets.rs`), set in `[budgets]`, caps a
@@ -65,10 +65,9 @@ Shared terms and the Types table are in the
   `LoopSetup::with_scope_tools`. A call is a scope tool call when the
   registered tool is one of these instances, not by name alone.
 - **After-edit check**: the `[checks] after_edit` command
-  (`crates/verona-core/src/checks.rs`), run after a tool round that changed
-  a file; a failure opens a repair scope whose contract freezes the
-  command. `changed_file` decides by tool name; {{KEY:tool-capabilities}}
-  has tools declare it.
+  (`crates/verona-core/src/checks.rs`), run after a tool round that changed a
+  file; a failure opens a repair scope whose contract freezes the command.
+  `changed_file` decides by tool name; #766 has tools declare it.
 - **Reconciliation**: `recovery::reconcile`
   (`crates/verona-core/src/recovery.rs`). In one commit, calling no model or
   tool, it fails invocations never dispatched, marks dispatched ones and

@@ -39,7 +39,7 @@ Words common to all adapters, such as lowering and extras key, are in the
   adjacency rule. `StoreMaterializer::with_adapter`
   (`crates/verona-core/src/scope_tools/materialize.rs`) picks these rules only
   for the adapter id `openai`, so Azure and Open Responses get the Messages
-  rules; {{KEY:wire-dialect}} picks them by dialect.
+  rules; #731 picks them by dialect.
 - **Rejection**: `Rejection` (`crates/verona-provider-openai/src/lower.rs`),
   why `lower` refused a request. It converts into `LowerError`. `lower` reads
   reasoning support from the bundled catalog under `openai`; a model the

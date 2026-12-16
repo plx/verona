@@ -19,19 +19,17 @@ Shared terms and the Types table are in the
   (`crates/verona-config/src/load.rs`) is the effective source and the
   sources it overrode. This origin is not a repository's origin URL
   (`ProjectSource::Origin`, `crates/verona-config/src/paths.rs`).
-- **Key path**: `KeyPath` (`crates/verona-config/src/layer.rs`), a TOML
-  dotted key such as `roles."my role".model`. A `VERONA_*` variable outside
+- **Key path**: `KeyPath` (`crates/verona-config/src/layer.rs`), a TOML dotted
+  key such as `roles."my role".model`. A `VERONA_*` variable outside
   `RESERVED_ENV_VARS` sets the key its lowercased name spells, with `__`
   between segments. The CLI parses `-c` keys with its own grammar
-  (`crates/verona-cli/src/args.rs`); {{KEY:config-override-keypath}} uses
-  `KeyPath` there.
+  (`crates/verona-cli/src/args.rs`); #735 uses `KeyPath` there.
 - **Section**: a top-level table that one crate owns, registered as a
   `SectionSpec` in `BUILTIN_SECTIONS` or with `Schema::register`
-  (`crates/verona-config/src/schema.rs`). An unknown top-level key only
-  warns. Owners read sections by name with `Config::section`; no production
-  type implements the `Section` trait. `sandbox` and `credentials` are read
-  but not registered; {{KEY:config-sections}} registers them and reads
-  sections through typed specs.
+  (`crates/verona-config/src/schema.rs`). An unknown top-level key only warns.
+  Owners read sections by name with `Config::section`; no production type
+  implements the `Section` trait. `sandbox` and `credentials` are read but not
+  registered; #732 registers them and reads sections through typed specs.
 - **Profile**: a table under `[profiles.<name>]` that a layer applies after
   its own keys. A `profile=<name>` flag, `Loader::profile` or
   `VERONA_PROFILE` selects it, in that order of precedence
@@ -53,8 +51,8 @@ Shared terms and the Types table are in the
 - **Project source**: `ProjectSource` (`crates/verona-config/src/paths.rs`),
   what the project id is derived from: `Origin`, `RepositoryRoot` or
   `WorkingDirectory`. `ProjectSource::infer` treats an unreadable
-  `.git/config` as no origin, which changes the project id;
-  {{KEY:false-facts}} reports the error instead.
+  `.git/config` as no origin, which changes the project id; #740 reports the
+  error instead.
 - **Project root**: the directory whose `.verona/` holds the project and
   local files (`Loader::project_root`, `crates/verona-config/src/load.rs`).
   The CLI passes the [config root](../../GLOSSARY.md#paths).

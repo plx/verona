@@ -9,15 +9,14 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Server name**: the key of a server declaration, a `String`. It is the
   `{server}` in `mcp__{server}__{name}`. `Servers::discover`
   (`crates/verona-mcp/src/config.rs`) checks it with `validate_namespace`
-  before any launch. {{KEY:tool-names}} adds a validated `ToolNamespace`.
+  before any launch. #767 adds a validated `ToolNamespace`.
 - **Declaration and discovery**: `Servers::discover` merges declarations,
   later ones winning: the Claude state file's `mcpServers`, the project's
-  `.mcp.json` (only in a trusted workspace), then `[mcp.servers.<name>]`
-  from the execution settings. `enabled = false` or `disabled = true` turns
-  a server off; any other type is an error. `verona doctor` parses the
-  manifests itself and honors only `disabled`; {{KEY:doctor-fixes}} makes it
-  use this crate. `env` keys are not checked; {{KEY:env-var-names}} adds
-  `EnvVarName`.
+  `.mcp.json` (only in a trusted workspace), then `[mcp.servers.<name>]` from
+  the execution settings. `enabled = false` or `disabled = true` turns a
+  server off; any other type is an error. `verona doctor` parses the manifests
+  itself and honors only `disabled`; #733 makes it use this crate. `env` keys
+  are not checked; #769 adds `EnvVarName`.
 - **Tool filter**: `enabled_tools` and `disabled_tools` in a declaration,
   matched against the server's own tool names.
 - **Endpoint**: `Endpoint` (`crates/verona-mcp/src/lib.rs`): `Stdio`, a
@@ -38,12 +37,11 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   definition, the resource tools, and the names the filter enables. Its
   names are server-local. `CacheScope` and `ttl_ms` come from the server's
   hints.
-- **Description cap and id**: a model-facing tool description starts with
-  an untrusted-content notice and is cut to `MAX_DESCRIPTION_BYTES` (4096
-  bytes). `ToolDefinition.mcp_description_id` is the BLAKE3 hex of the
-  original description and schemas, held as a `String`; {{KEY:digest}}
-  files the issue that types it. The permission matcher asks again when it
-  changes.
+- **Description cap and id**: a model-facing tool description starts with an
+  untrusted-content notice and is cut to `MAX_DESCRIPTION_BYTES` (4096 bytes).
+  `ToolDefinition.mcp_description_id` is the BLAKE3 hex of the original
+  description and schemas, held as a `String`; #761 types it. The permission
+  matcher asks again when it changes.
 - **Deferred tools**: `deferred_names` returns each server's tools past its
   first 64, which stay out of the preamble; see inline limit in the
   [verona-tools glossary](../verona-tools/GLOSSARY.md).

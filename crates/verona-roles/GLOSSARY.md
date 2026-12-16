@@ -16,8 +16,8 @@ In this crate "provider" always means the registration key, `ProviderId`.
   a convention.
 - **Role kind**: `RoleKind` (`crates/verona-roles/src/role.rs`), `llm` or
   `decision`. The catalog's `ModelKind` has the same values, and `verona-core`
-  converts between them by hand (`crates/verona-core/src/roles.rs`). No issue
-  in the epic merges them.
+  converts between them by hand (`crates/verona-core/src/roles.rs`). #777
+  defines the kind once.
 - **Requirements**: `RoleRequirements` (`crates/verona-roles/src/role.rs`):
   tools, vision, reasoning and a minimum context window. A model must meet the
   union of the requirements of every role on the way down the fallback chain.
@@ -46,12 +46,12 @@ In this crate "provider" always means the registration key, `ProviderId`.
   session override. `Settings` is the effort and merged params handed to the
   adapter; `model_config` (`crates/verona-core/src/roles.rs`) writes params it
   does not recognize into the extras under the adapter id, which Bedrock and
-  Vertex reject ({{KEY:wire-dialect}}).
+  Vertex reject (#731).
 - **Effort**: `Effort` (`crates/verona-roles/src/prefs.rs`) has the same seven
   levels as `ReasoningEffort` (`crates/verona-provider/src/request.rs`) and
   the protocol's `Effort` (`crates/verona-protocol/src/command.rs`).
   `verona-core` converts between them with hand-written matches
-  (`crates/verona-core/src/roles.rs`). No issue in the epic merges them.
+  (`crates/verona-core/src/roles.rs`). #777 defines effort once.
 - **Resolution**: `Resolution` (`crates/verona-roles/src/resolve.rs`), the
   provider, model and settings `Resolver::resolve` chose, with a `Trace` of
   every step and `SkipReason`. `served_by` names the role whose preference was

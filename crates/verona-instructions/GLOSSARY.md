@@ -31,8 +31,8 @@ Shared terms and the Types table are in the
   (`crates/verona-instructions/src/imports.rs`). An imported file must lie
   under the project root, or for a user file under that file's directory,
   unless `external_imports` lists it. An entry there that is not absolute,
-  such as `~/notes/rules.md`, is dropped without an error;
-  {{KEY:config-paths}} validates the entries when settings load.
+  such as `~/notes/rules.md`, is dropped without an error; #770 validates the
+  entries when settings load.
 - **Cap**: the limit on file content in the snapshot text,
   `DEFAULT_CAP_BYTES` (32 KiB) unless set, in bytes; headers do not count
   (`crates/verona-instructions/src/snapshot.rs`). The closest files are cut
@@ -40,9 +40,9 @@ Shared terms and the Types table are in the
 - **Instruction snapshot**: `InstructionSnapshot`
   (`crates/verona-instructions/src/snapshot.rs`), the record of which files
   were loaded or skipped and the text they produced. It is not a file
-  checkpoint. Each file's `digest` and the snapshot's `digest` are
-  `String`s, `blake3:` followed by 64 lowercase hex digits
-  (`DIGEST_PREFIX`); {{KEY:digest}} gives them a type.
+  checkpoint. Each file's `digest` and the snapshot's `digest` are `String`s,
+  `blake3:` followed by 64 lowercase hex digits (`DIGEST_PREFIX`); #760 gives
+  them a type.
 - **Provenance header**: `<!-- source: PATH (SCOPE) -->`, written before
   each file's text in `InstructionSnapshot.text`. A file the cap cut is
   followed by `<!-- truncated: included N of M bytes -->`.
@@ -53,7 +53,6 @@ Shared terms and the Types table are in the
   `mcp_config` (`crates/verona-instructions/src/layouts.rs`).
 - **Closest load**: the crate docs say `InstructionLoader::load_closest`
   (`crates/verona-instructions/src/snapshot.rs`) loads the files for a path
-  touched later in a session. Only tests call it; the CLI loads
-  instructions once, at startup
-  (`crates/verona-cli/src/run/setup.rs`). {{KEY:touched-dir-instructions}}
-  wires it in or corrects the docs.
+  touched later in a session. Only tests call it; the CLI loads instructions
+  once, at startup (`crates/verona-cli/src/run/setup.rs`). #797 wires it in or
+  corrects the docs.

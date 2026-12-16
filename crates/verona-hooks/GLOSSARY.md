@@ -11,8 +11,7 @@ Shared terms, including [scope](../../GLOSSARY.md#session-data-model) and
   `before_tool`, `after_tool`, `user_message`, `stop`, `scope_enter` or
   `scope_close`. An `Event` is what happened there, tagged by `point`. Only
   `AgentLoop::end_session` (`crates/verona-core/src/hooks.rs`), which only
-  tests call, emits `session_end`; {{KEY:session-end}} wires it in or stops
-  documenting it.
+  tests call, emits `session_end`; #795 wires it in or stops documenting it.
 - **Handler and registry**: a `Handler` runs for one event and returns an
   `Outcome`. `Registry` keeps registrations in order, with names unique per
   point. `Request` is the input recorded before a run. The engine records
@@ -32,8 +31,8 @@ Shared terms, including [scope](../../GLOSSARY.md#session-data-model) and
 - **Hook stop reason**: `Stop`: `end_turn`, `interrupted`, `provider`,
   `iteration_limit` or `budget_limit`. `verona-core` reports every
   `LoopStop::Stopped`, a stop sequence included, as `provider`
-  (`crates/verona-core/src/hooks.rs`); {{KEY:turn-completion}} decides
-  whether a turn completed in one place.
+  (`crates/verona-core/src/hooks.rs`); #754 decides whether a turn completed
+  in one place.
 - **Handler kinds**: `[[hooks.handlers]]` entries, tagged by `type`
   (`crates/verona-hooks/src/config.rs`): `command`, a `CommandHook` that
   speaks the Claude Code command contract with the event on stdin; `http`,
@@ -49,5 +48,5 @@ Shared terms, including [scope](../../GLOSSARY.md#session-data-model) and
   `,` and `|` lists exact tool names; anything else is a regex
   (`Selector`, `crates/verona-hooks/src/config/claude.rs`).
 - **Errors**: `Handler::run` returns `Result<Outcome, String>` and
-  `Registry::register` returns `Result<(), &'static str>`;
-  {{KEY:error-style}} gives this crate typed errors.
+  `Registry::register` returns `Result<(), &'static str>`; #790 gives this
+  crate typed errors.

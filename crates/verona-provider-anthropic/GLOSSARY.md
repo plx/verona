@@ -21,8 +21,8 @@ Words common to all adapters, such as lowering and extras key, are in the
   (`crates/verona-provider-anthropic/src/lower.rs`), the Messages API rules
   that differ by model: assistant prefill, forced tool choice and system
   messages. `ModelRules::for_model` matches the catalog's `base_model_id`; an
-  unknown model gets the most restrictive rules.
-  {{KEY:model-capability-tables}} moves the table into the catalog.
+  unknown model gets the most restrictive rules. #778 moves the table into the
+  catalog.
 - **Violation and rejection**: a `Violation`
   (`crates/verona-provider-anthropic/src/lower.rs`) is one Messages API rule a
   request breaks. A `Rejection` is why `lower` refused a request: protocol
@@ -45,7 +45,7 @@ Words common to all adapters, such as lowering and extras key, are in the
   (`crates/verona-provider-anthropic/src/error.rs`). An HTTP 400
   `invalid_request_error` whose message contains it maps to
   `ProviderError::ContextTooLong`. The stream decoder maps the same error to
-  `InvalidRequest`; {{KEY:anthropic-error-classes}} classifies both once.
+  `InvalidRequest`; #747 classifies both once.
 - **Cache report**: `CacheReport`, built by `CacheHistory`
   (`crates/verona-provider-anthropic/src/cache.rs`), compares the cacheable
   prefix of successive lowered bodies with the cache counts the provider

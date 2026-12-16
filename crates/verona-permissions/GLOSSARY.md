@@ -23,17 +23,16 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `default` to `builtin`, and `env` and `flags` to `flags`.
 - **Ceiling**: `Ceiling` (`disable_bypass`, `managed_allow_only`), managed
   policy's limits on the other layers. The CLI never sets it and never fills
-  `Layer::Managed`; only tests do. {{KEY:dead-api}} documents both as
-  reserved for #138.
+  `Layer::Managed`; only tests do. #798 documents both as reserved for #138.
 - **Mode and decision**: `Mode` (`crates/verona-permissions/src/mode.rs`)
   is the baseline for a call no rule settles. `Matcher::decide` returns a
   `Decision`: an effect, its `Reason`, and the mode applied and requested.
   The order of steps is in the module docs of
   `crates/verona-permissions/src/matcher.rs`.
 - **Tool info**: `ToolInfo`, the permission view of a tool: `read_only`,
-  `edits_files`, `path_args`, `command_arg` and `opaque_shell`.
-  `tool_info` (`crates/verona-core/src/scheduler.rs`) fills it by matching
-  tool names; {{KEY:tool-capabilities}} has tools declare it.
+  `edits_files`, `path_args`, `command_arg` and `opaque_shell`. `tool_info`
+  (`crates/verona-core/src/scheduler.rs`) fills it by matching tool names;
+  #766 has tools declare it.
 - **Approval**: for an `ask`, the engine sends an `ApprovalRequest`
   (`crates/verona-permissions/src/approval.rs`) through an `ApprovalFlow` to
   the client's `Approver`. A person answers with an `ApprovalDecision`
@@ -54,18 +53,17 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   server tool results and documents untrusted by block shape, never by
   text. `Observations` says whether a request holds any. A rule with
   `when_untrusted` applies only then, and must ask or deny.
-- **MCP description id**: `Rule.mcp_description_id` and
-  `McpDescription.id`, a `String` of 64 lowercase hex digits naming one MCP
-  tool description and schema (computed in
-  `crates/verona-mcp/src/catalog.rs`). A remembered MCP allow covers only
-  that id. A changed description always asks. Rules check its format only
-  when they compile; {{KEY:digest}} files the issue that types it.
+- **MCP description id**: `Rule.mcp_description_id` and `McpDescription.id`, a
+  `String` of 64 lowercase hex digits naming one MCP tool description and
+  schema (computed in `crates/verona-mcp/src/catalog.rs`). A remembered MCP
+  allow covers only that id. A changed description always asks. Rules check
+  its format only when they compile; #761 types it.
 - **Path policy**: `PathPolicy` (`crates/verona-permissions/src/paths.rs`)
-  checks the canonical path against the workspace, extra roots
-  (`RootAccess`) and `ProtectedPath` patterns (`Protection`: `WriteOnly` or
-  `ReadWrite`). Rule path patterns (`PathPattern`, `PathAnchor`) instead see
-  lexically normalized paths and do no I/O. That normalization copies
-  `verona-exec`'s; {{KEY:small-helpers}} keeps one.
+  checks the canonical path against the workspace, extra roots (`RootAccess`)
+  and `ProtectedPath` patterns (`Protection`: `WriteOnly` or `ReadWrite`).
+  Rule path patterns (`PathPattern`, `PathAnchor`) instead see lexically
+  normalized paths and do no I/O. That normalization copies `verona-exec`'s;
+  #757 keeps one.
 - **Trust record**: `WorkspaceTrust`
   (`crates/verona-permissions/src/trust.rs`) stores the host's
   `TrustStatus` (unknown, declined or trusted) for one canonical checkout in
@@ -76,4 +74,4 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   permission strings and rejects a list with any unsupported entry.
   `builtin_name` maps tool names, such as `Bash` to `shell`. `Edit(path)`
   covers `edit`, `multi_edit`, `write` and `apply_patch`; `verona-commands`
-  maps `Edit` differently, and {{KEY:tool-capabilities}} replaces both.
+  maps `Edit` differently, and #744 defines each group once for both.

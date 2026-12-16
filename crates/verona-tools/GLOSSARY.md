@@ -10,10 +10,10 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   namespace, or `Mcp` with a server name. It sets the qualified-name prefix
   and the registry order: built-in tools, then extensions, then MCP servers.
 - **Namespace**: an extension's namespace or an MCP server's name.
-  `validate_namespace` allows ASCII letters, digits, `_` and `-`, but no
-  `__` and no `_` at either end. `ToolOrigin::extension` and
-  `ToolOrigin::mcp` accept any string; the check runs in `register` and
-  `attach_source`. {{KEY:tool-names}} adds `ToolNamespace`.
+  `validate_namespace` allows ASCII letters, digits, `_` and `-`, but no `__`
+  and no `_` at either end. `ToolOrigin::extension` and `ToolOrigin::mcp`
+  accept any string; the check runs in `register` and `attach_source`. #767
+  adds `ToolNamespace`.
 - **Local name**: the registry's word for a
   [tool name](../../GLOSSARY.md#tool-names), `RegisteredTool::local_name`.
   A `ToolSource` is called by local name; `ToolRegistry::get` and
@@ -32,7 +32,7 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   `ConcurrencyClass`: `Read` calls may run together, a `Write` call runs
   alone. The default assumes the worst: destructive, open world, alone.
   Whether a tool edits files or takes a path is still matched by name in
-  `verona-core`; {{KEY:tool-capabilities}} moves it into `ToolMeta`.
+  `verona-core`; #766 moves it into `ToolMeta`.
 - **Variant**: `ToolVariant`, a description and input schema for one
   [model family](../../GLOSSARY.md#model-id-and-model-family).
 - **Result and error**: a `ToolResult` (`crates/verona-tools/src/result.rs`)
@@ -55,10 +55,10 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-tools/src/context/progress.rs`), a tool's default and
   maximum run time, not counting time spent waiting for approval.
 - **Validation and repair**: `CompiledSchema::validate_or_repair`
-  (`crates/verona-tools/src/validate.rs`) checks arguments against the
-  input schema and fixes common model mistakes. Its module doc says
-  arguments are checked before a tool runs; only tests call it.
-  {{KEY:tool-arg-validation}} wires it in or corrects the doc.
+  (`crates/verona-tools/src/validate.rs`) checks arguments against the input
+  schema and fixes common model mistakes. Its module doc says arguments are
+  checked before a tool runs; only tests call it. #796 wires it in or corrects
+  the doc.
 - **Inline limit**: `MCP_INLINE_LIMIT` (`crates/verona-tools/src/source.rs`),
   the 64 tools per MCP server declared inline. `verona-mcp` and
   `verona-core` defer the rest (`DeferredTools`,

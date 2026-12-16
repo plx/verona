@@ -27,12 +27,12 @@ crate's words. The engine side is in the
   and the approval id's text for a permission request
   (`crates/verona-acp/src/prompt.rs`). The engine mints the approval id from
   the operation id, so both name one call. It is never the provider's
-  [tool call id](../../GLOSSARY.md#tool-call-ids).
-  {{KEY:engine-boundary-ids}} types the ids at this boundary.
+  [tool call id](../../GLOSSARY.md#tool-call-ids). #779 types the ids at this
+  boundary.
 - **Tool kind**: ACP's `kind` of a tool call. `tool_kind`
   (`crates/verona-acp/src/events.rs`) maps built-in tool names to `read`,
-  `edit`, `search`, `execute` or `fetch`, and anything else to `other`;
-  {{KEY:tool-capabilities}} lets tools declare it instead.
+  `edit`, `search`, `execute` or `fetch`, and anything else to `other`; #766
+  lets tools declare it instead.
 - **Permission request**: `session/request_permission`, sent for each
   pending approval with two options, allow once and deny; an error or
   malformed reply denies. Structured questions are not asked; the
@@ -56,6 +56,6 @@ crate's words. The engine side is in the
   `crates/verona-acp/src/wire.rs`). Neither is the `cmd_` id the engine
   puts on its own events.
 - **Resource link**: a `resource_link` prompt block becomes an
-  `InputPart::Attachment` whose reference is the URI, or for a `file:` URI
-  its path. The reference is then read as mention syntax, so a path with
-  `#L<digit>` changes meaning ({{KEY:attachment-ref}}).
+  `InputPart::Attachment` whose reference is the URI, or for a `file:` URI its
+  path. The reference is then read as mention syntax, so a path with
+  `#L<digit>` changes meaning (#734).

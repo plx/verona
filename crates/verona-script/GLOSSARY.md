@@ -31,13 +31,13 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   with its runtime, such as `monty`, and its version, so `Runtime::restore`
   can refuse a mismatch. Monty authenticates the bytes with a keyed BLAKE3
   MAC, which does not hide them.
-- **Stubs**: `ToolStubs` (`crates/verona-script/src/stubs.rs`), typed
-  Python declarations for a selection of registered tools, browsed by
-  `Query` through `script_tools`. A tool has three names here: the
-  qualified name (`Stub.tool`, `HostCall.name`), the local name it is
-  listed under, and the Python function (`Stub.function`: `tool_<name>`, or
-  `toolx_…` when the name has a `-`). {{KEY:tool-names}} gives the
-  qualified name the type `ToolName` and keeps the function name apart.
+- **Stubs**: `ToolStubs` (`crates/verona-script/src/stubs.rs`), typed Python
+  declarations for a selection of registered tools, browsed by `Query` through
+  `script_tools`. A tool has three names here: the qualified name
+  (`Stub.tool`, `HostCall.name`), the local name it is listed under, and the
+  Python function (`Stub.function`: `tool_<name>`, or `toolx_…` when the name
+  has a `-`). #767 gives the qualified name the type `ToolName` and keeps the
+  function name apart.
 - **Stub fingerprint**: `ToolStubs::fingerprint`, BLAKE3 over the selected
   definitions and declarations, as 64 hex digits in a `String`. A host can
   freeze it in the epoch to notice drift when a session reopens.

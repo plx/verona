@@ -22,8 +22,8 @@ are in the [root glossary](../../GLOSSARY.md).
   `SourceMap` maps JSON Pointers in the lowered body back to them. Its doc
   calls it opaque, yet `verona-core` spells ids such as `preamble:tool:{name}`
   by hand (`crates/verona-core/src/prepare.rs`), and the OpenAI lowerer
-  compares sources with `ToolLoad::SEARCH_SOURCE`. No issue in the epic types
-  this grammar.
+  compares sources with `ToolLoad::SEARCH_SOURCE`. #777 renames the type and
+  gives the grammar one constructor and one parser.
 - **Transformation**: a `Transformation` holding a `Change`
   (`crates/verona-provider/src/adapter.rs`). Lowering records one for every
   truncation, omission, dropped cache breakpoint or conversion.
@@ -38,15 +38,15 @@ are in the [root glossary](../../GLOSSARY.md).
   Messages lowerer reads `"anthropic"`, also for Bedrock and Vertex; the
   Responses and Chat Completions lowerers read the adapter id. The Messages
   and Responses lowerers send a `ToolSpec::Native` only when its `provider` is
-  that key. {{KEY:wire-dialect}} names the key in one function.
+  that key. #731 names the key in one function.
 - **Wire dialect**: the format an adapter speaks: Messages, Responses, Chat
   Completions or Gemini. No type carries it, so code compares adapter ids.
   `Dialect` (`crates/verona-provider/src/output_schema.rs`) covers only the
-  structured-output grammar. {{KEY:wire-dialect}} adds `WireDialect`.
+  structured-output grammar. #731 adds `WireDialect`.
 - **Block index**: the `index: usize` of `ProviderEvent::BlockStart`,
   `BlockDelta` and `BlockStop` (`crates/verona-provider/src/event.rs`),
   counted from zero in the order blocks start. It is not a wire index, such as
-  the Responses `output_index`. {{KEY:provider-vocab}} adds `BlockIndex`.
+  the Responses `output_index`. #788 adds `BlockIndex`.
 - **Response id and request id**: the response id is the provider's id for one
   response, `ProviderEvent::ResponseStart.response_id`. The request id comes
   from a header in `DEFAULT_REQUEST_ID_HEADERS`

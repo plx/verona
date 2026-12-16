@@ -18,19 +18,19 @@ words.
 - **Match mode**: `MatchMode::Strict` replays requests in recorded order
   with equal method, path, query and body, and every interaction must play;
   `MatchMode::Loose` matches method and path in any order.
-- **Cassette redactor**: `cassette::Redactor`, what a recording loses.
-  Values of `DEFAULT_REDACTED_HEADERS` and `DEFAULT_REDACTED_QUERY_PARAMS`
-  become `[REDACTED]`; those values of at least 8 bytes, and every explicit
+- **Cassette redactor**: `cassette::Redactor`, what a recording loses. Values
+  of `DEFAULT_REDACTED_HEADERS` and `DEFAULT_REDACTED_QUERY_PARAMS` become
+  `[REDACTED]`; those values of at least 8 bytes, and every explicit
   `Redactor::secret`, are also scrubbed from the rest of the exchange by the
-  private `Scrubber`. It derives `Debug` over the plaintext secrets
-  ({{KEY:testkit-redaction}}); {{KEY:secrets}} merges the scrubbers.
+  private `Scrubber`. It derives `Debug` over the plaintext secrets (#742);
+  #755 merges the scrubbers.
 - **Golden redactor and placeholder**: `golden::Redactor`
-  (`crates/verona-testkit/src/golden.rs`) has nothing to do with secrets.
-  It replaces generated ids with numbered placeholders such as `[scp_1]`,
-  and RFC 3339 timestamps with `[timestamp]`. Its default prefix list,
+  (`crates/verona-testkit/src/golden.rs`) has nothing to do with secrets. It
+  replaces generated ids with numbered placeholders such as `[scp_1]`, and RFC
+  3339 timestamps with `[timestamp]`. Its default prefix list,
   `VERONA_ID_PREFIXES`, covers 15 of the 21 `define_id!` prefixes and misses
-  `nte`, `grt`, `cmd`, `pgr`, `wsr` and `exp` ({{KEY:testkit-redaction}}).
-  `assert_golden!` sorts keys, redacts and snapshots with insta.
+  `nte`, `grt`, `cmd`, `pgr`, `wsr` and `exp` (#743). `assert_golden!` sorts
+  keys, redacts and snapshots with insta.
 - **Scripted provider, script and turn**: `ScriptedProvider`
   (`crates/verona-testkit/src/scripted.rs`) is a `ProviderAdapter`, with
   the adapter id `scripted` by default, that answers each request with the
@@ -43,10 +43,9 @@ words.
   (`crates/verona-testkit/src/golden.rs`) pairs a `SequentialIdGen` with a
   `TestClock`, both starting by default at `FIXTURE_EPOCH_MILLIS`
   (2026-01-01T00:00:00Z). `TestClock` reads `u64` milliseconds and does not
-  implement core's `Clock`; the end-to-end
-  scenarios wrap it by hand (`FixtureClock`,
-  `crates/verona-testkit/tests/e2e/scenarios.rs`). {{KEY:time}} makes it a
-  `Clock`.
+  implement core's `Clock`; the end-to-end scenarios wrap it by hand
+  (`FixtureClock`, `crates/verona-testkit/tests/e2e/scenarios.rs`). #762 makes
+  it a `Clock`.
 - **Simulation**: `simulation::run`
   (`crates/verona-testkit/src/simulation.rs`) runs turmoil hosts in
   one-millisecond ticks; the seed fixes host order and link timing, and a
