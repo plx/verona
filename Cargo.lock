@@ -7961,6 +7961,7 @@ dependencies = [
  "verona-provider-anthropic",
  "verona-provider-compat",
  "verona-provider-openai",
+ "verona-types",
  "wiremock",
 ]
 

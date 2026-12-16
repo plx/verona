@@ -20,6 +20,11 @@
 //! The digest covers the payload bytes only. The media type is metadata, and
 //! the first `put` of a payload decides it: a later `put` of the same bytes
 //! under another media type returns the stored metadata unchanged.
+//!
+//! `put` refuses an unrecognized media type, one read from a recorded field
+//! that fails [`MediaType::validate`], whether or not the bytes are already
+//! present. A store that recorded it could not read the object back, so
+//! every object a successful `put` stores can be read.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -32,7 +37,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use verona_types::MediaType;
+use verona_types::{InvalidMediaType, MediaType};
 
 /// The blake3 digest of an object's bytes, which is also its address.
 ///
@@ -188,6 +193,10 @@ pub enum ObjectError {
     /// The backend failed to read or write.
     #[error("object store I/O failed: {0}")]
     Io(#[from] io::Error),
+    /// [`ObjectStore::put`] was given an unrecognized media type, which the
+    /// store could not read back. Nothing was stored.
+    #[error("cannot store an object under an unrecognized media type")]
+    InvalidMediaType(#[from] InvalidMediaType),
 }
 
 /// A store of immutable objects addressed by the blake3 digest of their
@@ -199,11 +208,16 @@ pub trait ObjectStore: Send + Sync {
     /// Stores `bytes` under their digest, unless they are already present.
     ///
     /// When `put` returns, the object is durable to the extent the backend
-    /// offers durability.
+    /// offers durability, and [`get`](Self::get) can read it.
+    ///
+    /// `media_type` must pass [`MediaType::validate`]. An unrecognized value,
+    /// read from a recorded field, is refused before anything is stored, even
+    /// when the bytes are already present.
     ///
     /// # Errors
     ///
-    /// Returns [`ObjectError::Io`] if the backend fails to write, or
+    /// Returns [`ObjectError::InvalidMediaType`] if `media_type` is
+    /// unrecognized, [`ObjectError::Io`] if the backend fails to write, or
     /// [`ObjectError::Corrupt`] if the existing record for these bytes cannot
     /// be read.
     fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError>;
@@ -314,6 +328,7 @@ impl MemoryObjectStore {
 
 impl ObjectStore for MemoryObjectStore {
     fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+        media_type.validate()?;
         let digest = Digest::of(bytes);
         let mut objects = self.lock();
         if let Some((meta, _)) = objects.get(&digest) {
@@ -535,6 +550,10 @@ fn sync_dir(_dir: &Path) -> io::Result<()> {
 
 impl ObjectStore for FsObjectStore {
     fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
+        // `open_object` reads the header line back through `MediaType::new`,
+        // so a value that fails it would publish an object no one can read.
+        // A valid value also has no newline and fits the header line limit.
+        media_type.validate()?;
         let digest = Digest::of(bytes);
         let outcome = match self.meta(&digest) {
             Ok(meta) => PutOutcome {
@@ -713,6 +732,52 @@ mod tests {
             let other = store.put(&MediaType::JSON, b"[]").unwrap();
             assert!(other.created);
             assert_ne!(other.meta.digest, first.meta.digest);
+        });
+    }
+
+    /// A media type read from a recorded field, which does not validate.
+    fn unrecognized(text: &str) -> MediaType {
+        let media_type = MediaType::deserialize_recorded(serde_json::Value::from(text)).unwrap();
+        assert!(media_type.validate().is_err());
+        media_type
+    }
+
+    #[test]
+    fn an_unrecognized_media_type_is_refused_before_anything_is_stored() {
+        // A bare subtype, a value that would split the header line, and one
+        // longer than the header line limit.
+        let too_long = format!("text/plain; x={}", "a".repeat(MediaType::MAX_LEN));
+        for text in ["png", "image/png\nx", too_long.as_str()] {
+            each_store(|store| {
+                let err = store.put(&unrecognized(text), b"new bytes").unwrap_err();
+                assert!(matches!(err, ObjectError::InvalidMediaType(_)), "{err:?}");
+                assert_eq!(
+                    err.to_string(),
+                    "cannot store an object under an unrecognized media type"
+                );
+                assert_eq!(
+                    std::error::Error::source(&err).unwrap().to_string(),
+                    format!("invalid media type {text:?}")
+                );
+                let digest = Digest::of(b"new bytes");
+                assert!(!store.exists(&digest).unwrap());
+                assert!(matches!(store.get(&digest), Err(ObjectError::NotFound(_))));
+
+                // The refused put decided nothing, so a valid one still can.
+                let put = store.put(&MediaType::TEXT_UTF8, b"new bytes").unwrap();
+                assert!(put.created);
+                assert_eq!(store.get(&digest).unwrap().meta, put.meta);
+            });
+        }
+    }
+
+    #[test]
+    fn an_unrecognized_media_type_is_refused_when_the_bytes_are_present() {
+        each_store(|store| {
+            let first = store.put(&MediaType::JSON, b"{}").unwrap();
+            let err = store.put(&unrecognized("png"), b"{}").unwrap_err();
+            assert!(matches!(err, ObjectError::InvalidMediaType(_)), "{err:?}");
+            assert_eq!(store.get(&first.meta.digest).unwrap().meta, first.meta);
         });
     }
 
