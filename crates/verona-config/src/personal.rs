@@ -580,7 +580,7 @@ mod tests {
 
         let latin1 = tmp.path().join("latin1");
         fs::create_dir_all(&latin1).expect("mkdir");
-        fs::write(latin1.join(".git"), b"gitdir: caf\xe9\n").expect(".git");
+        fs::write(latin1.join(".git"), b"gitdir: latin\xe9\n").expect(".git");
         assert_eq!(
             ProjectIdentity::resolve(&latin1).expect("not UTF-8").path(),
             latin1
