@@ -1,0 +1,58 @@
+# Agent notes: verona-acp
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns the Agent Client Protocol adapter: the reader loop, sessions and
+  the `SessionHost` trait (`crates/verona-acp/src/lib.rs`), prompt turns,
+  permission requests, event mapping and editor-declared MCP servers
+  (`McpServers`).
+- The CLI implements `SessionHost` (`crates/verona-cli/src/serve/acp.rs`).
+  A change to the trait changes that host in the same PR.
+
+## Rules
+
+- The editor never widens what a session reaches. `open_session` refuses
+  another `cwd`, extra directories and a system prompt, and editor MCP
+  servers start only through `SessionHost::open_with_mcp`, whose default
+  refuses.
+- Fail closed. Any permission reply but outcome `selected` with option
+  `allow`, including an error or a closed connection, submits a denial
+  (`answer`, `crates/verona-acp/src/prompt.rs`).
+- Keep `read_frames` answering `session/cancel` and permission replies
+  while turns run: slow work goes into its `JoinSet`. Today
+  `reserve_prompt` runs inline and calls `SessionHost::position`, which
+  the CLI host answers by replaying the journal (#793).
+- `McpServers::parse` errors and `Debug` never show a declared value.
+  Today variable names are checked by hand (#769).
+- Comment each wildcard arm over a protocol enum in
+  `crates/verona-acp/src/events.rs` with what a new variant does there.
+  Today they have no comment (#758).
+- Send a resource link's path as a literal path, never as mention syntax.
+  Today a `file:` link becomes an `InputPart::Attachment` that `verona-core`
+  reads as mention syntax, so `#L<digit>` in its path changes meaning
+  (#734).
+- Take a tool call's ACP `kind` from the tool. Today `tool_kind` matches
+  tool names (#766).
+
+## Types
+
+- `StopReason` (`crates/verona-acp/src/lib.rs`) is how an ACP prompt turn
+  ended, not the provider's or the protocol's `StopReason`.
+- A `toolCallId` is the approval id's text for a permission request and
+  the operation id's text for a started call. `Events` keys them by
+  `String` until #780.
+
+## Tests
+
+- Unit tests sit in `crates/verona-acp/src/`. End-to-end tests drive the
+  binary: `cargo test -p verona-cli --test run acp`.
+- `cargo test -p verona-acp`
+- `cargo clippy -p verona-acp --all-targets -- -D warnings`
+- `just acp-conformance` after a change to ACP behavior. CI's Test job
+  runs it; `just ci` does not. `crates/verona-acp/tests/sdk-client` stays
+  its own Cargo workspace: its SDK enables `serde_json/preserve_order`,
+  which would change Verona's frozen provider request bytes.
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

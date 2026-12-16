@@ -1,0 +1,49 @@
+# Agent notes: verona-hooks
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns hook points, events, outcomes, the `Registry`, the `command`, `http`
+  and `verify_until_green` handlers, and the Claude hooks import. Firing
+  hooks during a turn is `verona-core`'s
+  (`crates/verona-core/src/hooks.rs`).
+- Commands run through `verona-exec` and HTTP hooks through
+  `verona_provider::http::HttpClient`; never spawn or build a client here.
+
+## Rules
+
+- No outcome grants permission: edited input still meets the permission
+  rules. Name a new `Outcome` or `Point` variant in `Outcome::validate`
+  (`crates/verona-hooks/src/handler.rs`): its `_ => Ok(())` arm makes an
+  unlisted variant valid at every point.
+- `Request`, `Event` and `Outcome` are recorded as the hook operation's
+  input and output and sent to HTTP hooks: keep their tags and snake_case
+  names, and change `README.md` with them.
+- The Claude command contract follows the current Claude Code hooks page;
+  cite it in the PR. An unsupported Claude entry fails validation instead
+  of being skipped.
+- Load handlers only from the execution settings, and project Claude
+  settings only in a trusted workspace (`config::load`).
+- An error never shows a command, its arguments or a settings file's text.
+  Today `Handler::run` returns `String` and `Definition::register`
+  `&'static str` (#790), and `load` drops the section error's key, file and
+  line (#791).
+- Every point and stop reason in `README.md` comes from a production path.
+  Today the CLI never fires `session_end` (#795), and a stop sequence
+  reaches stop hooks as `Stop::Provider` (#754).
+
+## Types
+
+- Hook timeouts are `timeout_secs: u64` until #774, and hook URLs `String`
+  until #768.
+
+## Tests
+
+- Unit tests sit in `src/` (`*/tests.rs`); the command tests run
+  `crates/verona-hooks/tests/fixtures/claude_command.py` with `python3`.
+- `cargo test -p verona-hooks`
+- `cargo clippy -p verona-hooks --all-targets -- -D warnings`
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
+[README.md](README.md).
