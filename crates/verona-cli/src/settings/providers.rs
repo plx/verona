@@ -25,7 +25,17 @@ pub(crate) const SUPPORTED: [&str; 3] = [
     gemini::PROVIDER,
 ];
 
-pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
+/// The headless transport for `provider`.
+///
+/// An adapter that checks model capabilities while lowering, such as OpenAI's
+/// reasoning support, reads them from `catalog`: the session's effective
+/// catalog, after `verona models refresh` or as a resumed session recorded
+/// it. `None` keeps the adapter's bundled snapshot, which only suits checking
+/// that the transport can be built.
+pub(crate) fn adapter(
+    provider: &str,
+    catalog: Option<&Arc<Catalog>>,
+) -> Result<Arc<dyn ProviderAdapter>> {
     match provider {
         "anthropic" => {
             let mut client = AnthropicClient::new()?;
@@ -37,6 +47,9 @@ pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
         }
         "openai" => {
             let mut client = OpenAiClient::new()?;
+            if let Some(catalog) = catalog {
+                client = client.with_catalog(Arc::clone(catalog));
+            }
             if let Some(base) = std::env::var_os("OPENAI_BASE_URL") {
                 client = client
                     .with_base_url(base.to_str().context("OPENAI_BASE_URL must be UTF-8")?)?;
@@ -71,12 +84,14 @@ impl HeadlessProviders {
         let secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
         let resolver = CredentialResolver::new(credentials);
+        // Lowering and role resolution must agree on what each model supports.
+        let shared = Arc::new(catalog.clone());
         let mut registry = RoleProviders::new(catalog);
         let mut unavailable = BTreeMap::new();
         for provider in SUPPORTED.into_iter().chain(chat.names()) {
             let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
                 client
-            } else if let Ok(adapter) = adapter(provider) {
+            } else if let Ok(adapter) = adapter(provider, Some(&shared)) {
                 adapter
             } else {
                 unavailable.insert(

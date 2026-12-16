@@ -189,6 +189,8 @@ A completed turn exits with code 0. A setup error, model failure or iteration li
 
 Use `verona models resolve main --explain` to see why the headless runtime selected a model. Use `verona models list` to browse the active offline catalog. [Roles and model selection](roles.md)
 
+`verona models refresh` updates that catalog for new sessions. Role resolution and OpenAI requests then agree on which models support reasoning. A resumed session keeps the catalog it started with. [Refresh the model catalog](roles.md#refresh-the-model-catalog)
+
 
 Use `read` or `view_image` to inspect a local screenshot. Both accept a file path and return a native image in the next model request. Verona recognizes PNG, JPEG, GIF, WebP, BMP, TIFF and ICO, including extensionless images with a recognized signature. It displays the first frame, applies the recorded orientation, and resizes oversized images proportionally. The preview has a longest side of at most 1,568 pixels and at most 3.5 MB of encoded image bytes before base64. Source files are limited to 64 MiB and decoded pixels to 192 MiB. `view_image` checks both its named permissions and the file's read permissions.
 

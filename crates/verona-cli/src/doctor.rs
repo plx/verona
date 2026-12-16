@@ -471,7 +471,7 @@ fn check_credentials(
     let resolver = CredentialResolver::new(credentials);
     let mut transports: BTreeSet<_> = chat.names().collect();
     for provider in settings::providers::SUPPORTED {
-        if settings::providers::adapter(provider).is_ok() {
+        if settings::providers::adapter(provider, None).is_ok() {
             transports.insert(provider);
         } else {
             report.failed(
