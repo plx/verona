@@ -45,8 +45,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `Clock` lives in `crates/verona-core/src/session.rs` until #762 moves it
-  below the leaf crates.
+- `Clock`, `SystemClock` and `ManualClock` come from `verona_types::time`.
+  An engine session's `SessionEnv` shares its `ProjectStore`'s clock and
+  ids (`SessionEnv::for_project`).
 - The client's command id is `verona-protocol`'s `CommandId`, imported as
   `ClientCommandId`, and `Approvals` keys approvals by `String`. #780 types
   both.

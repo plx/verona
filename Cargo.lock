@@ -7638,6 +7638,7 @@ dependencies = [
  "verona-tools-patch",
  "verona-tools-session",
  "verona-tools-web",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7802,6 +7803,7 @@ dependencies = [
  "thiserror 2.0.21",
  "uuid",
  "verona-content",
+ "verona-types",
 ]
 
 [[package]]
@@ -8074,6 +8076,7 @@ dependencies = [
  "thiserror 2.0.21",
  "verona-content",
  "verona-model",
+ "verona-types",
 ]
 
 [[package]]
@@ -8138,6 +8141,7 @@ dependencies = [
  "verona-skills",
  "verona-syntax",
  "verona-tools-patch",
+ "verona-types",
  "wiremock",
 ]
 

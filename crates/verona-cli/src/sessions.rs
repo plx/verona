@@ -79,8 +79,8 @@ impl Status {
 fn record(row: &SessionRecord) -> Value {
     json!({
         "session":row.session_id, "title":row.title, "status":row.status, "head":row.head,
-        "created_at_ms":row.created_at.map(|t|t.0),
-        "last_used_at_ms":row.last_used_at.map(|t|t.0), "working_directory":row.working_dir,
+        "created_at_ms":row.created_at,
+        "last_used_at_ms":row.last_used_at, "working_directory":row.working_dir,
     })
 }
 

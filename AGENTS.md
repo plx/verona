@@ -39,10 +39,13 @@ tracks the build, and each task issue names the crate and files it owns.
 
 ## Dependency direction
 
-- `verona-types` depends on nothing in the workspace, does no I/O and uses
-  only the dependencies on its allow-list. Every crate may depend on it.
+- `verona-types` depends on nothing in the workspace and uses only the
+  dependencies on its allow-list. Every crate may depend on it. Its one
+  I/O is `SystemClock`, the only sanctioned reader of the wall clock for a
+  timestamp.
 - `verona-model` and `verona-content` do no I/O. They depend on nothing in
-  the workspace except each other and `verona-types`.
+  the workspace except each other and `verona-types`, and never name
+  `SystemClock`; they take a `Clock` from their caller.
 - Leaf crates never depend on `verona-core`.
 - `verona-core` wires everything together.
 - `verona-cli` depends on `verona-core` and is the only binary crate. Its
@@ -158,7 +161,7 @@ cite a path from the repository root and an item name, not a line number.
 
 | Crate | Purpose |
 | --- | --- |
-| [`verona-types`](crates/verona-types/AGENTS.md) | Shared vocabulary types and the macros that define them. No I/O. |
+| [`verona-types`](crates/verona-types/AGENTS.md) | Shared vocabulary types, the macros that define them, and the clock. No I/O but the wall clock. |
 | [`verona-model`](crates/verona-model/AGENTS.md) | Data model: ids, events, entry tree, scopes, reducer. No I/O. |
 | [`verona-content`](crates/verona-content/AGENTS.md) | Canonical content blocks. No I/O. |
 | [`verona-store`](crates/verona-store/AGENTS.md) | Journal, object store, projections, sessions. |

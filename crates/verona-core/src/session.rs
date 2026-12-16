@@ -48,35 +48,18 @@ use verona_model::epoch::{Epoch, EpochReason};
 use verona_model::event::{Attribution, DecodeError, JournalEvent, RawEvent, SessionEvent};
 use verona_model::id::{EventId, Id, IdGen, MessageId, ObjectRef, Seq, SessionId};
 use verona_model::message::MessageReceived;
-use verona_model::refs::{ActorRef, EventRef, SourceRef, Timestamp};
+use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::session::SessionCreated;
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::command::CommandId as ClientCommandId;
-use verona_store::journal::{Journal, JournalError, UnixMillis};
+use verona_store::journal::{Journal, JournalError};
+use verona_store::layout::ProjectStore;
 use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
 use verona_telemetry::export::{Batch, Writer};
+use verona_types::time::{Clock, SystemClock};
 
 use crate::prepare::RequestPreamble;
-
-/// A source of the time an event is recorded at.
-///
-/// Event order never depends on it (spec 2): the journal's sequence numbers
-/// order events. It is a trait so that tests can fix the times they record.
-pub trait Clock: Send + Sync + fmt::Debug {
-    /// The current time.
-    fn now(&self) -> Timestamp;
-}
-
-/// The system's wall clock.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::from_millis(UnixMillis::now().0)
-    }
-}
 
 /// What a session needs from the world: where its events and objects go,
 /// where fresh ids come from, and the time.
@@ -101,6 +84,20 @@ impl SessionEnv {
             store,
             ids: Arc::new(verona_model::id::SystemIdGen),
             clock: Arc::new(SystemClock),
+        }
+    }
+
+    /// An environment over one project's sessions and objects that shares
+    /// the project store's id source and clock, so that the events a session
+    /// commits and the lifecycle events the store commits itself
+    /// (`verona_store::sessions`) take ids and times from one place.
+    #[must_use]
+    pub fn for_project(project: &Arc<ProjectStore>) -> Self {
+        Self {
+            journal: project.clone(),
+            store: project.objects().clone(),
+            ids: project.ids().clone(),
+            clock: project.clock().clone(),
         }
     }
 

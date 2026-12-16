@@ -60,12 +60,12 @@ impl Totals {
         self.iterations = self.iterations.saturating_add(other.iterations);
     }
 
-    pub(super) fn value(self, metric: Metric, age: u64) -> Option<u64> {
+    pub(super) fn value(self, metric: Metric, age: Duration) -> Option<u64> {
         match metric {
             Metric::Tokens => self.tokens,
             Metric::CostMicrousd => self.usd.map(super::microusd),
             Metric::Iterations => Some(self.iterations),
-            Metric::ElapsedMs => Some(age),
+            Metric::ElapsedMs => Some(u64::try_from(age.as_millis()).unwrap_or(u64::MAX)),
         }
     }
 }
@@ -75,7 +75,8 @@ pub(super) struct Target {
     pub scope: Option<ScopeId>,
     pub quota: Quota,
     pub spend: Totals,
-    pub age: u64,
+    /// Wall-clock time since the scope started, by the session's clock.
+    pub age: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -295,7 +296,7 @@ impl Family {
                     scope: *scope,
                     quota: *quota,
                     spend: Totals::default(),
-                    age: 0,
+                    age: Duration::ZERO,
                 });
             }
         }
@@ -333,7 +334,7 @@ impl Family {
         if !added.contains(&local) {
             return Err(LoopError::BudgetFamily("unlinked child session".into()));
         }
-        let now = session.env().clock.now().as_millis();
+        let now = session.env().clock.now();
         for id in order.into_iter().rev() {
             let mut n = nodes.remove(&id).expect("node visited once");
             // With the dispatch lease held, any unresolved dispatch predates
@@ -347,13 +348,13 @@ impl Family {
             }
             if let Some(scopes) = lineage.get(&id) {
                 for &(scope, quota) in scopes.iter().filter(|(_, q)| *q != Quota::default()) {
-                    let start = n.started.get(&scope).map_or(now, |at| at.as_millis());
+                    let start = n.started.get(&scope).copied().unwrap_or(now);
                     targets.push(Target {
                         owner: (id != local).then_some(id),
                         scope,
                         quota,
                         spend: n.totals.get(&scope).copied().unwrap_or_default(),
-                        age: u64::try_from(now.saturating_sub(start)).unwrap_or_default(),
+                        age: now.saturating_duration_since(start),
                     });
                 }
             }

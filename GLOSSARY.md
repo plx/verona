@@ -18,11 +18,11 @@ session model; this file points to it instead of repeating it.
 - An entry says what the code does today. Where that is not the intended
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
-- Shared vocabulary types belong in `verona-types`. It defines no vocabulary
-  types yet, only two macros: `string_id!` for a tagging name and
-  `validated_string!` for a validated string. Its crate documentation
-  (`crates/verona-types/src/lib.rs`) defines both shapes. The issues in the
-  Planned change column move types there.
+- Shared vocabulary types belong in `verona-types`. So far it defines the
+  time types (`Timestamp` and `Clock`) and two macros: `string_id!` for a
+  tagging name and `validated_string!` for a validated string. Its crate
+  documentation (`crates/verona-types/src/lib.rs`) defines both shapes. The
+  issues in the Planned change column move types there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
   `verona_model::id` and stay there.
 - When a concept is missing, and it crosses crates or shares a word with
@@ -333,21 +333,35 @@ forms, and keeps stored forms byte-identical.
 
 ### Time
 
-- **Instant**: a moment in wall-clock time. Today it is one of:
-  - `Timestamp` (`crates/verona-model/src/refs.rs`, spec 3.2): milliseconds
-    since the Unix epoch, UTC.
-  - `UnixMillis` (`crates/verona-store/src/journal.rs`): the same
-    milliseconds in a public `i64` field, bridged to `Timestamp` through
-    `.0`, as `SystemClock::now` does (`crates/verona-core/src/session.rs`).
-  - A raw integer in milliseconds, such as `started_ms: u64`
-    (`crates/verona-decision/src/eval/run.rs`), or in seconds, such as the
-    OAuth record's `expires_at` (`crates/verona-credentials/src/oauth.rs`).
-    Two private `fn now() -> u64` helpers return seconds
+- **Instant**: a moment in wall-clock time, `Timestamp`
+  (`crates/verona-types/src/time.rs`, spec 3.2): milliseconds since the Unix
+  epoch, UTC. `verona_model::refs::Timestamp` names the same type. Its
+  helpers convert from `SystemTime` and to and from whole Unix seconds,
+  add a `Duration` and measure the `Duration` between two instants, each
+  with a stated rule at the ends of its range. Use them instead of
+  arithmetic on milliseconds. Today some instants are still raw integers
+  (#762):
+  - in milliseconds, such as `started_ms: u64`
+    (`crates/verona-decision/src/eval/run.rs`) and
+    `DurableEvent.recorded_at_ms: i64`
+    (`crates/verona-protocol/src/event.rs`);
+  - in seconds, such as the OAuth record's `expires_at`
+    (`crates/verona-credentials/src/oauth.rs`). Two private
+    `fn now() -> u64` helpers return seconds
     (`crates/verona-credentials/src/oauth.rs`) and milliseconds
     (`crates/verona-cli/src/decision_eval/mod.rs`).
-- **Clock**: the `Clock` trait (`crates/verona-core/src/session.rs`). Leaf
-  crates cannot depend on `verona-core`, so they read the wall clock
-  directly, as `UnixMillis::now` does.
+- **Clock**: the `Clock` trait (`crates/verona-types/src/time.rs`). Code
+  that records or compares instants takes a `&dyn Clock` or
+  `Arc<dyn Clock>` from its caller. `SystemClock` reads the system's wall
+  clock and is the only sanctioned way to read it for a timestamp; a host
+  makes one and passes it down, and `verona-model` and `verona-content`
+  never name it. `ManualClock`, beside it, returns what it was set to, for
+  tests in any crate; `TestClock` (`crates/verona-testkit/src/golden.rs`)
+  is the fixture clock. A `SessionEnv` and a `ProjectStore` each hold one,
+  and `SessionEnv::for_project` shares the store's. Today some leaf crates
+  still read the wall clock directly, such as `parse_retry_after`
+  (`crates/verona-provider/src/http.rs`) and OAuth freshness
+  (`crates/verona-credentials/src/oauth.rs`) (#762).
 - **Duration**: `std::time::Duration` in code. Configuration and tool
   arguments hold milliseconds or seconds as numbers, such as `timeout_ms`
   (`crates/verona-decision/src/jev.rs`) and `timeout_secs`
@@ -355,9 +369,9 @@ forms, and keeps stored forms byte-identical.
   the Claude hook setting `timeout` holds seconds as an `f64`
   (`crates/verona-hooks/src/config/claude.rs`).
 - Timestamps never decide order; `Seq` does (spec 2).
-- #762 moves `Timestamp` and `Clock` into `verona-types` and retires
-  `UnixMillis`. #774 reads durations at configuration and tool boundaries into
-  bounded `Duration` values.
+- #762 also moves the remaining raw instants to `Timestamp` and the leaf
+  crates' clock reads to an injected `Clock`. #774 reads durations at
+  configuration and tool boundaries into bounded `Duration` values.
 
 ### Secrets
 
@@ -740,9 +754,8 @@ by line, so every row keeps this format:
 | Template source digest | `TemplateDigest` | `crates/verona-prompt/src/template.rs` |  | `blake3:` followed by 64 lowercase hex digits | #760 |
 | Content digest for caches and file state | `ContentDigest` | `crates/verona-tokens/src/cache.rs` | `crates/verona-tools-fs/src/state.rs` (duplicate, removed by #760) | 64 lowercase hex digits, by `Display` only | #760 |
 | Spill handle | `SpillHandle` | `crates/verona-context/src/spill.rs` |  | `spill:` followed by 64 lowercase hex digits | #760 |
-| Wall-clock instant | `Timestamp` | `crates/verona-model/src/refs.rs` |  | a number: milliseconds since the Unix epoch, UTC | #762 |
-| Wall-clock instant in the journal | `UnixMillis` | `crates/verona-store/src/journal.rs` |  |  | #762 |
-| Injectable clock | `Clock` | `crates/verona-core/src/session.rs` |  |  | #762 |
+| Wall-clock instant | `Timestamp` | `crates/verona-types/src/time.rs` |  | a number: milliseconds since the Unix epoch, UTC |  |
+| Injectable clock | `Clock` | `crates/verona-types/src/time.rs` |  |  |  |
 | Credential secret in verona-credentials | `ApiKey` | `crates/verona-credentials/src/secret.rs` |  | never the value; `Display` prints `[REDACTED]` | #755 |
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
 | Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |

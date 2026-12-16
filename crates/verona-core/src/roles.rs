@@ -323,8 +323,8 @@ impl RoleProviders {
         settings: &SessionSettings,
         role: &RoleId,
     ) -> Result<RoleCandidates, RoleError> {
-        use crate::session::Clock as _;
-        self.candidates_at(settings, role, crate::session::SystemClock.now())
+        use verona_types::time::{Clock as _, SystemClock};
+        self.candidates_at(settings, role, SystemClock.now())
     }
 
     pub(crate) fn candidates_at(

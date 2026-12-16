@@ -27,7 +27,6 @@
 use std::fmt;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use verona_model::event::{self as model, EventColumns, EventKind, RawEvent, StoredFormError};
@@ -42,33 +41,6 @@ use crate::schema::{self, SchemaError, StoreOptions};
 /// head of a session with no events.
 pub use verona_model::id::Seq;
 
-/// A wall-clock time in whole milliseconds since the Unix epoch, as the
-/// journal stores it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct UnixMillis(pub i64);
-
-impl UnixMillis {
-    /// The current wall-clock time.
-    ///
-    /// A clock set before the epoch gives a negative value, and one beyond
-    /// the range of `i64` milliseconds saturates.
-    #[must_use]
-    pub fn now() -> Self {
-        Self::from(SystemTime::now())
-    }
-}
-
-impl From<SystemTime> for UnixMillis {
-    fn from(time: SystemTime) -> Self {
-        match time.duration_since(UNIX_EPOCH) {
-            Ok(after) => Self(i64::try_from(after.as_millis()).unwrap_or(i64::MAX)),
-            Err(before) => Self(
-                i64::try_from(before.duration().as_millis()).map_or(i64::MIN, |millis| -millis),
-            ),
-        }
-    }
-}
-
 /// An event to append. The journal assigns its sequence number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEvent {
@@ -78,8 +50,9 @@ pub struct NewEvent {
     pub kind: String,
     /// The version of the payload's schema for this kind.
     pub schema_version: u32,
-    /// When the harness recorded the event.
-    pub recorded_at: UnixMillis,
+    /// When the harness recorded the event. The `recorded_at` column holds
+    /// its milliseconds.
+    pub recorded_at: Timestamp,
     /// The encoded event. The journal does not interpret it.
     pub payload: Vec<u8>,
 }
@@ -97,8 +70,9 @@ pub struct StoredEvent {
     pub kind: String,
     /// The version of the payload's schema for this kind.
     pub schema_version: u32,
-    /// When the harness recorded the event.
-    pub recorded_at: UnixMillis,
+    /// When the harness recorded the event. The `recorded_at` column holds
+    /// its milliseconds.
+    pub recorded_at: Timestamp,
     /// The encoded event.
     pub payload: Vec<u8>,
 }
@@ -113,7 +87,7 @@ impl NewEvent {
             id: row.columns.id.to_string(),
             kind: row.columns.kind.as_str().to_owned(),
             schema_version: row.columns.schema_version,
-            recorded_at: UnixMillis(row.columns.recorded_at.as_millis()),
+            recorded_at: row.columns.recorded_at,
             payload: row.bytes.clone(),
         }
     }
@@ -150,7 +124,7 @@ impl StoredEvent {
             id,
             kind: EventKind::parse(&self.kind),
             schema_version: self.schema_version,
-            recorded_at: Timestamp::from_millis(self.recorded_at.0),
+            recorded_at: self.recorded_at,
         })
     }
 
@@ -534,7 +508,7 @@ impl SqliteJournal {
                 kind,
                 schema_version: u32::try_from(schema_version)
                     .map_err(|_| JournalError::OutOfRange("stored schema version"))?,
-                recorded_at: UnixMillis(recorded_at),
+                recorded_at: Timestamp::from_millis(recorded_at),
                 payload,
             })
         })
@@ -602,7 +576,7 @@ impl Journal for SqliteJournal {
                     &event.id,
                     &event.kind,
                     i64::from(event.schema_version),
-                    event.recorded_at.0,
+                    event.recorded_at.as_millis(),
                     &event.payload,
                 ));
                 match inserted {
@@ -667,6 +641,8 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
+    use verona_types::time::{Clock as _, SystemClock};
+
     use super::*;
 
     /// A directory under the system temp dir, removed on drop.
@@ -679,7 +655,7 @@ mod tests {
                 "verona-store-journal-{}-{}-{}",
                 std::process::id(),
                 COUNTER.fetch_add(1, Ordering::Relaxed),
-                UnixMillis::now().0,
+                SystemClock.now().as_millis(),
             );
             let path = std::env::temp_dir().join(unique);
             std::fs::create_dir_all(&path).expect("create temp dir");
@@ -702,7 +678,7 @@ mod tests {
             id: id.to_owned(),
             kind: "test.event".to_owned(),
             schema_version: 1,
-            recorded_at: UnixMillis(1_765_000_000_000),
+            recorded_at: Timestamp::from_millis(1_765_000_000_000),
             payload: id.as_bytes().to_vec(),
         }
     }
@@ -749,7 +725,7 @@ mod tests {
                 id: "a".to_owned(),
                 kind: "test.event".to_owned(),
                 schema_version: 1,
-                recorded_at: UnixMillis(1_765_000_000_000),
+                recorded_at: Timestamp::from_millis(1_765_000_000_000),
                 payload: b"a".to_vec(),
             }
         );
@@ -1062,16 +1038,6 @@ mod tests {
         assert_eq!(journal.head("s").expect("head"), Seq::new(1));
     }
 
-    #[test]
-    fn unix_millis_from_system_time() {
-        let epoch = UnixMillis::from(UNIX_EPOCH);
-        assert_eq!(epoch, UnixMillis(0));
-        let later = UnixMillis::from(UNIX_EPOCH + std::time::Duration::from_millis(1_500));
-        assert_eq!(later, UnixMillis(1_500));
-        let earlier = UnixMillis::from(UNIX_EPOCH - std::time::Duration::from_millis(20));
-        assert_eq!(earlier, UnixMillis(-20));
-    }
-
     mod stored_form {
         use serde_json::json;
         use verona_model::id::{EventId, IdGen, SequentialIdGen};
@@ -1117,7 +1083,10 @@ mod tests {
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].id, events[1].id.to_string());
             assert_eq!(rows[0].kind, "session.renamed");
-            assert_eq!(rows[0].recorded_at, UnixMillis(1_700_000_000_002));
+            assert_eq!(
+                rows[0].recorded_at,
+                Timestamp::from_millis(1_700_000_000_002)
+            );
             let stored: serde_json::Value =
                 serde_json::from_slice(&rows[0].payload).expect("payload is JSON");
             assert_eq!(stored["data"]["title"], "title 2");
