@@ -6,9 +6,10 @@
 //! argument. The caller owns scheduling, cancellation and persistence.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use verona_types::time::Timestamp;
 
 use super::policy::{Policy, Strategy};

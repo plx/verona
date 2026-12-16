@@ -170,6 +170,23 @@ async fn overload_then_success_reuses_exact_bytes_and_journals_the_server_delay(
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_transport_attempt_is_timed_by_the_tokio_clock() {
+    let delay = Duration::from_secs(5);
+    let mut h = harness(vec![Turn::new().delay(delay).text("done")], vec![]);
+    let outcome = h.agent.run().await.unwrap();
+    let [id] = outcome.invocations[..] else {
+        panic!("expected one invocation")
+    };
+    // The paused clock jumps to the end of the provider's delay, so the
+    // attempt takes no real time but records the time the clock moved.
+    let elapsed: Vec<_> = attempts(h.agent.session(), id)
+        .iter()
+        .map(|attempt| attempt.elapsed)
+        .collect();
+    assert_eq!(elapsed, [delay]);
+}
+
 #[tokio::test]
 async fn persistent_overload_changes_provider_and_records_two_linked_frozen_inputs() {
     let mut h = harness(

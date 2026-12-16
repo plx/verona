@@ -13,13 +13,14 @@ use std::{
     fs::File,
     io::{BufReader, Write},
     path::PathBuf,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use verona_decision::{
     eval::{
         Corpus, Split,

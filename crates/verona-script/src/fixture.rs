@@ -5,16 +5,19 @@
 //! passed to the next call or returned from the script. There is one script
 //! frame. The fixture charges the program strings, call slots and input bytes
 //! against its memory limit. It never dispatches a tool or performs I/O.
+//!
+//! It charges the time each step takes against the execution-time limit by
+//! tokio's clock. The script tool runs each step on tokio's blocking pool
+//! (`crates/verona-script/src/tools.rs`), so a host test that pauses time
+//! sees the fixture spend none.
 
 use crate::{
     HostCall, HostReply, Limits, Resource, Runtime, RuntimeError, Snapshot, Step, Suspension,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    mem::size_of,
-    time::{Duration, Instant},
-};
+use std::{mem::size_of, time::Duration};
+use tokio::time::Instant;
 
 const ID: &str = "verona-test-pipeline";
 const VERSION: &str = "1";

@@ -589,6 +589,9 @@ fn run_helper(
         program: program.to_owned(),
         source,
     };
+    // This wait blocks its thread, on `recv_timeout` and `thread::sleep`, so
+    // the deadline is std's `Instant`, which those follow. Under tokio's
+    // paused test clock a `tokio::time::Instant` deadline would never arrive.
     let deadline = Instant::now() + timeout;
 
     let mut cmd = Command::new(program);

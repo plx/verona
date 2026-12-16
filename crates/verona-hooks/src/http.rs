@@ -1,13 +1,11 @@
 //! Host-supplied HTTP handlers using the native hook protocol (#277).
 
-use std::{
-    fmt,
-    time::{Duration, Instant},
-};
+use std::{fmt, time::Duration};
 
 use async_trait::async_trait;
 use futures::StreamExt;
 use reqwest::Url;
+use tokio::time::Instant;
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 
 use crate::{FailurePolicy, Handler, Outcome, Request};

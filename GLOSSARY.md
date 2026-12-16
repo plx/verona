@@ -367,10 +367,17 @@ forms, and keeps stored forms byte-identical.
   the Claude hook setting `timeout` holds seconds as an `f64`
   (`crates/verona-hooks/src/config/claude.rs`).
 - Timestamps never decide order; `Seq` does (spec 2).
-- #762 also moves monotonic reads to `tokio::time::Instant` where they
-  run on a runtime, so they follow a paused test clock. #774 reads
-  durations at configuration and tool boundaries into bounded `Duration`
-  values.
+- **Elapsed time**: a deadline or a measured span is monotonic, not a
+  `Timestamp`. Code that runs on a tokio runtime, including its blocking
+  pool, reads `tokio::time::Instant`, so a test that pauses time controls
+  it, as `RetryPolicy::run` (`crates/verona-provider/src/retry.rs`) does
+  for each attempt's `elapsed`. A wait that blocks its thread on
+  `thread::sleep`, `recv_timeout` or a socket timeout keeps
+  `std::time::Instant`, which those follow: the OAuth browser callback
+  (`crates/verona-credentials/src/oauth/browser.rs`) and the credential
+  helper (`run_helper`, `crates/verona-credentials/src/resolve.rs`).
+- #774 reads durations at configuration and tool boundaries into bounded
+  `Duration` values.
 
 ### Secrets
 

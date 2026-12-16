@@ -82,6 +82,10 @@ fn wait(
     timeout: Duration,
     active: &impl Fn() -> bool,
 ) -> Result<String, OAuthError> {
+    // This wait blocks its thread: it sleeps between accepts, and
+    // `parse_callback` bounds each read with a socket timeout. So the
+    // deadline is std's `Instant`, which those follow. Under tokio's paused
+    // test clock a `tokio::time::Instant` deadline would never arrive.
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if !active() {

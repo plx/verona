@@ -1,11 +1,9 @@
 //! A bounded host check for natural turn endings (#278).
 
-use std::{
-    fmt, future,
-    time::{Duration, Instant},
-};
+use std::{fmt, future, time::Duration};
 
 use async_trait::async_trait;
+use tokio::time::Instant;
 use verona_exec::{
     output::{CaptureMode, CapturedStreams, OutputLimit},
     process::{self, CommandSpec, ProcessExit},

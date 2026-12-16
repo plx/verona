@@ -1,11 +1,9 @@
 //! Own a runtime guest until confirmed teardown, even on cancellation (#189).
 
-use std::{
-    future,
-    time::{Duration, Instant},
-};
+use std::{future, time::Duration};
 
 use tokio::sync::oneshot::{self, error::TryRecvError};
+use tokio::time::Instant;
 
 use super::{backend, command::Commands};
 use crate::{

@@ -6,13 +6,10 @@
 mod input;
 mod output;
 
-use std::{
-    fmt, future,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{fmt, future, path::Path, time::Duration};
 
 use async_trait::async_trait;
+use tokio::time::Instant;
 use verona_exec::{
     output::{CaptureMode, CapturedStreams, OutputLimit},
     process::{self, CommandSpec, ProcessExit},

@@ -1,7 +1,7 @@
 //! Score typed options with one-token log probabilities from a local or private
 //! OpenAI-compatible chat completions server (#163).
 
-use std::{collections::BTreeMap, fmt::Write, time::Instant};
+use std::{collections::BTreeMap, fmt::Write};
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -10,6 +10,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
+use tokio::time::Instant;
 use verona_config::load::Config;
 use verona_provider::{
     adapter::Credentials,

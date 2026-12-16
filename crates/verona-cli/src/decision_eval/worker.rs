@@ -1,8 +1,9 @@
 //! Scripted evaluation and the pinned Snap transport bridge (#549).
 
-use std::{collections::VecDeque, time::Instant};
+use std::collections::VecDeque;
 
 use anyhow::{Context, Result};
+use tokio::time::Instant;
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig, ProcessEnv};
 use verona_decision::{
     answer::DecisionAnswer,

@@ -16,9 +16,10 @@
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
+use tokio::time::Instant;
 
 /// Classifies an error for [`RetryPolicy::run`].
 pub trait Retryable {
@@ -128,7 +129,8 @@ pub struct AttemptRecord<'a, E> {
     pub attempt: u32,
     /// The policy's attempt limit.
     pub max_attempts: u32,
-    /// How long the attempt ran.
+    /// How long the attempt ran, by tokio's clock, so a test that pauses
+    /// time sees the time it advanced.
     pub elapsed: Duration,
     /// What happened.
     pub outcome: AttemptOutcome<'a, E>,
@@ -457,6 +459,35 @@ mod tests {
                 Seen::Retry(3, ms(4), DelaySource::Backoff),
                 Seen::Ok(4),
             ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_is_timed_by_the_tokio_clock() {
+        let elapsed = Mutex::new(Vec::new());
+        let result = fast()
+            .run(
+                |attempt| async move {
+                    let secs = 30 * u64::from(attempt.number());
+                    tokio::time::sleep(Duration::from_secs(secs)).await;
+                    if attempt.number() < 2 {
+                        Err(TRANSIENT)
+                    } else {
+                        Ok(())
+                    }
+                },
+                |record: &AttemptRecord<'_, TestError>| {
+                    elapsed.lock().expect("log lock").push(record.elapsed);
+                },
+            )
+            .await;
+        assert_eq!(result, Ok(()));
+        // The paused clock jumps to the end of each sleep, so the attempts
+        // take no real time but report the time the clock moved. The backoff
+        // between them is not part of either attempt.
+        assert_eq!(
+            *elapsed.lock().expect("log lock"),
+            [Duration::from_secs(30), Duration::from_secs(60)]
         );
     }
 
