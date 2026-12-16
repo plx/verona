@@ -1,0 +1,59 @@
+# Glossary: verona-store
+
+Shared terms and the Types table are in the
+[root glossary](../../GLOSSARY.md); this file adds this crate's words.
+
+## Terms
+
+- **Journal**: one session's append-only event log, behind the `Journal`
+  trait; `SqliteJournal` implements it (`crates/verona-store/src/journal.rs`).
+  It treats payloads as opaque bytes and takes the session as `&str`,
+  which {{KEY:journal-ids}} types.
+- **Head and expected head**: a session's head is the `Seq` of its last
+  event, or `Seq::ZERO` when it has none. Every append names the head it
+  expects and fails with `JournalError::HeadMismatch` if the head moved
+  (`crates/verona-store/src/journal.rs`). This is not the context's head
+  revision; see
+  [Head](../../GLOSSARY.md#other-words-with-more-than-one-meaning).
+- **New event and stored event**: `NewEvent` is an event to append; the
+  journal assigns its `Seq`. `StoredEvent` is a row as the journal holds it:
+  `session`, `id` and `kind` as `String`, and the whole event as `payload`
+  bytes (`crates/verona-store/src/journal.rs`). It is not
+  `verona_model::event::StoredEvent`; `StoredEvent::columns` and
+  `NewEvent::from_stored` convert between the two.
+- **Object**: immutable bytes stored once under the
+  [store digest](../../GLOSSARY.md#digests) of the bytes alone
+  (`ObjectStore`, `FsObjectStore`, `crates/verona-store/src/objects.rs`).
+  Every read checks the digest again. The first `put` of some bytes decides
+  their `MediaType`; a later `put` under another media type keeps it.
+- **Project store**: `ProjectStore` (`crates/verona-store/src/layout.rs`)
+  keeps one project data directory: `sessions/<session_id>.db` per session,
+  `objects/` and `catalog.db`. It implements `Journal` by routing each
+  session to its own file. `crates/verona-config/src/paths.rs` defines the
+  same names again; {{KEY:storage-layout}} keeps one definition.
+- **Writer lease**: `ProjectStore::try_session_writer` locks
+  `sessions/<session_id>.writer-lock`, and `SessionReservation`
+  (`crates/verona-store/src/sessions.rs`) holds it until dropped. A second
+  writer gets `SessionError::ActiveWriter`.
+- **Catalog facts and catalog head**: a `CatalogIndexer`, such as
+  `ModelIndexer`, reads `CatalogFact`s out of events, including `LinkKind`
+  links such as `continued_from` and `cites`
+  (`crates/verona-store/src/catalog.rs`). Each `SessionRecord` keeps the
+  last `Seq` indexed, so the catalog can lag the journals and catch up.
+  `SessionRecord.status` is a `String`; {{KEY:store-vocab}} types it.
+- **Projection tables**: the per-session `projection_*` tables that
+  `Projector` updates inside each append's transaction by running the
+  model's reducer (`crates/verona-store/src/projections.rs`). If the reducer
+  refuses an event, the append rolls back. Tables at a version other than
+  `PROJECTION_VERSION` are dropped and rebuilt, not migrated. `Projections`
+  reads them without running the reducer.
+- **Archive**: archiving a session seals its journal with
+  `SealReason::Archived` (`ProjectStore::archive_session`,
+  `crates/verona-store/src/sessions.rs`). Archive search is a separate
+  full-text index of messages, content, notes, outcomes and exports
+  (`ArchiveQuery`, `ArchiveHit`, `crates/verona-store/src/search.rs`).
+  `ArchiveHit.kind` is a `String`; {{KEY:store-vocab}} types it.
+- **Bundle**: a portable export of one session, one JSON record per line: a
+  header, the journal events, one record per reachable object, then a
+  trailer (`ProjectStore::export_session`,
+  `crates/verona-store/src/bundle.rs`).

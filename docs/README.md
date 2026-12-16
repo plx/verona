@@ -28,3 +28,4 @@
 | [Harbor adapter](../bench/harbor/README.md) | Run Verona in Linux tasks and collect each trial's journal | [Benchmark adapter](https://github.com/plx/verona/issues/45) |
 | [Data model specification](spec/data-model.md) | Journal facts, context, scopes, invocations and immutable objects | [Session data model](https://github.com/plx/verona/issues/5) |
 | [Workspace references](workspace-references.md) | Attach file evidence to a checkpoint and report drift during rewind | [Session data model](https://github.com/plx/verona/issues/5) |
+| [Glossary](../GLOSSARY.md) | One name and one type for each concept, and the issues that will change them | [House in order](https://github.com/plx/verona/issues/{{EPIC}}) |

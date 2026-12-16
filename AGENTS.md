@@ -48,8 +48,11 @@ dependencies for `verona-types` and for the two pure crates.
 
 ## Types and shared definitions
 
-- One concept has one definition. Search the workspace before you add a
-  type or helper.
+- One concept has one definition. Check [the glossary](GLOSSARY.md) for the
+  concept's name and type, and search the workspace, before you add a type
+  or helper.
+- A PR that adds, moves, renames or retires a type in the glossary's Types
+  table updates its row in the same PR.
 - Never copy a definition from another crate. Move it down instead.
 - Ids that the data-model spec names come from `verona_model::id`. Other
   shared vocabulary comes from `verona-types`, whose crate documentation
