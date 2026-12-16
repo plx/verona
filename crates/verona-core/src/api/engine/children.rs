@@ -17,6 +17,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+use verona_config::schema::BUDGETS;
 use verona_content::item::{Item, Role};
 use verona_model::{
     apply::Payload,
@@ -354,7 +355,7 @@ fn reserve(
         } else {
             BTreeMap::new()
         },
-        allowance: crate::budgets::Limits::parse(settings.ambient.get("budgets"))
+        allowance: crate::budgets::Limits::parse(settings.ambient.get(BUDGETS.name))
             .map_err(storage)?
             .child,
         parent_attempt: s

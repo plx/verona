@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use verona_catalog::model::Catalog;
+use verona_config::schema::BUDGETS;
 use verona_model::{
     id::{AttemptId, ObjectRef, ScopeId, Seq, SessionId},
     refs::Timestamp,
@@ -142,7 +143,7 @@ impl Peer {
                 self.catalog = None;
                 self.catalog_ref = settings.catalog_ref;
             }
-            self.meter.limits = Limits::parse(settings.ambient.get("budgets"))?;
+            self.meter.limits = Limits::parse(settings.ambient.get(BUDGETS.name))?;
             self.meter.config_version = Some(version);
         }
         Ok(())

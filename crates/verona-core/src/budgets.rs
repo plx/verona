@@ -14,6 +14,7 @@ use std::{
     fmt,
 };
 use verona_catalog::{model::Catalog, usage::UsageTotals};
+use verona_config::schema::BUDGETS;
 use verona_model::{
     apply::{AnyEvent, Payload},
     control::ControlChange,
@@ -253,7 +254,7 @@ impl Meter {
         if self.config_version == Some(version) {
             return Ok(());
         }
-        let limits = Limits::parse(session.settings()?.ambient.get("budgets"))?;
+        let limits = Limits::parse(session.settings()?.ambient.get(BUDGETS.name))?;
         // A refresh that removes a ceiling also clears its control in archived scopes.
         let mut removed = vec![];
         for scope in

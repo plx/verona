@@ -18,7 +18,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use verona_config::layer::{KeyPath, Layer, LayerData, Origin};
 use verona_config::load::{Config, ConfigError, merge};
-use verona_config::schema::{ASK_USER, BUDGETS, PROMPT_CACHE, default_permission_mode_key};
+use verona_config::schema::{
+    ASK_USER, BUDGETS, CHECKS, PROMPT_CACHE, PROVIDERS, ROLES, default_permission_mode_key,
+};
 use verona_model::apply::Payload;
 use verona_model::control::{ConfigApplied, ConfigLayer};
 use verona_model::id::{ObjectRef, PolicyId};
@@ -516,12 +518,12 @@ impl Session {
             layer =
                 toml::Table::try_from(serde_json::json!({"permissions": {"default_mode":mode}}))?;
         }
-        let limits = crate::budgets::Limits::parse(settings.ambient.get("budgets"))?;
+        let limits = crate::budgets::Limits::parse(settings.ambient.get(BUDGETS.name))?;
         let quota = limits.session.tightened(allowance);
         if quota != limits.session {
             let mut budgets = toml::Table::new();
             budgets.insert("session".into(), toml::Value::try_from(quota)?);
-            layer.insert("budgets".into(), budgets.into());
+            layer.insert(BUDGETS.name.into(), budgets.into());
         }
         if !layer.is_empty() {
             let draft = self
@@ -558,12 +560,10 @@ impl Session {
             .map_err(|e| SettingsError::InvalidQuestion(e.to_string()))?;
         anthropic_cache_ttl(config.values())?;
         let cache_ttl = PROMPT_CACHE.key(["anthropic_ttl"]);
+        let (roles, providers) = (ROLES.path(), PROVIDERS.path());
         let root = KeyPath::root();
         let effective = config.provenance_under(&root).filter(|(key, _)| {
-            matches!(
-                key.segments().first().map(String::as_str),
-                Some("roles" | "providers")
-            ) || *key == &cache_ttl
+            key.starts_with(&roles) || key.starts_with(&providers) || *key == &cache_ttl
         });
         for (key, provenance) in effective
             .chain(host.provenance_under(&budget))
@@ -585,7 +585,7 @@ impl Session {
                     &Values::Layer {
                         reset: drafts.is_empty(),
                         workspace_trusted: config.workspace_trusted(),
-                        checkout_check: values.contains_key("checks")
+                        checkout_check: values.contains_key(CHECKS.name)
                             && matches!(layer.layer(), Layer::Project | Layer::Local),
                         toml: toml::to_string(&values)?,
                     },

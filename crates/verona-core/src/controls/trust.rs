@@ -110,8 +110,8 @@ pub(super) fn refresh(
         .map(parse_mode)
         .transpose()?
         .unwrap_or_default();
-    saved.remove("checks");
-    saved.remove("permissions");
+    saved.remove(CHECKS.name);
+    saved.remove(PERMISSIONS.name);
     let Some(config) = config else {
         let restricted = previous_mode.limited_by(PermissionMode::default());
         super::insert(
@@ -127,7 +127,7 @@ pub(super) fn refresh(
         .iter()
         .zip(policy(config, &config.host_settings()?)?)
     {
-        if values.contains_key("checks") {
+        if values.contains_key(CHECKS.name) {
             checkout_check = matches!(layer.layer(), Layer::Project | Layer::Local);
         }
         merge(&mut saved, &values);
