@@ -211,6 +211,10 @@ impl CatalogIndexer for EnvelopeOnly {
 pub struct ModelIndexer;
 
 impl CatalogIndexer for ModelIndexer {
+    #[expect(
+        clippy::match_same_arms,
+        reason = "each arm's comment says why its kinds record no facts"
+    )]
     fn facts(&self, event: &StoredEvent) -> Result<Vec<CatalogFact>, IndexError> {
         let event = match JournalEvent::<Payload>::from_raw(event.to_raw()?)? {
             JournalEvent::Known(event) => event,
@@ -255,7 +259,58 @@ impl CatalogIndexer for ModelIndexer {
                     .into_iter()
                     .collect()
             }
-            _ => Vec::new(),
+            // Every other kind is listed, so a new kind does not compile
+            // until it is placed. Each records only the `caused_by`
+            // citations that follow.
+            //
+            // Configuration, policy and live controls say how the session
+            // runs, not what it is or what it links to.
+            Payload::ConfigApplied(_)
+            | Payload::PolicySelected(_)
+            | Payload::ControlChanged(_)
+            | Payload::GrantGiven(_)
+            | Payload::GrantRevoked(_)
+            | Payload::CancellationRequested(_) => Vec::new(),
+            // A disposition settles a message whose sender `message.received`
+            // already linked.
+            Payload::MessageDispositionRecorded(_) => Vec::new(),
+            // Epochs, snapshots, workspace references, pressure measurements
+            // and invocations record the session's own context, workspace and
+            // model calls.
+            Payload::EpochStarted(_)
+            | Payload::SnapshotRecorded(_)
+            | Payload::WorkspaceRefRecorded(_)
+            | Payload::PressureMeasured(_)
+            | Payload::InvocationPrepared(_)
+            | Payload::InvocationDispatched(_)
+            | Payload::InvocationCompleted(_)
+            | Payload::InvocationFailed(_) => Vec::new(),
+            // Operations track tool work inside the session. One transferred
+            // to another session is linked by the recipient's
+            // `operation.adopted`, which cites the donor's event.
+            Payload::OperationRequested(_)
+            | Payload::OperationStarted(_)
+            | Payload::OperationCompleted(_)
+            | Payload::OperationFailed(_)
+            | Payload::OperationCancellationRequested(_)
+            | Payload::OperationCancelled(_)
+            | Payload::OperationOutcomeUnknown(_)
+            | Payload::OperationTransferred(_)
+            | Payload::OperationAdopted(_) => Vec::new(),
+            // Scope records carry no session-level facts: proposals,
+            // verdicts, signals and transitions change the session's own
+            // scopes and context.
+            Payload::ProposalRecorded(_)
+            | Payload::VerdictRecorded(_)
+            | Payload::SignalRaised(_)
+            | Payload::SignalResolved(_)
+            | Payload::ContextTransitionCommitted(_) => Vec::new(),
+            // Notes, learned rules and exports record what the work produced,
+            // not facts about the session.
+            Payload::NoteRecorded(_)
+            | Payload::RuleCandidateRecorded(_)
+            | Payload::RulePromoted(_)
+            | Payload::ExportRecorded(_) => Vec::new(),
         };
         let mut cited: Vec<SessionId> = Vec::new();
         for EventRef { session_id, .. } in &event.caused_by {
