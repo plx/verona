@@ -54,11 +54,8 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     match &args.action {
         Action::List => write_list(out, registry.list(), args.json)?,
         Action::Invoke { name, arguments } => {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
             let result =
-                runtime.block_on(registry.invoke(name, arguments, &arguments.join(" ")))?;
+                crate::runtime::one_shot(registry.invoke(name, arguments, &arguments.join(" ")))??;
             if args.json {
                 serde_json::to_writer(&mut *out, &result)?;
                 writeln!(out)?;

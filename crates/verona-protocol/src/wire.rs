@@ -42,6 +42,10 @@
 //!
 //! Valid JSON-RPC notifications receive no reply. A batch's command replies
 //! form a single array, and event notifications remain separate frames.
+//! Requests in a batch apply in order, so a request can name the session that
+//! an earlier `session/start_session` or `session/resume_session` in the same
+//! batch opened. Other frames and event notifications continue while a session
+//! opens. A later frame can name the session once the open's reply arrives.
 //! Malformed JSON receives a parse error. An invalid UTF-8 frame or input
 //! longer than [`MAX_FRAME_LEN`] receives an error and closes the connection.
 //!
@@ -223,6 +227,7 @@ impl<S: std::fmt::Debug> std::fmt::Debug for Subscription<S> {
 }
 
 /// The engine operations used by a local wire connection.
+#[async_trait]
 pub trait WireEngine: Send + Sync {
     /// The host's handle to a session opened on this connection.
     type Session: WireSession;
@@ -237,10 +242,13 @@ pub trait WireEngine: Send + Sync {
 
     /// Starts a session, reattaches a repeated start, or resumes a session.
     ///
+    /// The connection keeps serving other frames and subscription feeds while
+    /// this runs. Later requests in the same batch wait for it.
+    ///
     /// # Errors
     ///
     /// Returns the original correlated engine rejection.
-    fn open(&self, command: ClientCommand) -> Result<Self::Session, Rejection>;
+    async fn open(&self, command: ClientCommand) -> Result<Self::Session, Rejection>;
 
     /// Subscribes to a running writer or replays the project journal without opening one.
     ///

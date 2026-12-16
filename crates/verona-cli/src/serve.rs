@@ -8,11 +8,10 @@ use crate::{
     settings,
 };
 use anyhow::{Context, Result};
+use async_trait::async_trait;
 use clap::Args;
-use std::{
-    path::PathBuf,
-    sync::{Arc, OnceLock},
-};
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::OnceCell;
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_core::api::{Engine, SessionHandle};
 use verona_protocol::{
@@ -55,12 +54,9 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
             ..RunArgs::default()
         },
         logging: logging.clone(),
-        engine: OnceLock::new(),
+        engine: OnceCell::new(),
     });
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(async {
+    crate::runtime::serve(async {
         let stop = stop_signal()?;
         let result = if let Some(path) = &args.socket {
             listen(&host, path, stop).await
@@ -86,33 +82,39 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
                 .await
                 .map_err(|err| anyhow::anyhow!("{}", err.message))?;
         }
+        // Connection tasks have ended and `suspend` settled the session
+        // writers, as `runtime::serve` requires before it stops the runtime.
         result.context("serving session protocol")
-    });
-    // Tokio's stdio worker may still be blocked on an open input pipe after
-    // a signal. All session writers and socket connection tasks are settled.
-    runtime.shutdown_background();
-    result
+    })?
 }
 
 struct Host {
     project: PathBuf,
     args: RunArgs,
     logging: LoggingArgs,
-    engine: OnceLock<Result<Engine, String>>,
+    /// Built by the first request that opens a writer. A failed build is kept,
+    /// so later opens report the same error.
+    engine: OnceCell<Result<Engine, String>>,
 }
 
 impl Host {
-    fn engine(&self) -> Result<&Engine, ErrorInfo> {
+    /// Builds the engine on first use. Concurrent first opens wait for one
+    /// build. If the open running the build is cancelled, for example because
+    /// its client disconnected, the next waiting open builds it again.
+    async fn engine(&self) -> Result<&Engine, ErrorInfo> {
         self.engine
-            .get_or_init(|| {
+            .get_or_init(|| async {
                 crate::run::server_engine(&self.args, &self.logging)
+                    .await
                     .map_err(|err| format!("{err:#}"))
             })
+            .await
             .as_ref()
             .map_err(|message| ErrorInfo::new(ErrorKind::Internal, message.clone()))
     }
 }
 
+#[async_trait]
 impl WireEngine for Host {
     type Session = SessionHandle;
 
@@ -124,8 +126,8 @@ impl WireEngine for Host {
         true
     }
 
-    fn open(&self, command: ClientCommand) -> Result<Self::Session, Rejection> {
-        let engine = self.engine().map_err(|error| {
+    async fn open(&self, command: ClientCommand) -> Result<Self::Session, Rejection> {
+        let engine = self.engine().await.map_err(|error| {
             Rejection::new(command.id.clone(), command.command.session(), error)
         })?;
         engine.open(command)

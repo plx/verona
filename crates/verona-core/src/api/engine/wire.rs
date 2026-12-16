@@ -16,6 +16,7 @@ use verona_protocol::{
 
 use super::{Engine, SessionHandle};
 
+#[async_trait]
 impl WireEngine for Engine {
     type Session = SessionHandle;
 
@@ -27,7 +28,7 @@ impl WireEngine for Engine {
         self.builder.interactive
     }
 
-    fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
+    async fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
         self.open(command)
     }
 

@@ -244,10 +244,7 @@ pub(crate) fn run(args: &Args, out: &mut impl Write) -> Result<Exit> {
         if !pending.is_empty() {
             let worker = Worker::new(limits, &pending, &log)?;
             log.start(&plan, &freeze, &limits)?;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            exit = runtime.block_on(drive(worker, pending, &mut log, &freeze, limits))?;
+            exit = crate::runtime::one_shot(drive(worker, pending, &mut log, &freeze, limits))??;
         }
     }
     let result = report(&corpus, &plan, &log.records, args.confirm.as_deref(), sweep)?;

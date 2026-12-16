@@ -52,12 +52,11 @@ pub(super) async fn engine(
     Ok((builder.build(), opening, structured))
 }
 
-pub(crate) fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
-    // The synchronous wire open callback runs on serve's multithreaded runtime.
-    // Yield its worker while an external server completes its handshake.
-    let (builder, _, _) = tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(builder(args, logging, None, true))
-    })?;
+/// Builds the engine that `verona serve` opens writers with. The server awaits
+/// it rather than blocking a thread, so it keeps handling its stop signal and
+/// other requests while configured MCP servers complete their handshakes.
+pub(crate) async fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
+    let (builder, _, _) = builder(args, logging, None, true).await?;
     Ok(builder.interactive_approvals().build())
 }
 

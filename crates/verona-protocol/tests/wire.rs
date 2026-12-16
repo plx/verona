@@ -15,12 +15,13 @@ use verona_protocol::{
 
 #[derive(Clone)]
 struct Example;
+#[async_trait]
 impl WireEngine for Example {
     type Session = Self;
     fn interactive_approvals(&self) -> bool {
         false
     }
-    fn open(&self, _: ClientCommand) -> Result<Self, Rejection> {
+    async fn open(&self, _: ClientCommand) -> Result<Self, Rejection> {
         Ok(Self)
     }
     fn subscribe(&self, request: Subscribe, _: bool) -> Result<Subscription<Self>, ErrorInfo> {
@@ -242,12 +243,13 @@ async fn a_subscription_read_error_closes_that_feed_and_keeps_the_connection_ava
 #[derive(Clone)]
 struct Queued(std::sync::Arc<tokio::sync::Semaphore>);
 
+#[async_trait]
 impl WireEngine for Queued {
     type Session = Self;
     fn interactive_approvals(&self) -> bool {
         false
     }
-    fn open(&self, _: ClientCommand) -> Result<Self, Rejection> {
+    async fn open(&self, _: ClientCommand) -> Result<Self, Rejection> {
         Ok(self.clone())
     }
     fn subscribe(
@@ -318,4 +320,110 @@ async fn a_batch_of_pending_requests_leaves_capacity_for_an_interrupt() {
             .iter()
             .all(|err| err["code"] == jsonrpsee::types::ErrorCode::ServerIsBusy.code())
     );
+}
+
+/// Opens a session only after the test adds a permit.
+struct Gated(std::sync::Arc<tokio::sync::Semaphore>);
+
+#[async_trait]
+impl WireEngine for Gated {
+    type Session = Example;
+    fn interactive_approvals(&self) -> bool {
+        false
+    }
+    async fn open(&self, _: ClientCommand) -> Result<Example, Rejection> {
+        self.0.acquire().await.expect("open gate").forget();
+        Ok(Example)
+    }
+    fn subscribe(
+        &self,
+        request: Subscribe,
+        approvals: bool,
+    ) -> Result<Subscription<Example>, ErrorInfo> {
+        Example.subscribe(request, approvals)
+    }
+}
+
+#[tokio::test]
+async fn an_opening_session_holds_back_its_batch_and_not_other_frames() {
+    use tokio::io::AsyncBufReadExt;
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let engine = Gated(gate.clone());
+    let session = Example.id();
+    let (client, server) = tokio::io::duplex(4096);
+    let (incoming, outgoing) = tokio::io::split(server);
+    let host = wire::serve(&engine, incoming, outgoing);
+    let talk = async {
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = tokio::io::BufReader::new(read).lines();
+        let init = request("init", "initialize", json!({"version":1}));
+        let batch = json!([
+            request(
+                "open",
+                "session/start_session",
+                json!({"command_id":"open"})
+            ),
+            request(
+                "after",
+                "session/send_message",
+                json!({"command_id":"after","session":session,"content":[]}),
+            ),
+        ]);
+        let other = request("other", "session/unsubscribe", json!({"session":session}));
+        write
+            .write_all(format!("{init}\n{batch}\n{other}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut next = async || -> Value {
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap()
+        };
+        assert_eq!(next().await["id"], "init");
+        // The later frame is answered while the batch waits for its open.
+        assert_eq!(next().await["id"], "other");
+        gate.add_permits(1);
+        let replies = next().await;
+        assert_eq!(replies[0]["id"], "open");
+        assert_eq!(replies[0]["result"]["session"], json!(session));
+        // The writer, not the connection, rejected the message, so the request
+        // after the open found the session it attached.
+        assert_eq!(replies[1]["id"], "after");
+        assert_eq!(replies[1]["error"]["message"], "fixture rejection");
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(host, talk)
+    })
+    .await
+    .expect("the connection keeps serving while a session opens");
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn closing_the_input_still_answers_a_session_that_is_opening() {
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let engine = Gated(gate.clone());
+    let (client, server) = tokio::io::duplex(4096);
+    let (mut input, mut output) = tokio::io::split(client);
+    let (incoming, outgoing) = tokio::io::split(server);
+    let mut host = std::pin::pin!(wire::serve(&engine, incoming, outgoing));
+    let frames = format!(
+        "{}\n{}\n",
+        request(1, "initialize", json!({"version":1})),
+        request(2, "session/start_session", json!({"command_id":"open"})),
+    );
+    output.write_all(frames.as_bytes()).await.unwrap();
+    output.shutdown().await.unwrap();
+    let waiting = tokio::time::timeout(std::time::Duration::from_millis(100), &mut host).await;
+    assert!(waiting.is_err(), "the server waits for the open");
+    gate.add_permits(1);
+    host.await.unwrap();
+    let mut received = Vec::new();
+    input.read_to_end(&mut received).await.unwrap();
+    let replies: Vec<Value> = received
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[1]["id"], 2);
+    assert_eq!(replies[1]["result"]["session"], json!(Example.id()));
 }
