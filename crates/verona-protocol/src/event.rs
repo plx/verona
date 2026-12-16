@@ -88,7 +88,7 @@ use verona_model::id::{
 };
 use verona_model::scope::ClosureDisposition;
 
-use crate::command::{ApprovalAnswer, CommandId, Control, Effort, InputPart, RememberScope};
+use crate::command::{CommandId, Control, Effort, InputPart};
 
 /// Defines a string newtype for an id the protocol carries but does not
 /// generate, such as one a client or a provider chose.
@@ -1058,125 +1058,6 @@ pub struct FileDiff {
     pub path: String,
     /// The change in unified diff format.
     pub unified: String,
-}
-
-/// The question a client puts to a person about one tool call.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ApprovalRequest {
-    /// The request's id. The answer names it.
-    pub approval: ApprovalId,
-    /// The operation the call runs as.
-    #[cfg_attr(test, ts(as = "String"))]
-    #[schemars(with = "OperationIdSchema")]
-    pub operation: OperationId,
-    /// The tool's full name.
-    pub tool: String,
-    /// What the call does, in brief: its command line, the paths it touches,
-    /// or its arguments as compact JSON.
-    pub summary: String,
-    /// Why the harness asked.
-    pub reason: ApprovalReason,
-    /// The harness's explanation, such as
-    /// ``ask: no rule matched and `Bash` is not read-only``.
-    pub explanation: String,
-    /// The allow rule that remembering the approval would add, in rule
-    /// syntax, such as `allow Bash(command "cargo test")`. When absent, no
-    /// rule could cover exactly this call, so a client should offer only
-    /// allowing once and denying.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suggested_rule: Option<String>,
-}
-
-/// Why the harness asked for approval.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum ApprovalReason {
-    /// An ask rule matched the call.
-    Rule {
-        /// The rule, in rule syntax.
-        rule: String,
-        /// The configuration layer the rule came from.
-        layer: RuleLayer,
-    },
-    /// No rule matched, and the tool is not read-only.
-    NotReadOnly,
-}
-
-/// The configuration layer a permission rule came from, spelled as in
-/// configuration.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-#[non_exhaustive]
-pub enum RuleLayer {
-    /// Policy set by an administrator.
-    Managed,
-    /// Rules given on the command line for one run.
-    Flags,
-    /// Rules remembered from approvals in this session.
-    Session,
-    /// The project's local, uncommitted configuration, for one checkout.
-    Local,
-    /// The person's own configuration for this project, kept outside it and
-    /// shared by every worktree of it.
-    Personal,
-    /// The project's shared configuration.
-    Project,
-    /// The user's own configuration.
-    User,
-    /// Rules Verona ships with.
-    Builtin,
-}
-
-/// The settled answer to an approval request.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ApprovalResolution {
-    /// The request's id.
-    pub approval: ApprovalId,
-    /// The answer that applies. A fallback denial carries a message saying
-    /// why no one answered.
-    pub answer: ApprovalAnswer,
-    /// Who answered.
-    pub source: ApprovalSource,
-    /// The rule added because the person chose to remember, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remembered: Option<RememberedRule>,
-}
-
-/// Who settled an approval request.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum ApprovalSource {
-    /// A person answered through a client.
-    Person,
-    /// No client can answer approvals, so the configured fallback applied.
-    Headless,
-    /// No one answered in time, so the configured fallback applied.
-    TimedOut {
-        /// The timeout that passed, in milliseconds.
-        after_ms: u64,
-    },
-    /// The client could not ask anyone, so the configured fallback applied.
-    Unavailable {
-        /// The client's reason.
-        reason: String,
-    },
-}
-
-/// A rule added because a person chose to remember an approval.
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RememberedRule {
-    /// Where the rule is kept.
-    pub scope: RememberScope,
-    /// The allow rule, in rule syntax.
-    pub rule: String,
 }
 
 /// How a scope attempt ended (spec 6.1). This describes execution and
