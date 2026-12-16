@@ -11,9 +11,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `std::fs` on a path the model gave. Only `glob`, `list` and `grep` walk
   host files, after `Environment::has_host_files`.
 - `FileKind` is `verona-exec`'s. Today `file_kind`
-  (`crates/verona-tools-fs/src/list.rs`) copies it (#757), and `FileChange`
-  (`crates/verona-tools-fs/src/watch.rs`) duplicates the one in
-  `verona-prompt` (#777).
+  (`crates/verona-tools-fs/src/list.rs`) copies it (#757).
+- Owns `FileChange` (`crates/verona-tools-fs/src/watch.rs`), which
+  `verona-prompt` notices carry. Its snake_case names are model-visible
+  text: keep them byte-identical.
 
 ## Rules
 

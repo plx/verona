@@ -6,7 +6,7 @@
 //!
 //! 1. [`lower`](ProviderAdapter::lower) a [`CanonicalRequest`] into a
 //!    [`LoweredRequest`]: the exact body bytes it will send, a [`SourceMap`]
-//!    from parts of the body back to the request's [`SourceRef`]s, and a
+//!    from parts of the body back to the request's [`RequestSourceRef`]s, and a
 //!    record of every material change it made on the way ([`Transformation`]),
 //!    such as truncation or provider-bound content it did not replay. Lowering
 //!    does no I/O.
@@ -127,7 +127,7 @@ use tokio::sync::watch;
 
 use crate::error::{LowerError, ProviderError};
 use crate::event::ProviderEvent;
-use crate::request::{CanonicalRequest, ModelId, SourceRef};
+use crate::request::{CanonicalRequest, ModelId, RequestSourceRef};
 
 /// The stream [`ProviderAdapter::stream`] returns.
 pub type ProviderStream = BoxStream<'static, Result<ProviderEvent, ProviderError>>;
@@ -156,7 +156,7 @@ pub trait ProviderAdapter: Send + Sync + fmt::Debug {
     /// Lowering is deterministic and does no I/O. It validates the request
     /// ([`CanonicalRequest::validate`] plus the provider's own rules), omits
     /// provider-bound blocks it may not replay, maps every part of the body
-    /// it produced back to a [`SourceRef`], and records every material change
+    /// it produced back to a [`RequestSourceRef`], and records every material change
     /// in [`LoweredRequest::transformations`]. It never truncates or drops
     /// content silently.
     ///
@@ -300,8 +300,11 @@ impl LoweredRequest {
     /// meant for adapter tests: a non-empty result means content went missing
     /// without a record.
     #[must_use]
-    pub fn unaccounted_sources<'a>(&self, request: &'a CanonicalRequest) -> Vec<&'a SourceRef> {
-        let accounted: BTreeSet<&SourceRef> = self
+    pub fn unaccounted_sources<'a>(
+        &self,
+        request: &'a CanonicalRequest,
+    ) -> Vec<&'a RequestSourceRef> {
+        let accounted: BTreeSet<&RequestSourceRef> = self
             .source_map
             .mappings()
             .iter()
@@ -318,7 +321,7 @@ impl LoweredRequest {
 /// Maps parts of a lowered body back to the request elements they came from.
 ///
 /// Each mapping names a location in the body by JSON Pointer (RFC 6901), such
-/// as `/messages/3/content/1`, and the [`SourceRef`] (and block, when the
+/// as `/messages/3/content/1`, and the [`RequestSourceRef`] (and block, when the
 /// mapping is for one block of an item) it came from. An element may map to
 /// several locations, and one location may hold blocks from several
 /// elements, each mapped separately.
@@ -337,7 +340,12 @@ impl SourceMap {
 
     /// Record that the body at `pointer` came from `source`, or from block
     /// `block` of it.
-    pub fn push(&mut self, pointer: impl Into<String>, source: SourceRef, block: Option<usize>) {
+    pub fn push(
+        &mut self,
+        pointer: impl Into<String>,
+        source: RequestSourceRef,
+        block: Option<usize>,
+    ) {
         self.mappings.push(SourceMapping {
             pointer: pointer.into(),
             source,
@@ -377,7 +385,10 @@ impl SourceMap {
     }
 
     /// Every mapping from `source`, in the order recorded.
-    pub fn locate<'a>(&'a self, source: &'a SourceRef) -> impl Iterator<Item = &'a SourceMapping> {
+    pub fn locate<'a>(
+        &'a self,
+        source: &'a RequestSourceRef,
+    ) -> impl Iterator<Item = &'a SourceMapping> {
         self.mappings
             .iter()
             .filter(move |mapping| &mapping.source == source)
@@ -390,7 +401,7 @@ pub struct SourceMapping {
     /// A JSON Pointer into the lowered body.
     pub pointer: String,
     /// The element the body part came from.
-    pub source: SourceRef,
+    pub source: RequestSourceRef,
     /// The block within that element's item, when the part is one block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<usize>,
@@ -403,7 +414,7 @@ pub struct SourceMapping {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transformation {
     /// The element that was changed.
-    pub source: SourceRef,
+    pub source: RequestSourceRef,
     /// The block within that element's item, when only one block changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block: Option<usize>,
@@ -645,7 +656,7 @@ mod tests {
             Some("e3")
         );
         assert!(map.resolve("/messages/9").is_none());
-        let e2 = SourceRef::new("e2");
+        let e2 = RequestSourceRef::new("e2");
         let pointers: Vec<_> = map.locate(&e2).map(|m| m.pointer.as_str()).collect();
         assert_eq!(pointers, ["/messages/1/content/0", "/messages/2/content/0"]);
 
@@ -676,7 +687,7 @@ mod tests {
         });
         assert_eq!(
             lowered.unaccounted_sources(&request),
-            [&SourceRef::new("e2")]
+            [&RequestSourceRef::new("e2")]
         );
     }
 

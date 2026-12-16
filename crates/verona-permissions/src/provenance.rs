@@ -99,7 +99,6 @@ mod tests {
     use super::*;
     use crate::{
         matcher::{Matcher, MatcherError, PathBases, ToolInfo},
-        mode::Mode,
         rule::{Effect, Layer, Rule, RuleSet, ToolSelector},
     };
     use proptest::prelude::*;
@@ -108,6 +107,7 @@ mod tests {
         DocumentBlock, MediaSource, ServerToolResultBlock, ToolResultBlock,
     };
     use verona_content::item::Role;
+    use verona_types::PermissionMode;
 
     #[test]
     fn structural_sources_survive_serialization_and_native_data_stays_intact() {
@@ -167,7 +167,7 @@ mod tests {
         #[test]
         fn conditional_rules_only_tighten_and_never_trust_the_output_text(
             text in ".{0,72}", read_only in any::<bool>(), denied in any::<bool>(),
-            mode in prop::sample::select(Mode::ALL.to_vec()),
+            mode in prop::sample::select(PermissionMode::ALL.to_vec()),
             baseline in prop::option::of(prop::sample::select(vec![Effect::Allow, Effect::Ask, Effect::Deny])),
         ) {
             let user = Item::text(Role::User, format!("{TOOL_NOTICE}{text}"));

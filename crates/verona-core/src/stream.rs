@@ -14,7 +14,6 @@ use verona_protocol::event::{
 };
 use verona_provider::error::ProviderError;
 use verona_provider::event::{self, DecodedResponse, Delta, ProviderEvent};
-use verona_provider::request::ReasoningEffort;
 
 use crate::r#loop::InvocationFailure;
 use crate::prepare::PreparedInvocation;
@@ -156,15 +155,7 @@ pub(crate) fn started(
         role: resolution.role.to_string(),
         provider: resolution.provider.to_string(),
         model: prepared.lowered.model.to_string(),
-        effort: effort.map(|effort| match effort {
-            ReasoningEffort::None => Effort::None,
-            ReasoningEffort::Minimal => Effort::Minimal,
-            ReasoningEffort::Low => Effort::Low,
-            ReasoningEffort::Medium => Effort::Medium,
-            ReasoningEffort::High => Effort::High,
-            ReasoningEffort::Xhigh => Effort::Xhigh,
-            ReasoningEffort::Max => Effort::Max,
-        }),
+        effort: effort.map(Effort::from),
     }
 }
 

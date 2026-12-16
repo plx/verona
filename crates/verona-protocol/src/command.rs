@@ -307,6 +307,10 @@ pub enum Control {
 
 /// How much reasoning effort to ask of a model. A provider adapter maps each
 /// level to the nearest one its API supports.
+// The client protocol's mirror of `verona_types::ReasoningEffort`, kept
+// here so that its JSON Schema and TypeScript binding are generated with
+// the protocol. The two convert with `From`, level for level. This note is not
+// a doc comment because the schema's description comes from those.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
@@ -329,10 +333,43 @@ pub enum Effort {
     Max,
 }
 
+impl From<verona_types::ReasoningEffort> for Effort {
+    fn from(effort: verona_types::ReasoningEffort) -> Self {
+        use verona_types::ReasoningEffort as Shared;
+        match effort {
+            Shared::None => Self::None,
+            Shared::Minimal => Self::Minimal,
+            Shared::Low => Self::Low,
+            Shared::Medium => Self::Medium,
+            Shared::High => Self::High,
+            Shared::Xhigh => Self::Xhigh,
+            Shared::Max => Self::Max,
+        }
+    }
+}
+
+impl From<Effort> for verona_types::ReasoningEffort {
+    fn from(effort: Effort) -> Self {
+        match effort {
+            Effort::None => Self::None,
+            Effort::Minimal => Self::Minimal,
+            Effort::Low => Self::Low,
+            Effort::Medium => Self::Medium,
+            Effort::High => Self::High,
+            Effort::Xhigh => Self::Xhigh,
+            Effort::Max => Self::Max,
+        }
+    }
+}
+
 /// How permissive a session is for tool calls that no rule settles.
 ///
 /// Modes are spelled as in configuration: `default`, `accept-edits`, `plan`
 /// and `bypass`.
+// The client protocol's mirror of `verona_types::PermissionMode`, kept
+// here so that its JSON Schema and TypeScript binding are generated with
+// the protocol. The two convert with `From`, mode for mode. This note is not
+// a doc comment because the schema's description comes from those.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -350,14 +387,35 @@ pub enum PermissionMode {
 }
 
 impl PermissionMode {
-    /// The more restrictive of a requested mode and a host or parent ceiling.
+    /// The more restrictive of a requested mode and a host or parent ceiling,
+    /// as [`verona_types::PermissionMode::limited_by`] decides.
     #[must_use]
-    pub const fn limited_by(self, ceiling: Self) -> Self {
-        match (self, ceiling) {
-            (Self::Plan, _) | (_, Self::Plan) => Self::Plan,
-            (Self::Default, _) | (_, Self::Default) => Self::Default,
-            (Self::AcceptEdits, _) | (_, Self::AcceptEdits) => Self::AcceptEdits,
-            (Self::Bypass, Self::Bypass) => Self::Bypass,
+    pub fn limited_by(self, ceiling: Self) -> Self {
+        verona_types::PermissionMode::from(self)
+            .limited_by(ceiling.into())
+            .into()
+    }
+}
+
+impl From<verona_types::PermissionMode> for PermissionMode {
+    fn from(mode: verona_types::PermissionMode) -> Self {
+        use verona_types::PermissionMode as Shared;
+        match mode {
+            Shared::Default => Self::Default,
+            Shared::AcceptEdits => Self::AcceptEdits,
+            Shared::Plan => Self::Plan,
+            Shared::Bypass => Self::Bypass,
+        }
+    }
+}
+
+impl From<PermissionMode> for verona_types::PermissionMode {
+    fn from(mode: PermissionMode) -> Self {
+        match mode {
+            PermissionMode::Default => Self::Default,
+            PermissionMode::AcceptEdits => Self::AcceptEdits,
+            PermissionMode::Plan => Self::Plan,
+            PermissionMode::Bypass => Self::Bypass,
         }
     }
 }
@@ -682,5 +740,35 @@ mod tests {
         let json = json!({"id": "cmd-1", "command": {"type": "reboot"}});
         assert!(serde_json::from_value::<ClientCommand>(json.clone()).is_err());
         assert!(!jsonschema::is_valid(&command_schema(), &json));
+    }
+
+    #[test]
+    fn effort_converts_level_for_level_with_the_same_wire_name() {
+        for shared in verona_types::ReasoningEffort::ALL {
+            let mirror = Effort::from(shared);
+            assert_eq!(verona_types::ReasoningEffort::from(mirror), shared);
+            assert_eq!(
+                serde_json::to_value(mirror).unwrap(),
+                serde_json::to_value(shared).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn permission_mode_converts_mode_for_mode_with_the_same_wire_name() {
+        for shared in verona_types::PermissionMode::ALL {
+            let mirror = PermissionMode::from(shared);
+            assert_eq!(verona_types::PermissionMode::from(mirror), shared);
+            assert_eq!(
+                serde_json::to_value(mirror).unwrap(),
+                serde_json::to_value(shared).unwrap()
+            );
+            for ceiling in verona_types::PermissionMode::ALL {
+                assert_eq!(
+                    mirror.limited_by(ceiling.into()),
+                    PermissionMode::from(shared.limited_by(ceiling))
+                );
+            }
+        }
     }
 }

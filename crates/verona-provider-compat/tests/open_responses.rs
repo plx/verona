@@ -11,11 +11,10 @@ use verona_provider::{
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    request::{
-        CanonicalRequest, ReasoningControls, ReasoningEffort, RequestItem, ToolDefinition, ToolLoad,
-    },
+    request::{CanonicalRequest, ReasoningControls, RequestItem, ToolDefinition, ToolLoad},
 };
 use verona_provider_compat::responses::{Feature, OpenResponsesClient};
+use verona_types::ReasoningEffort;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},

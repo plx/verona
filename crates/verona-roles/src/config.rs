@@ -437,7 +437,8 @@ mod tests {
     use verona_config::layer::{Layer, LayerData};
 
     use super::*;
-    use crate::prefs::{Effort, ModelId};
+    use crate::prefs::ModelId;
+    use verona_types::ReasoningEffort;
 
     fn layer(layer: Layer, name: &str, text: &str) -> LayerData {
         LayerData::from_toml(layer, name, text).expect("test TOML parses")
@@ -475,7 +476,7 @@ mod tests {
         let pref =
             &roles.input.providers[&ProviderId::from("anthropic")].roles[&RoleId::from("main")];
         assert_eq!(pref.model, ModelId::from("big"));
-        assert_eq!(pref.effort, Some(Effort::High));
+        assert_eq!(pref.effort, Some(ReasoningEffort::High));
         assert!(roles.warnings.is_empty(), "{:?}", roles.warnings);
     }
 

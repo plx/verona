@@ -10,7 +10,8 @@ use verona_permissions::{
 };
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
-use super::{AgentLoop, Mode, stricter};
+use super::{AgentLoop, stricter};
+use verona_types::PermissionMode;
 
 pub(super) struct Arguments {
     pub args: Value,
@@ -25,7 +26,7 @@ fn evaluate(
     matcher: &Matcher,
     paths: Option<&Arc<PathPolicy>>,
     env: Option<&SharedEnvironment>,
-    mode: Mode,
+    mode: PermissionMode,
 ) -> Arguments {
     let checked = || -> Result<_, String> {
         let env = env.ok_or("patch requires a configured execution environment")?;
@@ -103,7 +104,7 @@ impl AgentLoop {
         matcher: &Matcher,
         paths: Option<&Arc<PathPolicy>>,
         env: Option<&SharedEnvironment>,
-        mode: Mode,
+        mode: PermissionMode,
     ) -> Arguments {
         if call.name == "apply_patch"
             && self

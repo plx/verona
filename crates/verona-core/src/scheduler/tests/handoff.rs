@@ -172,7 +172,10 @@ async fn headless_timeout_and_explicit_denial_cannot_promote_a_plan() {
         let result = recorded(&agent, outcome.operations[1]);
         assert_eq!(result["is_error"], true);
         assert!(result.get("denial").is_some());
-        assert_eq!(agent.permission_mode().unwrap(), Mode::Plan);
+        assert_eq!(
+            agent.permission_mode().unwrap(),
+            verona_types::PermissionMode::Plan
+        );
     }
 }
 
@@ -196,7 +199,10 @@ async fn no_review_for_absent_invalid_denied_or_premature_submissions() {
     }
     assert!(!dir.path().join("sibling").exists());
     assert!(review.requests.lock().unwrap().is_empty());
-    assert_eq!(agent.permission_mode().unwrap(), Mode::Plan);
+    assert_eq!(
+        agent.permission_mode().unwrap(),
+        verona_types::PermissionMode::Plan
+    );
     for denied in [true, false] {
         let (mut agent, _dir) = planning(
             Script::new()
@@ -255,7 +261,10 @@ async fn interruption_or_a_repeated_plan_control_supersedes_a_pending_answer() {
             }
         });
         let run = run.unwrap();
-        assert_eq!(agent.permission_mode().unwrap(), Mode::Plan);
+        assert_eq!(
+            agent.permission_mode().unwrap(),
+            verona_types::PermissionMode::Plan
+        );
         if interrupt {
             assert_eq!(run.stop, LoopStop::Interrupted);
         } else {
@@ -298,5 +307,8 @@ async fn older_epochs_cannot_invoke_a_new_plan_handoff() {
     let run = agent.run().await.unwrap();
     assert_eq!(recorded(&agent, run.operations[1])["is_error"], true);
     assert!(review.requests.lock().unwrap().is_empty());
-    assert_eq!(agent.permission_mode().unwrap(), Mode::Plan);
+    assert_eq!(
+        agent.permission_mode().unwrap(),
+        verona_types::PermissionMode::Plan
+    );
 }

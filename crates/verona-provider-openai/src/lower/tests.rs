@@ -5,7 +5,8 @@ use verona_content::block::{
     ImageBlock, OpaqueBlock, ProviderBinding, ReasoningBlock, ToolCallBlock,
 };
 use verona_content::item::{Item, Role};
-use verona_provider::request::{ReasoningControls, ReasoningEffort, SystemBlock, ToolDefinition};
+use verona_provider::request::{ReasoningControls, SystemBlock, ToolDefinition};
+use verona_types::ReasoningEffort;
 
 fn base() -> CanonicalRequest {
     CanonicalRequest::new("fixture-model")
@@ -197,7 +198,10 @@ fn reasoning() -> ReasoningBlock {
 fn checked(r: &CanonicalRequest) -> (LoweredRequest, Value) {
     let frozen = lower(r).unwrap();
     let body = serde_json::from_slice::<Value>(&frozen.body).unwrap();
-    assert_eq!(frozen.unaccounted_sources(r), Vec::<&SourceRef>::new());
+    assert_eq!(
+        frozen.unaccounted_sources(r),
+        Vec::<&RequestSourceRef>::new()
+    );
     for mapping in frozen.source_map.mappings() {
         assert!(body.pointer(&mapping.pointer).is_some(), "{mapping:?}");
         assert_eq!(frozen.source_map.resolve(&mapping.pointer), Some(mapping));

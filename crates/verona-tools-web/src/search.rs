@@ -15,7 +15,7 @@ use url::{Host, Url};
 use verona_permissions::domain::destination;
 use verona_provider::{
     http::{HttpClient, HttpConfig},
-    request::{CanonicalRequest, ReasoningEffort, ToolSpec},
+    request::{CanonicalRequest, ToolSpec},
 };
 use verona_tools::{
     context::ToolContext,
@@ -23,6 +23,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::ReasoningEffort;
 
 /// The shared name for native and harness web search.
 pub const WEB_SEARCH: &str = "web_search";

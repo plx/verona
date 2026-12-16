@@ -49,9 +49,8 @@ conversions to the client protocol.
   converts from, so a new variant fails to compile rather than at run time:
   `src/stream.rs`, `src/api/transcript.rs`, `src/api/approvals.rs` and the
   permission mode in `src/scheduler.rs`. Today `api/transcript.rs` converts
-  `Rendering`, `Disposition` and reasoning effort through a serde JSON round
-  trip. #758 replaces the `Rendering` one and #777 the effort one; no issue
-  changes `Disposition`. A `ToolContent` variant that a match does not name is
+  `Rendering` and `Disposition` through a serde JSON round trip. #758
+  replaces the `Rendering` one; no issue changes `Disposition`. A `ToolContent` variant that a match does not name is
   dropped by `result_blocks` (`src/loop.rs`) and refused by `output`
   (`src/api/transcript.rs`) (#758).
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))

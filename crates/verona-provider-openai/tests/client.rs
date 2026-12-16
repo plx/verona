@@ -11,10 +11,10 @@ use verona_provider::error::ProviderError;
 use verona_provider::event::{DecodedResponse, ResponseAccumulator, StopReason};
 use verona_provider::http::{HttpClient, HttpConfig, ProxyConfig};
 use verona_provider::request::{
-    CanonicalRequest, ReasoningControls, ReasoningEffort, ReasoningSummary, RequestItem,
-    ToolDefinition,
+    CanonicalRequest, ReasoningControls, ReasoningSummary, RequestItem, ToolDefinition,
 };
 use verona_provider_openai::client::OpenAiClient;
+use verona_types::ReasoningEffort;
 use wiremock::matchers::{body_bytes, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

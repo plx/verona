@@ -15,11 +15,12 @@ use verona_provider::{
     adapter::{CancelToken, Credentials, ProviderAdapter, Secret},
     event::{ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    request::{CanonicalRequest, ReasoningControls, ReasoningEffort, RequestItem},
+    request::{CanonicalRequest, ReasoningControls, RequestItem},
 };
 use verona_provider_anthropic::client::AnthropicClient;
 use verona_provider_compat::gemini::GeminiClient;
 use verona_provider_openai::client::OpenAiClient;
+use verona_types::ReasoningEffort;
 
 use super::{Anthropic, Check, Failure, Gemini, INPUT, Jev, OUTPUT, OpenAi, Provider, Subq};
 

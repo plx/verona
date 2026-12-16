@@ -83,9 +83,10 @@ use verona_content::item::Role as ItemRole;
 use verona_provider::adapter::{AdapterInfo, Change, LoweredRequest, SourceMap, Transformation};
 use verona_provider::error::{LowerError, ProtocolError};
 use verona_provider::request::{
-    CacheBreakpoint, CacheTtl, CanonicalRequest, Provenance, ReasoningControls, ReasoningEffort,
-    ReasoningSummary, RequestItem, SourceRef, ToolChoice, ToolSpec,
+    CacheBreakpoint, CacheTtl, CanonicalRequest, Provenance, ReasoningControls, ReasoningSummary,
+    RequestItem, RequestSourceRef, ToolChoice, ToolSpec,
 };
+use verona_types::ReasoningEffort;
 
 use crate::wire::{
     API_VERSION, CacheControl, Caller, ContentBlockParam, CustomToolParam, Effort, MessageParam,
@@ -195,7 +196,7 @@ pub enum Violation {
     #[error("{model} does not accept a conversation that ends with an assistant turn ({at})")]
     AssistantPrefill {
         /// The last item.
-        at: SourceRef,
+        at: RequestSourceRef,
         /// The model.
         model: String,
     },
@@ -206,7 +207,7 @@ pub enum Violation {
         /// The call the result answers.
         call_id: String,
         /// The item with the result.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A tool call id has characters the API rejects. It accepts ASCII
     /// letters, digits, `_` and `-`.
@@ -215,7 +216,7 @@ pub enum Violation {
         /// The id.
         call_id: String,
         /// The item with the call.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A tool's name is not 1 to 128 ASCII letters, digits, `_` or `-`.
     #[error("tool name {name:?} in {at} is not 1 to 128 ASCII letters, digits, _ or -")]
@@ -223,7 +224,7 @@ pub enum Violation {
         /// The name.
         name: String,
         /// The tool definition.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A native tool definition is not a JSON object.
     #[error("native tool {name} in {at} is not a JSON object")]
@@ -231,13 +232,13 @@ pub enum Violation {
         /// The tool's name.
         name: String,
         /// The tool definition.
-        at: SourceRef,
+        at: RequestSourceRef,
     },
     /// A media input cannot be included at this source.
     #[error("block {block} of {at}: {reason}")]
     Media {
         /// Canonical source of the input.
-        at: SourceRef,
+        at: RequestSourceRef,
         /// Canonical block position, including the containing tool result for nested media.
         block: usize,
         /// The media-specific problem.
@@ -255,7 +256,7 @@ pub enum Violation {
     #[error("block {block} of {at} is {kind}, which this adapter cannot send there")]
     UnsupportedBlock {
         /// The item.
-        at: SourceRef,
+        at: RequestSourceRef,
         /// The block's position in the item.
         block: usize,
         /// The block's kind, as [`ContentBlock::kind`] names it.
@@ -434,7 +435,7 @@ enum Slot {
 
 /// A cache breakpoint waiting to be placed.
 struct Mark<'a> {
-    source: &'a SourceRef,
+    source: &'a RequestSourceRef,
     ttl: CacheTtl,
     slot: Slot,
 }
@@ -581,7 +582,7 @@ impl<'a> Lowering<'a> {
                 limit: media::MAX_REQUEST_BYTES,
             }]));
         }
-        let order: HashMap<&SourceRef, usize> = request
+        let order: HashMap<&RequestSourceRef, usize> = request
             .sources()
             .enumerate()
             .map(|(position, source)| (source, position))
@@ -601,7 +602,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Record a material change to `source` (block `block` of it, if given).
-    fn record(&mut self, source: &SourceRef, block: Option<usize>, change: Change) {
+    fn record(&mut self, source: &RequestSourceRef, block: Option<usize>, change: Change) {
         self.transformations.push(Transformation {
             source: source.clone(),
             block,
@@ -609,7 +610,7 @@ impl<'a> Lowering<'a> {
         });
     }
 
-    fn omit(&mut self, source: &SourceRef, block: Option<usize>, reason: impl Into<String>) {
+    fn omit(&mut self, source: &RequestSourceRef, block: Option<usize>, reason: impl Into<String>) {
         self.record(
             source,
             block,
@@ -990,7 +991,7 @@ impl<'a> Lowering<'a> {
 
     fn lower_text(
         &mut self,
-        source: &SourceRef,
+        source: &RequestSourceRef,
         position: usize,
         text: &TextBlock,
         role: Role,
@@ -1060,7 +1061,7 @@ impl<'a> Lowering<'a> {
 
     fn lower_tool_call(
         &mut self,
-        source: &SourceRef,
+        source: &RequestSourceRef,
         position: usize,
         call: &ToolCallBlock,
     ) -> ContentBlockParam {
@@ -1145,7 +1146,7 @@ impl<'a> Lowering<'a> {
 
     fn lower_server_call(
         &mut self,
-        source: &SourceRef,
+        source: &RequestSourceRef,
         position: usize,
         call: &ServerToolCallBlock,
     ) -> Option<ContentBlockParam> {
@@ -1171,7 +1172,7 @@ impl<'a> Lowering<'a> {
 
     fn lower_server_result(
         &mut self,
-        source: &SourceRef,
+        source: &RequestSourceRef,
         position: usize,
         result: &ServerToolResultBlock,
     ) -> Option<ContentBlockParam> {
@@ -1347,7 +1348,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Queue a cache breakpoint at `slot`.
-    fn mark(&mut self, source: &'a SourceRef, breakpoint: CacheBreakpoint, slot: Slot) {
+    fn mark(&mut self, source: &'a RequestSourceRef, breakpoint: CacheBreakpoint, slot: Slot) {
         self.marks.push(Mark {
             source,
             ttl: breakpoint.ttl,
@@ -1356,7 +1357,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Record a breakpoint that had no block to sit on.
-    fn drop_unplaced(&mut self, source: &SourceRef, breakpoint: Option<CacheBreakpoint>) {
+    fn drop_unplaced(&mut self, source: &RequestSourceRef, breakpoint: Option<CacheBreakpoint>) {
         if breakpoint.is_some() {
             self.drop_breakpoint(
                 source,
@@ -1366,7 +1367,7 @@ impl<'a> Lowering<'a> {
     }
 
     /// Record a requested cache breakpoint that is not sent.
-    fn drop_breakpoint(&mut self, source: &SourceRef, reason: impl Into<String>) {
+    fn drop_breakpoint(&mut self, source: &RequestSourceRef, reason: impl Into<String>) {
         self.record(
             source,
             None,
@@ -1565,7 +1566,7 @@ mod tests {
 
     const MODEL: &str = "claude-opus-5-5";
 
-    fn function_tool(source: &str, name: &str) -> ToolDefinition {
+    fn function_tool(source: impl Into<RequestSourceRef>, name: &str) -> ToolDefinition {
         ToolDefinition::function(
             source,
             name,
@@ -1750,7 +1751,7 @@ mod tests {
         }
         assert_eq!(
             lowered.unaccounted_sources(request),
-            Vec::<&SourceRef>::new()
+            Vec::<&RequestSourceRef>::new()
         );
         lowered
     }

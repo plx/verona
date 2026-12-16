@@ -31,8 +31,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `Usage`, `StopReason` and `ReasoningEffort` come from `verona-provider`;
-  `wire::sdk` is the `async-openai` wire form.
+- `Usage` and `StopReason` come from `verona-provider`, and
+  `ReasoningEffort` from `verona-types`; `wire::sdk` is the `async-openai`
+  wire form.
 
 ## Tests
 

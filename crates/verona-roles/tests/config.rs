@@ -9,9 +9,10 @@ use verona_config::layer::{KeyPath, Layer, Location, Origin};
 use verona_config::load::{ConfigError, Loader, local_file, project_file};
 use verona_roles::config::{RolesConfig, RolesConfigError, load_roles};
 use verona_roles::defaults::{BUILTIN_ROLES, builtin_table};
-use verona_roles::prefs::{Effort, ModelId, ParamValue, ProviderId};
+use verona_roles::prefs::{ModelId, ParamValue, ProviderId};
 use verona_roles::resolve::{ModelInfo, Resolver};
 use verona_roles::role::RoleId;
+use verona_types::ReasoningEffort;
 
 /// A fresh directory under Cargo's per-target temporary directory.
 fn scratch(name: &str) -> PathBuf {
@@ -188,7 +189,7 @@ model = "local-a"
     let anthropic = &input.providers[&provider("anthropic")];
     let main = &anthropic.roles[&role("main")];
     assert_eq!(main.model, ModelId::from("local-a"));
-    assert_eq!(main.effort, Some(Effort::Max));
+    assert_eq!(main.effort, Some(ReasoningEffort::Max));
     assert_eq!(
         anthropic.roles[&role("utility")].model,
         ModelId::from("user-utility")
@@ -198,7 +199,10 @@ model = "local-a"
         Some(ModelId::from("small-a"))
     );
     let openai = &input.providers[&provider("openai")];
-    assert_eq!(openai.roles[&role("reviewer")].effort, Some(Effort::Xhigh));
+    assert_eq!(
+        openai.roles[&role("reviewer")].effort,
+        Some(ReasoningEffort::Xhigh)
+    );
     assert_eq!(openai.roles[&role("main")].model, ModelId::from("large-o"));
 }
 

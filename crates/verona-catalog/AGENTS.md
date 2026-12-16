@@ -33,8 +33,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `ProviderId` and `ModelId` live here until #759 moves them to
   `verona-types`; `Catalog::get` takes both as `&str` until then.
-- `ModelKind` has a twin, `verona-roles`' `RoleKind` (#777). `ModelFamily`
-  is not the tokenizer's `TokenizerFamily`.
+- `ModelKind` is also the kind of model a role needs; `verona-roles`'
+  `RoleKind` is a deprecated alias of it. `ModelFamily` is not the
+  tokenizer's `TokenizerFamily`.
 
 ## Tests
 

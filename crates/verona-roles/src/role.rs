@@ -11,6 +11,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use verona_catalog::model::ModelKind;
+
 use crate::prefs::Params;
 
 /// The name of a role, such as `main`, `summarizer` or a user's own `reviewer`.
@@ -64,30 +66,10 @@ impl Borrow<str> for RoleId {
     }
 }
 
-/// What kind of model serves a role.
-///
-/// The same enum describes models in a [`ModelCatalog`](crate::resolve::ModelCatalog),
-/// so the resolver can check that a role's model is of the right kind.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum RoleKind {
-    /// A language model that takes a conversation and produces content.
-    #[default]
-    Llm,
-    /// A decision model that answers a structured question.
-    Decision,
-}
-
-impl fmt::Display for RoleKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Llm => "llm",
-            Self::Decision => "decision",
-        })
-    }
-}
+/// Moved to [`verona_catalog::model::ModelKind`], which says what kind of
+/// model a role needs.
+#[deprecated(note = "use verona_catalog::model::ModelKind (#777)")]
+pub type RoleKind = verona_catalog::model::ModelKind;
 
 /// What a model must support to serve a role.
 ///
@@ -159,7 +141,7 @@ pub struct RoleDef {
     /// What the role is for, in a sentence a person can read.
     pub description: String,
     /// What kind of model serves the role.
-    pub kind: RoleKind,
+    pub kind: ModelKind,
     /// What the serving model must support.
     pub requirements: RoleRequirements,
     /// The role to try when no provider can serve this one.
@@ -205,7 +187,7 @@ mod tests {
             "#,
         )
         .expect("role parses");
-        assert_eq!(def.kind, RoleKind::Llm);
+        assert_eq!(def.kind, ModelKind::Llm);
         assert_eq!(def.fallback, Some(RoleId::from("main")));
         assert!(def.requirements.tools);
         assert_eq!(def.requirements.min_context, Some(64_000));

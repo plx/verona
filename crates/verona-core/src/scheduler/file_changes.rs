@@ -4,9 +4,9 @@ use super::{
     AgentLoop, Effect, LoopError, Matcher, Path, ScheduleError, SharedEnvironment, ToolCallBlock,
     ToolInfo, check_argument_path,
 };
-use verona_prompt::notices::{FileChange, Notice};
+use verona_prompt::notices::Notice;
 use verona_tools::registry::ToolOrigin;
-use verona_tools_fs::watch::{FileChange as Observed, FileWatch};
+use verona_tools_fs::watch::FileWatch;
 
 impl AgentLoop {
     pub(super) fn observe_local_file(
@@ -122,11 +122,7 @@ impl AgentLoop {
                     .unwrap_or(&path)
                     .display()
                     .to_string(),
-                change: match change {
-                    Observed::Modified => FileChange::Modified,
-                    Observed::Removed => FileChange::Removed,
-                    Observed::Created => FileChange::Created,
-                },
+                change,
             };
             let input =
                 crate::inputs::Incoming::notice(notice).map_err(ScheduleError::FileNotice)?;

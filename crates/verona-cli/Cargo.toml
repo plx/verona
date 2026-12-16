@@ -59,6 +59,7 @@ toml = { workspace = true }
 verona-config = { workspace = true }
 verona-telemetry = { workspace = true }
 verona-protocol = { workspace = true }
+verona-types = { workspace = true }
 clap = { workspace = true }
 tokio = { workspace = true, features = ["signal"] }
 anyhow = { workspace = true }

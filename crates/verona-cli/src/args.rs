@@ -294,6 +294,12 @@ impl fmt::Display for OutputFormat {
 }
 
 /// How tool calls are approved during a run.
+///
+/// The `--permission-mode` flag's mirror of [`verona_types::PermissionMode`].
+/// It exists for clap's `ValueEnum`, whose help text, taken from these doc
+/// comments, describes each mode for a headless run. The two convert with
+/// `From`, and the tests check that every shared mode has a flag value with
+/// the same spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum PermissionMode {
     /// Follow the configured rules, and fail calls that would ask.
@@ -304,6 +310,17 @@ pub(crate) enum PermissionMode {
     Plan,
     /// Allow every tool call. Use only inside a sandbox.
     Bypass,
+}
+
+impl From<PermissionMode> for verona_types::PermissionMode {
+    fn from(mode: PermissionMode) -> Self {
+        match mode {
+            PermissionMode::Default => Self::Default,
+            PermissionMode::AcceptEdits => Self::AcceptEdits,
+            PermissionMode::Plan => Self::Plan,
+            PermissionMode::Bypass => Self::Bypass,
+        }
+    }
 }
 
 /// A `-c key=value` configuration override.
@@ -559,6 +576,20 @@ mod tests {
         assert_eq!(
             error_kind(&["run", "--permission-mode", "yolo"]),
             ErrorKind::InvalidValue
+        );
+    }
+
+    #[test]
+    fn every_shared_permission_mode_has_a_flag_value_with_its_name() {
+        for shared in verona_types::PermissionMode::ALL {
+            let flag = parse_run(&["--permission-mode", shared.as_str()])
+                .permission_mode
+                .expect("a mode");
+            assert_eq!(verona_types::PermissionMode::from(flag), shared);
+        }
+        assert_eq!(
+            PermissionMode::value_variants().len(),
+            verona_types::PermissionMode::ALL.len()
         );
     }
 

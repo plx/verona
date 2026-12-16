@@ -73,9 +73,10 @@ mod tests {
     use verona_config::load::{Config, Loader};
 
     use super::*;
-    use crate::prefs::{Effort, ModelId, ProviderId, ProviderPreferences, ProviderPriority};
+    use crate::prefs::{ModelId, ProviderId, ProviderPreferences, ProviderPriority};
     use crate::resolve::{ModelInfo, Resolver, ResolverInput};
-    use crate::role::{RoleDef, RoleId, RoleKind};
+    use crate::role::{RoleDef, RoleId};
+    use verona_types::ReasoningEffort;
 
     /// Reads the resolver's input from merged configuration, in the shape
     /// the module docs describe.
@@ -118,10 +119,7 @@ mod tests {
             .models()
             .map(|model| {
                 let info = ModelInfo {
-                    kind: match model.kind {
-                        ModelKind::Llm => RoleKind::Llm,
-                        ModelKind::Decision => RoleKind::Decision,
-                    },
+                    kind: model.kind,
                     tools: model.features.tools,
                     vision: model.modalities.accepts(&Modality::Image),
                     reasoning: model.features.reasoning,
@@ -181,7 +179,7 @@ mod tests {
                 "{id}: {}",
                 role.description
             );
-            assert_eq!(role.kind, RoleKind::Llm, "{id}");
+            assert_eq!(role.kind, ModelKind::Llm, "{id}");
             match &role.fallback {
                 Some(fallback) => {
                     assert!(input.roles.contains_key(fallback), "{id} -> {fallback}");
@@ -378,7 +376,7 @@ mod tests {
         let title = &anthropic.roles[&RoleId::from("title")];
         assert_eq!(title.model, ModelId::from("claude-sonnet-5-5"));
         // Tables merge key by key, so the built-in effort is kept.
-        assert_eq!(title.effort, Some(Effort::Low));
+        assert_eq!(title.effort, Some(ReasoningEffort::Low));
         // Untouched preferences keep their built-in values.
         assert_eq!(
             anthropic.roles[&RoleId::from("main")].model,

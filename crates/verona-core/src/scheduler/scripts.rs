@@ -4,7 +4,7 @@
 use std::{borrow::Cow, sync::Arc};
 
 use verona_context::tool_search::DISPATCH;
-use verona_provider::request::{ToolDefinition, ToolLoad, ToolSpec};
+use verona_provider::request::{PreambleSource, ToolDefinition, ToolLoad, ToolSpec};
 use verona_script::{
     HostReply, Limits, Runtime,
     stubs::ToolStubs,
@@ -19,13 +19,14 @@ use super::{
 };
 use crate::{r#loop::LoopSetup, prepare::RequestPreamble};
 
-const SOURCE: &str = "preamble:verona:scripts:";
-
-fn selection(preamble: &RequestPreamble) -> Option<&str> {
+// The script tools and stub fingerprint an epoch recorded, read from the
+// source of its `run_script` definition.
+fn selection(preamble: &RequestPreamble) -> Option<PreambleSource<'_>> {
     preamble.base.tools.iter().find_map(|tool| {
         (tool.spec.name() == RUN)
-            .then(|| tool.source.as_str().strip_prefix(SOURCE))
+            .then(|| tool.source.as_preamble())
             .flatten()
+            .filter(|source| matches!(source, PreambleSource::Script { .. }))
     })
 }
 
@@ -61,7 +62,10 @@ impl LoopSetup {
                 .into());
             }
             self.preamble.base.tools.push(ToolDefinition::function(
-                format!("{SOURCE}{name}:{fingerprint}"),
+                PreambleSource::Script {
+                    tool: name,
+                    stubs: &fingerprint,
+                },
                 name,
                 tool.description(),
                 tool.input_schema(),

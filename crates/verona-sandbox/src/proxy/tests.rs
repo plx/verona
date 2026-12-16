@@ -9,11 +9,11 @@ use tokio::{
     net::UnixStream,
 };
 use verona_exec::{local::LocalEnvironment, shell_tool::ShellTool};
-use verona_permissions::mode::Mode;
 use verona_tools::{
     context::{EnvironmentHandle, ToolContext},
     tool::Tool,
 };
+use verona_types::PermissionMode;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path, query_param},
@@ -159,7 +159,7 @@ async fn shell_reads_one_domain_and_cannot_switch_hosts() {
     let mut sandbox = Sandbox::new(workspace.path(), Path::new(&worker)).unwrap();
     sandbox.network.insert(DOMAIN.into(), NetworkRule::Allow);
     let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
-    let mut access = sandbox.bind_egress(env, Mode::Default, DOMAIN, "shell", None);
+    let mut access = sandbox.bind_egress(env, PermissionMode::Default, DOMAIN, "shell", None);
     assert_eq!(access.egress.as_ref().unwrap().domain(), DOMAIN);
     // Only this test build permits a loopback HTTP origin.
     access.egress = Some(Arc::new(local(&server)));

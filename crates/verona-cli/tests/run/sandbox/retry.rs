@@ -286,10 +286,8 @@ async fn headless_bypass_and_an_allow_rule_cannot_expand_the_worker() {
 #[ignore = "requires the isolated verona-nono worker"]
 fn the_worker_checks_directory_identity_again_after_approval() {
     use verona_exec::local::LocalEnvironment;
-    use verona_permissions::{
-        approval::{ApprovalDecision, ApprovalOutcome, ApprovalSource},
-        mode::Mode,
-    };
+    use verona_permissions::approval::{ApprovalDecision, ApprovalOutcome, ApprovalSource};
+    use verona_types::PermissionMode;
     let f = fixture();
     let workspace = f.0.join("project");
     let outside = f.0.join("approved");
@@ -301,7 +299,7 @@ fn the_worker_checks_directory_identity_again_after_approval() {
     };
     let sandbox = settings.configured(&workspace).unwrap().unwrap();
     let env = Arc::new(LocalEnvironment::new(&workspace).unwrap());
-    let ordinary = sandbox.bind(env, Mode::Default);
+    let ordinary = sandbox.bind(env, PermissionMode::Default);
     let approved = ApprovalOutcome {
         id: "retry".into(),
         source: ApprovalSource::Approver,
@@ -309,7 +307,7 @@ fn the_worker_checks_directory_identity_again_after_approval() {
         remembered: None,
     };
     let binding = sandbox
-        .approved_retry(&ordinary, Mode::Default, "retry", &approved)
+        .approved_retry(&ordinary, PermissionMode::Default, "retry", &approved)
         .unwrap();
     fs::rename(&outside, f.0.join("moved")).unwrap();
     fs::create_dir(&outside).unwrap();

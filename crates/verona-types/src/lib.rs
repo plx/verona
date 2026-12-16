@@ -57,5 +57,17 @@
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value. The
 //! workspace's secret type arrives with #755.
+//!
+//! # Types
+//!
+//! - [`ReasoningEffort`], how much reasoning to ask of a model, in role
+//!   preferences and canonical requests.
+//! - [`PermissionMode`], the baseline for tool calls that no permission rule
+//!   settles.
 
+mod effort;
 mod newtype;
+mod permission;
+
+pub use effort::ReasoningEffort;
+pub use permission::{ParsePermissionModeError, PermissionMode};

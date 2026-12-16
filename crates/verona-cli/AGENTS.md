@@ -40,8 +40,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `--permission-mode` parses into a third copy of the permission mode,
-  `PermissionMode` in `crates/verona-cli/src/args.rs` (#777).
+- `--permission-mode` parses into `PermissionMode`
+  (`crates/verona-cli/src/args.rs`), a mirror of
+  `verona_types::PermissionMode` kept for clap's per-value help. Convert it
+  with its `From` impl.
 
 ## Tests
 

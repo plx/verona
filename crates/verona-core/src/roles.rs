@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use verona_catalog::model::{Catalog, CatalogError, Modality, ModelKind};
+use verona_catalog::model::{Catalog, CatalogError, Modality};
 use verona_config::layer::LayerData;
 use verona_config::load::{Config, ConfigError};
 use verona_config::schema::Schema;
@@ -20,19 +20,17 @@ use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource
 use verona_credentials::secret::ExposeSecret;
 use verona_model::id::ObjectRef;
 use verona_model::refs::Timestamp;
-use verona_protocol::command::Effort as ClientEffort;
 use verona_provider::adapter::{Credentials, ProviderAdapter, Secret};
-use verona_provider::request::ReasoningEffort;
 use verona_roles::config::{RolesConfigError, load_roles};
 use verona_roles::prefs::{
-    Effort, ModelId, ParamValue, ProviderId, ProviderPreferences, RolePreference, SessionOverride,
-    Settings,
+    ModelId, ParamValue, ProviderId, ProviderPreferences, RolePreference, SessionOverride, Settings,
 };
 use verona_roles::resolve::{
     Availability, ModelCatalog, ModelInfo, ProviderAvailability, Resolution, ResolveError,
     Resolver, ResolverInput,
 };
-use verona_roles::role::{RoleDef, RoleId, RoleKind};
+use verona_roles::role::{RoleDef, RoleId};
+use verona_types::ReasoningEffort;
 
 use crate::controls::{SessionSettings, SettingsError};
 use crate::prepare::ModelConfig;
@@ -395,10 +393,7 @@ impl ModelCatalog for RoleProviders {
     fn model_info(&self, provider: &ProviderId, model: &ModelId) -> Option<ModelInfo> {
         let found = self.catalog.get(provider.as_str(), model.as_str())?;
         Some(ModelInfo {
-            kind: match found.kind {
-                ModelKind::Llm => RoleKind::Llm,
-                ModelKind::Decision => RoleKind::Decision,
-            },
+            kind: found.kind,
             tools: found.features.tools,
             reasoning: found.features.reasoning,
             vision: found.modalities.accepts(&Modality::Image),
@@ -439,15 +434,7 @@ fn resolver_input(settings: &SessionSettings) -> Result<ResolverInput, RoleError
     }
     for (id, pin) in &settings.overrides {
         let mut selection = SessionOverride::new(pin.provider.as_str(), pin.model.as_str());
-        selection.effort = pin.effort.map(|effort| match effort {
-            ClientEffort::None => Effort::None,
-            ClientEffort::Minimal => Effort::Minimal,
-            ClientEffort::Low => Effort::Low,
-            ClientEffort::Medium => Effort::Medium,
-            ClientEffort::High => Effort::High,
-            ClientEffort::Xhigh => Effort::Xhigh,
-            ClientEffort::Max => Effort::Max,
-        });
+        selection.effort = pin.effort.map(ReasoningEffort::from);
         input.overrides.insert(RoleId::from(id.as_str()), selection);
     }
     Ok(input)
@@ -461,15 +448,7 @@ pub(crate) fn model_config(
     let mut model = base.clone();
     model.model = resolution.model.as_str().into();
     if let Some(effort) = resolution.settings.effort {
-        model.reasoning.get_or_insert_with(Default::default).effort = Some(match effort {
-            Effort::None => ReasoningEffort::None,
-            Effort::Minimal => ReasoningEffort::Minimal,
-            Effort::Low => ReasoningEffort::Low,
-            Effort::Medium => ReasoningEffort::Medium,
-            Effort::High => ReasoningEffort::High,
-            Effort::Xhigh => ReasoningEffort::Xhigh,
-            Effort::Max => ReasoningEffort::Max,
-        });
+        model.reasoning.get_or_insert_with(Default::default).effort = Some(effort);
     }
     for (name, value) in &resolution.settings.params {
         let invalid = |detail: &str| RoleError::Parameter {
@@ -535,7 +514,7 @@ mod tests {
     use verona_config::load::Loader;
     use verona_content::item::{Item, Role};
     use verona_model::id::InvocationId;
-    use verona_protocol::command::Control;
+    use verona_protocol::command::{Control, Effort as ClientEffort};
     use verona_protocol::event::{ClientEvent, Durable, Ephemeral, ErrorKind};
     use verona_provider::adapter::AdapterInfo;
     use verona_roles::resolve::Trace;
@@ -813,7 +792,7 @@ mod tests {
         assert_eq!(one.role.as_str(), "main");
         assert_eq!(one.provider.as_str(), "alpha");
         assert_eq!(two.provider.as_str(), "beta");
-        assert_eq!(two.settings.effort, Some(Effort::High));
+        assert_eq!(two.settings.effort, Some(ReasoningEffort::High));
         assert_ne!(one.trace_ref, two.trace_ref);
         assert_eq!(session.state(), replay.state());
     }
@@ -850,7 +829,7 @@ mod tests {
         assert_eq!(pinned.served_by.as_str(), "summary");
         assert_eq!(pinned.provider.as_str(), "beta");
         assert_eq!(pinned.model.as_str(), "pinned");
-        assert_eq!(pinned.settings.effort, Some(Effort::Max));
+        assert_eq!(pinned.settings.effort, Some(ReasoningEffort::Max));
         assert_eq!(recorded(h.agent.session(), first), original);
         assert_eq!(h.beta.canonical_requests()[0].model.as_str(), "pinned");
 

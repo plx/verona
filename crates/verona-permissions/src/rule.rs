@@ -448,8 +448,8 @@ impl fmt::Display for Layer {
 /// still add deny and ask rules, because those only tighten.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Ceiling {
-    /// Treat [`crate::mode::Mode::Bypass`] as
-    /// [`crate::mode::Mode::Default`].
+    /// Treat [`verona_types::PermissionMode::Bypass`] as
+    /// [`verona_types::PermissionMode::Default`].
     #[serde(default)]
     pub disable_bypass: bool,
     /// Ignore allow rules from every layer except [`Layer::Managed`].
