@@ -22,7 +22,7 @@ use verona_tools::{
 };
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
-    matchers::{method, path},
+    matchers::{header, method, path},
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -315,4 +315,31 @@ async fn stateless_http_lists_then_calls_with_the_negotiated_request_metadata() 
             "2026-07-28"
         );
     }
+}
+
+#[tokio::test]
+async fn streamable_http_requests_send_the_verona_user_agent() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/mcp"))
+        .and(header("user-agent", verona_provider::http::USER_AGENT))
+        .respond_with(|req: &Request| {
+            let request: Value = req.body_json().unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "server/discover" => json!({"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"}),
+                "tools/list" => json!({"resultType":"complete","tools":[{"name":"probe","inputSchema":{"type":"object"}}]}),
+                other => panic!("unexpected method {other}"),
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}))
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let url = format!("{}/mcp", server.uri()).parse().unwrap();
+    let source = McpSource::connect(Endpoint::Http(url), Lifecycle::Discover, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(source.list().await.unwrap()[0].name, "probe");
+    source.shutdown().await;
 }

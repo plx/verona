@@ -94,6 +94,12 @@ impl Proxy {
             url.set_port(Some(local.port())).unwrap();
         }
         let addresses = self.addresses().await?;
+        // Deliberately not `verona_provider::http::HttpClient`: this client
+        // forwards a sandboxed command's own request, not one Verona makes.
+        // It must connect only to the public addresses checked above (pinned
+        // with `resolve_to_addrs`, which the shared policy cannot express),
+        // never through a proxy, and in a single attempt with no redirects,
+        // all within 8 seconds.
         let client = Client::builder()
             .no_proxy()
             .https_only(url.scheme() == "https")

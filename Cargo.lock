@@ -7662,6 +7662,7 @@ dependencies = [
  "toml",
  "url",
  "verona-config",
+ "verona-provider",
  "wiremock",
 ]
 
@@ -7785,6 +7786,7 @@ dependencies = [
  "verona-commands",
  "verona-config",
  "verona-credentials",
+ "verona-provider",
  "verona-roles",
  "verona-tools",
  "verona-tools-session",
@@ -7840,6 +7842,7 @@ dependencies = [
  "verona-content",
  "verona-exec",
  "verona-model",
+ "verona-provider",
  "verona-tools-fs",
  "wiremock",
 ]

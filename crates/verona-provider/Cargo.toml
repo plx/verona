@@ -8,6 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# `http::BlockingHttpClient`, for synchronous interfaces such as OAuth's
+# `oauth2::SyncHttpClient`. Off by default so async-only users do not build
+# reqwest's blocking client.
+blocking = ["reqwest/blocking"]
+
 [dependencies]
 verona-content = { workspace = true }
 verona-tokens = { workspace = true }
