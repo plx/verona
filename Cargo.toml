@@ -20,13 +20,75 @@ unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 missing_docs = "warn"
+# Ratchet batch 1: allow-by-default lints with zero hits in all targets,
+# verona-provider-cloud's optional transports included, measured with rustc
+# 1.100.1 on 2026-12-16. The ratchet policy above [workspace.lints.clippy]
+# covers this table too.
+elided_lifetimes_in_paths = "warn"
+explicit_outlives_requirements = "warn"
+meta_variable_misuse = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+# With unreachable_pub, this keeps every `pub` item both reachable and
+# nameable from outside its crate. The sealed-trait pattern trips it, so a
+# sealed trait needs #[expect(unnameable_types, reason = "sealed")], which
+# #729 will need when it seals verona_model::id::Id.
+unnameable_types = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
 
+# Lint ratchet. Lints are only ever switched on, a batch at a time, and each
+# batch is one pull request under #715. Every level in these tables is "warn"
+# (except unsafe_code, which is "forbid" so nothing can lift it); CI,
+# `just clippy` and the hk clippy step pass `-D warnings`, which makes every
+# warning fatal.
+# There is no non-fatal tier, so a lint lands either with zero hits or with
+# an #[expect(lint, reason = "...")] on the smallest item around each
+# existing hit. Never #[allow]: an expect whose lint stops firing fails the
+# build (unfulfilled_lint_expectations), so the exception goes away when the
+# code is fixed, while an allow stays behind silently. A lint whose every hit
+# would need a permanent exception stays off and is listed here with the
+# reason, so it is not proposed again without new evidence.
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
+# Ratchet batch 1: restriction and nursery lints with zero hits in all
+# targets, verona-provider-cloud's optional transports included, measured
+# with clippy 0.1.100 (toolchain 1.100.1) on 2026-12-16.
+# fallible_impl_from, needless_pass_by_ref_mut, path_buf_push_overwrite,
+# trait_duplication_in_bounds and type_repetition_in_bounds are nursery
+# lints and may gain hits on a toolchain bump.
+as_underscore = "warn"
+cfg_not_test = "warn"
+empty_drop = "warn"
+fallible_impl_from = "warn"
+float_cmp_const = "warn"
+infinite_loop = "warn"
+# Replay must not depend on hash order. This lint only checks `for` loops:
+# `.iter().map(..)` and other iterator chains over a HashMap or HashSet still
+# get through.
+iter_over_hash_type = "warn"
+lossy_float_literal = "warn"
+mem_forget = "warn"
+mutex_atomic = "warn"
+mutex_integer = "warn"
+needless_pass_by_ref_mut = "warn"
+path_buf_push_overwrite = "warn"
+pathbuf_init_then_push = "warn"
+rc_mutex = "warn"
+redundant_type_annotations = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+trait_duplication_in_bounds = "warn"
+try_err = "warn"
+type_repetition_in_bounds = "warn"
+unimplemented = "warn"
+unneeded_field_pattern = "warn"
+verbose_file_reads = "warn"
 
 # The scaffold (#49) declares each crate's dependencies before the code that
 # uses them, so later pull requests rarely touch a manifest or Cargo.lock.
@@ -107,6 +169,7 @@ verona-tools-fs = { path = "crates/verona-tools-fs" }
 verona-tools-patch = { path = "crates/verona-tools-patch" }
 verona-tools-session = { path = "crates/verona-tools-session" }
 verona-tools-web = { path = "crates/verona-tools-web" }
+verona-types = { path = "crates/verona-types" }
 
 # Serialization and common types.
 serde = { version = "1.0.230", features = ["derive"] }
