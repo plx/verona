@@ -11,7 +11,7 @@ use tokio::{
 use verona_exec::{local::LocalEnvironment, shell_tool::ShellTool};
 use verona_permissions::mode::Mode;
 use verona_tools::{
-    context::{EnvironmentHandle, ToolContext},
+    context::{EnvironmentHandle, ToolContext, test_operation_id},
     tool::Tool,
 };
 use wiremock::{
@@ -22,7 +22,7 @@ use wiremock::{
 const DOMAIN: &str = "docs.example";
 
 fn local(server: &MockServer) -> Proxy {
-    let mut proxy = Proxy::new(DOMAIN, "shell");
+    let mut proxy = Proxy::new(DOMAIN, test_operation_id(1));
     proxy.fixture = Some(*server.address());
     proxy
 }
@@ -59,7 +59,9 @@ async fn forwards_only_a_bound_origin_form_request_and_discards_headers() {
         .mount(&server)
         .await;
     let mut worker = Shell::system();
-    let service = local(&server).open("shell", &mut worker).unwrap();
+    let service = local(&server)
+        .open(test_operation_id(1), &mut worker)
+        .unwrap();
     let socket = Path::new(worker.args.last().unwrap());
     assert!(socket.exists());
     let run = async {
@@ -123,7 +125,9 @@ async fn redirects_size_and_connection_limits_are_enforced_on_the_proxy() {
         .mount(&server)
         .await;
     let mut worker = Shell::system();
-    let service = local(&server).open("shell", &mut worker).unwrap();
+    let service = local(&server)
+        .open(test_operation_id(1), &mut worker)
+        .unwrap();
     let socket = Path::new(worker.args.last().unwrap());
     let run = async {
         for (url, code) in [("/next", 502), ("/large", 413)] {
@@ -159,11 +163,12 @@ async fn shell_reads_one_domain_and_cannot_switch_hosts() {
     let mut sandbox = Sandbox::new(workspace.path(), Path::new(&worker)).unwrap();
     sandbox.network.insert(DOMAIN.into(), NetworkRule::Allow);
     let env = Arc::new(LocalEnvironment::new(workspace.path()).unwrap());
-    let mut access = sandbox.bind_egress(env, Mode::Default, DOMAIN, "shell", None);
+    let mut access = sandbox.bind_egress(env, Mode::Default, DOMAIN, test_operation_id(1), None);
     assert_eq!(access.egress.as_ref().unwrap().domain(), DOMAIN);
     // Only this test build permits a loopback HTTP origin.
     access.egress = Some(Arc::new(local(&server)));
-    let context = ToolContext::new("shell").with_environment(EnvironmentHandle::new(access));
+    let context =
+        ToolContext::new(test_operation_id(1)).with_environment(EnvironmentHandle::new(access));
     let tool = ShellTool::new().with_egress(true);
     let refused = tool
         .call(
@@ -193,14 +198,15 @@ async fn shell_reads_one_domain_and_cannot_switch_hosts() {
 
 #[tokio::test]
 async fn the_proxy_cannot_be_moved_to_another_operation_or_used_twice() {
-    let proxy = Proxy::new(DOMAIN, "one");
+    let (one, other) = (test_operation_id(1), test_operation_id(2));
+    let proxy = Proxy::new(DOMAIN, one);
     let mut worker = Shell::system();
-    assert!(proxy.open("other", &mut worker).is_err());
-    let listener = proxy.open("one", &mut worker).unwrap();
+    assert!(proxy.open(other, &mut worker).is_err());
+    let listener = proxy.open(one, &mut worker).unwrap();
     let socket = std::path::PathBuf::from(worker.args.last().unwrap());
     assert!(socket.exists());
-    assert!(proxy.clone().open("one", &mut worker).is_err());
+    assert!(proxy.clone().open(one, &mut worker).is_err());
     drop(listener);
     assert!(!socket.exists());
-    assert!(proxy.open("one", &mut worker).is_err());
+    assert!(proxy.open(one, &mut worker).is_err());
 }

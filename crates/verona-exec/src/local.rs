@@ -457,7 +457,7 @@ impl Environment for LocalEnvironment {
     #[cfg(unix)]
     async fn session_login(
         &self,
-        session: &str,
+        session: verona_model::id::SessionId,
         previous: Option<crate::login::LoginSnapshot>,
     ) -> Option<crate::login::LoginBinding> {
         self.login

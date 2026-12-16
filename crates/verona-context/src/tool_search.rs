@@ -208,6 +208,7 @@ impl Tool for Dispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use verona_tools::context::test_operation_id;
 
     fn catalog(names: &[(&str, usize)]) -> Search {
         let definitions: Vec<_> = names
@@ -265,7 +266,7 @@ mod tests {
         let result = tools
             .call(
                 DISPATCH,
-                &ToolContext::new("call"),
+                &ToolContext::new(test_operation_id(1)),
                 json!({"name":"tool_search","arguments":{}}),
             )
             .await;

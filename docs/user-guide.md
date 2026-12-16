@@ -560,6 +560,7 @@ On Unix, a host application can pass a `verona_exec::mounted::MountedEnvironment
 use std::sync::Arc;
 use verona_exec::mounted::{MountedEnvironment, Runtime};
 use verona_exec::shell_tool::SharedEnvironment;
+use verona_model::id::{IdGen, OperationId, SystemIdGen};
 use verona_tools::context::{EnvironmentHandle, ToolContext};
 
 let runtime = Runtime::Docker {
@@ -570,7 +571,8 @@ let runtime = Runtime::Docker {
 let env: SharedEnvironment = Arc::new(
     MountedEnvironment::new("/work/project", runtime, "alpine:3.20")?
 );
-let context = ToolContext::new("operation-1")
+let operation: OperationId = SystemIdGen.next_id();
+let context = ToolContext::new(operation)
     .with_environment(EnvironmentHandle::new(env));
 ```
 

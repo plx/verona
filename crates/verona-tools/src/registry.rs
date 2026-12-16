@@ -479,8 +479,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::context::CancellationToken;
     use crate::context::tests::block_on;
+    use crate::context::{CancellationToken, test_operation_id};
     use crate::result::ToolContent;
 
     /// A tool that returns a fixed outcome.
@@ -716,7 +716,7 @@ mod tests {
                 Fixed::failing("wait", ToolError::timeout(Duration::from_secs(5))),
             )
             .expect("registers");
-        let ctx = ToolContext::new("op");
+        let ctx = ToolContext::new(test_operation_id(1));
 
         let ok = block_on(registry.call("read", &ctx, json!({})));
         assert_eq!(ok, ToolResult::text("read ran"));
@@ -741,7 +741,7 @@ mod tests {
             .expect("registers");
         let token = CancellationToken::new();
         token.cancel();
-        let ctx = ToolContext::new("op").with_cancellation(token);
+        let ctx = ToolContext::new(test_operation_id(1)).with_cancellation(token);
         let result = block_on(registry.call("read", &ctx, json!({})));
         assert_eq!(result, ToolError::Cancelled.into_result());
     }
@@ -750,7 +750,7 @@ mod tests {
     fn call_future_is_send() {
         fn assert_send<T: Send>(_: &T) {}
         let registry = ToolRegistry::new();
-        let ctx = ToolContext::new("op");
+        let ctx = ToolContext::new(test_operation_id(1));
         let future = registry.call("read", &ctx, Value::Null);
         assert_send(&future);
         assert_eq!(

@@ -7706,6 +7706,7 @@ dependencies = [
  "tracing",
  "uuid",
  "verona-credentials",
+ "verona-model",
  "verona-tools",
 ]
 
@@ -7785,6 +7786,7 @@ dependencies = [
  "verona-commands",
  "verona-config",
  "verona-credentials",
+ "verona-model",
  "verona-roles",
  "verona-tools",
  "verona-tools-session",
@@ -8017,6 +8019,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "verona-exec",
+ "verona-model",
  "verona-permissions",
  "verona-tools",
  "wiremock",
@@ -8175,6 +8178,7 @@ dependencies = [
  "tokio",
  "verona-catalog",
  "verona-content",
+ "verona-model",
 ]
 
 [[package]]
@@ -8234,6 +8238,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "verona-model",
  "verona-protocol",
  "verona-tools",
 ]
