@@ -1,0 +1,34 @@
+# Review notes: verona-commands
+
+Apply the [root checklist](../../REVIEW.md) first. These items are specific
+to `verona-commands`.
+
+- Claude import fails closed. A file that needs dynamic shell injection, an
+  unrecognized `disallowedTools` entry, an unsupported runtime restriction
+  or an unresolvable model is reported as a problem and does not load. Only
+  an allowance it cannot map becomes a warning (`src/claude.rs`,
+  `src/claude/tools.rs`).
+- Each Claude tool name maps to every Verona tool that does the same
+  thing, from one list shared with `verona_permissions::claude`. Today a
+  disallowed `Edit` removes `edit` and `multi_edit` but leaves
+  `apply_patch` ({{KEY:claude-tool-groups}}).
+- Requested tools stay requests. `tool_grants` reach a scope only when the
+  user grants them, and only for a command with a result contract
+  (`CommandGrant`, `crates/verona-core/src/commands.rs`). An agent's
+  `tools` only narrows what the host offers: omitted means the host's
+  tools, `[]` means none.
+- `TemplateRef`'s digest covers the whole file, front matter included, so
+  a change to grants or the result contract changes the recorded
+  reference. Native bodies render in `verona-prompt`'s strict environment,
+  where a missing argument is an error; Claude bodies use single-pass
+  substitution.
+- An MCP prompt registers as `mcp__{server}__{prompt}`, and its messages
+  are server content. Today `valid_part` (`src/registry.rs`) accepts server
+  names that `validate_namespace` refuses ({{KEY:tool-namespaces}}).
+- Precedence is fixed. A built-in command beats a file and the first file
+  wins; the others stay in `shadowed`. Within a scope a native agent
+  profile beats a Claude one, and project beats personal. A rejected file
+  stays in the report's problems with its path, never dropped.
+- Discovery's boundary check and the front matter split are copies of
+  `verona-skills`' (`src/discover.rs`, `src/command.rs`), so a fix to one
+  is made in both. {{KEY:small-helpers}} keeps one front matter split.

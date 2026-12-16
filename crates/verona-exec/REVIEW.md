@@ -1,0 +1,50 @@
+# Review notes: verona-exec
+
+Apply the [root checklist](../../REVIEW.md) first. These items are specific
+to `verona-exec`.
+
+- Every `Environment` (`LocalEnvironment`, `MountedEnvironment`) meets the
+  backend contract in the module doc of `src/env.rs`, and a change to a rule
+  changes that doc and its tests. A path is resolved lexically and checked
+  against the roots before any I/O. `EscapesRoots` guards against mistakes; the
+  security boundary is the sandbox. ([GLOSSARY.md](../../GLOSSARY.md#paths))
+- `LocalEnvironment::locate` returns `(resolved, real)` as a positional pair,
+  and no caller swaps them: `metadata` reads `real`, and `remove_file` unlinks
+  through `resolved`'s parent so that it removes a link, not its target
+  ({{KEY:workspace-paths}}).
+- `process::run` starts each command in a new session on Unix or a job object
+  on Windows, and `TreeGuard` kills the whole tree when the command exits,
+  times out, is cancelled or its future is dropped
+  (`background_jobs_do_not_outlive_the_command`,
+  `dropping_the_run_kills_the_tree`). Code in another crate that spawns a child
+  process is a review flag ({{KEY:process-spawn}}, {{KEY:process-primitive}}).
+- Credential variables are removed last. `CommandSpec::to_command` scrubs
+  `SecretEnvironment::default()` after the spec's own changes,
+  `LocalEnvironment::run` removes the configured names after the login
+  variables, and the mounted backend drops their values (`guest_args`). A new
+  way to build a child's environment keeps that order, so neither a caller nor
+  a login capture can put a credential back. ([GLOSSARY.md](GLOSSARY.md))
+- A `ConfinedShell` call runs the line through the sandbox worker with a
+  cleared environment: no login variables or `ShellTool::with_env` values, and
+  `egress` only when the tool advertises it and the host's grant names the same
+  domain. `Environment::shell` also drives permissions: `tool_info`
+  (`crates/verona-core/src/scheduler.rs`) treats a command as opaque unless the
+  shell is `bash`, `sh` or `dash` with only `-c`.
+- The mounted backend takes its runtime executable, image and state from host
+  configuration, never from a tool argument or the repository. Guests start
+  without network (`--network=none` or `--net none`) and, on Docker, with
+  `--cap-drop=ALL` and `no-new-privileges`. A change here passes the Docker
+  test that only CI's Linux job runs:
+  `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`.
+  No CI job runs the `microsandbox` test.
+- `LoginSnapshot` is journaled and holds only variable names and a digest.
+  Values stay in the owner-only store of `src/login/private.rs`, keyed by a
+  hash of the session id and primary root; a change to that key orphans
+  recorded captures. `Started` is journaled before the probe runs, and a
+  resumed session that finds it records `Failed` instead of probing again.
+  Today a failure records `Failed` or `Unavailable` without its cause
+  ({{KEY:error-collapse}} files a follow-up).
+- Output stays bytes until `CapturedOutput::to_lossy_string`, and a cut keeps
+  the head and the tail and counts the bytes between. The shell tool's
+  description and schema are formatted from its configured limits
+  (`ShellTool::described`), never from literals.

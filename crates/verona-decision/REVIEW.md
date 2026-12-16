@@ -1,0 +1,38 @@
+# Review notes: verona-decision
+
+Apply the [root checklist](../../REVIEW.md) first. These items are specific
+to `verona-decision`.
+
+- A decision never grants a permission or answers an approval: not
+  `DecisionMode::Guard`, not an eval `Route`. `consult` never fails. A
+  backend error, or an answer that breaks the backend contract, escalates
+  to the LLM with an `Escalation` (`src/mode.rs`, `src/backend.rs`). A new
+  mode or backend keeps both rules. ([GLOSSARY.md](GLOSSARY.md))
+- `[decision.local]`, `[decision.subq]` and `[decision.jev]` are read from
+  host settings only, because they hold endpoints and credentials; only
+  `rules` comes from every layer. `SubqBackend` and `JevBackend` send a
+  pinned `MODEL` to a fixed `ENDPOINT`. Only the `replay` feature points
+  them at a loopback server, with a dummy key.
+- `DecisionSection` (`src/local.rs`) denies unknown fields and lists
+  `points` and `shadow`, which `verona-core` reads
+  (`crates/verona-core/src/decisions/roles.rs`, `decisions/shadow.rs`). A
+  new `[decision]` key is added there too, or every backend fails to load.
+- Remote replies are bounded and untrusted. Bodies are capped
+  (`RESPONSE_LIMIT`, `MAX_RESPONSE_BYTES`), an error names the HTTP
+  status but never copies the provider's text, and the local backend
+  escalates on a missing option score instead of inventing a probability.
+  Today each backend writes its own capped read loop
+  ({{KEY:http-clients}}).
+- Probabilities and confidence round-trip exactly when stored: `serde_json`
+  keeps its `float_roundtrip` feature (`Cargo.toml`), so a stored answer
+  stays on the same side of its threshold.
+- A backend that resolves a credential is built outside async code,
+  because the resolver can run helpers (`SubqBackend::from_config`). Today
+  `subq.rs` and `jev.rs` copy the `ApiKey` into a provider `Secret`
+  ({{KEY:secrets}}).
+- The SubQ cassette (`tests/cassettes/subq/snap.json`) changes only
+  through `capture_snap_contract`, an ignored test that needs explicit
+  authorization and a new output directory.
+- Test-only API sits behind a `test-support` feature, as in
+  `verona-credentials`. Today `ScriptedBackend::then_fail` is public with
+  only test callers ({{KEY:dead-api}}).
