@@ -85,6 +85,10 @@ impl From<Exit> for ExitCode {
 ///
 /// Help, version, and usage errors are printed by clap. Help and version exit
 /// with [`Exit::Success`] and usage errors with [`Exit::Usage`].
+#[expect(
+    clippy::print_stderr,
+    reason = "a failed command is reported on stderr, after anything it wrote to stdout"
+)]
 fn dispatch<I, T>(args: I) -> Exit
 where
     I: IntoIterator<Item = T>,

@@ -167,7 +167,7 @@ impl Azure {
         if request.adapter != *self.transport.info()
             || request.model != self.deployment
             || !request.headers.is_empty()
-            || !serde_json::from_slice::<Target>(&request.body).is_ok_and(|body| {
+            || !serde_json::from_slice::<Target<'_>>(&request.body).is_ok_and(|body| {
                 body.model == self.deployment.as_str() && body.stream && !body.store
             })
         {
