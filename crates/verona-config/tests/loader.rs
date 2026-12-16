@@ -3,23 +3,20 @@
 //! #347's.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
+use tempfile::TempDir;
 use toml::Value;
 use verona_config::layer::{KeyPath, Layer, Location, Origin};
 use verona_config::load::{ConfigError, Loader, WarningKind, local_file, project_file};
 use verona_config::schema::Section;
 
-/// A fresh directory under Cargo's per-target temporary directory.
-fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("verona-config-loader")
-        .join(name);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).expect("clear scratch dir");
-    }
-    fs::create_dir_all(dir.join(".verona")).expect("create scratch dir");
+/// A fresh directory under Cargo's per-target temporary directory, holding
+/// an empty `.verona` directory. It is removed when the `TempDir` drops.
+fn scratch() -> TempDir {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("create scratch dir");
+    fs::create_dir(dir.path().join(".verona")).expect("create .verona");
     dir
 }
 
@@ -105,8 +102,9 @@ flags = "local"
 
 #[test]
 fn every_layer_overrides_the_one_below() {
-    let dir = scratch("every-layer");
-    let config = all_layers(&dir).load().expect("loads");
+    let tmp = scratch();
+    let dir = tmp.path();
+    let config = all_layers(dir).load().expect("loads");
 
     for (name, layer) in [
         ("default", Layer::Default),
@@ -138,10 +136,11 @@ fn every_layer_overrides_the_one_below() {
 
 #[test]
 fn missing_files_are_absent_layers() {
-    let dir = scratch("missing");
+    let tmp = scratch();
+    let dir = tmp.path();
     let config = Loader::new()
         .user_file(dir.join("nope.toml"))
-        .project_root(&dir)
+        .project_root(dir)
         .personal_file(dir.join("personal/nope.toml"))
         .load()
         .expect("loads");
@@ -156,14 +155,15 @@ fn missing_files_are_absent_layers() {
 
 #[test]
 fn provenance_names_the_file_line_and_overridden_layers() {
-    let dir = scratch("provenance");
-    let config = all_layers(&dir).load().expect("loads");
+    let tmp = scratch();
+    let dir = tmp.path();
+    let config = all_layers(dir).load().expect("loads");
 
     let local = config.provenance(&key("roles.main.local")).expect("set");
     assert_eq!(
         local.effective.origin,
         Origin::File {
-            path: local_file(&dir),
+            path: local_file(dir),
             location: Some(Location { line: 3, column: 1 }),
         }
     );
@@ -201,10 +201,11 @@ fn provenance_names_the_file_line_and_overridden_layers() {
 
 #[test]
 fn unknown_keys_warn_and_do_not_fail() {
-    let dir = scratch("unknown");
-    write(&project_file(&dir), "[roles]\n\n[mystery]\nanswer = 42\n");
+    let tmp = scratch();
+    let dir = tmp.path();
+    write(&project_file(dir), "[roles]\n\n[mystery]\nanswer = 42\n");
     let config = Loader::new()
-        .project_root(&dir)
+        .project_root(dir)
         .env([("VERONA_SURPRISE", "1")])
         .load()
         .expect("unknown keys do not fail");
@@ -220,7 +221,7 @@ fn unknown_keys_warn_and_do_not_fail() {
     assert_eq!(unknown, ["mystery", "surprise"]);
 
     let message = config.warnings()[0].to_string();
-    let expected = format!("{}:3:2", project_file(&dir).display());
+    let expected = format!("{}:3:2", project_file(dir).display());
     assert!(message.contains(&expected), "{message}");
     assert!(
         message.contains("unknown configuration key `mystery`"),
@@ -244,13 +245,14 @@ impl Section for Permissions {
 
 #[test]
 fn sections_are_typed_by_name() {
-    let dir = scratch("typed");
+    let tmp = scratch();
+    let dir = tmp.path();
     write(
-        &project_file(&dir),
+        &project_file(dir),
         "[permissions]\ndefault_mode = \"ask\"\nmax_turns = 3\n",
     );
     let config = Loader::new()
-        .project_root(&dir)
+        .project_root(dir)
         .flag("permissions.max_turns=5")
         .load()
         .expect("loads");
@@ -277,12 +279,13 @@ fn sections_are_typed_by_name() {
 
 #[test]
 fn section_errors_name_the_file_line_and_key() {
-    let dir = scratch("invalid");
+    let tmp = scratch();
+    let dir = tmp.path();
     write(
-        &project_file(&dir),
+        &project_file(dir),
         "[permissions]\ndefault_mode = \"ask\"\nmax_turns = \"many\"\n",
     );
-    let config = Loader::new().project_root(&dir).load().expect("loads");
+    let config = Loader::new().project_root(dir).load().expect("loads");
 
     let err = config
         .get_section::<Permissions>()
@@ -297,29 +300,30 @@ fn section_errors_name_the_file_line_and_key() {
     assert_eq!(
         at.as_ref().map(|s| &s.origin),
         Some(&Origin::File {
-            path: project_file(&dir),
+            path: project_file(dir),
             location: Some(Location { line: 3, column: 1 }),
         })
     );
     let message = err.to_string();
     assert!(
-        message.starts_with(&format!("{}:3:1", project_file(&dir).display())),
+        message.starts_with(&format!("{}:3:1", project_file(dir).display())),
         "{message}"
     );
 }
 
 #[test]
 fn parse_errors_name_the_file_and_line() {
-    let dir = scratch("parse");
-    write(&local_file(&dir), "[roles]\nmain = \n");
+    let tmp = scratch();
+    let dir = tmp.path();
+    write(&local_file(dir), "[roles]\nmain = \n");
     let err = Loader::new()
-        .project_root(&dir)
+        .project_root(dir)
         .load()
         .expect_err("invalid TOML");
     let ConfigError::Parse { path, location, .. } = &err else {
         panic!("unexpected error {err:?}");
     };
-    assert_eq!(path, &local_file(&dir));
+    assert_eq!(path, &local_file(dir));
     assert_eq!(location.line, 2);
 }
 

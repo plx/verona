@@ -1,22 +1,19 @@
 //! Profile authority, load order, and effective change notifications (#192).
 
 use std::fs;
-use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
+use tempfile::TempDir;
 use verona_config::layer::{KeyPath, Layer, Origin};
 use verona_config::load::{Config, Loader, local_file, project_file};
 use verona_config::watch::ConfigWatcher;
 
-fn scratch(name: &str) -> PathBuf {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("profile-watch")
-        .join(name);
-    if path.exists() {
-        fs::remove_dir_all(&path).expect("clear previous test files");
-    }
-    fs::create_dir_all(path.join(".verona")).expect("create test configuration directory");
-    path
+/// A fresh directory under Cargo's per-target temporary directory, holding
+/// an empty `.verona` directory. It is removed when the `TempDir` drops.
+fn scratch() -> TempDir {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("create scratch dir");
+    fs::create_dir(dir.path().join(".verona")).expect("create .verona");
+    dir
 }
 
 fn key(path: &str) -> KeyPath {
@@ -25,15 +22,16 @@ fn key(path: &str) -> KeyPath {
 
 #[test]
 fn profiles_keep_source_lines_and_layer_precedence_including_host_only_remerges() {
-    let base = scratch("sources");
+    let tmp = scratch();
+    let base = tmp.path();
     let user = base.join("user.toml");
     fs::write(&user,"[permissions]\nmode='base'\n[profiles.'fast.v1'.permissions]\nmode='user-fast'\nextra=true\n[profiles.other.permissions]\nmode='user-other'\n").unwrap();
     fs::write(
-        project_file(&base),
+        project_file(base),
         "[permissions]\nmode='project'\n[profiles.'fast.v1'.permissions]\nmode='project-fast'\n",
     )
     .unwrap();
-    let loader = Loader::new().project_root(&base).user_file(&user);
+    let loader = Loader::new().project_root(base).user_file(&user);
     let selected = loader
         .clone()
         .env([("VERONA_PROFILE", "fast.v1")])
@@ -110,10 +108,11 @@ fn profiles_keep_source_lines_and_layer_precedence_including_host_only_remerges(
 
 #[test]
 fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
-    let dir = scratch("changes");
-    let path = project_file(&dir);
+    let tmp = scratch();
+    let dir = tmp.path();
+    let path = project_file(dir);
     let loader = Loader::new()
-        .project_root(&dir)
+        .project_root(dir)
         .defaults(toml::toml! {[sample] masked=0})
         .flag("sample.masked=9");
     let mut watch = ConfigWatcher::new(loader).unwrap();
@@ -141,7 +140,7 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
     fs::write(&path, "[invalid").unwrap();
     let diagnostic = watch.poll().unwrap_err().to_string();
     assert!(watch.poll().unwrap().is_none());
-    fs::write(local_file(&dir), "# unrelated edit").unwrap();
+    fs::write(local_file(dir), "# unrelated edit").unwrap();
     assert!(watch.poll().unwrap().is_none());
     // A valid edit, even a semantic no-op, re-arms the original diagnostic.
     fs::write(&path, "[sample]\na=2\nb=[{ x=nan }]\nmasked=3\n").unwrap();
@@ -157,7 +156,7 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
         watch.poll().unwrap().unwrap().effective_keys,
         [key("sample.a"), key("sample.a.nested"), key("sample.b")]
     );
-    fs::write(local_file(&dir), "[sample.a]\nnested=true\n").unwrap();
+    fs::write(local_file(dir), "[sample.a]\nnested=true\n").unwrap();
     assert_eq!(
         watch.poll().unwrap().unwrap().effective_keys,
         [key("sample.a.nested")]
@@ -166,7 +165,7 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
     let shadowed = watch.poll().unwrap().unwrap();
     assert_eq!(shadowed.keys, [key("sample.a.nested")]);
     assert_eq!(shadowed.effective_keys, Vec::<KeyPath>::new());
-    fs::remove_file(local_file(&dir)).unwrap();
+    fs::remove_file(local_file(dir)).unwrap();
     assert_eq!(
         watch.poll().unwrap().unwrap().effective_keys,
         [key("sample.a.nested")]
@@ -175,13 +174,14 @@ fn a_file_can_appear_be_replaced_go_invalid_recover_and_disappear() {
 
 #[test]
 fn restoring_an_empty_table_reports_both_the_table_and_removed_child() {
-    let dir = scratch("empty");
-    let path = project_file(&dir);
+    let tmp = scratch();
+    let dir = tmp.path();
+    let path = project_file(dir);
     fs::write(&path, "[sample]\nchild=1\n").unwrap();
     let mut watch = ConfigWatcher::new(
         Loader::new()
             .defaults(toml::toml! {[sample]})
-            .project_root(&dir),
+            .project_root(dir),
     )
     .unwrap();
     fs::remove_file(path).unwrap();
@@ -192,12 +192,13 @@ fn restoring_an_empty_table_reports_both_the_table_and_removed_child() {
 
 #[test]
 fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provenance() {
-    let dir = scratch("replacement");
+    let tmp = scratch();
+    let dir = tmp.path();
     let user = dir.join("user.toml");
     let personal = dir.join("personal.toml");
     fs::write(&user, "[credentials.anthropic]\nhelper=['fixture']\n").unwrap();
     fs::write(
-        project_file(&dir),
+        project_file(dir),
         "[credentials.anthropic]\nproject_only=true\n",
     )
     .unwrap();
@@ -207,7 +208,7 @@ fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provena
     )
     .unwrap();
     let config = Loader::new()
-        .project_root(&dir)
+        .project_root(dir)
         .user_file(user)
         .personal_file(&personal)
         .profile("safe")
@@ -241,7 +242,7 @@ fn filtered_remerges_preserve_intermediate_scalar_replacements_and_their_provena
 
     let mut watcher = ConfigWatcher::new(
         Loader::new()
-            .project_root(&dir)
+            .project_root(dir)
             .personal_file(&personal)
             .profile("safe"),
     )
