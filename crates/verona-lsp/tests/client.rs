@@ -16,6 +16,11 @@ impl Request for Probe {
     const METHOD: &'static str = "test/probe";
 }
 
+/// The test process's `PATH`, which the host would pass to the registry.
+fn host_path() -> Vec<std::path::PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
+}
+
 async fn fixture() -> Client {
     let mut command = Command::new("python3");
     command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"));
@@ -265,7 +270,10 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
     )
     .unwrap();
     let config = verona_config::load::Loader::new().load().unwrap();
-    let tool = SymbolTool::new(Registry::from_config(&config).unwrap(), &root).unwrap();
+    let registry = Registry::from_config(&config)
+        .unwrap()
+        .with_search_path(host_path());
+    let tool = SymbolTool::new(registry, &root).unwrap();
     let context = ToolContext::new("real-references")
         .with_environment(EnvironmentHandle::new(AuthorizedFile::new(
             file.canonicalize().unwrap(),
@@ -307,8 +315,10 @@ async fn real_clangd_reports_only_the_new_type_error_after_an_edit() {
         .flag("lsp.diagnostics.quiet_ms=30")
         .load()
         .unwrap();
-    let mut feedback =
-        EditDiagnostics::new(Registry::from_config(&config).unwrap(), [root.clone()]).unwrap();
+    let registry = Registry::from_config(&config)
+        .unwrap()
+        .with_search_path(host_path());
+    let mut feedback = EditDiagnostics::new(registry, [root.clone()]).unwrap();
     let before = feedback
         .before(file.clone())
         .await

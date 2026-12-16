@@ -176,6 +176,9 @@ pub(crate) fn command(cwd: &Path) -> Command {
     #[cfg(not(target_os = "macos"))]
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd).env_clear();
+    // Copies these parent variables into Git's cleared environment as they
+    // are. Verona does not interpret them, so they do not come from the
+    // host's environment snapshot.
     for key in ["PATH", "HOME", "XDG_CONFIG_HOME", "SystemRoot"] {
         if let Some(value) = env::var_os(key) {
             cmd.env(key, value);

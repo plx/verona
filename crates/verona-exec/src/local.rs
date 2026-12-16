@@ -30,10 +30,11 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// (for example through a symbolic link such as `/tmp` on macOS) still
 /// resolve, to the same files.
 ///
-/// Commands run through the user's shell, chosen when the environment is
-/// created: on Unix the shell in `SHELL` when it is a POSIX-style shell such
-/// as bash or zsh, and otherwise `/bin/bash` or `/bin/sh`; on Windows
-/// [`Shell::system`]. [`LocalEnvironment::with_shell`] overrides it.
+/// Commands run through `/bin/bash` or `/bin/sh` on Unix, and through
+/// [`Shell::system`] on Windows. [`LocalEnvironment::with_user_shell`] picks
+/// the user's shell instead when it is a POSIX-style shell such as bash or
+/// zsh, and [`LocalEnvironment::with_shell`] sets any shell. The environment
+/// does not read `SHELL` itself: the host reads it and passes the value in.
 #[derive(Debug, Clone)]
 pub struct LocalEnvironment {
     id: EnvironmentId,
@@ -65,7 +66,7 @@ impl LocalEnvironment {
             id: EnvironmentId::new("local"),
             roots: Roots::new(&canonical)?,
             aliases: Vec::new(),
-            shell: user_shell(),
+            shell: user_shell(None),
             #[cfg(unix)]
             login: crate::login::Login::default(),
             secret_env: verona_credentials::environment::SecretEnvironment::default(),
@@ -109,6 +110,16 @@ impl LocalEnvironment {
     #[must_use]
     pub fn with_shell(mut self, shell: Shell) -> Self {
         self.shell = shell;
+        self
+    }
+
+    /// Runs command lines through the user's shell, `shell`, which the host
+    /// read from `SHELL`. On Unix it is used when it is an absolute path to
+    /// an existing POSIX-style shell, and otherwise `/bin/bash` or `/bin/sh`
+    /// is. On Windows commands always run through [`Shell::system`].
+    #[must_use]
+    pub fn with_user_shell(mut self, shell: Option<&Path>) -> Self {
+        self.shell = user_shell(shell);
         self
     }
 
@@ -180,35 +191,37 @@ impl LocalEnvironment {
 /// giving up, matching Linux's limit.
 const MAX_LINK_HOPS: usize = 40;
 
-/// Shells that accept the POSIX command language the model writes. A `SHELL`
-/// naming any other shell, such as fish or nushell, is passed over.
+/// Shells that accept the POSIX command language the model writes. A user's
+/// shell that is any other shell, such as fish or nushell, is passed over.
 #[cfg(not(windows))]
 const POSIX_SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash"];
 
-/// The user's shell on this machine.
-fn user_shell() -> Shell {
+/// The shell for command lines on this machine, given the user's shell, if
+/// the host passed one.
+fn user_shell(shell: Option<&Path>) -> Shell {
     #[cfg(windows)]
     {
+        let _ = shell;
         Shell::system()
     }
     #[cfg(not(windows))]
     {
-        choose_shell(std::env::var_os("SHELL"), Path::is_file)
+        choose_shell(shell, Path::is_file)
     }
 }
 
-/// Picks the shell from the value of `SHELL`: that shell when it is an
-/// absolute path to a POSIX-style shell that exists, otherwise `/bin/bash`,
-/// `/bin/sh`, or [`Shell::system`], the first that exists.
+/// Picks the user's shell when it is an absolute path to a POSIX-style shell
+/// that exists, otherwise `/bin/bash`, `/bin/sh`, or [`Shell::system`], the
+/// first that exists.
 #[cfg(not(windows))]
-fn choose_shell(shell_var: Option<OsString>, exists: impl Fn(&Path) -> bool) -> Shell {
-    if let Some(program) = shell_var.map(PathBuf::from)
+fn choose_shell(shell: Option<&Path>, exists: impl Fn(&Path) -> bool) -> Shell {
+    if let Some(program) = shell
         && program.is_absolute()
         && program
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| POSIX_SHELLS.contains(&name))
-        && exists(&program)
+        && exists(program)
     {
         return Shell::new(program, ["-c"]);
     }
@@ -565,13 +578,13 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn the_shell_comes_from_shell_when_it_is_posix() {
+    fn the_user_shell_is_used_when_it_is_posix() {
         let only = |present: &'static [&'static str]| {
             move |path: &Path| present.iter().any(|p| Path::new(p) == path)
         };
         let all = only(&["/bin/zsh", "/usr/bin/fish", "/bin/bash", "/bin/sh"]);
-        let pick = |var: Option<&str>, exists: &dyn Fn(&Path) -> bool| {
-            choose_shell(var.map(OsString::from), exists).program
+        let pick = |shell: Option<&str>, exists: &dyn Fn(&Path) -> bool| {
+            choose_shell(shell.map(Path::new), exists).program
         };
 
         assert_eq!(pick(Some("/bin/zsh"), &all), "/bin/zsh");
@@ -583,9 +596,22 @@ mod tests {
         assert_eq!(pick(None, &only(&["/bin/sh"])), "/bin/sh");
         assert_eq!(pick(None, &only(&[])), Shell::system().program);
         assert_eq!(
-            choose_shell(Some("/bin/zsh".into()), all).args,
+            choose_shell(Some(Path::new("/bin/zsh")), all).args,
             [OsString::from("-c")]
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_user_shell_comes_from_the_builder() {
+        let tmp = TempDir::new();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+        let default = choose_shell(None, Path::is_file);
+        assert_eq!(env.shell(), default);
+        let chosen = env.clone().with_user_shell(Some(Path::new("/bin/sh")));
+        assert_eq!(chosen.shell().program, "/bin/sh");
+        let relative = env.with_user_shell(Some(Path::new("sh")));
+        assert_eq!(relative.shell(), default);
     }
 
     #[tokio::test]

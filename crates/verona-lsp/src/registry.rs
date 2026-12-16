@@ -49,11 +49,15 @@ pub enum RegistryError {
     Missing(PathBuf),
 }
 
-/// Validated definitions indexed by file extension.
+/// Validated definitions indexed by file extension, and the directories
+/// searched for a server program named without a path.
 #[derive(Clone, Debug)]
 pub struct Registry {
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     pub(crate) definitions: BTreeMap<String, Definition>,
+    /// Where a program named without a path is looked up. Empty unless the
+    /// host supplies it with [`Registry::with_search_path`].
+    pub(crate) search_path: Vec<PathBuf>,
     /// Host policy for diagnostic feedback after an edit.
     pub diagnostics: crate::diagnostics::Settings,
     /// Explicit host opt-in for the symbol query tool. Project server
@@ -156,10 +160,22 @@ impl Registry {
         Ok(Self {
             secret_env: verona_credentials::environment::SecretEnvironment::default(),
             definitions,
+            search_path: Vec::new(),
             diagnostics: crate::diagnostics::Settings::default(),
             tools: false,
             extensions,
         })
+    }
+
+    /// Look up server programs and installers named without a path in
+    /// `dirs`, in order: normally the host's `PATH`, which this crate does
+    /// not read itself. Relative directories are skipped, so the project
+    /// directory never supplies a binary. With no search path, only commands
+    /// given as absolute paths are found.
+    #[must_use]
+    pub fn with_search_path(mut self, dirs: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.search_path = dirs.into_iter().collect();
+        self
     }
 
     /// Detect the server name and LSP language ID for a file.
@@ -178,8 +194,9 @@ fn program_path(path: &Path) -> bool {
             && path.components().count() == 1
 }
 
-/// Resolve a program against absolute host PATH entries. Explicit paths must
-/// also be absolute, keeping the project directory out of binary discovery.
+/// Resolve a program against the absolute entries of the host's search path.
+/// Explicit paths must also be absolute, keeping the project directory out of
+/// binary discovery.
 pub(crate) fn locate(program: &Path, search: &[PathBuf]) -> Option<PathBuf> {
     let candidates = if program.is_absolute() {
         vec![program.to_owned()]
@@ -214,8 +231,4 @@ fn executable(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn executable(path: &Path) -> bool {
     path.is_file()
-}
-
-pub(crate) fn search_path() -> Vec<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect()
 }

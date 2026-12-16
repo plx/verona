@@ -11,7 +11,7 @@ use tokio::{process::Command, time::timeout};
 use url::Url;
 
 use crate::client::{Client, ClientOptions, Error as ClientError};
-use crate::registry::{Definition, Registry, RegistryError, locate, search_path};
+use crate::registry::{Definition, Registry, RegistryError, locate};
 
 /// Registry, path or server failures during a managed operation.
 #[derive(Debug, Error)]
@@ -66,7 +66,6 @@ pub struct Manager {
     roots: Vec<PathBuf>,
     instances: BTreeMap<Key, Instance>,
     open_routes: BTreeMap<PathBuf, Route>,
-    search: Vec<PathBuf>,
     allow_install: bool,
     timeout: Duration,
 }
@@ -74,6 +73,8 @@ pub struct Manager {
 impl Manager {
     /// Register existing workspace directories. Nested roots take precedence.
     /// No process is started and installation is disabled by default.
+    /// Programs named without a path are looked up in the registry's
+    /// [search path](Registry::with_search_path).
     ///
     /// # Errors
     /// Reports missing roots and paths that are not directories.
@@ -95,7 +96,6 @@ impl Manager {
             roots: ordered,
             instances: BTreeMap::new(),
             open_routes: BTreeMap::new(),
-            search: search_path(),
             allow_install: false,
             timeout: Duration::from_secs(30),
         })
@@ -258,7 +258,7 @@ impl Manager {
             instance.client = None;
             let executable = executable(
                 def,
-                &self.search,
+                &self.registry.search_path,
                 self.allow_install,
                 self.timeout,
                 &self.registry.secret_env,

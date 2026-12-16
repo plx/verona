@@ -170,6 +170,7 @@ impl StorageLayout {
     /// [`PathsError::NoHomeDir`] if it is unset and [`home_dir`] finds no home
     /// directory.
     pub fn from_env() -> Result<Self, PathsError> {
+        // This module owns `VERONA_HOME`; nothing else reads it.
         let verona_home = std::env::var_os(HOME_ENV);
         Self::resolve(verona_home.as_deref(), BaseDirs::native)
     }

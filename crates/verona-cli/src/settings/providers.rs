@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, anyhow};
 use verona_catalog::model::Catalog;
-use verona_config::load::Config;
+use verona_config::{env_snapshot::EnvSnapshot, load::Config};
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig};
 use verona_provider::adapter::ProviderAdapter;
@@ -82,16 +82,16 @@ impl BuiltinProvider {
         Self::ALL.into_iter().find(|provider| provider.id() == id)
     }
 
-    /// Build this provider's transport, honoring its base-URL variable.
+    /// Build this provider's transport, honoring its base-URL variable as
+    /// the [environment snapshot](super::env_snapshot) holds it.
     pub(crate) fn adapter(self) -> Result<Arc<dyn ProviderAdapter>> {
-        let var = self.base_url_var();
-        let base = std::env::var_os(var)
-            .map(|base| {
-                base.into_string()
-                    .map_err(|_| anyhow!("{var} must be UTF-8"))
-            })
-            .transpose()?;
-        let base = base.as_deref();
+        self.adapter_in(super::env_snapshot())
+    }
+
+    /// Build this provider's transport with the base URL from `env`. An
+    /// empty base-URL variable counts as unset.
+    fn adapter_in(self, env: &EnvSnapshot) -> Result<Arc<dyn ProviderAdapter>> {
+        let base = env.base_url(self.base_url_var())?;
         Ok(match self {
             Self::Anthropic => {
                 let mut client = AnthropicClient::new()?;
@@ -291,5 +291,36 @@ mod tests {
             assert_eq!(BuiltinProvider::from_id(provider.id()), Some(provider));
         }
         assert_eq!(BuiltinProvider::from_id("chat"), None);
+    }
+
+    #[test]
+    fn each_transport_reads_its_base_url_from_the_snapshot_and_an_empty_one_counts_as_unset() {
+        let vars = BuiltinProvider::ALL.map(BuiltinProvider::base_url_var);
+        let empty = EnvSnapshot::from_pairs(vars.map(|var| (var, "")), &vars);
+        let invalid = EnvSnapshot::from_pairs(vars.map(|var| (var, "file:///fixture")), &vars);
+        for provider in BuiltinProvider::ALL {
+            assert!(provider.adapter_in(&empty).is_ok(), "{provider:?}");
+            assert!(provider.adapter_in(&invalid).is_err(), "{provider:?}");
+            // Only the provider's own variable applies to it.
+            let others = EnvSnapshot::from_pairs(
+                vars.into_iter()
+                    .filter(|&var| var != provider.base_url_var())
+                    .map(|var| (var, "file:///fixture")),
+                &vars,
+            );
+            assert!(provider.adapter_in(&others).is_ok(), "{provider:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_base_url_that_is_not_unicode_names_its_variable() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let var = BuiltinProvider::OpenAi.base_url_var();
+        let env = EnvSnapshot::from_pairs([(OsStr::new(var), OsStr::from_bytes(b"\xff"))], &[var]);
+        let Err(err) = BuiltinProvider::OpenAi.adapter_in(&env) else {
+            panic!("a base URL that is not Unicode was accepted");
+        };
+        assert_eq!(err.to_string(), "OPENAI_BASE_URL must be UTF-8");
     }
 }

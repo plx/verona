@@ -5,7 +5,7 @@
 //! Discovery only examines filesystem metadata. Skill loading and MCP
 //! server configuration have their own consumers.
 
-use std::{env, fs, io::ErrorKind, path::PathBuf};
+use std::{fs, io::ErrorKind, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -57,8 +57,9 @@ impl HarnessSources {
 
 /// Host-supplied locations. The default has no user-level sources.
 ///
-/// The host resolves the user's home directory and passes it in; this crate
-/// never reads `HOME` itself.
+/// This crate reads no environment variables. The host resolves the user's
+/// home directory and the `CLAUDE_CONFIG_DIR` and `CODEX_HOME` overrides,
+/// and passes them in.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HarnessHomes {
     /// The user's home directory. It contains `.claude.json` and
@@ -73,8 +74,7 @@ pub struct HarnessHomes {
 }
 
 impl HarnessHomes {
-    /// Use the conventional directories below an explicit home. This does
-    /// not consult the process environment.
+    /// Use the conventional directories below an explicit home.
     #[must_use]
     pub fn under(home: impl Into<PathBuf>) -> Self {
         let home = home.into();
@@ -86,27 +86,24 @@ impl HarnessHomes {
         }
     }
 
-    /// Use the conventional directories below `home`, the user's home
-    /// directory as the host resolved it, then apply the optional
-    /// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` directory overrides from the
-    /// process environment. With no home, only the overrides are set.
+    /// Moves Claude's user configuration directory to `dir`, with the state
+    /// file inside it, as `CLAUDE_CONFIG_DIR` does. The host reads that
+    /// variable and passes only an absolute directory.
     #[must_use]
-    pub fn from_env(home: Option<PathBuf>) -> Self {
-        let mut homes = home.map_or_default(Self::under);
-        if let Some(path) = env::var_os("CLAUDE_CONFIG_DIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-        {
-            homes.claude_state = Some(path.join(".claude.json"));
-            homes.claude = Some(path);
-        }
-        if let Some(path) = env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-        {
-            homes.codex = Some(path);
-        }
-        homes
+    pub fn with_claude_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        let dir = dir.into();
+        self.claude_state = Some(dir.join(".claude.json"));
+        self.claude = Some(dir);
+        self
+    }
+
+    /// Moves Codex's user configuration directory to `dir`, as `CODEX_HOME`
+    /// does. The host reads that variable and passes only an absolute
+    /// directory.
+    #[must_use]
+    pub fn with_codex_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.codex = Some(dir.into());
+        self
     }
 }
 
