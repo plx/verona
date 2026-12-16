@@ -8,6 +8,8 @@
 //!   except each other, and only on dependencies that do no I/O.
 //! - `verona-cli` is the only binary crate, and its binary is named `verona`.
 //! - Every crate opts into the workspace lints.
+//! - Some member uses every `[workspace.dependencies]` entry, unless
+//!   `WORKSPACE_DEPENDENCY_ALLOWED` lists it with a reason.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -28,6 +30,16 @@ const PURE_ALLOWED: &[&str] = &[
     "verona-model",
     "verona-content",
 ];
+
+/// `[workspace.dependencies]` entries that no member uses, each with the
+/// reason it stays. Cargo's `unused_workspace_dependencies` lint cannot exempt
+/// a single entry, so `every_workspace_dependency_is_used` checks the rule
+/// instead. That test fails when a member starts to use a listed entry, so
+/// remove the entry from this list then.
+const WORKSPACE_DEPENDENCY_ALLOWED: &[(&str, &str)] = &[(
+    "verona-provider-cloud",
+    "docs/testing/bedrock.md tells workspace members to depend on it with `workspace = true`",
+)];
 
 fn metadata() -> Value {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
@@ -165,4 +177,64 @@ fn every_crate_uses_workspace_lints() {
             name(pkg)
         );
     }
+}
+
+#[test]
+fn every_workspace_dependency_is_used() {
+    let text =
+        std::fs::read_to_string(workspace_root().join("Cargo.toml")).expect("read root manifest");
+    let root: toml::Table = text.parse().expect("root manifest parses");
+    let entries = root
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(toml::Value::as_table)
+        .expect("[workspace.dependencies] table");
+
+    // Every dependency a member declares, as (key, package). `cargo metadata`
+    // lists normal, dev, build and target-specific dependencies together,
+    // and gives a renamed dependency's key as `rename`.
+    let meta = metadata();
+    let declared: BTreeSet<(&str, &str)> = packages(&meta)
+        .iter()
+        .flat_map(|pkg| pkg["dependencies"].as_array().expect("dependencies array"))
+        .map(|d| {
+            let package = d["name"].as_str().expect("dependency name");
+            (d["rename"].as_str().unwrap_or(package), package)
+        })
+        .collect();
+
+    let mut unused = Vec::new();
+    let mut stale = Vec::new();
+    for (key, entry) in entries {
+        // A renamed entry (`package = "..."`) depends on that package.
+        let package = entry
+            .get("package")
+            .and_then(toml::Value::as_str)
+            .unwrap_or(key);
+        let used = declared.contains(&(key.as_str(), package));
+        let allowed = WORKSPACE_DEPENDENCY_ALLOWED
+            .iter()
+            .any(|(name, _)| *name == key.as_str());
+        if !used && !allowed {
+            unused.push(key.as_str());
+        } else if used && allowed {
+            stale.push(key.as_str());
+        }
+    }
+    for (name, _) in WORKSPACE_DEPENDENCY_ALLOWED {
+        assert!(
+            entries.contains_key(*name),
+            "WORKSPACE_DEPENDENCY_ALLOWED lists {name}, which is not in [workspace.dependencies]"
+        );
+    }
+    assert!(
+        unused.is_empty(),
+        "no workspace member uses these [workspace.dependencies] entries: {unused:?}. \
+         Remove them, or list them in WORKSPACE_DEPENDENCY_ALLOWED with a reason"
+    );
+    assert!(
+        stale.is_empty(),
+        "a workspace member now uses these WORKSPACE_DEPENDENCY_ALLOWED entries: {stale:?}. \
+         Remove them from the list"
+    );
 }
