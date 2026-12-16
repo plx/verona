@@ -134,11 +134,12 @@ async fn exercise(runtime: Runtime, kind: EnvironmentKind) {
             .await
             .contains("guest")
     );
-    for (tool, args) in [
-        (&ListTool::new() as &dyn Tool, json!({"path":"nested"})),
+    let searches: [(&dyn Tool, Value); 3] = [
+        (&ListTool::new(), json!({"path":"nested"})),
         (&GlobTool::new(), json!({"pattern":"**/*.txt"})),
         (&GrepTool::new(), json!({"pattern":"guest"})),
-    ] {
+    ];
+    for (tool, args) in searches {
         let result = call(tool, &ctx, args).await;
         assert!(result.contains("message.txt"), "{}: {result}", tool.name());
     }

@@ -87,10 +87,11 @@ impl Fixture {
             credentials: Credentials::None,
             preamble,
             tools: Arc::new(tools),
-            environment: Some(verona_tools::context::EnvironmentHandle::new(Arc::new(
+            environment: Some(verona_tools::context::EnvironmentHandle::new::<
+                Arc<dyn verona_exec::env::Environment>,
+            >(Arc::new(
                 verona_exec::local::LocalEnvironment::new(&self.0).expect("open fixture workspace"),
-            )
-                as Arc<dyn verona_exec::env::Environment>)),
+            ))),
             config: LoopConfig::new(ModelConfig::new("scripted")),
         };
         let setup = if scope_tools {
@@ -742,7 +743,7 @@ async fn file_change_waits_for_both_tool_results_before_the_next_invocation() {
             .unwrap();
         assert_eq!(
             queued.presented_in,
-            [] as [verona_model::id::InvocationId; 0]
+            Vec::<verona_model::id::InvocationId>::new()
         );
         assert!(!state.context.head().unwrap().entries().iter().any(|e|
             matches!(&e.body, EntryBody::Content { content_ref, .. } if *content_ref == queued.received.content_ref)));

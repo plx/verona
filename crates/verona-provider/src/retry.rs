@@ -13,7 +13,6 @@
 //! The numbers in a policy (how many attempts, how long to wait) are the
 //! engine's to choose; this module only carries them out.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
