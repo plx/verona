@@ -15,6 +15,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   its own, with no connect timeout or user agent (#749).
 - A file change has one enum. Today `notices::FileChange` duplicates
   `verona_tools_fs::watch::FileChange` (#777).
+- A directory attachment marks each entry with
+  `verona_tools_fs::list::kind_suffix`, as the list tool does.
 
 ## Rules
 
