@@ -345,7 +345,7 @@ fn catalog(
 fn trace_sessions(builder: EngineBuilder, logging: &LoggingArgs) -> Result<EngineBuilder> {
     let exporter = logging
         .otel_traces_endpoint
-        .as_deref()
+        .as_ref()
         .map(verona_telemetry::export::Exporter::otlp)
         .transpose()?;
     Ok(builder.telemetry(exporter))
