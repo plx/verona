@@ -86,6 +86,7 @@ use serde_json::Value;
 use verona_model::id::{
     AttemptId, EventId, InvocationId, MessageId, OperationId, OutcomeId, ScopeId, Seq, SessionId,
 };
+use verona_model::scope::ClosureDisposition;
 
 use crate::command::{ApprovalAnswer, CommandId, Control, Effort, InputPart, RememberScope};
 
@@ -1200,6 +1201,21 @@ pub enum Disposition {
     Continued,
 }
 
+// Every variant is named, so a disposition added to the data model fails to
+// compile here until the protocol can carry it.
+impl From<ClosureDisposition> for Disposition {
+    fn from(disposition: ClosureDisposition) -> Self {
+        match disposition {
+            ClosureDisposition::Completed => Self::Completed,
+            ClosureDisposition::Failed => Self::Failed,
+            ClosureDisposition::Abandoned => Self::Abandoned,
+            ClosureDisposition::Unwound => Self::Unwound,
+            ClosureDisposition::Superseded => Self::Superseded,
+            ClosureDisposition::Continued => Self::Continued,
+        }
+    }
+}
+
 /// A notice for the person.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1962,6 +1978,39 @@ mod tests {
         json["session"] = json!(ids.scope.to_string());
         assert!(serde_json::from_value::<ClientEvent>(json.clone()).is_err());
         assert!(!jsonschema::is_valid(&event_schema(), &json));
+    }
+
+    #[test]
+    fn each_closure_disposition_converts_to_the_disposition_with_its_wire_name() {
+        let pairs = [
+            (ClosureDisposition::Completed, Disposition::Completed),
+            (ClosureDisposition::Failed, Disposition::Failed),
+            (ClosureDisposition::Abandoned, Disposition::Abandoned),
+            (ClosureDisposition::Unwound, Disposition::Unwound),
+            (ClosureDisposition::Superseded, Disposition::Superseded),
+            (ClosureDisposition::Continued, Disposition::Continued),
+        ];
+        for (closure, expected) in pairs {
+            // Fails to compile when the data model gains a disposition, so
+            // the list above grows with it.
+            match closure {
+                ClosureDisposition::Completed
+                | ClosureDisposition::Failed
+                | ClosureDisposition::Abandoned
+                | ClosureDisposition::Unwound
+                | ClosureDisposition::Superseded
+                | ClosureDisposition::Continued => {}
+            }
+            let converted = Disposition::from(closure);
+            assert_eq!(converted, expected);
+            let wire = serde_json::to_value(closure).expect("serializes");
+            assert_eq!(serde_json::to_value(converted).expect("serializes"), wire);
+        }
+        let distinct: BTreeSet<String> = pairs
+            .iter()
+            .map(|(_, disposition)| serde_json::to_string(disposition).expect("serializes"))
+            .collect();
+        assert_eq!(distinct.len(), pairs.len());
     }
 
     #[test]
