@@ -1427,8 +1427,8 @@ impl<'c> Projections<'c> {
             table = table.name(),
         ))?;
         let session = SqlText(session);
-        let params = std::iter::once(&session as &dyn ToSql)
-            .chain(values.iter().map(|value| value as &dyn ToSql));
+        let params = std::iter::once::<&dyn ToSql>(&session)
+            .chain(values.iter().map(|value| -> &dyn ToSql { value }));
         let rows = stmt
             .query_map(rusqlite::params_from_iter(params), |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))

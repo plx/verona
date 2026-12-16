@@ -1020,7 +1020,7 @@ mod tests {
     mod model {
         use serde_json::{Value, json};
         use verona_model::event::EventKind;
-        use verona_model::id::{EventId, IdGen, MessageId, ObjectRef, SequentialIdGen};
+        use verona_model::id::{IdGen, MessageId, ObjectRef, SequentialIdGen};
 
         use super::super::*;
         use crate::journal::SqliteJournal;
