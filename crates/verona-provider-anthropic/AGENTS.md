@@ -7,11 +7,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns the Messages lowerer (`lower::lower`), stream decoder
   (`stream::StreamDecoder`) and Anthropic error mapping (`error::classify`).
   Bedrock and Vertex reuse the lowerer and decoder.
-- Per-model capabilities belong to `verona_catalog::anthropic`. Today
-  `ModelRules::for_model`, the default effort in
-  `crates/verona-provider-anthropic/src/cache.rs` and `supported` in
-  `crates/verona-provider-anthropic/src/lower/reasoning.rs` match model ids
-  (#778).
+- Per-model capabilities come from `verona_catalog::anthropic`'s
+  `ModelCapabilities`; do not match model ids here to decide one.
 - Status fallbacks and `MALFORMED_STREAM` belong in `verona-provider`. Today
   `error::classify` has its own fallbacks and `stream` its own code (#748).
 

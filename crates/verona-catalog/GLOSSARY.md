@@ -49,8 +49,13 @@ Types table are in the [root glossary](../../GLOSSARY.md).
   (`crates/verona-provider-cloud/src/vertex/endpoint.rs`). A Bedrock profile
   such as `us.anthropic.claude-sonnet-4-6` gets no family at all. #786 plans
   one grammar.
+- **Model capabilities**: `ModelCapabilities`
+  (`crates/verona-catalog/src/anthropic.rs`), the one table of what the
+  Messages API accepts from each Claude model: its reasoning capabilities,
+  assistant prefill, forced tool choice, `system` messages, manual
+  interleaving, the default effort and the effort cap with thinking off. A
+  model no platform serves has no entry.
 - **Reasoning capabilities**: `Reasoning`, with `ThinkingModes` and
   `EffortLevels` (`crates/verona-catalog/src/anthropic.rs`), the Messages
-  thinking and effort settings each Claude generation accepts. #778 merges
-  them with the per-model tables in `verona-provider-anthropic` into one
-  catalog table.
+  thinking and effort settings a Claude model accepts, read from its model
+  capabilities.

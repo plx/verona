@@ -42,8 +42,8 @@
 //! [`Rejection::Violations`], each a typed [`Violation`].
 //!
 //! Some rules depend on the model. [`ModelRules`] holds them; [`lower`] takes
-//! them from a built-in table of current models, and [`lower_with`] takes
-//! them from the caller.
+//! them from the catalog's table of models, and [`lower_with`] takes them
+//! from the caller.
 //!
 //! ```
 //! use serde_json::json;
@@ -69,7 +69,7 @@
 pub(crate) mod media;
 mod reasoning;
 
-use verona_catalog::anthropic::{Reasoning, ThinkingModes, base_model_id};
+use verona_catalog::anthropic::{ModelCapabilities, Reasoning, ThinkingModes, base_model_id};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -124,10 +124,11 @@ pub fn adapter_info() -> AdapterInfo {
 
 /// Messages API rules that differ by model.
 ///
-/// [`ModelRules::for_model`] knows the current models. An unknown model gets
-/// the most restrictive rules, so a request this adapter accepts is never one
-/// such a model is likely to reject. Thinking and effort use the catalog’s
-/// separate [reasoning capabilities](verona_catalog::anthropic::Reasoning).
+/// [`ModelRules::for_model`] reads them from the catalog's
+/// [model capabilities](ModelCapabilities). A model the catalog does not
+/// name gets the most restrictive rules, so a request this adapter accepts is
+/// never one such a model is likely to reject. Thinking and effort use the
+/// same entry's [reasoning capabilities](verona_catalog::anthropic::Reasoning).
 ///
 /// ```
 /// use verona_provider_anthropic::lower::ModelRules;
@@ -150,29 +151,16 @@ pub struct ModelRules {
 }
 
 impl ModelRules {
-    /// The rules for `model`, matched on its base id: a cloud prefix such as
-    /// `us.anthropic.`, a `@` or `:` version, a `-v1` suffix and a date
-    /// suffix are ignored.
+    /// The rules for `model` from its catalog entry, matched on its base id:
+    /// a cloud prefix such as `us.anthropic.`, a `@` or `:` version, a `-v1`
+    /// suffix and a date suffix are ignored.
     #[must_use]
     pub fn for_model(model: &str) -> Self {
-        let (assistant_prefill, forced_tool_choice, system_messages) = match base_model_id(model) {
-            "claude-fable-5-2" | "claude-mythos-5-2" | "claude-fable-5-1" | "claude-mythos-5-1"
-            | "claude-opus-5-5" | "claude-sonnet-5-5" => (false, false, true),
-            "claude-fable-5" | "claude-mythos-5" | "claude-opus-5" | "claude-haiku-5-5"
-            | "claude-opus-4-8" => (false, true, true),
-            "claude-sonnet-5"
-            | "claude-opus-4-7"
-            | "claude-opus-4-6"
-            | "claude-sonnet-4-6"
-            | "claude-mythos-preview" => (false, true, false),
-            "claude-opus-4-5" | "claude-sonnet-4-5" | "claude-haiku-4-5" => (true, true, false),
-            _ => (false, false, false),
-        };
-        Self {
-            assistant_prefill,
-            forced_tool_choice,
-            system_messages,
-        }
+        ModelCapabilities::for_model(model).map_or_else(Self::default, |model| Self {
+            assistant_prefill: model.assistant_prefill,
+            forced_tool_choice: model.forced_tool_choice,
+            system_messages: model.system_messages,
+        })
     }
 }
 

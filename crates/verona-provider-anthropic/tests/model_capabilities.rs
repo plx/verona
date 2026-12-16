@@ -2,26 +2,27 @@
 //!
 //! Part of #778: Model capability tables from the catalog.
 //!
-//! The adapter takes five per-model facts from model ids: the catalog's
-//! reasoning settings and manual interleaving, the prefill, forced tool
-//! choice and `system` message rules, the effort the provider applies when a
-//! request sends none (which cache reports compare), and the effort cap with
-//! disabled or between-tools thinking. This test records what each answers
-//! for every model any of them names, plus a dated id, a cloud-prefixed id,
-//! an unknown `claude-` id and a non-Claude id. It reads the last two through
-//! what the adapter does with them, so the rows hold however the lookups are
-//! arranged. A change to a row is a change in behavior, and the pull request
-//! that makes it says why.
+//! The adapter reads five per-model facts: the catalog's reasoning settings
+//! and manual interleaving, the prefill, forced tool choice and `system`
+//! message rules, the effort the provider applies when a request sends none
+//! (which cache reports compare), and the effort cap with disabled or
+//! between-tools thinking. They come from one catalog table,
+//! `verona_catalog::anthropic::ModelCapabilities`. This test records what
+//! each answers for every model any of them named before they became one
+//! table, plus a dated id, a cloud-prefixed id, an unknown `claude-` id and a
+//! non-Claude id. It reads the last two through what the adapter does with
+//! them, so the rows hold however the lookups are arranged. A change to a row
+//! is a change in behavior, and the pull request that makes it says why.
 
 use serde_json::{Value, json};
-use verona_catalog::anthropic::Reasoning;
+use verona_catalog::anthropic::{ModelCapabilities, Reasoning};
 use verona_content::item::{Item, Role};
 use verona_provider::event::Usage;
-use verona_provider::request::{CanonicalRequest, RequestItem};
+use verona_provider::request::{CanonicalRequest, RequestItem, ToolChoice, ToolDefinition};
 use verona_provider_anthropic::cache::CacheHistory;
 use verona_provider_anthropic::lower::{ModelRules, PROVIDER, Rejection, Violation, lower};
 
-/// Every model named by any of the five lookups, then the edge cases.
+/// Every model any of the five lookups named, then the edge cases.
 const MODELS: [&str; 27] = [
     "claude-fable-5-2",
     "claude-mythos-5-2",
@@ -82,10 +83,10 @@ claude-sonnet-4-6 | Both WithMax disable | interleave | -F- | high | -
 claude-opus-4-5 | Manual Standard disable | interleave | PF- | high | -
 claude-sonnet-4-5 | Manual None disable | interleave | PF- | high | -
 claude-haiku-4-5 | Manual None disable | interleave | PF- | high | -
-claude-opus-4-1 | Manual None disable | interleave | --- | high | -
-claude-opus-4 | Manual None disable | interleave | --- | high | -
-claude-sonnet-4 | Manual None disable | interleave | --- | high | -
-claude-3-7-sonnet | Manual None disable | - | --- | high | -
+claude-opus-4-1 | Manual None disable | interleave | PF- | high | -
+claude-opus-4 | Manual None disable | interleave | PF- | high | -
+claude-sonnet-4 | Manual None disable | interleave | PF- | high | -
+claude-3-7-sonnet | - | - | --- | high | -
 claude-haiku-4-5-20251001 | Manual None disable | interleave | PF- | high | -
 us.anthropic.claude-opus-4-6-v1:0 | Both WithMax disable | - | -F- | high | -
 claude-future-9 | - | - | --- | high | -
@@ -190,26 +191,86 @@ fn capped(model: &str) -> Vec<String> {
 
 /// The reasoning problems `lower` reports for a request with `extras`.
 fn refusals(model: &str, extras: &Value) -> Vec<&'static str> {
-    let mut request = CanonicalRequest::new(model);
-    request
-        .items
-        .push(RequestItem::new("e1", Item::text(Role::User, "Hi.")));
+    let mut request = request(model);
     request.extras.insert(
         PROVIDER.into(),
         extras.as_object().cloned().expect("an object"),
     );
-    match lower(&request) {
+    violations(&request)
+        .into_iter()
+        .filter_map(|violation| {
+            if let Violation::UnsupportedReasoning { problem, .. } = violation {
+                Some(problem)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// The older models that only a partner platform still serves. Anthropic's
+/// documentation says they accept a prefill and a forced tool choice.
+const OLDER: [&str; 3] = ["claude-opus-4-1", "claude-opus-4", "claude-sonnet-4"];
+
+#[test]
+fn a_forced_tool_choice_is_refused_exactly_where_the_table_says() {
+    for model in MODELS {
+        let mut request = request(model);
+        request.preamble.tools.push(ToolDefinition::function(
+            "tool-read",
+            "read",
+            "Read a file.",
+            json!({"type": "object"}),
+        ));
+        request.tool_choice = ToolChoice::Tool {
+            name: "read".into(),
+        };
+        let refused = violations(&request)
+            .iter()
+            .any(|violation| matches!(violation, Violation::ForcedToolChoice { .. }));
+        let accepted =
+            ModelCapabilities::for_model(model).is_some_and(|model| model.forced_tool_choice);
+        assert_eq!(refused, !accepted, "{model}");
+        if OLDER.contains(&model) {
+            assert!(accepted, "{model}");
+        }
+    }
+}
+
+#[test]
+fn a_prefill_is_refused_exactly_where_the_table_says() {
+    for model in MODELS {
+        let mut request = request(model);
+        request.items.push(RequestItem::new(
+            "e2",
+            Item::text(Role::Assistant, "The answer is ("),
+        ));
+        let refused = violations(&request)
+            .iter()
+            .any(|violation| matches!(violation, Violation::AssistantPrefill { .. }));
+        let accepted =
+            ModelCapabilities::for_model(model).is_some_and(|model| model.assistant_prefill);
+        assert_eq!(refused, !accepted, "{model}");
+        if OLDER.contains(&model) {
+            assert!(accepted, "{model}");
+        }
+    }
+}
+
+/// A one-turn request to `model`.
+fn request(model: &str) -> CanonicalRequest {
+    let mut request = CanonicalRequest::new(model);
+    request
+        .items
+        .push(RequestItem::new("e1", Item::text(Role::User, "Hi.")));
+    request
+}
+
+/// The Messages API rules `request` breaks; none if it lowers.
+fn violations(request: &CanonicalRequest) -> Vec<Violation> {
+    match lower(request) {
         Ok(_) => Vec::new(),
-        Err(Rejection::Violations(violations)) => violations
-            .into_iter()
-            .filter_map(|violation| {
-                if let Violation::UnsupportedReasoning { problem, .. } = violation {
-                    Some(problem)
-                } else {
-                    None
-                }
-            })
-            .collect(),
-        Err(other) => panic!("{model}: {other:?}"),
+        Err(Rejection::Violations(violations)) => violations,
+        Err(other) => panic!("{}: {other:?}", request.model),
     }
 }

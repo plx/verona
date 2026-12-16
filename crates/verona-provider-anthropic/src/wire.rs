@@ -42,6 +42,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use verona_types::ReasoningEffort;
 
 /// The `anthropic-version` header value these types follow.
 ///
@@ -586,6 +587,18 @@ pub enum Effort {
     Xhigh,
     /// Maximum effort.
     Max,
+}
+
+impl From<Effort> for ReasoningEffort {
+    fn from(effort: Effort) -> Self {
+        match effort {
+            Effort::Low => Self::Low,
+            Effort::Medium => Self::Medium,
+            Effort::High => Self::High,
+            Effort::Xhigh => Self::Xhigh,
+            Effort::Max => Self::Max,
+        }
+    }
 }
 
 /// A complete, non-streaming response, and the shape a stream's

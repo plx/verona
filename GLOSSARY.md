@@ -567,7 +567,7 @@ module docs.
   SDK credentials.
 - [`verona-catalog`](crates/verona-catalog/GLOSSARY.md): model entry, model
   kind, limits, features, pricing, snapshot, overrides, catalog cache, frozen
-  catalog, base model id, reasoning capabilities.
+  catalog, base model id, model capabilities, reasoning capabilities.
 - [`verona-roles`](crates/verona-roles/GLOSSARY.md): role definition, role
   kind, requirements, fallback chain, preference, provider priority, session
   override, params, effort, resolution, availability and model info.
