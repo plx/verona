@@ -53,6 +53,10 @@ impl UnixMillis {
     /// A clock set before the epoch gives a negative value, and one beyond
     /// the range of `i64` milliseconds saturates.
     #[must_use]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 retires UnixMillis and stamps events from an injected clock"
+    )]
     pub fn now() -> Self {
         Self::from(SystemTime::now())
     }

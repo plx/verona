@@ -30,6 +30,10 @@ struct State {
 }
 
 impl Runtime for MemoryRuntime {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: the time the fixture charges against its limit"
+    )]
     fn start(&self, source: &str, limits: Limits) -> Result<Step, RuntimeError> {
         let started = Instant::now();
         if source.len() > limits.memory_bytes {
@@ -50,6 +54,10 @@ impl Runtime for MemoryRuntime {
         state.advance(started)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: the time the fixture charges against its limit"
+    )]
     fn restore(
         &self,
         snapshot: &Snapshot,
@@ -125,6 +133,10 @@ impl Suspension for State {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: the time the fixture charges against its limit"
+    )]
     fn resume(mut self: Box<Self>, reply: HostReply) -> Result<Step, RuntimeError> {
         let started = Instant::now();
         let text = match reply {

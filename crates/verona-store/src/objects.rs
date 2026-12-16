@@ -516,6 +516,10 @@ impl FsObjectStore {
         self.root.join(shard).join(rest)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: the time only makes a temporary file name unique"
+    )]
     fn temp_path(&self) -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -684,6 +688,10 @@ mod tests {
     struct TempDir(PathBuf);
 
     impl TempDir {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the time only makes the test directory's name unique"
+        )]
         fn new() -> Self {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
