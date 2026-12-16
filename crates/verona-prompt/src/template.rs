@@ -98,6 +98,11 @@ impl FromStr for TemplateDigest {
     }
 }
 
+/// A string that is not the text form of a [`TemplateDigest`], at its name
+/// before #760 replaced it with the shared [`ParseDigestError`].
+#[deprecated(note = "use `verona_types::ParseDigestError` (#760)")]
+pub type DigestParseError = ParseDigestError;
+
 /// The identity of a template, as recorded in the journal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TemplateRef {

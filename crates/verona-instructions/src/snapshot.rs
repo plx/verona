@@ -43,6 +43,11 @@ use crate::discover::{Candidate, DiscoverError, InstructionScope, SearchPlan, Sk
 /// The default cap on instruction content: 32 KiB.
 pub const DEFAULT_CAP_BYTES: u64 = 32 * 1024;
 
+/// The prefix of every digest this crate writes, at its path before #760
+/// gave the digests the type [`Blake3Digest`].
+#[deprecated(note = "use `verona_types::Blake3Digest::PREFIX` (#760)")]
+pub const DIGEST_PREFIX: &str = Blake3Digest::PREFIX;
+
 /// Domain separator for the snapshot digest encoding. Change it when the
 /// encoding changes.
 const SNAPSHOT_DIGEST_DOMAIN: &[u8] = b"verona-instructions/snapshot/v1\0";

@@ -19,6 +19,12 @@ use std::time::SystemTime;
 
 use verona_types::Blake3Digest;
 
+/// The digest of a file's contents, at its name before #760 folded it into
+/// [`Blake3Digest`], which keeps its `of`, `from_bytes`, `as_bytes` and
+/// bare-hex `Display`.
+#[deprecated(note = "use `verona_types::Blake3Digest` (#760)")]
+pub type ContentDigest = Blake3Digest;
+
 /// What a file looked like at one moment.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FileSnapshot {

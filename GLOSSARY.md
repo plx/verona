@@ -344,6 +344,12 @@ converts with `as_digest` and `From`, never by copying bytes.
   decision-evaluation hashes (`crates/verona-decision/src/eval/run.rs`) and the
   script stub fingerprint (`ToolStubs::fingerprint`,
   `crates/verona-script/src/stubs.rs`).
+- The paths from before #760's second slice still compile as deprecated
+  aliases: `verona_context::spill::{SpillHandle, ParseSpillHandleError}`,
+  `ContentDigest` in `verona_tokens::cache` and `verona_tools_fs::state`,
+  `verona_prompt::template::DigestParseError`, and the constant
+  `verona_instructions::snapshot::DIGEST_PREFIX`. Use the `verona_types`
+  names.
 
 ### Time
 

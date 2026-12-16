@@ -10,8 +10,8 @@
 //!    whole in the [object store](verona_store::objects) as a UTF-8 text
 //!    object.
 //! 3. The model sees the head and the tail of the text, with a marker in
-//!    place of the elided middle. The marker names a [`SpillHandle`] and the
-//!    elided line range.
+//!    place of the elided middle. The marker names a
+//!    [`SpillHandle`](verona_types::SpillHandle) and the elided line range.
 //! 4. The caller gets a [`TruncationRecord`] with the original, kept,
 //!    elided and output sizes, so the truncation is never silent.
 //!
@@ -58,7 +58,6 @@ use serde::{Deserialize, Serialize};
 use verona_store::objects::{MediaType, ObjectError, ObjectStore};
 use verona_tokens::estimator::{TokenEstimator, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
-use verona_types::SpillHandle;
 
 /// When a tool's text output is truncated, and how the kept part is split.
 ///
@@ -167,6 +166,16 @@ impl SpillPolicy {
     }
 }
 
+/// The handle the model reads spilled output with, at its path before #760
+/// moved it to `verona_types`.
+#[deprecated(note = "use `verona_types::SpillHandle` (#760)")]
+pub type SpillHandle = verona_types::SpillHandle;
+
+/// The error returned when a string is not a valid spill handle, at its path
+/// before #760 moved it to `verona_types`.
+#[deprecated(note = "use `verona_types::ParseSpillHandleError` (#760)")]
+pub type ParseSpillHandleError = verona_types::ParseSpillHandleError;
+
 /// The size of a piece of text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TextSize {
@@ -201,7 +210,7 @@ pub struct TruncationRecord {
     /// The tool whose output was truncated.
     pub tool: String,
     /// Where the full output is stored.
-    pub handle: SpillHandle,
+    pub handle: verona_types::SpillHandle,
     /// The limits that applied.
     pub limits: SpillLimits,
     /// The full output.
@@ -265,7 +274,7 @@ pub enum ReadWindow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpillPage {
     /// The output this page comes from.
-    pub handle: SpillHandle,
+    pub handle: verona_types::SpillHandle,
     /// The page's text.
     pub text: String,
     /// The byte offset of `text` in the full output.
@@ -290,7 +299,7 @@ pub enum SpillError {
     Store(#[from] ObjectError),
     /// The object behind the handle is not UTF-8 text.
     #[error("{0} is not UTF-8 text")]
-    NotText(SpillHandle),
+    NotText(verona_types::SpillHandle),
 }
 
 /// Truncates large tool output and spills the full text to the object
@@ -353,7 +362,7 @@ impl Spiller {
             .put(&MediaType::TEXT_UTF8, text.as_bytes())?
             .meta
             .digest;
-        let handle = SpillHandle::from_digest(digest);
+        let handle = verona_types::SpillHandle::from_digest(digest);
         Ok(Some(self.truncate(tool, text, handle, limits, original)))
     }
 
@@ -402,7 +411,7 @@ impl Spiller {
     /// Returns [`SpillError::Store`] if the store has no such object or
     /// fails to read it, or [`SpillError::NotText`] if the object is not
     /// UTF-8 text.
-    pub fn resolve(&self, handle: &SpillHandle) -> Result<String, SpillError> {
+    pub fn resolve(&self, handle: &verona_types::SpillHandle) -> Result<String, SpillError> {
         let object = self.store.get(&handle.digest())?;
         String::from_utf8(object.bytes).map_err(|_| SpillError::NotText(*handle))
     }
@@ -417,7 +426,11 @@ impl Spiller {
     /// # Errors
     ///
     /// As for [`resolve`](Self::resolve).
-    pub fn read(&self, handle: &SpillHandle, window: ReadWindow) -> Result<SpillPage, SpillError> {
+    pub fn read(
+        &self,
+        handle: &verona_types::SpillHandle,
+        window: ReadWindow,
+    ) -> Result<SpillPage, SpillError> {
         let full = self.resolve(handle)?;
         let total = TextSize::measure(&full, &*self.estimator);
         let (start, wanted_end) = window_bounds(&full, window);
@@ -452,7 +465,7 @@ impl Spiller {
         &self,
         tool: &str,
         text: &str,
-        handle: SpillHandle,
+        handle: verona_types::SpillHandle,
         limits: SpillLimits,
         original: TextSize,
     ) -> Spilled {
@@ -551,7 +564,7 @@ impl Spiller {
 /// newline before it (dropped when the head already ends a line) and one
 /// after it.
 fn framed_marker(
-    handle: &SpillHandle,
+    handle: &verona_types::SpillHandle,
     elided: TextSize,
     first_line: u64,
     last_line: u64,
@@ -661,7 +674,7 @@ mod tests {
     use serde_json::json;
     use verona_store::objects::MemoryObjectStore;
     use verona_tokens::heuristic::HeuristicEstimator;
-    use verona_types::Blake3Digest;
+    use verona_types::{Blake3Digest, SpillHandle};
 
     use super::*;
 
