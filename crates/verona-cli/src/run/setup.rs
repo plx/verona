@@ -21,7 +21,7 @@ use verona_exec::{env::Environment, local::LocalEnvironment, shell_tool::ShellTo
 use verona_instructions::layouts::HarnessHomes;
 use verona_model::session::{ProjectBasis, SessionProjectAssigned};
 use verona_prompt::system::{
-    self, EnvironmentFacts, GitState, ModelFamily, SystemPromptInput, ToolGuidance,
+    self, EnvironmentFacts, GitFacts, GitState, ModelFamily, SystemPromptInput, ToolGuidance,
 };
 use verona_protocol::command::{Control, PermissionMode};
 use verona_provider::request::SystemBlock;
@@ -610,11 +610,26 @@ fn preamble(
     Ok(preamble)
 }
 
-fn git_state(cwd: &Path) -> Option<GitState> {
-    let state = verona_checkpoint::git::inspect(cwd).ok()?;
+/// The Git facts for the system prompt. Only a completed search that found
+/// no repository says so; any other failure is logged and reported to the
+/// model as unavailable.
+fn git_state(cwd: &Path) -> GitFacts {
+    let state = match verona_checkpoint::git::inspect(cwd) {
+        Ok(Some(state)) => state,
+        Ok(None) => return GitFacts::NoRepository,
+        Err(error) => {
+            let error = format!("{error:#}");
+            tracing::warn!(
+                cwd = %cwd.display(),
+                %error,
+                "could not read the Git state of the working directory"
+            );
+            return GitFacts::Unavailable;
+        }
+    };
     let uncommitted_changes = !state.is_clean();
     let diff_summary = uncommitted_changes.then(|| state.to_string());
-    Some(GitState {
+    GitFacts::Repository(GitState {
         branch: state.branch,
         commit: state.commit,
         uncommitted_changes,

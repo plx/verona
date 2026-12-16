@@ -107,7 +107,12 @@ pub(crate) fn run(args: &InspectArgs, out: &mut impl Write) -> Result<()> {
             args.session.is_none(),
             "inspect git takes a checkout directory and no session ID"
         );
-        let git = verona_checkpoint::git::inspect(cwd)?;
+        let git = verona_checkpoint::git::inspect(cwd)?.with_context(|| {
+            format!(
+                "the directory {} is not in a Git working tree",
+                cwd.display()
+            )
+        })?;
         if args.json {
             return write_json(out, &git);
         }
