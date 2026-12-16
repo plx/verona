@@ -25,6 +25,11 @@ to `verona-types`.
   string exactly, as the derives do. A type that compares text loosely, such as
   without case, keeps exact `Eq` and `Hash` and offers the loose comparison as
   a named method, as `MediaType::is` does. ([crate docs](src/lib.rs))
+- A field read through `MediaType::deserialize_recorded` holds recorded
+  values, and its comment says so. New values for it are checked where they
+  enter, with `MediaType::new` or `MediaType::validate`, and every
+  comparison goes through `MediaType::is`, which matches an unrecognized
+  value with nothing. ([crate docs](src/lib.rs))
 - Macro bodies name every path absolutely (`::core`, `::std`, `::serde`,
   `$crate`), so they expand in any crate whatever it imports. A calling
   crate needs only a `serde` dependency. Callers use the two public

@@ -133,7 +133,8 @@ impl WebFetch {
             .and_then(|v| MediaType::new(v.to_str().ok()?).ok());
         let essence = media
             .as_ref()
-            .map_or("", MediaType::essence)
+            .and_then(MediaType::essence)
+            .unwrap_or_default()
             .to_ascii_lowercase();
         let html = match essence.as_str() {
             "text/html" | "application/xhtml+xml" => true,

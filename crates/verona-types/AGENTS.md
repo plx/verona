@@ -27,6 +27,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   looser comparison as a named method.
 - Never tighten `MediaType::new`: the object store validates stored
   headers and bundle imports with it, so stored data must keep passing.
+- Only `MediaType::deserialize_recorded` builds an unrecognized media
+  type. Add no other way to build one, and use it only on fields that
+  hold recorded values.
 - Each `compile_fail` example in `crates/verona-types/src/newtype.rs`
   keeps a compiling twin that differs only in its last visible line. Today
   the fences name no error code (#729).

@@ -16,6 +16,7 @@ use std::fmt;
 
 use encoding_rs::Encoding;
 use infer::MatcherType;
+use verona_types::MediaType;
 
 use crate::text;
 
@@ -29,7 +30,7 @@ pub fn sample(bytes: &[u8]) -> &[u8] {
 }
 
 /// Whether content is text or binary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Classification {
     /// The content looks like text in some encoding.
     Text,
@@ -71,12 +72,12 @@ pub enum BinaryCategory {
 }
 
 /// A description of binary content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BinaryInfo {
     /// The broad kind of content.
     pub category: BinaryCategory,
     /// The MIME type, when the content was recognized.
-    pub mime_type: Option<&'static str>,
+    pub mime_type: Option<MediaType>,
     /// The usual file extension for the content, without a dot, when it was
     /// recognized.
     pub extension: Option<&'static str>,
@@ -96,8 +97,16 @@ impl BinaryInfo {
         let Some(kind) = infer::get(sample(bytes)) else {
             return Self::UNKNOWN;
         };
+        // `infer` names only well-formed types. Should one fail the check,
+        // the content is described without a type.
+        let mime_type = MediaType::new(kind.mime_type()).ok();
         let category = match kind.matcher_type() {
-            _ if kind.mime_type() == "application/pdf" => BinaryCategory::Pdf,
+            _ if mime_type
+                .as_ref()
+                .is_some_and(|mime_type| mime_type.is(&MediaType::APPLICATION_PDF)) =>
+            {
+                BinaryCategory::Pdf
+            }
             MatcherType::Image => BinaryCategory::Image,
             MatcherType::Archive => BinaryCategory::Archive,
             MatcherType::Audio => BinaryCategory::Audio,
@@ -112,7 +121,7 @@ impl BinaryInfo {
         };
         Self {
             category,
-            mime_type: Some(kind.mime_type()),
+            mime_type,
             extension: Some(kind.extension()),
         }
     }
@@ -120,8 +129,8 @@ impl BinaryInfo {
 
 impl fmt::Display for BinaryInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.mime_type {
-            Some(mime_type) => f.write_str(mime_type),
+        match &self.mime_type {
+            Some(mime_type) => f.write_str(mime_type.as_str()),
             None => f.write_str("unrecognized binary data"),
         }
     }
@@ -307,7 +316,7 @@ mod tests {
             classify(png),
             Classification::Binary(BinaryInfo {
                 category: BinaryCategory::Image,
-                mime_type: Some("image/png"),
+                mime_type: Some(MediaType::IMAGE_PNG),
                 extension: Some("png"),
             })
         );

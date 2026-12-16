@@ -310,25 +310,26 @@ async fn invalid_requests_and_cancellation_never_reach_the_server() {
 fn lowering_maps_native_controls_media_and_cache_evidence() {
     use verona_content::block::{DocumentBlock, ImageBlock, MediaSource};
     use verona_provider::request::CacheBreakpoint;
+    use verona_types::MediaType;
     let adapter = GeminiClient::new().unwrap();
     let mut request = question();
     request.preamble.system[0].cache_breakpoint = Some(CacheBreakpoint::default());
     request.output.stop_sequences = vec!["<done>".into()];
     request.output_schema = Some(json!({"type":"object","properties":{"value":{"type":"string"}}}));
     request.tool_choice = ToolChoice::None;
-    let inline = |mime: &str| MediaSource::Base64 {
-        media_type: mime.to_owned(),
+    let inline = |media_type: MediaType| MediaSource::Base64 {
+        media_type,
         data: "YQ==".into(),
     };
     request.items[0].item.content.push(
         ImageBlock {
-            source: inline("image/png"),
+            source: inline(MediaType::IMAGE_PNG),
         }
         .into(),
     );
     request.items[0].item.content.push(
         DocumentBlock {
-            source: inline("application/pdf"),
+            source: inline(MediaType::APPLICATION_PDF),
             title: None,
             context: None,
             enable_citations: false,

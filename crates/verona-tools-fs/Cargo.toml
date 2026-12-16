@@ -17,6 +17,7 @@ verona-tools = { workspace = true }
 verona-exec = { workspace = true }
 verona-syntax = { workspace = true, features = ["structural"] }
 verona-content = { workspace = true }
+verona-types = { workspace = true }
 ignore = { workspace = true }
 globset = { workspace = true }
 grep-searcher = { workspace = true }

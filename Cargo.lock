@@ -7442,6 +7442,7 @@ dependencies = [
  "verona-model",
  "verona-protocol",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7572,6 +7573,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "verona-types",
 ]
 
 [[package]]
@@ -7792,6 +7794,7 @@ dependencies = [
  "verona-roles",
  "verona-tools",
  "verona-tools-session",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7825,6 +7828,7 @@ dependencies = [
  "verona-config",
  "verona-content",
  "verona-syntax",
+ "verona-types",
 ]
 
 [[package]]
@@ -7845,6 +7849,7 @@ dependencies = [
  "verona-exec",
  "verona-model",
  "verona-tools-fs",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7975,6 +7980,7 @@ dependencies = [
  "verona-content",
  "verona-provider",
  "verona-provider-openai",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8184,6 +8190,7 @@ dependencies = [
  "tokio",
  "verona-catalog",
  "verona-content",
+ "verona-types",
 ]
 
 [[package]]
@@ -8215,6 +8222,7 @@ dependencies = [
  "verona-exec",
  "verona-syntax",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]

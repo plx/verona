@@ -61,7 +61,10 @@
 //!
 //! - [`MediaType`], the media type of some bytes, such as `image/png`. It
 //!   keeps its text as given and compares exactly, and [`MediaType::is`]
-//!   compares the type and subtype ignoring case and parameters.
+//!   compares the type and subtype ignoring case and parameters. A field
+//!   that holds recorded values reads through
+//!   [`MediaType::deserialize_recorded`], which keeps text that does not
+//!   validate as an unrecognized value that matches no type.
 
 mod media_type;
 mod newtype;

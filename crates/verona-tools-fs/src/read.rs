@@ -1268,7 +1268,7 @@ mod tests {
         else {
             panic!("expected a native PDF: {out:?}")
         };
-        assert_eq!(media_type, "application/pdf");
+        assert_eq!(*media_type, verona_types::MediaType::APPLICATION_PDF);
         let bytes = BASE64_STANDARD.decode(data).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
         assert_eq!(pdf.get_pages().len(), 1);

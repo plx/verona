@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use verona_types::MediaType;
 
 /// The blake3 digest of an object's bytes, which is also its address.
 ///
@@ -117,21 +118,13 @@ impl<'de> Deserialize<'de> for Digest {
     }
 }
 
-/// The media type of an object.
-#[deprecated(note = "use `verona_types::MediaType` (#772)")]
-pub type MediaType = verona_types::MediaType;
-
-/// The error returned when a string is not a valid media type.
-#[deprecated(note = "use `verona_types::InvalidMediaType` (#772)")]
-pub type InvalidMediaType = verona_types::InvalidMediaType;
-
 /// What the store knows about an object besides its bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ObjectMeta {
     /// The blake3 digest of the bytes, and the object's address.
     pub digest: Digest,
     /// The media type given when the bytes were first stored.
-    pub media_type: verona_types::MediaType,
+    pub media_type: MediaType,
     /// The size of the bytes.
     pub size: u64,
 }
@@ -213,11 +206,7 @@ pub trait ObjectStore: Send + Sync {
     /// Returns [`ObjectError::Io`] if the backend fails to write, or
     /// [`ObjectError::Corrupt`] if the existing record for these bytes cannot
     /// be read.
-    fn put(
-        &self,
-        media_type: &verona_types::MediaType,
-        bytes: &[u8],
-    ) -> Result<PutOutcome, ObjectError>;
+    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError>;
 
     /// Reads an object and checks its bytes against `digest`.
     ///
@@ -247,11 +236,7 @@ pub trait ObjectStore: Send + Sync {
 }
 
 impl<S: ObjectStore + ?Sized> ObjectStore for Arc<S> {
-    fn put(
-        &self,
-        media_type: &verona_types::MediaType,
-        bytes: &[u8],
-    ) -> Result<PutOutcome, ObjectError> {
+    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
         (**self).put(media_type, bytes)
     }
 
@@ -328,11 +313,7 @@ impl MemoryObjectStore {
 }
 
 impl ObjectStore for MemoryObjectStore {
-    fn put(
-        &self,
-        media_type: &verona_types::MediaType,
-        bytes: &[u8],
-    ) -> Result<PutOutcome, ObjectError> {
+    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
         let digest = Digest::of(bytes);
         let mut objects = self.lock();
         if let Some((meta, _)) = objects.get(&digest) {
@@ -480,7 +461,7 @@ impl FsObjectStore {
             // Header lines are bounded by the media type limit; cap the read
             // so a damaged file cannot make us buffer the whole payload
             // looking for a newline.
-            let limit = u64::try_from(verona_types::MediaType::MAX_LEN + 1).unwrap_or(u64::MAX);
+            let limit = u64::try_from(MediaType::MAX_LEN + 1).unwrap_or(u64::MAX);
             let n = reader.by_ref().take(limit).read_until(b'\n', &mut line)?;
             header_len += u64::try_from(n).unwrap_or(u64::MAX);
             if line.pop() != Some(b'\n') {
@@ -491,8 +472,8 @@ impl FsObjectStore {
         if read_line(&mut reader)? != FILE_MAGIC {
             return Err(malformed("unknown header"));
         }
-        let media_type = verona_types::MediaType::new(read_line(&mut reader)?)
-            .map_err(|_| malformed("invalid media type"))?;
+        let media_type =
+            MediaType::new(read_line(&mut reader)?).map_err(|_| malformed("invalid media type"))?;
         let meta = ObjectMeta {
             digest: *digest,
             media_type,
@@ -553,11 +534,7 @@ fn sync_dir(_dir: &Path) -> io::Result<()> {
 }
 
 impl ObjectStore for FsObjectStore {
-    fn put(
-        &self,
-        media_type: &verona_types::MediaType,
-        bytes: &[u8],
-    ) -> Result<PutOutcome, ObjectError> {
+    fn put(&self, media_type: &MediaType, bytes: &[u8]) -> Result<PutOutcome, ObjectError> {
         let digest = Digest::of(bytes);
         let outcome = match self.meta(&digest) {
             Ok(meta) => PutOutcome {
@@ -611,7 +588,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use verona_types::MediaType;
 
     /// A fresh directory under the system temp dir, removed on drop.
     struct TempDir(PathBuf);

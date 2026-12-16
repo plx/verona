@@ -28,6 +28,7 @@ verona-credentials = { workspace = true }
 verona-roles = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-session = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
 verona-credentials = { workspace = true, features = ["test-support"] }

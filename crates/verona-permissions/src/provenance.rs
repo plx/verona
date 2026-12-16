@@ -120,7 +120,7 @@ mod tests {
         };
         let document = DocumentBlock {
             source: MediaSource::Text {
-                media_type: "text/plain".into(),
+                media_type: verona_types::MediaType::TEXT_PLAIN,
                 text: "Claim".into(),
             },
             title: None,

@@ -856,7 +856,7 @@ A Zed custom agent entry for one checkout can look like this. Replace both examp
 }
 ```
 
-The adapter accepts ACP v1 text, images and resource links. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes and context revision IDs appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
+The adapter accepts ACP v1 text, images and resource links. An image whose `mimeType` is not a valid media type, such as `png`, is rejected as invalid parameters. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes and context revision IDs appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
 
 When context pressure triggers compaction, the handoff stays in the recorded invocation history. The editor shows the conversation without the internal summary, both during the turn and when you reopen the session.
 

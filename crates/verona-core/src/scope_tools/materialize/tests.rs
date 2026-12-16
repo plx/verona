@@ -281,7 +281,7 @@ fn archived_excerpts_classify_the_selected_blocks_or_keep_the_restriction() {
     let text = content(&s, &Item::text(Role::User, "sample"), None);
     let doc = Item::user(vec![ContentBlock::Document(DocumentBlock {
         source: MediaSource::Text {
-            media_type: "text/plain".into(),
+            media_type: verona_types::MediaType::TEXT_PLAIN,
             text: "sample".into(),
         },
         title: None,

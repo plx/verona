@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use lopdf::{Document, LoadOptions, ObjectId};
 use verona_tools::result::{ToolContent, ToolError};
+use verona_types::MediaType;
 
 use super::{MAX_INPUT, View, selected};
 
@@ -74,7 +75,7 @@ pub(super) fn read(
         offset, window.end
     ))];
     content.push(ToolContent::Document {
-        media_type: "application/pdf".into(),
+        media_type: MediaType::APPLICATION_PDF,
         data: BASE64_STANDARD.encode(bytes),
         title: if title.to_ascii_lowercase().ends_with(".pdf") {
             title

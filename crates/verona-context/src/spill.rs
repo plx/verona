@@ -809,7 +809,7 @@ mod tests {
 
         let result = ToolResult::new(vec![
             ToolContent::text("one"),
-            ToolContent::image("image/png", "AA=="),
+            ToolContent::image(MediaType::IMAGE_PNG, "AA=="),
         ])
         .with_structured(json!({"n": 1}));
         let out = spiller
@@ -962,9 +962,9 @@ mod tests {
         let first = numbered(60);
         let second = numbered(5);
         let result = ToolResult::new(vec![
-            ToolContent::image("image/png", "AA=="),
+            ToolContent::image(MediaType::IMAGE_PNG, "AA=="),
             ToolContent::text(first.clone()),
-            ToolContent::image("image/jpeg", "BB=="),
+            ToolContent::image(MediaType::IMAGE_JPEG, "BB=="),
             ToolContent::text(second.clone()),
         ])
         .with_structured(json!({"exit": 0}))
@@ -978,8 +978,11 @@ mod tests {
 
         let content = &out.result.content;
         assert_eq!(content.len(), 3);
-        assert_eq!(content[0], ToolContent::image("image/png", "AA=="));
-        assert_eq!(content[2], ToolContent::image("image/jpeg", "BB=="));
+        assert_eq!(content[0], ToolContent::image(MediaType::IMAGE_PNG, "AA=="));
+        assert_eq!(
+            content[2],
+            ToolContent::image(MediaType::IMAGE_JPEG, "BB==")
+        );
         let text = content[1].as_text().expect("text block");
         assert_eq!(len_u64(text), record.output.bytes);
         assert!(text.starts_with("line 0001\n"));

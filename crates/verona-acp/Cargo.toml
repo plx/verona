@@ -21,6 +21,7 @@ verona-credentials = { workspace = true }
 verona-mcp = { workspace = true }
 verona-protocol = { workspace = true }
 verona-tools = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

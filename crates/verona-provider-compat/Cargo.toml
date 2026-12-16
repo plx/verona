@@ -21,6 +21,7 @@ verona-provider-openai = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+verona-types = { workspace = true }
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 wiremock = { workspace = true }

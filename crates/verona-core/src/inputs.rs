@@ -104,6 +104,9 @@ impl Incoming {
             match part {
                 InputPart::Text { text } => blocks.push(ContentBlock::text(text)),
                 InputPart::Image { media_type, data } => {
+                    // A part reads leniently so that recorded parts still
+                    // load, but a new one must name a valid media type.
+                    media_type.validate().map_err(|e| invalid(e.to_string()))?;
                     blocks.push(ContentBlock::Image(ImageBlock {
                         source: MediaSource::Base64 {
                             media_type: media_type.clone(),

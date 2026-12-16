@@ -30,8 +30,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Changing the input or encoding of `mcp_description_id` (`definition`)
   re-asks every remembered MCP approval. Stored `Snapshot` JSON stays
   readable.
-- Check a server value other crates rely on where it enters. Today
-  `tool_result` copies an image's `mime_type` unchecked (#772).
+- Check a server value other crates rely on where it enters, as
+  `tool_result` does an image's `mime_type`.
 
 ## Types
 
