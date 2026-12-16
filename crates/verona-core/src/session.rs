@@ -272,6 +272,9 @@ pub struct Session {
     epoch: Option<Epoch>,
     pub(crate) notices: tokio::sync::broadcast::Sender<crate::api::Notice>,
     command: Option<(verona_model::id::CommandId, ClientCommandId)>,
+    /// Set once an engine owns this writer. Its commits then run only on
+    /// blocking threads, and debug builds check each one (#793).
+    pub(crate) off_workers: bool,
 }
 
 impl fmt::Debug for Session {
@@ -314,6 +317,7 @@ impl Session {
             archive: None,
             plan_cache: (Seq::ZERO, verona_tools_session::plan::Plan::default()),
             notices: tokio::sync::broadcast::channel(256).0,
+            off_workers: false,
         }
     }
 
@@ -413,6 +417,9 @@ impl Session {
         &mut self,
         drafts: Vec<EventDraft>,
     ) -> Result<Vec<RawEvent>, SessionError> {
+        if self.off_workers {
+            crate::api::assert_blocking_allowed();
+        }
         let expected = self.head();
         let mut spans = Batch::default();
         if self.trace.is_some() {
@@ -1023,6 +1030,46 @@ mod tests {
             session.commit(pending).unwrap();
             assert_eq!(writes.load(Ordering::SeqCst), 1);
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn an_engine_session_commits_only_where_blocking_is_allowed() {
+        fn rename(session: &mut Session, title: &str) {
+            session
+                .commit(vec![EventDraft::new(
+                    session.next_id(),
+                    ActorRef::User,
+                    Payload::SessionRenamed(SessionRenamed {
+                        title: title.into(),
+                    }),
+                )])
+                .unwrap();
+        }
+        let session = Session::create(env()).unwrap();
+        // The check skips a session no engine owns.
+        let mut session = tokio::spawn(async move {
+            let mut session = session;
+            rename(&mut session, "On a worker");
+            session
+        })
+        .await
+        .unwrap();
+        session.off_workers = true;
+        let mut session = tokio::task::spawn_blocking(move || {
+            rename(&mut session, "On a blocking thread");
+            session
+        })
+        .await
+        .unwrap();
+        let panic = tokio::spawn(async move { rename(&mut session, "On a worker again") })
+            .await
+            .unwrap_err()
+            .into_panic();
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"blocking store work ran on an async worker; run it in spawn_blocking")
+        );
     }
 
     #[test]
