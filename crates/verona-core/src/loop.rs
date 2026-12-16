@@ -1704,7 +1704,7 @@ mod tests {
         fn journal_head(&self) -> Seq {
             self.env
                 .journal
-                .head(&self.agent.session().id().to_string())
+                .head(&self.agent.session().id())
                 .expect("head")
         }
 

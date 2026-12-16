@@ -354,27 +354,20 @@ impl ProjectStore {
     }
 }
 
-/// Parses the session string the [`Journal`] trait passes.
-fn parse_session(session: &str) -> Result<SessionId, JournalError> {
-    session
-        .parse()
-        .map_err(|_| JournalError::InvalidSession(session.to_owned()))
-}
-
 impl Journal for ProjectStore {
     fn archive_objects(&self) -> Option<&dyn crate::objects::ObjectStore> {
         Some(self.objects.as_ref())
     }
 
-    fn head(&self, session: &str) -> Result<Seq, JournalError> {
-        match self.existing_session(&parse_session(session)?)? {
+    fn head(&self, session: &SessionId) -> Result<Seq, JournalError> {
+        match self.existing_session(session)? {
             Some(journal) => journal.head(session),
             None => Ok(Seq::ZERO),
         }
     }
 
-    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
-        match self.existing_session(&parse_session(session)?)? {
+    fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+        match self.existing_session(session)? {
             Some(journal) => journal.read(session, after),
             None => Ok(Vec::new()),
         }
@@ -400,18 +393,17 @@ impl Journal for ProjectStore {
     /// [`ProjectStore::catch_up`] or [`ProjectStore::sync_catalog`].
     fn append_with(
         &self,
-        session: &str,
+        session: &SessionId,
         expected_head: Seq,
         events: &[NewEvent],
         within: &mut WithinAppend<'_>,
     ) -> Result<Appended, JournalError> {
-        let id = parse_session(session)?;
-        let appended = self
-            .session(&id)?
-            .append_with(session, expected_head, events, within)?;
+        let appended =
+            self.session(session)?
+                .append_with(session, expected_head, events, within)?;
         // The catalog is a projection that catches up from its own head, so
         // a failure here loses nothing.
-        let _lagging = self.catch_up(&id);
+        let _lagging = self.catch_up(session);
         Ok(appended)
     }
 }
@@ -436,7 +428,8 @@ fn create_dir(dir: &Path) -> Result<(), LayoutError> {
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::event::EventKind;
+    use verona_model::id::{EventId, IdGen, SequentialIdGen};
 
     use super::*;
     use crate::catalog::{CatalogFact, IndexError, LinkKind, SessionLink};
@@ -490,10 +483,16 @@ mod tests {
         ProjectStore::open(dir, Arc::new(indexer)).expect("open project")
     }
 
-    fn event(id: &str, at: i64, payload: &str) -> NewEvent {
+    /// The test event ID numbered `n`. Each session's events are numbered
+    /// from 1.
+    fn evt(n: u64) -> EventId {
+        format!("evt_{n:032x}").parse().expect("event ID")
+    }
+
+    fn event(n: u64, at: i64, payload: &str) -> NewEvent {
         NewEvent {
-            id: id.to_owned(),
-            kind: "test.event".to_owned(),
+            id: evt(n),
+            kind: EventKind::parse("test.event"),
             schema_version: 1,
             recorded_at: UnixMillis(at),
             payload: payload.as_bytes().to_vec(),
@@ -506,30 +505,23 @@ mod tests {
         let (a, b): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
         store
             .append(
-                &a.to_string(),
+                &a,
                 Seq::ZERO,
-                &[
-                    event("e1", 100, "cwd:/work"),
-                    event("e2", 110, "title:first"),
-                ],
+                &[event(1, 100, "cwd:/work"), event(2, 110, "title:first")],
             )
             .expect("append a");
         store
             .append(
-                &b.to_string(),
+                &b,
                 Seq::ZERO,
                 &[
-                    event("e1", 200, &format!("from:{a}")),
-                    event("e2", 210, "status:open"),
+                    event(1, 200, &format!("from:{a}")),
+                    event(2, 210, "status:open"),
                 ],
             )
             .expect("append b");
         store
-            .append(
-                &a.to_string(),
-                Seq::new(2),
-                &[event("e3", 300, "status:handed_off")],
-            )
+            .append(&a, Seq::new(2), &[event(3, 300, "status:handed_off")])
             .expect("append a again");
         (a, b)
     }
@@ -548,9 +540,9 @@ mod tests {
 
         // Each file holds its own session only.
         let a_only = SqliteJournal::open(&a_file).expect("open a");
-        assert_eq!(a_only.head(&a.to_string()).expect("head"), Seq::new(3));
-        assert_eq!(a_only.head(&b.to_string()).expect("head"), Seq::ZERO);
-        assert_eq!(store.head(&b.to_string()).expect("head"), Seq::new(2));
+        assert_eq!(a_only.head(&a).expect("head"), Seq::new(3));
+        assert_eq!(a_only.head(&b).expect("head"), Seq::ZERO);
+        assert_eq!(store.head(&b).expect("head"), Seq::new(2));
 
         // One object store under the project, shared by every session.
         let objects = store.objects();
@@ -587,7 +579,7 @@ mod tests {
             store.catalog().links_to(&a).expect("links to a"),
             [SessionLink {
                 from: b,
-                event_id: "e1".to_owned(),
+                event_id: evt(1),
                 kind: LinkKind::ContinuedFrom,
                 to: a,
             }]
@@ -642,12 +634,8 @@ mod tests {
         // Append behind the catalog's back, as a crash before the catalog
         // update would leave things.
         let file = store.session(&a).expect("session");
-        file.append(
-            &a.to_string(),
-            Seq::new(3),
-            &[event("e4", 400, "title:later")],
-        )
-        .expect("append directly");
+        file.append(&a, Seq::new(3), &[event(4, 400, "title:later")])
+            .expect("append directly");
         assert_eq!(store.catalog().indexed_head(&a).expect("head"), Seq::new(3));
 
         store.sync_catalog().expect("sync");
@@ -691,8 +679,8 @@ mod tests {
         let tmp = TempDir::new();
         let store = open(&tmp.project());
         let id: SessionId = SequentialIdGen::new().next_id();
-        assert_eq!(store.head(&id.to_string()).expect("head"), Seq::ZERO);
-        assert_eq!(store.read(&id.to_string(), Seq::ZERO).expect("read"), []);
+        assert_eq!(store.head(&id).expect("head"), Seq::ZERO);
+        assert_eq!(store.read(&id, Seq::ZERO).expect("read"), []);
         assert_eq!(
             store
                 .read_events_through(&id, Seq::ZERO, Seq::new(1))
@@ -700,23 +688,6 @@ mod tests {
             []
         );
         assert!(!store.session_path(&id).exists());
-        assert_eq!(store.session_ids().expect("ids"), []);
-    }
-
-    #[test]
-    fn session_strings_must_be_session_ids() {
-        let tmp = TempDir::new();
-        let store = open(&tmp.project());
-        for bad in ["../escape", "s", "scp_00000000000070008000000000000000"] {
-            assert!(
-                matches!(store.head(bad), Err(JournalError::InvalidSession(ref s)) if s == bad),
-                "{bad}"
-            );
-            assert!(matches!(
-                store.append(bad, Seq::ZERO, &[event("e1", 1, "")]),
-                Err(JournalError::InvalidSession(_))
-            ));
-        }
         assert_eq!(store.session_ids().expect("ids"), []);
     }
 
@@ -742,35 +713,23 @@ mod tests {
         // While `a`'s append transaction is open, `b` appends and commits on
         // its own. No transaction spans the two sessions.
         store
-            .append_with(
-                &a.to_string(),
-                Seq::ZERO,
-                &[event("e1", 1, "")],
-                &mut |_, _| {
-                    store
-                        .append(&b.to_string(), Seq::ZERO, &[event("e1", 2, "")])
-                        .map(|_| ())
-                },
-            )
+            .append_with(&a, Seq::ZERO, &[event(1, 1, "")], &mut |_, _| {
+                store.append(&b, Seq::ZERO, &[event(1, 2, "")]).map(|_| ())
+            })
             .expect("nested append");
-        assert_eq!(store.head(&a.to_string()).expect("head a"), Seq::new(1));
-        assert_eq!(store.head(&b.to_string()).expect("head b"), Seq::new(1));
+        assert_eq!(store.head(&a).expect("head a"), Seq::new(1));
+        assert_eq!(store.head(&b).expect("head b"), Seq::new(1));
 
         // `b` stands even when `a`'s append rolls back.
         let err = store
-            .append_with(
-                &a.to_string(),
-                Seq::new(1),
-                &[event("e2", 3, "")],
-                &mut |_, _| {
-                    store.append(&b.to_string(), Seq::new(1), &[event("e2", 4, "")])?;
-                    Err(JournalError::Within("abandon".into()))
-                },
-            )
+            .append_with(&a, Seq::new(1), &[event(2, 3, "")], &mut |_, _| {
+                store.append(&b, Seq::new(1), &[event(2, 4, "")])?;
+                Err(JournalError::Within("abandon".into()))
+            })
             .expect_err("a rolls back");
         assert!(matches!(err, JournalError::Within(_)));
-        assert_eq!(store.head(&a.to_string()).expect("head a"), Seq::new(1));
-        assert_eq!(store.head(&b.to_string()).expect("head b"), Seq::new(2));
+        assert_eq!(store.head(&a).expect("head a"), Seq::new(1));
+        assert_eq!(store.head(&b).expect("head b"), Seq::new(2));
         assert_eq!(
             store.catalog().indexed_head(&b).expect("indexed"),
             Seq::new(2)
@@ -781,17 +740,17 @@ mod tests {
     fn project_store_works_behind_the_journal_trait() {
         let tmp = TempDir::new();
         let journal: Box<dyn Journal> = Box::new(open(&tmp.project()));
-        let id = SequentialIdGen::new().next_id::<SessionId>().to_string();
+        let id = SequentialIdGen::new().next_id::<SessionId>();
         journal
-            .append(&id, Seq::ZERO, &[event("e1", 1, ""), event("e2", 2, "")])
+            .append(&id, Seq::ZERO, &[event(1, 1, ""), event(2, 2, "")])
             .expect("append");
         assert!(matches!(
-            journal.append(&id, Seq::new(1), &[event("e3", 3, "")]),
+            journal.append(&id, Seq::new(1), &[event(3, 3, "")]),
             Err(JournalError::HeadMismatch { .. })
         ));
         let events = journal.read(&id, Seq::new(1)).expect("read");
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].id, "e2");
+        assert_eq!(events[0].id, evt(2).to_string());
         assert_eq!(events[0].session, id);
     }
 }

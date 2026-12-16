@@ -352,7 +352,7 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
         fixture.json(&["context", "--session", &session_id]),
         current
     );
-    assert_eq!(store.head(&session_id).unwrap(), head);
+    assert_eq!(store.head(&session.id()).unwrap(), head);
 }
 
 fn check_plain_text(fixture: &Fixture, attempts: &[Value]) {
