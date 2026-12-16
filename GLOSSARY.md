@@ -362,6 +362,10 @@ forms, and keeps stored forms byte-identical.
   still read the wall clock directly, such as `parse_retry_after`
   (`crates/verona-provider/src/http.rs`) and OAuth freshness
   (`crates/verona-credentials/src/oauth.rs`) (#762).
+- Until #762's final slice, the paths from before it still compile:
+  `verona_store::journal::UnixMillis` and `verona_core::session::SystemClock`
+  are deprecated aliases, and `verona_core::session::Clock` is a plain
+  re-export, which cannot warn. Use the `verona_types::time` paths.
 - **Duration**: `std::time::Duration` in code. Configuration and tool
   arguments hold milliseconds or seconds as numbers, such as `timeout_ms`
   (`crates/verona-decision/src/jev.rs`) and `timeout_secs`
