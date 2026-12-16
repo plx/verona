@@ -32,6 +32,15 @@
 //! the base URL's path, so a gateway that serves the API under a prefix
 //! works.
 //!
+//! # Model catalog
+//!
+//! Which models accept image and document input, and the request-wide image
+//! and PDF page limit, come from the client's model catalog. A new client
+//! reads the bundled snapshot. [`with_catalog`](AnthropicClient::with_catalog)
+//! replaces it, for example with a session's catalog after `verona models
+//! refresh`, so that capability reports and lowering agree with role
+//! resolution.
+//!
 //! # Usage
 //!
 //! Token counts arrive as [`Usage`](verona_provider::event::ProviderEvent::Usage)
@@ -72,11 +81,13 @@
 mod count;
 
 use std::pin::pin;
+use std::sync::Arc;
 
 use futures::future::{self, Either};
 use futures::stream::{self, StreamExt};
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::Url;
+use verona_catalog::model::Catalog;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, EnvSource};
 use verona_credentials::secret::{ApiKey, ExposeSecret};
 use verona_provider::adapter::{
@@ -123,6 +134,7 @@ pub struct AnthropicClient {
     http: HttpClient,
     base_url: Url,
     messages_url: Url,
+    catalog: Arc<Catalog>,
 }
 
 impl AnthropicClient {
@@ -138,7 +150,7 @@ impl AnthropicClient {
     }
 
     /// A client for [`DEFAULT_BASE_URL`] over `http`, which may be shared
-    /// with other adapters.
+    /// with other adapters. It reads the bundled model catalog.
     #[must_use]
     pub fn with_http(http: HttpClient) -> Self {
         let base_url = Url::parse(DEFAULT_BASE_URL).unwrap_or_else(|_| unreachable!());
@@ -147,7 +159,19 @@ impl AnthropicClient {
             http,
             base_url,
             messages_url,
+            catalog: lower::bundled_catalog(),
         }
+    }
+
+    /// Read model capabilities from `catalog` instead of the bundled
+    /// snapshot: which models accept image and document input, and the
+    /// request-wide image and PDF page limit.
+    /// [`capabilities`](ProviderAdapter::capabilities) reports them and
+    /// [`lower`](ProviderAdapter::lower) enforces them.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: Arc<Catalog>) -> Self {
+        self.catalog = catalog;
+        self
     }
 
     /// Send requests to `base_url` instead, such as a proxy or a mock
@@ -286,9 +310,10 @@ impl ProviderAdapter for AnthropicClient {
     /// What every current Claude model supports through the Messages API:
     /// prompt caching with up to [`MAX_CACHE_BREAKPOINTS`] breakpoints,
     /// reasoning controls, image and document input, and parallel tool
-    /// calls. Image and document support comes from the model catalog.
+    /// calls. Image and document support and the media count limits come
+    /// from the client's model catalog.
     fn capabilities(&self, model: &ModelId) -> Capabilities {
-        let media = lower::media::support(model.as_str());
+        let media = lower::media::support(&self.catalog, model.as_str());
         Capabilities {
             prompt_caching: true,
             max_cache_breakpoints: u32::try_from(MAX_CACHE_BREAKPOINTS).ok(),
@@ -304,10 +329,10 @@ impl ProviderAdapter for AnthropicClient {
         }
     }
 
-    /// Lower with [`lower::lower`], which takes per-model rules from its
-    /// built-in table.
+    /// Lower with [`lower::lower_with_catalog`] and the client's model
+    /// catalog. Other per-model rules come from its built-in table.
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        lower::lower(request).map_err(LowerError::from)
+        lower::lower_with_catalog(request, &self.catalog).map_err(LowerError::from)
     }
 
     /// Send `request` and decode the streamed response.
@@ -491,5 +516,98 @@ mod tests {
         assert!(capabilities.reasoning && capabilities.images && capabilities.documents);
         assert!(capabilities.parallel_tool_calls);
         assert_eq!(client.info(), lower::adapter_info());
+    }
+
+    #[test]
+    fn a_catalog_that_lists_a_new_model_enables_its_media_input() {
+        use verona_catalog::model::{Modality, ModelId as CatalogModelId};
+        use verona_content::{block::ContentBlock, item::Item};
+        use verona_provider::request::RequestItem;
+
+        const NEW: &str = "claude-fixture-9";
+        // A 1x1 PNG.
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+        assert!(lower::bundled_catalog().get(PROVIDER, NEW).is_none());
+        // A copy of claude-haiku-4-5, renamed, as a refresh might list it.
+        let catalog = {
+            let bundled = lower::bundled_catalog();
+            let mut model = bundled
+                .get(PROVIDER, "claude-haiku-4-5")
+                .expect("bundled model")
+                .clone();
+            model.id = CatalogModelId::new(NEW);
+            model.aliases.clear();
+            model.modalities.input = vec![Modality::Text, Modality::Image, Modality::Pdf];
+            Arc::new(
+                Catalog::new(None, bundled.models().cloned().chain([model]))
+                    .expect("valid catalog"),
+            )
+        };
+        let bundled = AnthropicClient::new().expect("client builds");
+        let refreshed = bundled.clone().with_catalog(catalog);
+
+        let model = ModelId::from(NEW);
+        let before = bundled.capabilities(&model);
+        assert!(!before.images && !before.documents);
+        let after = refreshed.capabilities(&model);
+        assert!(after.images && after.documents);
+        assert_eq!(after.media_limits.map(|limits| limits.images), Some(100));
+        // A dated id falls back to the base id's entry.
+        let dated = refreshed.capabilities(&ModelId::from("claude-fixture-9-20270101"));
+        assert!(dated.images && dated.documents);
+
+        let mut request = CanonicalRequest::new(NEW);
+        request.items.push(RequestItem::new(
+            "user",
+            Item::user(vec![
+                ContentBlock::text("Describe it."),
+                ContentBlock::Image(verona_content::block::ImageBlock {
+                    source: verona_content::block::MediaSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: PNG.into(),
+                    },
+                }),
+            ]),
+        ));
+        let refused = bundled.lower(&request).expect_err("no image input");
+        assert!(
+            refused
+                .to_string()
+                .contains("does not advertise this media input"),
+            "{refused}"
+        );
+        let lowered = refreshed.lower(&request).expect("image input");
+        let body: serde_json::Value = serde_json::from_slice(&lowered.body).expect("JSON body");
+        assert_eq!(
+            body["messages"][0]["content"][1],
+            serde_json::json!({
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": PNG},
+            })
+        );
+    }
+
+    #[test]
+    fn a_catalog_window_of_a_million_tokens_raises_the_media_limits() {
+        let model = ModelId::from("claude-haiku-4-5");
+        let models = lower::bundled_catalog()
+            .models()
+            .cloned()
+            .map(|mut m| {
+                if m.provider.as_str() == PROVIDER && m.id.as_str() == model.as_str() {
+                    m.context_window = 1_000_000;
+                }
+                m
+            })
+            .collect::<Vec<_>>();
+        let catalog = Arc::new(Catalog::new(None, models).expect("valid catalog"));
+        let bundled = AnthropicClient::new().expect("client builds");
+        let refreshed = bundled.clone().with_catalog(catalog);
+        let limits = |client: &AnthropicClient| {
+            let limits = client.capabilities(&model).media_limits.expect("limits");
+            (limits.images, limits.pdf_pages)
+        };
+        assert_eq!(limits(&bundled), (100, 100));
+        assert_eq!(limits(&refreshed), (600, 600));
     }
 }
