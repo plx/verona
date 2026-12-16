@@ -542,7 +542,7 @@ async fn startup_controls_and_config_select_a_registered_provider() {
     drop(handle);
     let events: Vec<_> = events.try_collect().await.unwrap();
     assert!(events.iter().any(|e| matches!(e,ClientEvent::Durable(e) if matches!(&e.event,
-        Durable::InvocationStarted{role,provider,model,..} if role=="secondary" && provider=="alternate" && model=="alternate-model"))));
+        Durable::InvocationStarted{role,provider,model,..} if role.as_str()=="secondary" && provider.as_str()=="alternate" && model.as_str()=="alternate-model"))));
     assert!(events.iter().any(|e| matches!(e,ClientEvent::Durable(e) if matches!(&e.event,
         Durable::ControlChanged{..}) && e.command.as_ref().is_some_and(|id|id.as_str()=="create-alt"))));
 }

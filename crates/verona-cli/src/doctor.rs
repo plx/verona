@@ -463,9 +463,9 @@ fn check_credentials(
         .into_iter()
         .chain(chat.names())
         .collect();
-    let mut names: BTreeSet<_> = supported.iter().copied().map(str::to_owned).collect();
+    let mut names: BTreeSet<_> = supported.iter().copied().map(ProviderId::from).collect();
     if let Some(roles) = roles {
-        names.extend(roles.input.providers.keys().map(ToString::to_string));
+        names.extend(roles.input.providers.keys().cloned());
     }
     names.extend(credentials.providers.keys().cloned());
     let resolver = CredentialResolver::new(credentials);
@@ -518,7 +518,7 @@ fn check_credentials(
                         None,
                     );
                     if transports.contains(provider.as_str()) {
-                        available.insert(provider.into());
+                        available.insert(provider);
                     }
                 } else {
                     report.add(name,Status::Warning,format!("Found a key in {}. This provider has no headless transport in this build.",key.source),None);

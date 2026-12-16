@@ -9,14 +9,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-
-/// Moved to [`verona_types::ProviderId`].
-#[deprecated(note = "use verona_types::ProviderId (#759)")]
-pub type ProviderId = verona_types::ProviderId;
-
-/// Moved to [`verona_types::ModelId`].
-#[deprecated(note = "use verona_types::ModelId (#759)")]
-pub type ModelId = verona_types::ModelId;
+use verona_types::{ModelId, ProviderId};
 
 /// What a model is used for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -211,9 +204,9 @@ impl From<ModelStatus> for String {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     /// The provider that serves the model.
-    pub provider: verona_types::ProviderId,
+    pub provider: ProviderId,
     /// The id sent to the provider's API.
-    pub id: verona_types::ModelId,
+    pub id: ModelId,
     /// Other names that resolve to this model within its provider.
     pub aliases: Vec<String>,
     /// A display name.
@@ -283,18 +276,18 @@ pub enum CatalogError {
     #[error("model {provider}/{model} appears more than once")]
     DuplicateModel {
         /// The provider.
-        provider: verona_types::ProviderId,
+        provider: ProviderId,
         /// The repeated model id.
-        model: verona_types::ModelId,
+        model: ModelId,
     },
 
     /// An alias names another model's id or another model's alias.
     #[error("alias {alias} of {provider}/{model} is already taken")]
     AliasConflict {
         /// The provider.
-        provider: verona_types::ProviderId,
+        provider: ProviderId,
         /// The model that declared the alias.
-        model: verona_types::ModelId,
+        model: ModelId,
         /// The alias.
         alias: String,
     },
@@ -313,11 +306,10 @@ pub enum CatalogError {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Catalog {
     snapshot_date: Option<String>,
-    models: BTreeMap<verona_types::ProviderId, BTreeMap<verona_types::ModelId, Model>>,
+    models: BTreeMap<ProviderId, BTreeMap<ModelId, Model>>,
     /// Each provider's aliases, mapped to the ids of the models that declare
     /// them.
-    aliases:
-        BTreeMap<verona_types::ProviderId, BTreeMap<verona_types::ModelId, verona_types::ModelId>>,
+    aliases: BTreeMap<ProviderId, BTreeMap<ModelId, ModelId>>,
 }
 
 impl Catalog {
@@ -360,7 +352,7 @@ impl Catalog {
                 for alias in &model.aliases {
                     let taken_by_id =
                         by_id.contains_key(alias.as_str()) && alias != model.id.as_str();
-                    let alias_id = verona_types::ModelId::new(alias.as_str());
+                    let alias_id = ModelId::new(alias.as_str());
                     if taken_by_id || index.insert(alias_id, model.id.clone()).is_some() {
                         return Err(CatalogError::AliasConflict {
                             provider: provider.clone(),
@@ -380,22 +372,21 @@ impl Catalog {
     /// Looks up a model by provider and by model id or alias. An id match
     /// wins over an alias.
     ///
-    /// Pass a [`ProviderId`](verona_types::ProviderId) and a
-    /// [`ModelId`](verona_types::ModelId) where you hold them, so that
+    /// Pass a [`ProviderId`] and a [`ModelId`] where you hold them, so that
     /// swapped arguments do not compile. Either may also be a `&str`, such as
     /// a literal.
     #[must_use]
     pub fn get<P, M>(&self, provider: &P, model: &M) -> Option<&Model>
     where
-        verona_types::ProviderId: Borrow<P>,
-        verona_types::ModelId: Borrow<M>,
+        ProviderId: Borrow<P>,
+        ModelId: Borrow<M>,
         P: Ord + ?Sized,
         M: Ord + ?Sized,
     {
         let by_id = self.models.get(provider)?;
         by_id.get(model).or_else(|| {
             let id = self.aliases.get(provider)?.get(model)?;
-            by_id.get::<verona_types::ModelId>(id)
+            by_id.get::<ModelId>(id)
         })
     }
 
@@ -407,7 +398,7 @@ impl Catalog {
     }
 
     /// The providers with at least one model, in id order.
-    pub fn providers(&self) -> impl Iterator<Item = &verona_types::ProviderId> {
+    pub fn providers(&self) -> impl Iterator<Item = &ProviderId> {
         self.models.keys()
     }
 
@@ -418,11 +409,10 @@ impl Catalog {
 
     /// The models of one provider, in id order.
     ///
-    /// `provider` is a [`ProviderId`](verona_types::ProviderId), or a `&str`
-    /// such as a literal.
+    /// `provider` is a [`ProviderId`], or a `&str` such as a literal.
     pub fn provider_models<P>(&self, provider: &P) -> impl Iterator<Item = &Model>
     where
-        verona_types::ProviderId: Borrow<P>,
+        ProviderId: Borrow<P>,
         P: Ord + ?Sized,
     {
         self.models
@@ -446,8 +436,6 @@ impl Catalog {
 
 #[cfg(test)]
 mod tests {
-    use verona_types::{ModelId, ProviderId};
-
     use super::*;
 
     fn model(provider: &str, id: &str, aliases: &[&str]) -> Model {

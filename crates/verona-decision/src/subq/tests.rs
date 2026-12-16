@@ -79,7 +79,7 @@ async fn capture_snap_contract() {
         std::env::var_os("VERONA_SUBQ_CAPTURE").expect("scratch directory"),
     );
     let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv)
-        .resolve("subq")
+        .resolve(&"subq".into())
         .expect("set a SubQ credential")
         .key;
     let server = RecordingServer::start(

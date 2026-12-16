@@ -21,6 +21,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::RoleId;
 
 #[derive(Debug, Clone, Copy)]
 enum Action {
@@ -116,7 +117,7 @@ pub(super) fn install(
 #[serde(deny_unknown_fields)]
 struct Spawn {
     task: String,
-    role: Option<String>,
+    role: Option<RoleId>,
     agent: Option<String>,
 }
 #[derive(Deserialize)]
@@ -205,13 +206,13 @@ impl ChildTool {
                     selection.role = agent.metadata.role.clone();
                     selection.inherit_overrides = agent.metadata.inherit_overrides;
                     selection.model = agent.metadata.model.as_ref().map(|pin| ModelOverride {
-                        provider: pin.provider.to_string(),
-                        model: pin.model.to_string(),
+                        provider: pin.provider.clone(),
+                        model: pin.model.clone(),
                         effort: None,
                     });
                 }
                 if let Some(role) = role {
-                    selection.role = role.into();
+                    selection.role = role;
                 }
                 let profile = agent.map(|agent| Profile {
                     name: agent.name.clone(),

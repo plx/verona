@@ -224,7 +224,7 @@ async fn only_admitted_answers_are_used_and_bundle_replay_needs_no_provider() {
     assert_eq!(request.through_seq, initial);
     assert_eq!(request.boundary.session_id, s.id());
     assert_eq!(request.config, point());
-    assert_eq!(request.model, "test-v1");
+    assert_eq!(request.model, Some("test-v1".into()));
     assert_eq!(request.question, q);
     assert_eq!(request.questions_hash, hash(&[&q]).unwrap());
     assert_eq!(request.context.state, backend.calls()[0].state);

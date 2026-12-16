@@ -8,6 +8,7 @@ use verona_catalog::{
     usage::{SessionUsage, UsageTotals},
 };
 use verona_model::id::SessionId;
+use verona_types::{ModelId, ProviderId, RoleId};
 
 /// Recorded usage for one project and each of its sessions.
 #[derive(Debug, Default, Serialize)]
@@ -27,11 +28,11 @@ pub struct UsageReport {
     /// Totals per project and session.
     pub projects: BTreeMap<String, ProjectUsage>,
     /// Totals per recorded role across projects.
-    pub roles: BTreeMap<String, UsageTotals>,
-    /// Totals per provider across projects.
-    pub providers: BTreeMap<String, UsageTotals>,
+    pub roles: BTreeMap<RoleId, UsageTotals>,
+    /// Totals per provider registration key across projects.
+    pub providers: BTreeMap<ProviderId, UsageTotals>,
     /// Totals per provider and responding model across projects.
-    pub models: BTreeMap<String, BTreeMap<String, UsageTotals>>,
+    pub models: BTreeMap<ProviderId, BTreeMap<ModelId, UsageTotals>>,
 }
 
 /// The report already contains this session under the same project.

@@ -895,7 +895,7 @@ async fn agent_role_can_replace_one_inherited_pin_or_opt_out_of_inheritance() {
         child.join().await.unwrap();
         let reader = child.handle().reader();
         let settings = reader.settings_at(reader.head().unwrap()).unwrap();
-        assert_eq!(settings.role, "reviewer");
+        assert_eq!(settings.role.as_str(), "reviewer");
         assert_eq!(
             settings
                 .overrides

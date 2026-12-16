@@ -18,6 +18,7 @@ url = { workspace = true }
 verona-catalog = { workspace = true }
 verona-model = { workspace = true }
 verona-provider = { workspace = true }
+verona-types = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 thiserror = { workspace = true }

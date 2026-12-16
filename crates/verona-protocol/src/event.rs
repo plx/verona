@@ -86,6 +86,7 @@ use serde_json::Value;
 use verona_model::id::{
     AttemptId, EventId, InvocationId, MessageId, OperationId, OutcomeId, ScopeId, Seq, SessionId,
 };
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use crate::command::{ApprovalAnswer, CommandId, Control, Effort, InputPart, RememberScope};
 
@@ -467,11 +468,17 @@ pub enum Durable {
         #[schemars(with = "Option<AttemptIdSchema>")]
         attempt: Option<AttemptId>,
         /// The role the model serves, such as `main`.
-        role: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        role: RoleId,
         /// The provider, such as `anthropic`.
-        provider: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        provider: ProviderId,
         /// The model, as the provider names it.
-        model: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        model: ModelId,
         /// The reasoning effort asked of the model, if any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<Effort>,

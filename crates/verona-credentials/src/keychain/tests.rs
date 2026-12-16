@@ -150,12 +150,12 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
     let by_file =
         CredentialResolver::with_env(config.clone(), BTreeMap::new()).with_store(store.clone());
     assert!(matches!(
-        by_file.resolve("openai").unwrap().source,
+        by_file.resolve(&"openai".into()).unwrap().source,
         KeySource::File(_)
     ));
     fs::write(file, "").unwrap();
     assert!(matches!(
-        by_file.resolve("openai").unwrap().source,
+        by_file.resolve(&"openai".into()).unwrap().source,
         KeySource::Helper(_)
     ));
     let by_env = CredentialResolver::with_env(
@@ -164,13 +164,13 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
     )
     .with_store(store.clone());
     assert!(matches!(
-        by_env.resolve("openai").unwrap().source,
+        by_env.resolve(&"openai".into()).unwrap().source,
         KeySource::Env(_)
     ));
     assert_eq!(
         by_env
             .with_override("openai", ApiKey::new("override"))
-            .resolve("openai")
+            .resolve(&"openai".into())
             .unwrap()
             .source,
         KeySource::Override
@@ -178,7 +178,7 @@ fn existing_sources_win_and_storage_errors_do_not_mask_configured_sources() {
     assert_eq!(native.reads.load(Ordering::SeqCst), 0);
     let by_store = CredentialResolver::with_env(CredentialsConfig::default(), BTreeMap::new())
         .with_store(store);
-    let result = by_store.resolve("openai").unwrap();
+    let result = by_store.resolve(&"openai".into()).unwrap();
     assert_eq!(result.source, KeySource::Stored);
     assert_eq!(result.key.expose_secret(), "stored");
 }

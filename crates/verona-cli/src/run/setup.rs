@@ -42,6 +42,7 @@ use verona_tools_fs::{
     state::FileStateTracker,
     write::WriteTool,
 };
+use verona_types::{ProviderId, RoleId};
 
 pub(super) async fn engine(
     args: &RunArgs,
@@ -125,7 +126,7 @@ async fn builder(
         preamble
     };
     preamble.web_search = registration;
-    let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.as_str()));
+    let mut loop_config = LoopConfig::new(ModelConfig::new(selection.model.clone()));
     loop_config.output_contract = output_contract;
     let setup = LoopSetup {
         adapter: selected.adapter.clone(),
@@ -138,7 +139,7 @@ async fn builder(
     .with_scope_tools()?;
     let profiles = super::profiles::load(&layout, project.root(), claude, &setup.tools, aliases);
     let assignment = assignment(&paths, &cwd)?;
-    let (opening, structured) = opening(recorded, args, selection.provider.as_str());
+    let (opening, structured) = opening(recorded, args, &selection.provider);
     let scheduler = SchedulerConfig {
         shell_sandbox,
         file_tracker: Some(files),
@@ -224,11 +225,12 @@ fn startup_model(
     {
         return Ok(providers
             .registry
-            .candidates(&recorded.settings, &recorded.settings.role.as_str().into())?
+            .candidates(&recorded.settings, &recorded.settings.role)?
             .primary);
     }
-    let role = verona_types::RoleId::from(args.role.as_deref().unwrap_or("main"));
-    providers.select(config, &role, args.model.as_deref())
+    let main = RoleId::new("main");
+    let role = args.role.as_ref().unwrap_or(&main);
+    providers.select(config, role, args.model.as_ref())
 }
 
 fn register_search(
@@ -268,7 +270,11 @@ async fn mount_mcp(
         .await
 }
 
-fn opening(recorded: Option<Recorded>, args: &RunArgs, provider: &str) -> (super::Opening, bool) {
+fn opening(
+    recorded: Option<Recorded>,
+    args: &RunArgs,
+    provider: &ProviderId,
+) -> (super::Opening, bool) {
     if let Some(recorded) = recorded {
         let structured = recorded
             .settings
@@ -622,16 +628,16 @@ fn git_state(cwd: &Path) -> Option<GitState> {
     })
 }
 
-fn controls(args: &RunArgs, provider: &str) -> Vec<Control> {
+fn controls(args: &RunArgs, provider: &ProviderId) -> Vec<Control> {
     let mut controls = Vec::new();
-    let role = args.role.as_deref().unwrap_or("main");
+    let role = args.role.clone().unwrap_or_else(|| RoleId::new("main"));
     if args.role.is_some() {
-        controls.push(Control::Role { role: role.into() });
+        controls.push(Control::Role { role: role.clone() });
     }
     if let Some(model) = &args.model {
         controls.push(Control::ModelOverride {
-            role: role.into(),
-            provider: provider.into(),
+            role,
+            provider: provider.clone(),
             model: model.clone(),
             effort: None,
         });

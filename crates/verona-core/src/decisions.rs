@@ -36,7 +36,7 @@ use verona_model::{
 };
 use verona_provider::adapter::CancelToken;
 use verona_store::objects::Digest;
-use verona_types::RoleId;
+use verona_types::{ModelId, RoleId};
 
 use crate::{
     roles::RoleProviders,
@@ -162,10 +162,12 @@ impl Backend {
         }
     }
 
-    fn model(&self) -> &str {
+    // A portable backend has no model id of its own, so its name is
+    // recorded as the requested model.
+    fn model(&self) -> ModelId {
         match self {
-            Self::Portable(backend) => backend.name(),
-            Self::Snap(_) => MODEL,
+            Self::Portable(backend) => ModelId::new(backend.name()),
+            Self::Snap(_) => ModelId::new(MODEL),
         }
     }
 }
@@ -184,9 +186,9 @@ pub struct Request {
     pub point: DecisionPointKey,
     /// Effective policy, thresholds and model selection.
     pub config: Point,
-    /// Requested model, empty when no provider could serve the role.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub model: String,
+    /// Requested model, absent when no provider could serve the role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelId>,
     /// The frozen role choice and explanation, absent for a direct binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<RoleResolution>,

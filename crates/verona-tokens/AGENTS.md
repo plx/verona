@@ -32,8 +32,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `ContentDigest` (`crates/verona-tokens/src/cache.rs`) is one of five
   digest types until #760. `TokenizerFamily` is not the catalog's
-  `ModelFamily`. `InputEstimate.provider` is a registration key, a `String`
-  until #759.
+  `ModelFamily`. `InputEstimate.provider` is a registration key,
+  `verona_types::ProviderId`.
 
 ## Tests
 

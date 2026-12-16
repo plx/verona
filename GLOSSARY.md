@@ -55,15 +55,13 @@ adapter id and the binding namespace are `String` fields still named
 - **Registration key**: the name a provider is registered and configured
   under, shared by the catalog, the credentials configuration and role
   preferences, such as `anthropic`. Type: `ProviderId`
-  (`crates/verona-types/src/provider.rs`). Some code still holds it as a
-  string until #759 types it: `CredentialsConfig.providers`
-  (`crates/verona-credentials/src/resolve.rs`), `InputEstimate.provider`
-  (`crates/verona-tokens/src/endpoint.rs`), `InvocationUsage.provider`
-  (`crates/verona-catalog/src/usage.rs`) and the protocol's `Control` and
-  `Durable::InvocationStarted` (`crates/verona-protocol/src/`). The loop
-  turns an adapter id into a registration key in one place, when it
-  registers the adapter it was started with (`start_registered`,
-  `crates/verona-core/src/loop.rs`).
+  (`crates/verona-types/src/provider.rs`). The protocol's `Control` and
+  `Durable::InvocationStarted` hold one but describe it to clients as a
+  string. An adapter id becomes a registration key in one place,
+  `primary_provider` (`crates/verona-core/src/roles.rs`): the loop
+  registers the adapter it was started with under its adapter id, and
+  readers name the provider of an invocation without a recorded resolution
+  the same way.
 - **Adapter id**: an adapter's own name, `AdapterInfo.id: String`
   (`crates/verona-provider/src/adapter.rs`), journaled as
   `InvocationInput.adapter_id: String`
@@ -707,9 +705,9 @@ by line, so every row keeps this format:
 
 | Concept | Type | Defined in | Allowed mirrors | Text form | Planned change |
 | --- | --- | --- | --- | --- | --- |
-| Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` | `crates/verona-catalog/src/model.rs` (deprecated alias, removed by #759); `crates/verona-roles/src/prefs.rs` (deprecated alias, removed by #759) | any string, such as `anthropic` | #759 |
-| Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` | `crates/verona-catalog/src/model.rs` (deprecated alias, removed by #759); `crates/verona-provider/src/request.rs` (deprecated alias, removed by #759); `crates/verona-roles/src/prefs.rs` (deprecated alias, removed by #759) | any string, such as `claude-opus-5-5` | #759 |
-| Role name | `RoleId` | `crates/verona-types/src/role.rs` | `crates/verona-roles/src/role.rs` (deprecated alias, removed by #759) | any string, such as `main` | #759 |
+| Provider registration key | `ProviderId` | `crates/verona-types/src/provider.rs` |  | any string, such as `anthropic` |  |
+| Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` |  |
+| Role name | `RoleId` | `crates/verona-types/src/role.rs` |  | any string, such as `main` |  |
 | Model family for prompt and tool variants | `ModelFamily` | `crates/verona-catalog/src/family.rs` |  | lowercase ASCII letters, digits, `-` and `_`, such as `claude` |  |
 | Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #731, #785 |
 | Binding namespace of provider-bound content | `String` | `crates/verona-content/src/block.rs` |  | such as `openai` | #785 |

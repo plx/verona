@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use verona_model::id::InvocationId;
 use verona_provider::event::Usage;
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use crate::model::{Catalog, Pricing};
 
@@ -68,11 +69,11 @@ fn write_tokens(usage: &Usage) -> Option<u128> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvocationUsage {
     /// The role this invocation was requested for.
-    pub role: String,
-    /// The selected provider's catalog ID.
-    pub provider: String,
+    pub role: RoleId,
+    /// The registration key of the selected provider.
+    pub provider: ProviderId,
     /// The responding model, or the frozen request model when none was reported.
-    pub model: String,
+    pub model: ModelId,
     /// The provider's cumulative counters, including any partial response.
     /// Use [`Usage::merge`] to incorporate subsequent cumulative reports.
     pub usage: Usage,
@@ -84,7 +85,7 @@ impl InvocationUsage {
     #[must_use]
     pub fn cost_usd(&self, catalog: &Catalog) -> Option<f64> {
         catalog
-            .get(self.provider.as_str(), self.model.as_str())?
+            .get(&self.provider, &self.model)?
             .pricing?
             .token_cost_usd(&self.usage)
     }
@@ -167,8 +168,8 @@ impl SessionUsage {
 
     /// Totals for each role that has made an invocation in this session.
     #[must_use]
-    pub fn by_role(&self, catalog: &Catalog) -> BTreeMap<String, UsageTotals> {
-        let mut roles = BTreeMap::<String, UsageTotals>::new();
+    pub fn by_role(&self, catalog: &Catalog) -> BTreeMap<RoleId, UsageTotals> {
+        let mut roles = BTreeMap::<RoleId, UsageTotals>::new();
         for invocation in self.invocations.values() {
             roles
                 .entry(invocation.role.clone())

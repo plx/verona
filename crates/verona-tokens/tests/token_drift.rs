@@ -160,7 +160,7 @@ async fn measure(client: &AnthropicClient, credentials: &Credentials, ids: &[Str
             let tokens = offline.count_user_message(text).tokens;
             let estimate = InputEstimate {
                 provider: "anthropic".into(),
-                model: name.clone(),
+                model: model.clone(),
                 family: offline.family().clone(),
                 preamble_override: None,
                 baseline: tokens,

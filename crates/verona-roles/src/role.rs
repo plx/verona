@@ -13,10 +13,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::prefs::Params;
 
-/// Moved to [`verona_types::RoleId`].
-#[deprecated(note = "use verona_types::RoleId (#759)")]
-pub type RoleId = verona_types::RoleId;
-
 /// What kind of model serves a role.
 ///
 /// The same enum describes models in a [`ModelCatalog`](crate::resolve::ModelCatalog),

@@ -594,7 +594,7 @@ async fn a_model_tool_call_reads_the_selected_workspace_before_the_next_request(
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert!(events.iter().any(|e|matches!(e,ClientEvent::Durable(row) if matches!(&row.event,
-        verona_protocol::event::Durable::InvocationStarted{role,model,..} if role=="utility" && model=="claude-opus-5-5"))));
+        verona_protocol::event::Durable::InvocationStarted{role,model,..} if role.as_str()=="utility" && model.as_str()=="claude-opus-5-5"))));
     let requests = server.received_requests().await.unwrap();
     let second: Value = requests[1].body_json().unwrap();
     assert!(

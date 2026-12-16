@@ -30,7 +30,7 @@ impl Worker {
             return Ok(Self { snap: None });
         }
         let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv)
-            .resolve("subq")
+            .resolve(&"subq".into())
             .context("missing Snap credentials")?
             .key;
         let backend = SubqBackend::new(

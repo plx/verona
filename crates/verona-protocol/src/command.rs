@@ -44,6 +44,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, SessionId};
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use crate::event::ApprovalId;
 use crate::event::model_schema::{OperationIdSchema, SessionIdSchema};
@@ -278,17 +279,25 @@ pub enum Control {
     /// The role the session's main loop runs as, such as `main`.
     Role {
         /// The role's name.
-        role: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        role: RoleId,
     },
     /// Pin a role to a provider and model for the rest of the session,
     /// overriding preferences.
     ModelOverride {
         /// The role to pin, such as `main` or `summarizer`.
-        role: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        role: RoleId,
         /// The provider, such as `anthropic`.
-        provider: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        provider: ProviderId,
         /// The model, as the provider names it.
-        model: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        model: ModelId,
         /// The reasoning effort, replacing any from preferences.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<Effort>,
@@ -296,7 +305,9 @@ pub enum Control {
     /// Remove a role's model override, so preferences choose again.
     ClearModelOverride {
         /// The role.
-        role: String,
+        #[cfg_attr(test, ts(as = "String"))]
+        #[schemars(with = "String")]
+        role: RoleId,
     },
     /// How permissive the session is for tool calls no rule settles.
     PermissionMode {

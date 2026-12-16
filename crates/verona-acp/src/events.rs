@@ -59,7 +59,7 @@ impl Events {
                 if let Durable::InvocationStarted {
                     invocation, role, ..
                 } = &frame.event
-                    && internal(frame.seq, *invocation, role)?
+                    && internal(frame.seq, *invocation, role.as_str())?
                 {
                     self.silent.insert(*invocation);
                 }

@@ -348,8 +348,8 @@ async fn reports_input_error_once_and_uses_previous_overhead_on_resume() {
         .input_reconciliation
         .clone()
         .unwrap();
-    assert_eq!(next.prediction.provider, "one");
-    assert_eq!(next.prediction.model, "alpha");
+    assert_eq!(next.prediction.provider.as_str(), "one");
+    assert_eq!(next.prediction.model.as_str(), "alpha");
     assert_eq!(next.reported, 260);
     assert_eq!(
         next.prediction.estimated,
@@ -397,10 +397,13 @@ async fn returning_to_a_model_uses_its_latest_known_observation() {
     }
     let previous = samples[0].as_ref().unwrap();
     assert_eq!(previous.reported, 310);
-    assert_eq!(samples[1].as_ref().unwrap().prediction.model, "other");
+    assert_eq!(
+        samples[1].as_ref().unwrap().prediction.model.as_str(),
+        "other"
+    );
     assert!(samples[2].is_none());
     let actual = &samples[3].as_ref().unwrap().prediction;
-    assert_eq!(actual.model, "alpha");
+    assert_eq!(actual.model.as_str(), "alpha");
     assert_eq!(
         actual.estimated,
         actual.baseline + previous.reported - previous.prediction.baseline

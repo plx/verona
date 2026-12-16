@@ -238,7 +238,7 @@ impl SubqBackend {
             return Ok(None);
         };
         let key = credentials
-            .resolve("subq")
+            .resolve(&"subq".into())
             .map_err(|_| SubqError::Credential)?
             .key;
         Self::new(settings, key).map(Some)
