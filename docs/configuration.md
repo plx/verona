@@ -415,7 +415,10 @@ deny = ["Bash(git clean:*)"]
 | `Bash` or `Bash(*)` | The `shell` tool |
 | `Bash(git:*)` or `Bash(git *)` | Shell command pattern `git *`, including bare `git` |
 | `Bash(printf 'two words')` | Shell command with a single argument containing a space |
-| `Read(~/notes/**)` in an allow list | The `read` tool on the home-relative `notes` directory and its descendants |
+| `Read` | The `read` and `view_image` tools |
+| `Read(~/notes/**)` in an allow list | The `read` and `view_image` tools on the home-relative `notes` directory and its descendants |
+| `Read(notes/**)` in an ask list | The `read`, `view_image`, `grep`, `glob` and `list` tools on any `notes` directory and its descendants |
+| `Edit` | The `edit`, `multi_edit`, `write` and `apply_patch` tools |
 | `Edit(/src/**)` in a project ask list | The `edit`, `multi_edit`, `write` and `apply_patch` tools on the workspace's `src` directory and its descendants |
 | `Edit(//tmp/notes/**)` | File edits anchored at the absolute directory `/tmp/notes` |
 | `mcp__issues__list_*` | Registered MCP tool names matching the `list_` prefix on the `issues` server |
