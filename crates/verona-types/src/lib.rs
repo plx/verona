@@ -56,5 +56,11 @@
 //! A type that holds a secret never derives `Debug`, and implements neither
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value.
+//!
+//! # Error chains
+//!
+//! [`error::ErrorChain`] displays an error with its causes, for every place
+//! where an error becomes text without anyhow's `{:#}`.
 
+pub mod error;
 mod newtype;

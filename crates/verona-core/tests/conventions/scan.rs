@@ -11,7 +11,10 @@
 //! - the string literals that R7 looks at;
 //! - every field, and every function parameter bound to a plain name, with
 //!   the shape of its type and the traits that a field's type derives, which
-//!   R1, R2 and R6 look at (#727).
+//!   R1, R2 and R6 look at (#727);
+//! - the message of each struct and enum variant whose type derives
+//!   `Error`, with the field that thiserror's `source()` returns, which R8
+//!   looks at (#739).
 //!
 //! A `#[deprecated]` item is not a definition: it is the deprecation
 //! ledger's alias at a type's old path (`AGENTS.md`, "Types and shared
@@ -21,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned as _;
@@ -250,6 +253,31 @@ impl Binding {
     }
 }
 
+/// The `#[error("..")]` message of a struct or enum variant whose type
+/// derives `Error`, which R8 looks at. A variant without a message of its
+/// own has the enum's, as thiserror gives it. `#[error(transparent)]` and a
+/// message that does not start with a string literal are not recorded.
+#[derive(Debug, Clone)]
+pub(crate) struct ErrorMessage {
+    pub(crate) path: String,
+    /// The line of the format string.
+    pub(crate) line: usize,
+    /// The struct's or variant's item-scoped name, such as
+    /// `enum ConfigError::Io` or `mod inner::struct LoadError`.
+    pub(crate) key: String,
+    pub(crate) test: bool,
+    /// The format string.
+    pub(crate) format: String,
+    /// The names of the attribute's named arguments, such as `x` in
+    /// `#[error("{x}", x = ..)]`. The format string's `{x}` means the
+    /// argument, not a field.
+    pub(crate) named_args: Vec<String>,
+    /// The field that `source()` returns, as thiserror picks it: the first
+    /// field marked `#[source]` or `#[from]`, otherwise a field named
+    /// `source`. A tuple field is named by its index, such as `0`.
+    pub(crate) source: Option<String>,
+}
+
 /// What the scanned files contribute to the rules.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
@@ -258,6 +286,7 @@ pub(crate) struct Facts {
     pub(crate) macro_calls: Vec<MacroCall>,
     pub(crate) literals: Vec<Literal>,
     pub(crate) bindings: Vec<Binding>,
+    pub(crate) error_messages: Vec<ErrorMessage>,
     /// Each crate's workspace dependencies, from its manifest rather than
     /// its files: normal and build dependencies, target-specific ones
     /// included. Cargo allows a dev-dependency cycle, so dev-dependencies
@@ -288,6 +317,11 @@ impl Facts {
             .extend(other.bindings.into_iter().map(|mut b| {
                 b.test |= file_is_test;
                 b
+            }));
+        self.error_messages
+            .extend(other.error_messages.into_iter().map(|mut m| {
+                m.test |= file_is_test;
+                m
             }));
     }
 
@@ -394,6 +428,68 @@ fn derives(attrs: &[Attribute]) -> Vec<String> {
         }
     }
     out
+}
+
+/// The `#[error(..)]` attribute among `attrs`.
+fn error_attr(attrs: &[Attribute]) -> Option<&Attribute> {
+    attrs.iter().find(|a| a.path().is_ident("error"))
+}
+
+/// The format string of an `#[error("..", args)]` attribute and the names
+/// of its named arguments, `name = expr`. `None` for
+/// `#[error(transparent)]`, `#[error(fmt = ..)]` and anything else that does
+/// not start with a string literal.
+fn error_format(attr: &Attribute) -> Option<(syn::LitStr, Vec<String>)> {
+    let Meta::List(list) = &attr.meta else {
+        return None;
+    };
+    let mut trees = list.tokens.clone().into_iter().peekable();
+    let Some(TokenTree::Literal(first)) = trees.next() else {
+        return None;
+    };
+    let Lit::Str(format) = Lit::new(first) else {
+        return None;
+    };
+    // An argument starts after a comma outside any group. One that starts
+    // with `name =` is named. A comma inside generics, such as in
+    // `f::<A, B>()`, starts no argument with `name =`.
+    let mut named = Vec::new();
+    let mut starts_argument = false;
+    while let Some(tree) = trees.next() {
+        if let TokenTree::Ident(ident) = &tree
+            && starts_argument
+            && matches!(trees.peek(), Some(TokenTree::Punct(p))
+                if p.as_char() == '=' && p.spacing() == Spacing::Alone)
+        {
+            named.push(ident.to_string());
+        }
+        starts_argument = matches!(&tree, TokenTree::Punct(p) if p.as_char() == ',');
+    }
+    Some((format, named))
+}
+
+/// The field that thiserror's `source()` returns: the first field marked
+/// `#[source]` or `#[from]`, otherwise a field named `source`. A tuple
+/// field is named by its index.
+fn source_field(fields: &syn::Fields) -> Option<String> {
+    let marked = |field: &syn::Field| {
+        field
+            .attrs
+            .iter()
+            .any(|a| a.path().is_ident("source") || a.path().is_ident("from"))
+    };
+    let named_source = |field: &syn::Field| field.ident.as_ref().is_some_and(|i| i == "source");
+    let index = fields
+        .iter()
+        .position(marked)
+        .or_else(|| fields.iter().position(named_source))?;
+    let field = fields.iter().nth(index)?;
+    Some(
+        field
+            .ident
+            .as_ref()
+            .map_or_else(|| index.to_string(), ToString::to_string),
+    )
 }
 
 fn value(expr: &Expr) -> Value {
@@ -540,6 +636,30 @@ impl FileScan<'_> {
         });
     }
 
+    /// Records the message of a struct or variant, keyed by `key`, whose
+    /// type derives `Error`. `attr` is its `#[error(..)]` attribute, or the
+    /// enum's for a variant without one.
+    fn error_message(
+        &mut self,
+        key: String,
+        attr: Option<&Attribute>,
+        fields: &syn::Fields,
+        test: bool,
+    ) {
+        let Some((format, named_args)) = attr.and_then(error_format) else {
+            return;
+        };
+        self.facts.error_messages.push(ErrorMessage {
+            path: self.src.path.to_owned(),
+            line: line(format.span()),
+            key,
+            test: self.in_test() || test,
+            format: format.value(),
+            named_args,
+            source: source_field(fields),
+        });
+    }
+
     fn literal(&mut self, value: String, span: Span) {
         if r7::is_candidate(&value) {
             self.facts.literals.push(Literal {
@@ -671,7 +791,11 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
         self.def(Kind::Struct, &node.ident, &node.vis, &node.attrs, None);
         let test = self.enter(&node.attrs, format!("struct {}", node.ident));
-        self.enclosing_derives.push(derives(&node.attrs));
+        let derives = derives(&node.attrs);
+        if derives.iter().any(|d| d == "Error") {
+            self.error_message(self.scope(), error_attr(&node.attrs), &node.fields, false);
+        }
+        self.enclosing_derives.push(derives);
         visit::visit_item_struct(self, node);
         self.enclosing_derives.pop();
         self.leave(test);
@@ -680,7 +804,16 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
         self.def(Kind::Enum, &node.ident, &node.vis, &node.attrs, None);
         let test = self.enter(&node.attrs, format!("enum {}", node.ident));
-        self.enclosing_derives.push(derives(&node.attrs));
+        let derives = derives(&node.attrs);
+        if derives.iter().any(|d| d == "Error") {
+            for variant in &node.variants {
+                let attr = error_attr(&variant.attrs).or_else(|| error_attr(&node.attrs));
+                let key = format!("{}::{}", self.scope(), variant.ident);
+                let test = is_test_code(&variant.attrs);
+                self.error_message(key, attr, &variant.fields, test);
+            }
+        }
+        self.enclosing_derives.push(derives);
         visit::visit_item_enum(self, node);
         self.enclosing_derives.pop();
         self.leave(test);

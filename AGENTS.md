@@ -20,6 +20,10 @@ tracks the build, and each task issue names the crate and files it owns.
   needs a follow-up issue.
 - Run `just ci` before pushing. Warnings are errors, and `unsafe` is
   forbidden.
+- An error's message describes only its own layer and never interpolates
+  the value that `source()` returns. A wrapper that adds nothing uses
+  `#[error(transparent)]`. Show an error with its causes through anyhow's
+  `{:#}` or `verona_types::error::ErrorChain`.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.

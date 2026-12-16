@@ -22,7 +22,8 @@ session model; this file points to it instead of repeating it.
   types yet, only two macros: `string_id!` for a tagging name and
   `validated_string!` for a validated string. Its crate documentation
   (`crates/verona-types/src/lib.rs`) defines both shapes. The issues in the
-  Planned change column move types there.
+  Planned change column move types there. It also defines `ErrorChain`
+  ([Error messages and chains](#error-messages-and-chains)).
 - The generated ids that spec section 2 names are defined by `define_id!` in
   `verona_model::id` and stay there.
 - When a concept is missing, and it crosses crates or shares a word with
@@ -388,6 +389,18 @@ forms, and keeps stored forms byte-identical.
   `Debug` and display the value.
 - #755 replaces `ApiKey` and `Secret` with one secret type in `verona-types`,
   and the three scrubbers with one.
+
+### Error messages and chains
+
+- An error's **message** is its `Display`. It describes only its own layer
+  and leaves out the error that `source()` returns (AGENTS.md).
+- Its **chain** is the message and then each source's message, joined by
+  `: `. anyhow's `{:#}` prints the chain of an `anyhow::Error`, and
+  `ErrorChain` (`crates/verona-types/src/error.rs`) prints the chain of any
+  other error.
+- Today 85 thiserror messages also interpolate their source, so a printed
+  chain shows the cause twice, and many sites print only the message, so
+  the cause shows only because of that interpolation. #739 fixes both.
 
 ### Other words with more than one meaning
 
@@ -756,3 +769,4 @@ by line, so every row keeps this format:
 | Source of one element of a canonical request | `SourceRef` | `crates/verona-provider/src/request.rs` |  | any string, such as `preamble:system:0` | #777 |
 | Why a model stopped one response | `StopReason` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) | snake_case variant names, such as `end_turn` or `stop_sequence` |  |
 | How an ACP prompt turn ended, a different concept with the same type name | `StopReason` | `crates/verona-acp/src/lib.rs` |  | `end_turn`, `cancelled`, `max_turn_requests`, `max_tokens` or `refusal` |  |
+| An error with its causes, as text | `ErrorChain` | `crates/verona-types/src/error.rs` |  | the error's message and each source's, joined by `: ` |  |
