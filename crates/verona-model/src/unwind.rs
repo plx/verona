@@ -1096,7 +1096,6 @@ fn check_steps(expected: &[UnwindStep], found: &[UnwindStep]) -> Result<(), Unwi
 #[cfg(test)]
 mod tests {
     use serde_json::Map;
-    use uuid::Uuid;
 
     use super::*;
     use crate::apply::{AnyEvent, ApplyError, Payload, SCHEMA_VERSION};
@@ -1104,7 +1103,8 @@ mod tests {
     use crate::entry::{ContextEntry, Retention};
     use crate::epoch::{Epoch, EpochReason};
     use crate::event::{JournalEvent, SessionEvent};
-    use crate::id::{Id, OperationId, ProtocolGroupId, Seq, SequentialIdGen, SessionId};
+    use crate::fold::harness::id;
+    use crate::id::{OperationId, ProtocolGroupId, Seq, SequentialIdGen, SessionId};
     use crate::operation::{OperationDispositionKind, OperationOwner, OperationRecord};
     use crate::outcome::{Elided, Projection, Rung};
     use crate::proposal::{
@@ -1113,10 +1113,6 @@ mod tests {
     use crate::refs::Timestamp;
     use crate::scope::{Declaration, Scope, ScopeDraft};
     use crate::transition::{Enter, Succeed, enter, succeed};
-
-    fn id<T: Id>(n: u128) -> T {
-        T::from_uuid(Uuid::from_u128(n))
-    }
 
     fn ses() -> SessionId {
         id(1)

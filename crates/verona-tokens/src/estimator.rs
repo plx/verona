@@ -375,20 +375,7 @@ impl EstimatorRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Counts one token per `char`, like a tokenizer without merges.
-    #[derive(Debug)]
-    struct PerChar(TokenizerFamily);
-
-    impl TokenEstimator for PerChar {
-        fn family(&self) -> &TokenizerFamily {
-            &self.0
-        }
-
-        fn count_text(&self, text: &str) -> TokenEstimate {
-            TokenEstimate::new(text.chars().count() as u64, Precision::Offline)
-        }
-    }
+    use crate::testing::PerChar;
 
     /// Counts that are not monotonic in prefix length, like a BPE tokenizer
     /// whose merges make a longer prefix cheaper.
