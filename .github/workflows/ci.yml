@@ -161,3 +161,18 @@ jobs:
         run: cargo deny --config ../../../deny.toml --locked check advisories bans licenses
       - name: Verify policy rejects a disallowed license and a known advisory
         run: python3 .github/scripts/test-dependency-audit.py
+
+  dupes:
+    name: Duplicate code
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      # Keep in step with jscpd_version in the justfile.
+      JSCPD_VERSION: "5.4.3"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # --baseline-from-ref scans the base branch's tree, so fetch it.
+          fetch-depth: 0
+      - name: Fail on new copies of code across crates
+        run: npm exec --yes --package="jscpd@${JSCPD_VERSION}" -- jscpd crates/*/src --config .jscpd.json --baseline-from-ref "origin/${GITHUB_BASE_REF}" --fail-on-new-clones
