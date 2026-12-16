@@ -234,6 +234,36 @@ fn note_text_is_found_whatever_the_case_or_parameters_of_its_media_type() {
 }
 
 #[test]
+fn an_archive_indexed_at_version_2_is_rebuilt_with_case_insensitive_media_types() {
+    let dir = TempDir::new();
+    let store = open(&dir);
+    let mut b = Builder::new();
+    let media_type = MediaType::new("Text/Markdown").unwrap();
+    note(&mut b, put(&store, &media_type, b"Markdown pumice"), None);
+    Projector::new()
+        .append_events(&store, &b.session, Seq::ZERO, &b.events)
+        .unwrap();
+    let q = ArchiveQuery::new("pumice");
+    assert_eq!(kinds(&store.search(&q).unwrap()), ["note"]);
+
+    // Version 2 compared media types case-sensitively and indexed this note
+    // with no text. At the current version its frontier stays current.
+    let conn = rusqlite::Connection::open(store.session_path(&b.session)).unwrap();
+    conn.execute("UPDATE archive_text SET body = ''", [])
+        .unwrap();
+    assert_eq!(kinds(&store.search(&q).unwrap()), Vec::<&str>::new());
+
+    conn.execute(
+        "UPDATE projection_meta SET value = 2 WHERE key = 'version'",
+        [],
+    )
+    .unwrap();
+    let rebuilt = store.search(&q).unwrap();
+    assert_eq!(kinds(&rebuilt), ["note"]);
+    assert_eq!(rebuilt.incomplete_events, 0);
+}
+
+#[test]
 fn deferred_objects_arriving_after_commit_are_retried_without_new_events() {
     let dir = TempDir::new();
     let store = open(&dir);

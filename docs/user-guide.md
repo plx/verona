@@ -898,6 +898,8 @@ With an open `verona_store::layout::ProjectStore`, call `store.search(&ArchiveQu
 
 The default limit is 50 hits, newest first. Each hit has a snippet and the event reference for the original message, context entry, note, outcome, or export. If a restore is still copying referenced objects, the result's `incomplete_events` count tells you how many events may have missing text. Run the same query after the objects arrive to pick them up.
 
+Search indexes text and JSON objects whatever the case of their media type, so a note typed `Text/Markdown` is found. When an upgrade changes what the index holds, Verona rebuilds a session's index from its journal the next time the session is searched or written.
+
 ## Read local session traces
 
 For a line of JSON on each completed invocation and operation, enable
