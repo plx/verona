@@ -352,10 +352,21 @@ fn only_the_host_can_enable_jev_or_supply_its_credentials() {
             .is_none()
     );
     for timeout_ms in [0, 60_001] {
-        assert!(matches!(
-            JevBackend::new(JevConfig { timeout_ms }, "fixture-only".into()),
-            Err(JevError::Timeout)
-        ));
+        let host = LayerData::from_toml(
+            Layer::User,
+            "user.toml",
+            &format!("[decision.jev]\ntimeout_ms={timeout_ms}"),
+        )
+        .unwrap();
+        let config = Config::from_layers(Schema::builtin(), vec![host]).unwrap();
+        let error = JevBackend::from_config(&config, &resolver).unwrap_err();
+        assert!(matches!(error, JevError::Config(_)), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("expected a whole number of milliseconds from 1 to 60000"),
+            "{error}"
+        );
     }
     assert!(matches!(
         JevBackend::new(JevConfig::default(), "  ".into()),

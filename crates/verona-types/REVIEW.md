@@ -34,6 +34,12 @@ to `verona-types`.
   the rule changes text that sessions already stored. A rounded form is only
   `ByteSize::approximate`, and a conversion to `usize` stays checked
   (`ByteSize::to_usize`). ([crate docs](src/lib.rs), #774)
+- `Millis` and `Secs` serialize as the bare number they were read from, and
+  every way to build one checks the bounds: `new`, `TryFrom<u64>`, `FromStr`
+  and `Deserialize`. A setting that moves to one keeps its key, its integer
+  form and the range it accepted, so no stored or configured value changes
+  meaning. Moving a value to wider bounds goes through `widen`, which does
+  not compile for narrower ones. ([crate docs](src/lib.rs), #774)
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)

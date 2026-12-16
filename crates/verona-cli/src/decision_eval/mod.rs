@@ -22,7 +22,7 @@ use verona_decision::{
         run::{Job, Plan, Status},
         score::report,
     },
-    subq::MODEL,
+    subq::{MODEL, SubqTimeout},
 };
 use verona_provider::adapter::CancelToken;
 
@@ -83,8 +83,8 @@ pub(crate) struct Args {
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=3))]
     attempts: u32,
     /// Deadline per live batch including backoff.
-    #[arg(long, default_value_t = 15000, value_parser = clap::value_parser!(u64).range(1..=60000))]
-    timeout_ms: u64,
+    #[arg(long, default_value = "15000")]
+    timeout_ms: SubqTimeout,
     /// Offline development or calibration sweep, together with --min-confidence.
     #[arg(long, requires = "min_confidence")]
     min_probability: Option<f64>,
@@ -101,7 +101,7 @@ struct Limits {
     tokens: u64,
     concurrency: u16,
     attempts: u32,
-    timeout_ms: u64,
+    timeout_ms: SubqTimeout,
     stop_unix: Option<u64>,
 }
 
@@ -318,4 +318,45 @@ async fn drive(
         }
     }
     Ok(exit)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use crate::args::{Cli, Command};
+
+    fn timeout(value: Option<&str>) -> Result<u64, String> {
+        let mut command_line = vec![
+            "verona",
+            "decision-eval",
+            "freeze",
+            "--corpus",
+            "corpus.json",
+            "--plan",
+            "plan.json",
+        ];
+        command_line.extend(value.iter().flat_map(|value| ["--timeout-ms", value]));
+        match Cli::try_parse_from(command_line)
+            .map_err(|error| error.to_string())?
+            .command
+        {
+            Command::DecisionEval(args) => Ok(args.timeout_ms.get()),
+            command => panic!("parsed {command:?}"),
+        }
+    }
+
+    #[test]
+    fn the_timeout_takes_the_subq_range() {
+        assert_eq!(timeout(None), Ok(15_000));
+        assert_eq!(timeout(Some("1")), Ok(1));
+        assert_eq!(timeout(Some("60000")), Ok(60_000));
+        for value in ["0", "60001", "1.5"] {
+            let error = timeout(Some(value)).unwrap_err();
+            assert!(
+                error.contains("expected a whole number of milliseconds from 1 to 60000"),
+                "{value}: {error}"
+            );
+        }
+    }
 }

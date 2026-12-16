@@ -7,7 +7,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns shared vocabulary that the data-model spec does not name, and the
   `string_id!` and `validated_string!` macros
   (`crates/verona-types/src/newtype.rs`).
-- Owns `ByteSize` (`crates/verona-types/src/byte_size.rs`).
+- Owns `ByteSize` (`crates/verona-types/src/byte_size.rs`), and `Millis`,
+  `Secs` and `DurationError` (`crates/verona-types/src/duration.rs`).
 - The ids of spec section 2 stay in `verona_model::id`. A spec-named type
   that moves here keeps its `verona_model` path, as #762 plans for
   `Timestamp`.
@@ -34,11 +35,15 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Keep `ByteSize`'s `Display` exact. Tool descriptions print it and are
   frozen into session preambles, so a changed rule changes stored text.
   Offer a rounded form only as a named method, like `approximate`.
+- A duration type reads and writes a bare whole number of its unit. Its
+  bounds are checked by `new`, `TryFrom<u64>`, `FromStr` and
+  `Deserialize`, and nothing else builds one.
 
 ## Tests
 
-- Unit tests and doctests: `crates/verona-types/src/newtype.rs` and
-  `crates/verona-types/src/byte_size.rs`.
+- Unit tests and doctests: `crates/verona-types/src/newtype.rs`,
+  `crates/verona-types/src/byte_size.rs` and
+  `crates/verona-types/src/duration.rs`.
 - `cargo test -p verona-types`
 - `cargo clippy -p verona-types --all-targets -- -D warnings`
 - After a macro change, `just protocol-bindings` must leave no diff.

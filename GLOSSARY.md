@@ -18,9 +18,9 @@ session model; this file points to it instead of repeating it.
 - An entry says what the code does today. Where that is not the intended
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
-- Shared vocabulary types belong in `verona-types`. It defines `ByteSize`
-  and two macros: `string_id!` for a tagging name and `validated_string!`
-  for a validated string. Its crate documentation
+- Shared vocabulary types belong in `verona-types`. It defines `ByteSize`,
+  the duration types `Millis` and `Secs`, and two macros: `string_id!` for
+  a tagging name and `validated_string!` for a validated string. Its crate documentation
   (`crates/verona-types/src/lib.rs`) defines both shapes. The issues in the
   Planned change column move more types there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
@@ -366,16 +366,30 @@ forms, and keeps stored forms byte-identical.
 - **Clock**: the `Clock` trait (`crates/verona-core/src/session.rs`). Leaf
   crates cannot depend on `verona-core`, so they read the wall clock
   directly, as `UnixMillis::now` does.
-- **Duration**: `std::time::Duration` in code. Configuration and tool
-  arguments hold milliseconds or seconds as numbers, such as `timeout_ms`
-  (`crates/verona-decision/src/jev.rs`) and `timeout_secs`
-  (`crates/verona-hooks/src/config.rs`). Not every name carries its unit:
-  the Claude hook setting `timeout` holds seconds as an `f64`
-  (`crates/verona-hooks/src/config/claude.rs`).
+- **Duration**: `std::time::Duration` in code.
+- **Configured duration**: a duration that configuration or a tool argument
+  writes as a whole number, with the unit in the key: `Millis<MIN, MAX>`
+  for a `_ms` key and `Secs<MIN, MAX>` for a `_secs` key
+  (`crates/verona-types/src/duration.rs`). The bounds are the range the
+  setting accepts, such as `Millis<1, 60_000>` for `[decision.jev]
+  timeout_ms` (`crates/verona-decision/src/jev.rs`) and `Secs<1>` for a
+  hook's `timeout_secs` (`crates/verona-hooks/src/config.rs`). Reading the
+  value checks them, so a consumer never checks the range again; it calls
+  `duration()`. Settings that share a range share a type, as `SubqTimeout`
+  (`crates/verona-decision/src/subq.rs`) serves `[decision.subq]` and
+  `verona decision-eval --timeout-ms`. A limit set per tool is checked by
+  the tool, as the shell tool checks its `timeout_ms` against its maximum
+  (`crates/verona-exec/src/shell_tool.rs`). Not every name carries its unit:
+  the Claude hook setting `timeout` holds fractional seconds as an `f64` in
+  Claude's own format (`crates/verona-hooks/src/config/claude.rs`). Some
+  durations stay plain integers: a wire mirror such as
+  `ApprovalSource::TimedOut.after_ms` (`crates/verona-protocol/src/event.rs`),
+  a server's hint such as the MCP `Snapshot.ttl_ms`
+  (`crates/verona-mcp/src/catalog.rs`), and budget amounts such as
+  `Quota.elapsed_ms` (`crates/verona-core/src/budgets.rs`).
 - Timestamps never decide order; `Seq` does (spec 2).
 - #762 moves `Timestamp` and `Clock` into `verona-types` and retires
-  `UnixMillis`. #774 reads durations at configuration and tool boundaries into
-  bounded `Duration` values.
+  `UnixMillis`.
 
 ### Secrets
 
@@ -765,6 +779,8 @@ by line, so every row keeps this format:
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
 | Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
 | Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
+| Configured duration in milliseconds, within bounds | `Millis` | `crates/verona-types/src/duration.rs` |  | a bare whole number of milliseconds, such as `4000` |  |
+| Configured duration in seconds, within bounds | `Secs` | `crates/verona-types/src/duration.rs` |  | a bare whole number of seconds, such as `5` |  |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
 | Reasoning effort level in a canonical request | `ReasoningEffort` | `crates/verona-provider/src/request.rs` |  | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | #777 |

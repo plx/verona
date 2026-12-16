@@ -36,6 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `DecisionPointKey` and `Threshold` validate; `eval` thresholds are raw
   `f64` until #775, and `DecisionUsage.cost_usd` is `f64` until #787.
+- A `timeout_ms` setting is a `verona_types::Millis` whose bounds are its
+  range. `SubqTimeout` also types `verona decision-eval --timeout-ms`.
 
 ## Tests
 

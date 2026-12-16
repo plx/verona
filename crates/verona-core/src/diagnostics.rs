@@ -173,8 +173,9 @@ impl Tool for DiagnosticsTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{num::NonZeroUsize, time::Duration};
+    use std::time::Duration;
     use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_types::Millis;
 
     #[tokio::test]
     async fn locking_is_bounded_and_a_cancelled_collection_cannot_restore_old_findings() {
@@ -184,7 +185,7 @@ mod tests {
         .expect("server definition");
         let mut registry = Registry::new(definitions).expect("valid registry");
         registry.diagnostics.mode = Mode::OnRequest;
-        registry.diagnostics.timeout_ms = NonZeroUsize::new(30).expect("nonzero");
+        registry.diagnostics.timeout_ms = Millis::new(30).expect("in range");
         let cwd = std::env::current_dir().expect("workspace");
         let feedback = DiagnosticFeedback::configured(registry, &cwd)
             .expect("configured")

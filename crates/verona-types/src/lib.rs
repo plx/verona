@@ -63,8 +63,14 @@
 //! - [`ByteSize`], a count of bytes. `Display` writes it exactly, such as
 //!   `32 KiB` or `1500 bytes`, and [`ByteSize::approximate`] writes a
 //!   measured size to one decimal, such as `1.5 KiB`.
+//! - [`Millis`] and [`Secs`], durations that configuration and tool
+//!   arguments write as a whole number of milliseconds or seconds. Each
+//!   carries its accepted range as const generic bounds, such as
+//!   `Millis<1, 60_000>`, and checks it wherever a value is read.
 
 mod byte_size;
+mod duration;
 mod newtype;
 
 pub use byte_size::{ApproximateByteSize, ByteSize};
+pub use duration::{DurationError, Millis, Secs};

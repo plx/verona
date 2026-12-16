@@ -50,8 +50,9 @@ const TYPES_CRATE: &str = "verona-types";
 /// Dependencies of any kind that `verona-types` may use. None of them does
 /// I/O, and none is in the workspace. A later issue that needs another
 /// no-I/O dependency here (for example `blake3`, `url` or `secrecy`) adds it
-/// to this list in its own PR.
-const TYPES_ALLOWED: &[&str] = &["serde", "serde_json", "thiserror"];
+/// to this list in its own PR. `serde_json` and `toml` are dev-dependencies,
+/// for the JSON and TOML round-trip tests.
+const TYPES_ALLOWED: &[&str] = &["serde", "serde_json", "thiserror", "toml"];
 
 /// A crate's `AGENTS.md` stays under this size, so that the root file and a
 /// crate's file fit well inside the 32 KiB that Codex and Verona load.

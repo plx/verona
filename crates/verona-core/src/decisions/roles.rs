@@ -75,7 +75,6 @@ impl Point {
         };
         if !valid_target
             || self.max_chars == 0
-            || self.timeout_ms == 0
             || (super::turn::observes(key) && (!self.shadow || self.is_approval_assessment(key)))
             || self.prompt_version.trim().is_empty()
         {

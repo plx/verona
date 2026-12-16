@@ -11,6 +11,7 @@ use crate::{
 };
 use proptest::prelude::*;
 use serde_json::json;
+use std::time::Duration;
 use verona_content::{
     block::{ContentBlock, ReasoningBlock, ToolCallBlock},
     item::{Item, Role},
@@ -520,9 +521,13 @@ fn bad_configuration_and_model_authored_exports_cannot_impersonate_an_observatio
     let mut s = fixture();
     let config = |p: Point| BTreeMap::from([(DecisionPointKey::new("route").unwrap(), p)]);
     assert!(Registry::new(config(point()), []).is_err());
-    let mut p = point();
-    p.timeout_ms = 0;
-    assert!(Registry::new(config(p), [Backend::Portable(scripted())]).is_err());
+    let mut p = serde_json::to_value(point()).unwrap();
+    p["timeout_ms"] = json!(0);
+    let error = serde_json::from_value::<Point>(p).unwrap_err().to_string();
+    assert!(
+        error.contains("expected a whole number of milliseconds from 1 to 4294967295"),
+        "{error}"
+    );
     let mut p = point();
     p.max_chars = 0;
     assert!(Registry::new(config(p), [Backend::Portable(scripted())]).is_err());
@@ -540,6 +545,24 @@ fn bad_configuration_and_model_authored_exports_cannot_impersonate_an_observatio
     )])
     .unwrap();
     assert_eq!(records(&s).unwrap(), Vec::new());
+}
+
+#[test]
+fn a_stored_point_decodes_and_encodes_to_the_same_bytes() {
+    // The form every decision request has journaled as its `config`.
+    let stored = r#"{"policy_id":"pol_route.suggest@2","policy":{"mode":"cascade","threshold":0.8},"backend":"test-v1","prompt_version":"compare-v1","max_chars":12000,"timeout_ms":4000,"shadow":false}"#;
+    let decoded: Point = serde_json::from_str(stored).unwrap();
+    assert_eq!(decoded, point());
+    assert_eq!(decoded.timeout_ms.get(), 4000);
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), stored);
+    for (count, accepted) in [(1, true), (u64::from(u32::MAX), true), (1 << 32, false)] {
+        let text = stored.replace("4000", &count.to_string());
+        let decoded = serde_json::from_str::<Point>(&text);
+        assert_eq!(decoded.is_ok(), accepted, "{count}");
+        if let Ok(decoded) = decoded {
+            assert_eq!(serde_json::to_string(&decoded).unwrap(), text);
+        }
+    }
 }
 
 #[tokio::test]

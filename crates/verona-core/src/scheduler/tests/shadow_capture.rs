@@ -16,6 +16,7 @@ use verona_decision::{
     question::{DecisionQuestion, DecisionState},
 };
 use verona_permissions::approval::RememberScope;
+use verona_types::Millis;
 
 mod snap;
 
@@ -25,9 +26,33 @@ fn settings() -> shadow::Settings {
         sample: Sample::Challenge,
         concurrency: 4,
         max_requests: 10,
-        timeout_ms: 4000,
+        timeout_ms: Millis::new(4000).unwrap(),
         min_probability: Threshold::new(0.98).unwrap(),
         min_confidence: Threshold::new(0.95).unwrap(),
+    }
+}
+
+#[test]
+fn the_timeout_range_is_checked_when_the_settings_are_read() {
+    let mut value = serde_json::to_value(settings()).unwrap();
+    assert_eq!(value["timeout_ms"], json!(4000));
+    for (count, accepted) in [(1, true), (60_000, true), (0, false), (60_001, false)] {
+        value["timeout_ms"] = json!(count);
+        match serde_json::from_value::<shadow::Settings>(value.clone()) {
+            Ok(decoded) => {
+                assert!(accepted, "{count}");
+                assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+            }
+            Err(error) => {
+                assert!(!accepted, "{count}: {error}");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("expected a whole number of milliseconds from 1 to 60000"),
+                    "{error}"
+                );
+            }
+        }
     }
 }
 
@@ -368,7 +393,7 @@ async fn full_queue_delayed_results_cancellation_and_timeouts_never_block_the_to
             Arc::new(Slow(wake.clone())),
             shadow::Settings {
                 concurrency: 1,
-                timeout_ms: 60_000,
+                timeout_ms: Millis::new(60_000).unwrap(),
                 ..settings()
             },
         );
@@ -599,7 +624,7 @@ proptest::proptest! {
             let last=(count-1).to_string();
             let mut agent=agent(two_turns(turn,&last),probes(&trace),None);
             enable(&mut agent,Arc::new(Slow(Arc::new(Notify::new()))),shadow::Settings {
-                max_requests:u32::from(budget),concurrency:capacity,timeout_ms:60_000,..settings()
+                max_requests:u32::from(budget),concurrency:capacity,timeout_ms:Millis::new(60_000).unwrap(),..settings()
             });
             agent.run().await.unwrap();
             agent.cancel_approval_shadow();

@@ -29,6 +29,7 @@ serde = { workspace = true }
 # Keep stored option probabilities and confidence on the same side of a cutoff.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
 verona-testkit = { workspace = true }

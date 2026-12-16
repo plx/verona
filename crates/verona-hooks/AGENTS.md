@@ -35,8 +35,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Hook timeouts are `timeout_secs: u64` until #774, and hook URLs `String`
-  until #768.
+- A handler's `timeout_secs` is `Secs<1>` (`verona_types::Secs`), so a
+  zero fails at load. Hook URLs are `String` until #768.
 
 ## Tests
 

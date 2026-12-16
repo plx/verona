@@ -106,3 +106,21 @@ async fn incomplete_probe_is_never_launched_again() {
             .is_none()
     );
 }
+
+#[test]
+fn the_timeout_range_is_checked_when_the_settings_are_read() {
+    let read = |timeout_ms: u64| {
+        serde_json::from_value::<LoginSettings>(serde_json::json!({ "timeout_ms": timeout_ms }))
+    };
+    assert_eq!(LoginSettings::default().timeout_ms.get(), 3000);
+    for timeout_ms in [1, 65_535] {
+        assert_eq!(read(timeout_ms).unwrap().timeout_ms.get(), timeout_ms);
+    }
+    for timeout_ms in [0, 65_536] {
+        let error = read(timeout_ms).unwrap_err().to_string();
+        assert!(
+            error.contains("expected a whole number of milliseconds from 1 to 65535"),
+            "{error}"
+        );
+    }
+}

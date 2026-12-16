@@ -464,11 +464,49 @@ async fn cancellation_and_deadline_never_produce_an_answer() {
     });
     assert_eq!(obs.result, Err(SubqFailure::Cancelled));
     assert_eq!(obs.attempts[0].failure, Some(SubqFailure::Cancelled));
-    backend.config.timeout_ms = 50;
+    backend.config.timeout_ms = SubqTimeout::new(50).unwrap();
     assert!(matches!(
         backend.answer(&state, &questions).await,
         Err(DecisionError::Timeout { .. })
     ));
+}
+
+#[test]
+fn the_host_deadline_is_checked_where_the_settings_are_read() {
+    use verona_config::{
+        layer::{Layer, LayerData},
+        schema::Schema,
+    };
+    let resolver = CredentialResolver::with_env(
+        CredentialsConfig::default(),
+        std::collections::BTreeMap::new(),
+    )
+    .with_override("subq", "fixture".into());
+    for timeout_ms in [0, 60_001] {
+        let user = LayerData::from_toml(
+            Layer::User,
+            "user.toml",
+            &format!("[decision.subq]\ntimeout_ms={timeout_ms}"),
+        )
+        .unwrap();
+        let config = Config::from_layers(Schema::builtin(), vec![user]).unwrap();
+        let error = SubqBackend::from_config(&config, &resolver).unwrap_err();
+        assert!(matches!(error, SubqError::Config(_)), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("expected a whole number of milliseconds from 1 to 60000"),
+            "{error}"
+        );
+    }
+    for max_attempts in [0, 4] {
+        let config = SubqConfig {
+            max_attempts,
+            ..SubqConfig::default()
+        };
+        let error = SubqBackend::new(config, "fixture".into()).unwrap_err();
+        assert_eq!(error.to_string(), "expected 1–3 SubQ attempts");
+    }
 }
 
 #[test]

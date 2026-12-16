@@ -7638,6 +7638,7 @@ dependencies = [
  "verona-tools-patch",
  "verona-tools-session",
  "verona-tools-web",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7662,6 +7663,7 @@ dependencies = [
  "toml",
  "url",
  "verona-config",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7686,6 +7688,7 @@ dependencies = [
  "verona-provider",
  "verona-testkit",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7707,6 +7710,7 @@ dependencies = [
  "uuid",
  "verona-credentials",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7729,6 +7733,7 @@ dependencies = [
  "verona-model",
  "verona-provider",
  "verona-tools",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7761,6 +7766,7 @@ dependencies = [
  "verona-credentials",
  "verona-permissions",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -8270,6 +8276,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "toml",
 ]
 
 [[package]]
