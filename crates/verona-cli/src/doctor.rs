@@ -298,12 +298,19 @@ fn probe_catalog(path: &Path) -> io::Result<()> {
 }
 
 fn check_hooks(report: &mut Report, config: &Config, host: &Config, cwd: &Path) {
-    if settings::hooks(config, host, cwd).is_err() {
-        report.failed(
+    match settings::hooks(config, host, cwd) {
+        Ok(hooks) => {
+            // Removal is no general fix: Claude Code itself still runs an
+            // imported SessionEnd hook from the shared settings file.
+            if let Some(warning) = crate::config::unreachable_end_hooks(&hooks) {
+                report.add("hooks", Status::Warning, warning, None);
+            }
+        }
+        Err(_) => report.failed(
             "hooks",
             "Invalid enabled hook settings.",
             "Run verona config validate to check hook configuration.",
-        );
+        ),
     }
 }
 
