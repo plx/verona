@@ -476,9 +476,9 @@ pub trait Environment: Send + Sync + fmt::Debug {
     /// Reads a whole file.
     async fn read(&self, path: &Path) -> EnvResult<Vec<u8>>;
 
-    /// Read at most `limit` bytes from a regular file, including when it grows
-    /// while being read. Backends without bounded reads return an error.
-    async fn read_prefix(&self, _path: &Path, _limit: usize) -> EnvResult<Vec<u8>> {
+    /// Read at most `max_bytes` bytes from a regular file, including when it
+    /// grows while being read. Backends without bounded reads return an error.
+    async fn read_prefix(&self, _path: &Path, _max_bytes: usize) -> EnvResult<Vec<u8>> {
         Err(EnvError::Unsupported {
             backend: self.kind(),
             operation: "bounded file reads",
@@ -509,9 +509,10 @@ pub trait Environment: Send + Sync + fmt::Debug {
     /// Lists a directory's direct children, sorted by name.
     async fn read_dir(&self, path: &Path) -> EnvResult<Vec<DirEntry>>;
 
-    /// Enumerate at most `limit` children plus one lookahead. The selected
-    /// subset follows backend enumeration order and is returned sorted by name.
-    async fn read_dir_prefix(&self, _path: &Path, _limit: usize) -> EnvResult<DirectoryPage> {
+    /// Enumerate at most `max_entries` children plus one lookahead. The
+    /// selected subset follows backend enumeration order and is returned
+    /// sorted by name.
+    async fn read_dir_prefix(&self, _path: &Path, _max_entries: usize) -> EnvResult<DirectoryPage> {
         Err(EnvError::Unsupported {
             backend: self.kind(),
             operation: "bounded directory listings",

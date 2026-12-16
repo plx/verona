@@ -301,12 +301,12 @@ impl Environment for LocalEnvironment {
             .map_err(|err| EnvError::from_io("read", &resolved, err))
     }
 
-    async fn read_prefix(&self, path: &Path, limit: usize) -> EnvResult<Vec<u8>> {
+    async fn read_prefix(&self, path: &Path, max_bytes: usize) -> EnvResult<Vec<u8>> {
         let (resolved, real) = self.locate(path).await?;
         let fail = |error| EnvError::from_io("read", &resolved, error);
         let file = tokio::fs::File::open(real).await.map_err(fail)?;
         let mut bytes = Vec::new();
-        file.take(limit as u64)
+        file.take(max_bytes as u64)
             .read_to_end(&mut bytes)
             .await
             .map_err(fail)?;
@@ -408,14 +408,14 @@ impl Environment for LocalEnvironment {
         Ok(self.read_dir_prefix(path, usize::MAX).await?.entries)
     }
 
-    async fn read_dir_prefix(&self, path: &Path, limit: usize) -> EnvResult<DirectoryPage> {
+    async fn read_dir_prefix(&self, path: &Path, max_entries: usize) -> EnvResult<DirectoryPage> {
         let (resolved, real) = self.locate(path).await?;
         let io_err = |err| EnvError::from_io("list", &resolved, err);
         let mut reader = tokio::fs::read_dir(&real).await.map_err(io_err)?;
         let mut entries = Vec::new();
         let mut truncated = false;
         while let Some(entry) = reader.next_entry().await.map_err(io_err)? {
-            if entries.len() == limit {
+            if entries.len() == max_entries {
                 truncated = true;
                 break;
             }

@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use lopdf::{Document, LoadOptions, ObjectId};
 use verona_tools::result::{ToolContent, ToolError};
+use verona_types::ByteSize;
 
 use super::{MAX_INPUT, View, selected};
 
@@ -13,7 +14,16 @@ mod slice;
 const MAX_PAGES: usize = 4096;
 const PAGE_LIMIT: usize = 100;
 const MAX_DECODED_STREAM: usize = 16 * 1024 * 1024;
-const MAX_TEXT: usize = 100 * 1024;
+/// The most bytes of text [`extract_pdf_text`] returns.
+const MAX_TEXT_BYTES: usize = 100 * 1024;
+
+/// The error for a PDF over [`MAX_INPUT`].
+fn too_large() -> ToolError {
+    ToolError::failed(format!(
+        "PDF exceeds the {} input limit",
+        ByteSize::from_len(MAX_INPUT)
+    ))
+}
 
 fn load(bytes: &[u8]) -> Result<(Document, Vec<ObjectId>), ToolError> {
     let doc = Document::load_mem_with_options(
@@ -108,7 +118,7 @@ pub fn pdf_page_count(data: &str) -> Result<usize, ToolError> {
 
 fn inline_bytes(data: &str) -> Result<Vec<u8>, ToolError> {
     if data.len() > MAX_INPUT.div_ceil(3) * 4 {
-        return Err(ToolError::failed("PDF exceeds the 32 MiB input limit"));
+        return Err(too_large());
     }
     BASE64_STANDARD
         .decode(data)
@@ -124,7 +134,7 @@ pub fn extract_pdf_text(base64: &str) -> Result<String, ToolError> {
     let bytes = inline_bytes(base64)?;
     let mut text = String::new();
     pdf_text_matches(&bytes, |part| {
-        let remaining = MAX_TEXT - text.len();
+        let remaining = MAX_TEXT_BYTES - text.len();
         if part.len() > remaining {
             text.push_str(&part[..part.floor_char_boundary(remaining)]);
             text.push_str("\n[PDF text truncated at the output limit]");
@@ -150,7 +160,7 @@ pub fn pdf_text_matches(
     mut matches: impl FnMut(&str) -> bool,
 ) -> Result<bool, ToolError> {
     if bytes.len() > MAX_INPUT {
-        return Err(ToolError::failed("PDF exceeds the 32 MiB input limit"));
+        return Err(too_large());
     }
     let (doc, pages) = load(bytes)?;
     if pages.len() > PAGE_LIMIT {
@@ -177,7 +187,7 @@ mod tests {
     fn private_text_on_a_later_page_is_scanned_after_the_display_limit() {
         let fixture = include_bytes!("../../tests/fixtures/three-pages.pdf");
         let (mut doc, pages) = load(fixture).unwrap();
-        let large = format!("BT /F1 12 Tf ({} ) Tj ET", "x".repeat(MAX_TEXT + 1));
+        let large = format!("BT /F1 12 Tf ({} ) Tj ET", "x".repeat(MAX_TEXT_BYTES + 1));
         doc.change_page_content(pages[0], large.into_bytes())
             .unwrap();
         let mut bytes = Vec::new();
@@ -186,5 +196,16 @@ mod tests {
         assert!(displayed.contains("PDF text truncated"));
         assert!(!displayed.contains("second page text"));
         assert!(pdf_text_matches(&bytes, |text| text.contains("second page text")).unwrap());
+    }
+
+    #[test]
+    fn an_oversized_pdf_names_the_input_limit() {
+        let error = pdf_text_matches(&vec![0; MAX_INPUT + 1], |_| false).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("PDF exceeds the 32 MiB input limit"),
+            "{error}"
+        );
     }
 }

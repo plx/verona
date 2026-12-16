@@ -41,6 +41,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, FileDiff, ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::ByteSize;
 
 use crate::detect::FileLimits;
 use crate::state::{FileStateTracker, StaleFile, WriteCheck};
@@ -339,7 +340,8 @@ fn apply_structural(
             &view.text,
             &normalize_line_endings(&edit.new_string),
             edit.replace_all,
-            usize::try_from(limits.max_text_bytes).unwrap_or(usize::MAX),
+            // A cap larger than memory can hold caps nothing.
+            limits.max_text_bytes.to_usize().unwrap_or(usize::MAX),
         )
         .map_err(|error| ToolError::failed(error.to_string()))?;
     let (text, lines) = splice(
@@ -898,7 +900,7 @@ async fn edit_file(
         .map_err(|error| write::encode_error(&target, &error))?;
     if structural {
         limits
-            .check(bytes.len() as u64)
+            .check(ByteSize::from_len(bytes.len()))
             .map_err(|error| ToolError::failed(error.to_string()))?;
         // Parsing the original and the result can outlast a concurrent
         // change. Compare the file with the actual input to this plan.
@@ -1796,7 +1798,9 @@ mod tests {
 
         ws.put("big.txt", "0123456789\n");
         ws.read("big.txt").await;
-        let small = FileLimits { max_text_bytes: 4 };
+        let small = FileLimits {
+            max_text_bytes: ByteSize::new(4),
+        };
         let error = edit_tool(&ws)
             .with_limits(small)
             .call(

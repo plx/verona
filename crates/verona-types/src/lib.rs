@@ -56,5 +56,14 @@
 //! A type that holds a secret never derives `Debug`, and implements neither
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value.
+//!
+//! # Types
+//!
+//! - [`ByteSize`], a count of bytes. `Display` writes it exactly, such as
+//!   `32 KiB` or `1500 bytes`, and [`ByteSize::approximate`] writes a
+//!   measured size to one decimal, such as `1.5 KiB`.
 
+mod byte_size;
 mod newtype;
+
+pub use byte_size::{ApproximateByteSize, ByteSize};

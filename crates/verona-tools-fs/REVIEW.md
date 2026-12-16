@@ -35,9 +35,13 @@ to `verona-tools-fs`.
   (`{number:>width$}\t` in `src/read.rs`) and `strip_line_numbers`
   (`src/edit.rs`) change together. Results come in path order so that paging is
   stable, a cut ends with a notice saying how to get the rest, and a limit is
-  reported in the unit it is enforced in. Today grep shows byte caps as whole
-  KiB rounded down (#774), and read, write, grep and glob each display paths
-  their own way (#771). ([GLOSSARY.md](../../GLOSSARY.md#paths))
+  reported in the unit it is enforced in. A byte limit is written with
+  `ByteSize`'s exact `Display`, formatted from the value it enforces; only
+  a measured size, such as a file's length in `FileTooLarge`, uses
+  `ByteSize::approximate`. Today read, write, grep and glob each display
+  paths their own way (#771).
+  ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines),
+  [GLOSSARY.md](../../GLOSSARY.md#paths))
 - Walks, searches and image and PDF work run in `spawn_blocking`, and each walk
   checks cancellation as it goes. Today `unified_diff`, which can take up to
   its 1 s timeout, runs inline in write and edit (#793).

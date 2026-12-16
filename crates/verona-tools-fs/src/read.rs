@@ -23,7 +23,7 @@
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
 //! [`EnvironmentHandle`](verona_tools::context::EnvironmentHandle).
 
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -36,6 +36,7 @@ use verona_tools::context::ToolContext;
 use verona_tools::meta::ToolMeta;
 use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
+use verona_types::ByteSize;
 
 use crate::detect::{BinaryCategory, FileLimits};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
@@ -50,7 +51,7 @@ pub const DEFAULT_MAX_LINES: usize = 2000;
 
 /// The default for [`ReadLimits::max_bytes`]: 100 KiB of output per call,
 /// roughly 25,000 tokens.
-pub const DEFAULT_MAX_BYTES: usize = 100 * 1024;
+pub const DEFAULT_MAX_BYTES: ByteSize = ByteSize::from_kib(100);
 
 /// The default for [`ReadLimits::max_line_chars`]: 2000 characters per line.
 pub const DEFAULT_MAX_LINE_CHARS: usize = 2000;
@@ -60,10 +61,10 @@ pub const DEFAULT_MAX_LINE_CHARS: usize = 2000;
 pub struct ReadLimits {
     /// The most lines one call returns. A larger `limit` is lowered to this.
     pub max_lines: usize,
-    /// The most bytes of output one call returns, counting line-number
-    /// prefixes. Output stops before the line that would pass the cap, but
-    /// always includes at least one line.
-    pub max_bytes: usize,
+    /// The most output one call returns, counting line-number prefixes.
+    /// Output stops before the line that would pass the cap, but always
+    /// includes at least one line.
+    pub max_bytes: ByteSize,
     /// The most characters shown of one line. Longer lines are cut and
     /// marked.
     pub max_line_chars: usize,
@@ -128,7 +129,7 @@ impl ReadTool {
     pub fn with_limits(mut self, limits: ReadLimits) -> Self {
         self.limits = ReadLimits {
             max_lines: limits.max_lines.max(1),
-            max_bytes: limits.max_bytes.max(1),
+            max_bytes: limits.max_bytes.max(ByteSize::new(1)),
             max_line_chars: limits.max_line_chars.max(1),
             file: limits.file,
         };
@@ -171,7 +172,7 @@ fn describe(limits: &ReadLimits) -> String {
          they select cells in file order, including recorded outputs.\n\
          - You can read several files at once by making several calls in parallel.",
         max_lines = limits.max_lines,
-        max_bytes = Bytes(limits.max_bytes),
+        max_bytes = limits.max_bytes,
         max_line_chars = limits.max_line_chars,
     )
 }
@@ -488,7 +489,7 @@ impl ReadTool {
             }
         }
         let prefix = if !image_only
-            && self.limits.file.check(metadata.len).is_err()
+            && self.limits.file.check(ByteSize::new(metadata.len)).is_err()
             && metadata.len <= image::MAX_SOURCE_BYTES as u64
         {
             env.read_prefix(&path, 32).await.unwrap_or_default()
@@ -510,7 +511,7 @@ impl ReadTool {
                 modified: metadata.modified,
             }));
         }
-        if let Err(too_large) = self.limits.file.check(metadata.len) {
+        if let Err(too_large) = self.limits.file.check(ByteSize::new(metadata.len)) {
             return refuse(ToolResult::error(format!(
                 "{shown} cannot be read: {too_large}. Search it for what you need instead, or \
                  use a shell command to look at part of it."
@@ -622,7 +623,10 @@ impl Page {
                 line_text.push_str(line);
             }
             let separator = usize::from(page.count > 0);
-            if page.count > 0 && page.text.len() + separator + line_text.len() > limits.max_bytes {
+            if page.count > 0
+                && ByteSize::from_len(page.text.len() + separator + line_text.len())
+                    > limits.max_bytes
+            {
                 page.stopped_at_bytes = true;
                 break;
             }
@@ -651,12 +655,7 @@ impl Page {
             let last = self.first + self.count - 1;
             let mut notice = format!("Showing lines {}-{last} of {total}", self.first);
             if self.stopped_at_bytes {
-                write!(
-                    notice,
-                    "; output stopped at the {} limit",
-                    Bytes(limits.max_bytes)
-                )
-                .ok();
+                write!(notice, "; output stopped at the {} limit", limits.max_bytes).ok();
             } else if last < total && request.limit == limits.max_lines {
                 // The line cap ended the page: either no `limit` was given,
                 // or a larger one was lowered to the cap.
@@ -743,20 +742,6 @@ fn digits(mut n: usize) -> usize {
 
 const fn plural<'a>(n: usize, one: &'a str, many: &'a str) -> &'a str {
     if n == 1 { one } else { many }
-}
-
-/// Formats a byte count for the model: `100 KiB`, `1 MiB`, or `1500 bytes`.
-struct Bytes(usize);
-
-impl fmt::Display for Bytes {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        const MIB: usize = 1024 * 1024;
-        match self.0 {
-            n if n >= MIB && n % MIB == 0 => write!(f, "{} MiB", n / MIB),
-            n if n >= 1024 && n % 1024 == 0 => write!(f, "{} KiB", n / 1024),
-            n => write!(f, "{n} {}", plural(n, "byte", "bytes")),
-        }
-    }
 }
 
 /// The result for a directory.
@@ -997,7 +982,7 @@ mod tests {
     #[tokio::test]
     async fn byte_cap_stops_output_early() {
         let fx = Fixture::with_limits(ReadLimits {
-            max_bytes: 100,
+            max_bytes: ByteSize::new(100),
             ..ReadLimits::default()
         });
         fx.dir
@@ -1226,7 +1211,9 @@ mod tests {
     #[tokio::test]
     async fn extensionless_image_over_the_text_limit_tracks_the_original_bytes() {
         let fx = Fixture::with_limits(ReadLimits {
-            file: FileLimits { max_text_bytes: 8 },
+            file: FileLimits {
+                max_text_bytes: ByteSize::new(8),
+            },
             ..ReadLimits::default()
         });
         let mut source = std::io::Cursor::new(Vec::new());
@@ -1397,7 +1384,7 @@ mod tests {
     async fn oversized_file_is_refused() {
         let fx = Fixture::with_limits(ReadLimits {
             file: FileLimits {
-                max_text_bytes: 1024,
+                max_text_bytes: ByteSize::new(1024),
             },
             ..ReadLimits::default()
         });
@@ -1411,6 +1398,34 @@ mod tests {
             "{}",
             result.joined_text()
         );
+    }
+
+    #[tokio::test]
+    async fn oversized_images_and_documents_name_their_limits() {
+        let fx = Fixture::new();
+        for (name, len, expected) in [
+            (
+                "big.png",
+                image::MAX_SOURCE_BYTES + 1,
+                "big.png exceeds the 64 MiB image input limit",
+            ),
+            (
+                "big.pdf",
+                32 * 1024 * 1024 + 1,
+                "document exceeds the 32 MiB input limit",
+            ),
+        ] {
+            // A sparse file has the length without the bytes.
+            std::fs::File::create(fx.dir.0.join(name))
+                .and_then(|file| file.set_len(len as u64))
+                .expect("creates the file");
+            let result = fx.read(json!({"path": name})).await;
+            assert!(
+                result.is_error && result.joined_text().ends_with(expected),
+                "{name}: {}",
+                result.joined_text()
+            );
+        }
     }
 
     #[tokio::test]
@@ -1452,10 +1467,6 @@ mod tests {
         assert_eq!(digits(9), 1);
         assert_eq!(digits(10), 2);
         assert_eq!(digits(2000), 4);
-        assert_eq!(Bytes(100 * 1024).to_string(), "100 KiB");
-        assert_eq!(Bytes(2 * 1024 * 1024).to_string(), "2 MiB");
-        assert_eq!(Bytes(1).to_string(), "1 byte");
-        assert_eq!(Bytes(1500).to_string(), "1500 bytes");
         assert!(cut_line("abc", 3).is_none());
         let cut = cut_line("abcdef", 4).expect("cut");
         assert_eq!((cut.kept, cut.dropped), ("abcd", 2));
