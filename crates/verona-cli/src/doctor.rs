@@ -2,7 +2,7 @@
 
 mod layouts;
 
-use crate::settings::providers::chat::Clients;
+use crate::settings::providers::{BuiltinProvider, chat::Clients};
 use crate::{Exit, args::DoctorArgs, settings};
 use serde::Serialize;
 use std::{
@@ -470,16 +470,17 @@ fn check_credentials(
     names.extend(credentials.providers.keys().cloned());
     let resolver = CredentialResolver::new(credentials);
     let mut transports: BTreeSet<_> = chat.names().collect();
-    for provider in settings::providers::SUPPORTED {
-        if settings::providers::adapter(provider).is_ok() {
+    for builtin in BuiltinProvider::ALL {
+        let provider = builtin.id();
+        if builtin.adapter().is_ok() {
             transports.insert(provider);
         } else {
             report.failed(
                 format!("transport.{provider}"),
                 format!("Cannot initialize the {provider} transport."),
                 &format!(
-                    "Check {}_BASE_URL and the host TLS configuration.",
-                    provider.to_ascii_uppercase()
+                    "Check {} and the host TLS configuration.",
+                    builtin.base_url_var()
                 ),
             );
         }

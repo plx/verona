@@ -250,11 +250,26 @@ fn openai_only_install_has_healthy_roles_and_marks_anthropic_optional() {
         setup
             .doctor()
             .env("OPENAI_API_KEY", "fixture-key")
-            .env("OPENAI_BASE_URL", "file:///fixture"),
+            .env("OPENAI_BASE_URL", "file:///fixture")
+            .env("GEMINI_BASE_URL", "file:///fixture"),
         1,
     );
     assert_eq!(check(&bad, "transport.openai")["status"], "failed");
     assert_eq!(check(&bad, "role.main")["status"], "failed");
+    for (transport, variable) in [
+        ("transport.openai", "OPENAI_BASE_URL"),
+        ("transport.google", "GEMINI_BASE_URL"),
+    ] {
+        let transport = check(&bad, transport);
+        assert_eq!(transport["status"], "failed");
+        let fix = transport["fix"].as_str().expect("fix");
+        assert!(fix.contains(variable), "{fix}");
+    }
+    let fix = check(&bad, "transport.google")["fix"]
+        .as_str()
+        .expect("fix");
+    assert!(!fix.contains("GOOGLE_BASE_URL"), "{fix}");
+    assert!(!bad.iter().any(|c| c["name"] == "transport.anthropic"));
 }
 
 #[test]
