@@ -343,9 +343,14 @@ async fn executable(
             .ok_or_else(|| RegistryError::Missing(installer.into()))?;
         let mut command = Command::new(program);
         secret_env.scrub(command.as_std_mut());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a host's installer runs in the system temporary directory, outside any checkout"
+        )]
+        let outside = std::env::temp_dir();
         command
             .args(args)
-            .current_dir(std::env::temp_dir())
+            .current_dir(outside)
             .stdin(Stdio::null())
             .kill_on_drop(true);
         let status = timeout(limit, command.status())

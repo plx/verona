@@ -72,4 +72,9 @@ disallowed-methods = [
     # timeouts, which a bare Command does not.
     { path = "std::process::Command::new", reason = "spawn child processes through verona-exec, which kills the process tree and enforces timeouts" },
     { path = "tokio::process::Command::new", reason = "spawn child processes through verona-exec, which kills the process tree and enforces timeouts" },
+
+    # Temporary files (#756). tempfile names each file or directory uniquely
+    # and removes it on drop, even when a test fails, which a path joined onto
+    # temp_dir does not.
+    { path = "std::env::temp_dir", reason = "create temporary files and directories with tempfile::TempDir or tempfile::NamedTempFile, which remove them on drop" },
 ]
