@@ -58,7 +58,7 @@ rmcp = { version = "=3.12.1", default-features = false, features = ["client", "t
 # Application Default Credentials for Vertex AI (#223).
 google-cloud-auth = { version = "=1.19.0", default-features = false, features = ["default-rustls-provider"] }
 # Parsing and grammar bindings.
-ast-grep-core = "=0.51.3"
+ast-grep-core = "=0.51.4"
 tree-sitter = "0.27.2"
 tree-sitter-bash = "0.25.1"
 tree-sitter-python = "0.25.0"
