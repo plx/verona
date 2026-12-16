@@ -331,13 +331,8 @@ mod tests {
 
     #[test]
     fn higher_layers_override_the_builtin_data() {
-        let dir = std::env::temp_dir().join(format!(
-            "verona-roles-defaults-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let user = dir.join("config.toml");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let user = dir.path().join("config.toml");
         std::fs::write(
             &user,
             r#"
@@ -363,7 +358,7 @@ mod tests {
                 .defaults(builtin_table().expect("parses"))
                 .user_file(&user),
         );
-        std::fs::remove_dir_all(&dir).expect("clean up");
+        dir.close().expect("clean up");
 
         let title = &input.roles[&RoleId::from("title")];
         assert_eq!(title.description, "Writes a title.");

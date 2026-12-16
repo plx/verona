@@ -5,22 +5,15 @@
     reason = "the tests start a Python peer and clangd as language servers"
 )]
 
+mod common;
+
 use std::time::Duration;
 
-use lsp_types::{
-    DocumentSymbolParams, Uri, WorkspaceFolder,
-    request::{DocumentSymbolRequest, Request},
-};
-use serde_json::{Value, json};
+use common::Probe;
+use lsp_types::{DocumentSymbolParams, Uri, WorkspaceFolder, request::DocumentSymbolRequest};
+use serde_json::json;
 use tokio::process::Command;
 use verona_lsp::client::{Client, ClientOptions, Error};
-
-enum Probe {}
-impl Request for Probe {
-    type Params = Value;
-    type Result = Value;
-    const METHOD: &'static str = "test/probe";
-}
 
 async fn fixture() -> Client {
     let mut command = Command::new("python3");
@@ -262,8 +255,8 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
             true
         }
     }
-    let root = std::env::temp_dir().join(format!("verona-clangd-symbols-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
     let file = root.join("example.c");
     fs::write(
         &file,
@@ -294,7 +287,7 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
     lines.sort_unstable();
     assert_eq!(lines, [1, 2], "{body}");
     drop(tool);
-    fs::remove_dir_all(root).unwrap();
+    dir.close().unwrap();
 }
 
 #[tokio::test]
@@ -302,8 +295,8 @@ async fn real_clangd_finds_references_from_a_name_and_a_path() {
 async fn real_clangd_reports_only_the_new_type_error_after_an_edit() {
     use std::fs;
     use verona_lsp::{diagnostics::EditDiagnostics, registry::Registry};
-    let root = std::env::temp_dir().join(format!("verona-clangd-edit-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
     let file = root.join("edit.c");
     fs::write(&file, "int value(void) { return 1; }\n").unwrap();
     let config = verona_config::load::Loader::new()
@@ -336,5 +329,5 @@ async fn real_clangd_reports_only_the_new_type_error_after_an_edit() {
         Vec::<String>::new()
     );
     drop(feedback);
-    fs::remove_dir_all(root).unwrap();
+    dir.close().unwrap();
 }

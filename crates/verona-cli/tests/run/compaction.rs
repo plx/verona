@@ -32,7 +32,7 @@ fn object<T: serde::de::DeserializeOwned>(s: &ProjectStore, r: ObjectRef) -> T {
 
 pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     let f = Fixture::new();
-    let cache = StorageLayout::under_home(f.0.join("home"))
+    let cache = StorageLayout::under_home(f.root.join("home"))
         .cache_dir()
         .join("model-catalog");
     std::fs::create_dir_all(&cache).expect("create fixture catalog directory");
@@ -43,7 +43,7 @@ pub(super) fn fixture(auxiliary_input: u64) -> Fixture {
     }}});
     std::fs::write(cache.join("models-dev.json"), catalog.to_string())
         .expect("write local catalog");
-    let dir = f.0.join(".verona/commands");
+    let dir = f.root.join(".verona/commands");
     std::fs::create_dir_all(&dir).expect("create command directory");
     std::fs::write(
         dir.join("review.md"),
@@ -165,14 +165,14 @@ async fn check_handoff(provider_result: bool) {
     use verona_permissions::provenance::{HANDOFF_NOTICE, TOOL_NOTICE};
 
     let f = fixture(200_000);
-    let config = f.0.join("home/config");
+    let config = f.root.join("home/config");
     std::fs::create_dir_all(&config).expect("create fixture configuration");
     std::fs::write(
         config.join("config.toml"),
         "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nwhen_untrusted=true\n",
     )
     .expect("conditional read rule");
-    std::fs::write(f.0.join("sample.txt"), "synthetic measurement").expect("read fixture");
+    std::fs::write(f.root.join("sample.txt"), "synthetic measurement").expect("read fixture");
     let server = MockServer::start().await;
     let turn = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -272,9 +272,9 @@ fn resume_command(f: &Fixture, url: &str, id: SessionId) -> Command {
 }
 
 async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
-    let layout = StorageLayout::under_home(f.0.join("home"));
+    let layout = StorageLayout::under_home(f.root.join("home"));
     let data = layout.project_data(
-        &ProjectIdentity::resolve(&f.0).expect("inspect recorded compaction history"),
+        &ProjectIdentity::resolve(&f.root).expect("inspect recorded compaction history"),
     );
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer))
         .expect("inspect recorded compaction history");
@@ -477,8 +477,8 @@ async fn rejected_summary(json_output: bool) {
             .len(),
         2
     );
-    let layout = StorageLayout::under_home(f.0.join("home"));
-    let dir = layout.project_data(&ProjectIdentity::resolve(&f.0).expect("fixture identity"));
+    let layout = StorageLayout::under_home(f.root.join("home"));
+    let dir = layout.project_data(&ProjectIdentity::resolve(&f.root).expect("fixture identity"));
     let store =
         ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).expect("open fixture history");
     let events = store
@@ -539,8 +539,8 @@ async fn partial_output_remains_visible_for_an_ordinary_role_named_compaction() 
     assert_eq!(reply["text"], "");
 
     // The cold transcript still includes the interrupted summary.
-    let layout = StorageLayout::under_home(f.0.join("home"));
-    let dir = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
+    let layout = StorageLayout::under_home(f.root.join("home"));
+    let dir = layout.project_data(&ProjectIdentity::resolve(&f.root).unwrap());
     let store = Arc::new(ProjectStore::open(dir.dir(), Arc::new(ModelIndexer)).unwrap());
     let env = SessionEnv::new(store.clone(), store.objects().clone());
     let reader = SessionReader::open(&env, id).unwrap();
@@ -600,10 +600,10 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
     let failed = resume(&f, &server.uri(), id).await;
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("completed text handoff"));
-    let layout = StorageLayout::under_home(f.0.join("home"));
+    let layout = StorageLayout::under_home(f.root.join("home"));
     let store = ProjectStore::open(
         layout
-            .project_data(&ProjectIdentity::resolve(&f.0).unwrap())
+            .project_data(&ProjectIdentity::resolve(&f.root).unwrap())
             .dir(),
         Arc::new(ModelIndexer),
     )
@@ -621,7 +621,7 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
             .count(),
         2
     );
-    assert!(!f.0.join("unexpected-effect").exists());
+    assert!(!f.root.join("unexpected-effect").exists());
     let continued = resume(&f, &server.uri(), id).await;
     assert!(
         continued.status.success(),

@@ -7,42 +7,37 @@
 
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
-use verona_model::id::{IdGen, SessionId, SystemIdGen};
 
-struct Project(PathBuf);
+/// A temporary directory for one test, removed on drop.
+struct Project {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
 
 impl Project {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "verona-config-cli-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
+        let dir = tempfile::tempdir().expect("create temporary directory");
+        let root = dir.path().to_path_buf();
         fs::create_dir_all(root.join("work/.verona")).expect("create project");
         fs::create_dir_all(root.join("home/config")).expect("create user config");
-        Self(root)
+        Self { root, _dir: dir }
     }
 
     fn run(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_verona"));
         cmd.env_clear()
-            .env("HOME", &self.0)
-            .env("VERONA_HOME", self.0.join("home"))
+            .env("HOME", &self.root)
+            .env("VERONA_HOME", self.root.join("home"))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .arg("config")
             .arg("-C")
-            .arg(self.0.join("work"))
+            .arg(self.root.join("work"))
             .args(args);
         cmd
     }
 
     fn write(&self, file: &str, text: &str) {
-        fs::write(self.0.join(file), text).expect("write fixture");
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        fs::write(self.root.join(file), text).expect("write fixture");
     }
 }
 

@@ -1,36 +1,25 @@
 //! Exercise explicit mentions against the confined local backend and a fixture HTTP server (#169).
 
 use proptest::prelude::*;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 use verona_content::block::{ContentBlock, MediaSource};
 use verona_exec::{env::Environment, local::LocalEnvironment};
-use verona_model::id::{IdGen, SessionId, SystemIdGen};
 use verona_prompt::attachments::{
     Attachment, AttachmentError, AttachmentLimits, AttachmentResolver, Mention, Origin,
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
-struct Fixture(PathBuf);
+/// A temporary attachment root, removed on drop.
+struct Fixture(tempfile::TempDir);
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "verona-attachments-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
-        fs::create_dir(&root).expect("create attachment fixture");
-        Self(root)
+        Self(tempfile::tempdir().expect("create attachment fixture"))
+    }
+    fn path(&self) -> &Path {
+        self.0.path()
     }
     fn environment(&self) -> LocalEnvironment {
-        LocalEnvironment::new(&self.0).expect("confined fixture environment")
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        LocalEnvironment::new(self.path()).expect("confined fixture environment")
     }
 }
 
@@ -47,11 +36,11 @@ async fn files_selections_and_directories_keep_provenance_and_freeze_included_by
     let env = fixture.environment();
     let resolver = AttachmentResolver::new(&env, AttachmentLimits::default()).unwrap();
     fs::write(
-        fixture.0.join("greeting.txt"),
+        fixture.path().join("greeting.txt"),
         b"first\r\nsecond\r\nthird\r\n",
     )
     .unwrap();
-    fs::create_dir(fixture.0.join("other")).unwrap();
+    fs::create_dir(fixture.path().join("other")).unwrap();
     let mention: Mention = "@greeting.txt".parse().unwrap();
     let file = resolver.resolve(&mention).await.unwrap();
     assert_eq!(file.mention, mention);
@@ -86,7 +75,7 @@ async fn files_selections_and_directories_keep_provenance_and_freeze_included_by
     let directory = resolver.resolve(&".".parse().unwrap()).await.unwrap();
     assert_eq!(text(&directory, 1), "\"greeting.txt\"\n\"other\"/\n");
     let encoded = serde_json::to_vec(&file).unwrap();
-    fs::remove_file(fixture.0.join("greeting.txt")).unwrap();
+    fs::remove_file(fixture.path().join("greeting.txt")).unwrap();
     assert_eq!(
         serde_json::from_slice::<Attachment>(&encoded).unwrap(),
         file
@@ -104,8 +93,8 @@ async fn inline_images_and_pdf_documents_remain_native_and_oversize_media_is_omi
     let fixture = Fixture::new();
     let env = fixture.environment();
     let data = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDRfixture";
-    fs::write(fixture.0.join("image.dat"), data).unwrap();
-    fs::write(fixture.0.join("doc"), b"%PDF-1.7\nfixture").unwrap();
+    fs::write(fixture.path().join("image.dat"), data).unwrap();
+    fs::write(fixture.path().join("doc"), b"%PDF-1.7\nfixture").unwrap();
     let resolver = AttachmentResolver::new(&env, AttachmentLimits::default()).unwrap();
     let image = resolver
         .resolve(&"image.dat".parse().unwrap())
@@ -144,8 +133,8 @@ async fn inline_images_and_pdf_documents_remain_native_and_oversize_media_is_omi
 async fn bounded_text_and_directory_previews_report_what_the_user_actually_attached() {
     let fixture = Fixture::new();
     let env = fixture.environment();
-    fs::write(fixture.0.join("a"), "a🐦b").unwrap();
-    fs::write(fixture.0.join("b"), "b").unwrap();
+    fs::write(fixture.path().join("a"), "a🐦b").unwrap();
+    fs::write(fixture.path().join("b"), "b").unwrap();
     let limited = AttachmentResolver::new(
         &env,
         AttachmentLimits {

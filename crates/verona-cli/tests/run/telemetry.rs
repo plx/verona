@@ -3,7 +3,7 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn events(fixture: &Fixture, name: &str) -> Vec<Value> {
-    let log = std::fs::read_to_string(fixture.0.join(name)).expect("local CLI log");
+    let log = std::fs::read_to_string(fixture.root.join(name)).expect("local CLI log");
     for private in ["private-", "fixture-only-key"] {
         assert!(!log.contains(private), "{log}");
     }
@@ -40,7 +40,7 @@ async fn logged(f: &Fixture, command: &mut Command, name: &str) -> (Value, Vec<V
 #[tokio::test]
 async fn an_actual_read_logs_only_live_committed_metadata_across_reopen() {
     let f = Fixture::new();
-    std::fs::write(f.0.join("private-fixture.txt"), "private-result").unwrap();
+    std::fs::write(f.root.join("private-fixture.txt"), "private-result").unwrap();
     let model = MockServer::start().await;
     let index = AtomicUsize::new(0);
     Mock::given(method("POST"))
@@ -170,7 +170,7 @@ async fn run_with_mcp(collector: &MockServer, enabled: bool) -> Vec<String> {
     let f = Fixture::new();
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/resources.py");
-    let dir = f.0.join("home/config");
+    let dir = f.root.join("home/config");
     std::fs::create_dir_all(&dir).expect("make host configuration directory");
     std::fs::write(
         dir.join("config.toml"),

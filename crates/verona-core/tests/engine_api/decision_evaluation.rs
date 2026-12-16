@@ -89,5 +89,5 @@ async fn closing_a_command_folds_the_conversation_and_ends_its_grant() {
         policy.compose(&folded, &[]).unwrap().route,
         Some(Route::AskHuman)
     );
-    assert!(!fixture.0.join("effects").exists());
+    assert!(!fixture.root.join("effects").exists());
 }

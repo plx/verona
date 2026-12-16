@@ -34,13 +34,25 @@ use verona_tools::{
     tool::Tool,
 };
 
-struct Fixture(PathBuf);
+/// A directory for an engine's project and workspace.
+struct Fixture {
+    root: PathBuf,
+    /// Removes the directory on drop, unless another process owns it.
+    _dir: Option<tempfile::TempDir>,
+}
 impl Fixture {
+    /// A fixture in a fresh temporary directory, removed on drop.
     fn new() -> Self {
-        Self(std::env::temp_dir().join(format!(
-            "verona-engine-{}",
-            SystemIdGen.next_id::<SessionId>()
-        )))
+        let dir = tempfile::tempdir().expect("create fixture directory");
+        Self {
+            root: dir.path().to_path_buf(),
+            _dir: Some(dir),
+        }
+    }
+
+    /// A fixture in `root`, which the test that created it removes.
+    fn at(root: PathBuf) -> Self {
+        Self { root, _dir: None }
     }
     fn builder(&self, script: Script) -> EngineBuilder {
         self.builder_with_provider(ScriptedProvider::new(script))
@@ -71,11 +83,12 @@ impl Fixture {
         skills: Option<&verona_skills::discover::Discovery>,
     ) -> EngineBuilder {
         let store = Arc::new(
-            ProjectStore::open(self.0.join("data"), Arc::new(ModelIndexer)).expect("open project"),
+            ProjectStore::open(self.root.join("data"), Arc::new(ModelIndexer))
+                .expect("open project"),
         );
         let mut tools = ToolRegistry::new();
         tools
-            .register(ToolOrigin::Builtin, Arc::new(Change(self.0.clone())))
+            .register(ToolOrigin::Builtin, Arc::new(Change(self.root.clone())))
             .expect("register tool");
         let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools);
         if !manuals.is_empty() {
@@ -96,7 +109,8 @@ impl Fixture {
             environment: Some(verona_tools::context::EnvironmentHandle::new::<
                 Arc<dyn verona_exec::env::Environment>,
             >(Arc::new(
-                verona_exec::local::LocalEnvironment::new(&self.0).expect("open fixture workspace"),
+                verona_exec::local::LocalEnvironment::new(&self.root)
+                    .expect("open fixture workspace"),
             ))),
             config: LoopConfig::new(ModelConfig::new("scripted")),
         };
@@ -112,16 +126,11 @@ impl Fixture {
             SessionProjectAssigned {
                 project_id: "demo".into(),
                 basis: ProjectBasis::Declared,
-                working_directory: Some(self.0.to_string_lossy().into_owned()),
+                working_directory: Some(self.root.to_string_lossy().into_owned()),
                 source: None,
             },
             setup,
         )
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 struct Change(PathBuf);
@@ -378,7 +387,7 @@ async fn rejecting_a_sealed_session_returns_its_writer_lease_without_appending()
     let owner = engine.open(start()).unwrap();
     let id = owner.id();
     let reader = owner.reader();
-    let store = ProjectStore::open(f.0.join("data"), Arc::new(ModelIndexer)).unwrap();
+    let store = ProjectStore::open(f.root.join("data"), Arc::new(ModelIndexer)).unwrap();
     drop(owner);
     store.archive_session(id, reader.head().unwrap()).unwrap();
     let sealed = reader.head().unwrap();
@@ -457,14 +466,14 @@ async fn rejected_commands_leave_the_project_and_session_unmodified() {
     let bad = ClientCommand::new(
         "bad-start",
         Command::StartSession {
-            cwd: Some(f.0.join("elsewhere")),
+            cwd: Some(f.root.join("elsewhere")),
             controls: vec![],
         },
     );
     let error = engine.open(bad).unwrap_err();
     assert_eq!(error.error.kind, ErrorKind::InvalidCommand);
     assert!(error.session.is_none());
-    let store = ProjectStore::open(f.0.join("data"), Arc::new(ModelIndexer)).unwrap();
+    let store = ProjectStore::open(f.root.join("data"), Arc::new(ModelIndexer)).unwrap();
     assert_eq!(store.session_ids().unwrap(), Vec::<SessionId>::new());
     let missing = SystemIdGen.next_id::<SessionId>();
     let error = engine
@@ -561,7 +570,7 @@ async fn crash_writer_process() {
     let Some(root) = std::env::var_os("VERONA_TEST_CRASH_WRITER") else {
         return;
     };
-    let f = Fixture(root.into());
+    let f = Fixture::at(root.into());
     let request = Turn::new()
         .tool_call("done", "change", json!({"record":"completed"}))
         .tool_call("running", "change", json!({"record":"uncertain"}))
@@ -578,7 +587,7 @@ async fn crash_writer_process() {
             },
         ))
         .unwrap();
-    std::fs::write(f.0.join("session-id"), handle.id().to_string()).unwrap();
+    std::fs::write(f.root.join("session-id"), handle.id().to_string()).unwrap();
     handle.submit(message(&handle)).await.unwrap();
     handle.wait_idle().await.unwrap();
     panic!("writer unexpectedly finished");
@@ -591,12 +600,12 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
     let fixture = Fixture::new();
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "crash_writer_process", "--nocapture"])
-        .env("VERONA_TEST_CRASH_WRITER", &fixture.0)
+        .env("VERONA_TEST_CRASH_WRITER", &fixture.root)
         .kill_on_drop(true)
         .spawn()
         .unwrap();
     tokio::time::timeout(Duration::from_secs(20), async {
-        while !fixture.0.join("inside-tool").exists() {
+        while !fixture.root.join("inside-tool").exists() {
             assert!(
                 child.try_wait().unwrap().is_none(),
                 "writer exited before reaching its tool"
@@ -606,7 +615,7 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
     })
     .await
     .expect("writer reached the filesystem effect");
-    let id: SessionId = std::fs::read_to_string(fixture.0.join("session-id"))
+    let id: SessionId = std::fs::read_to_string(fixture.root.join("session-id"))
         .unwrap()
         .parse()
         .unwrap();
@@ -671,7 +680,7 @@ async fn killed_tool_writer_recovers_its_partial_round_without_repeating_any_eff
         OperationState::Unknown
     );
     assert_eq!(
-        std::fs::read_to_string(fixture.0.join("effects")).unwrap(),
+        std::fs::read_to_string(fixture.root.join("effects")).unwrap(),
         "completed\nuncertain\n"
     );
     let events = handle.reader().subscribe(Seq::ZERO).unwrap();
@@ -738,7 +747,7 @@ async fn file_change_waits_for_both_tool_results_before_the_next_invocation() {
                 ))
                 .await
                 .unwrap();
-            std::fs::write(f.0.join("module.rs"), b"fn added() {}").unwrap();
+            std::fs::write(f.root.join("module.rs"), b"fn added() {}").unwrap();
             handle.notify(notice.clone()).await.unwrap();
         }
         let state = handle.reader().state().unwrap();
@@ -875,7 +884,7 @@ async fn attachments_and_idle_notices_replay_without_reading_the_original_file()
         .builder(Script::new().turn(Turn::new().text("read")))
         .build();
     let handle = engine.open(start()).unwrap();
-    let path = f.0.join("readme");
+    let path = f.root.join("readme");
     std::fs::write(&path, "original bytes").unwrap();
     let input = ClientCommand::new(
         "attached",

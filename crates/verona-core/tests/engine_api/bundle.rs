@@ -7,14 +7,14 @@ use verona_testkit::scripted::Matcher;
 #[tokio::test]
 async fn restore_replays_attachments_and_supports_an_independent_next_turn() {
     let fixture = Fixture::new();
-    let storage = fixture.0.join("data");
+    let storage = fixture.root.join("data");
     let db = || ProjectStore::open(&storage, Arc::new(ModelIndexer)).unwrap();
     let engine = fixture
         .builder(Script::new().turn(Turn::new().text("first reply")))
         .build();
     let handle = engine.open(start()).unwrap();
     let id = handle.id();
-    let path = fixture.0.join("project.txt");
+    let path = fixture.root.join("project.txt");
     std::fs::write(&path, "original attachment").unwrap();
     let original = ClientCommand::new(
         "attachment",
@@ -38,7 +38,7 @@ async fn restore_replays_attachments_and_supports_an_independent_next_turn() {
     source.export_session(id, &mut bundle).unwrap();
     drop(source);
     std::fs::remove_file(path).unwrap();
-    std::fs::rename(&storage, fixture.0.join("original-data")).unwrap();
+    std::fs::rename(&storage, fixture.root.join("original-data")).unwrap();
 
     let destination = db();
     assert_eq!(destination.import_session(&bundle[..]).unwrap(), state);
@@ -77,6 +77,6 @@ async fn restore_replays_attachments_and_supports_an_independent_next_turn() {
     let restored: Vec<_> = stream.try_collect::<Vec<_>>().await.unwrap();
     assert_eq!(&restored[..replay.len()], replay);
     let original =
-        ProjectStore::open(fixture.0.join("original-data"), Arc::new(ModelIndexer)).unwrap();
+        ProjectStore::open(fixture.root.join("original-data"), Arc::new(ModelIndexer)).unwrap();
     assert_eq!(original.load_session(id).unwrap(), state);
 }

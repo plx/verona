@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use verona_instructions::{
     InstructionFile, InstructionLoader, InstructionScope, InstructionSnapshot, SkippedFile,
@@ -11,43 +10,33 @@ use verona_instructions::{
 
 /// A temporary directory removed on drop. Its path is resolved, so it
 /// matches the resolved paths the loader records (macOS `/var` is a link).
-struct TempDir(PathBuf);
+struct TempRoot {
+    path: PathBuf,
+    _dir: tempfile::TempDir,
+}
 
-impl TempDir {
+impl TempRoot {
     fn new() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!(
-            "verona-instructions-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let path = std::env::temp_dir().join(name);
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(fs::canonicalize(&path).expect("resolve temp dir"))
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = fs::canonicalize(dir.path()).expect("resolve temp dir");
+        Self { path, _dir: dir }
     }
 
     fn path(&self) -> &Path {
-        &self.0
+        &self.path
     }
 
     fn write(&self, rel: &str, text: &str) -> PathBuf {
-        let path = self.0.join(rel);
+        let path = self.path.join(rel);
         fs::create_dir_all(path.parent().expect("parent")).expect("create parents");
         fs::write(&path, text).expect("write file");
         path
     }
 
     fn mkdir(&self, rel: &str) -> PathBuf {
-        let path = self.0.join(rel);
+        let path = self.path.join(rel);
         fs::create_dir_all(&path).expect("create dir");
         path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -61,7 +50,7 @@ fn paths(snapshot: &InstructionSnapshot) -> Vec<PathBuf> {
 
 #[test]
 fn loads_outermost_first_and_closest_last() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.write("outside/AGENTS.md", "outside the repo\n");
     tmp.mkdir("outside/repo/.git");
     let root_agents = tmp.write("outside/repo/AGENTS.md", "root agents\n");
@@ -111,7 +100,7 @@ fn loads_outermost_first_and_closest_last() {
 
 #[test]
 fn both_files_in_one_directory_are_loaded_agents_first() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir(".git");
     let agents = tmp.write("AGENTS.md", "agents\n");
     let claude = tmp.write("CLAUDE.md", "claude\n");
@@ -135,7 +124,7 @@ fn both_files_in_one_directory_are_loaded_agents_first() {
 
 #[test]
 fn without_a_git_root_only_the_working_directory_is_searched() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.write("AGENTS.md", "parent\n");
     let own = tmp.write("work/AGENTS.md", "own\n");
 
@@ -148,7 +137,7 @@ fn without_a_git_root_only_the_working_directory_is_searched() {
 
 #[test]
 fn an_explicit_root_overrides_the_git_root() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir(".git");
     tmp.write("AGENTS.md", "git root\n");
     let ws = tmp.write("ws/AGENTS.md", "workspace\n");
@@ -164,7 +153,7 @@ fn an_explicit_root_overrides_the_git_root() {
 
 #[test]
 fn the_cap_cuts_the_closest_files_and_records_it() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir(".git");
     let outer = "o".repeat(20);
     let middle = "m".repeat(20);
@@ -205,7 +194,7 @@ fn the_cap_cuts_the_closest_files_and_records_it() {
 
 #[test]
 fn the_default_cap_is_32_kib() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.write("AGENTS.md", &"x".repeat(40 * 1024));
 
     let snapshot = InstructionLoader::new(tmp.path()).load().expect("load");
@@ -217,7 +206,7 @@ fn the_default_cap_is_32_kib() {
 
 #[test]
 fn the_cap_cuts_on_a_character_boundary() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     // Each "é" is two bytes; a 5-byte cap must stop after two of them.
     tmp.write("AGENTS.md", "ééé");
 
@@ -233,7 +222,7 @@ fn the_cap_cuts_on_a_character_boundary() {
 
 #[test]
 fn the_snapshot_digest_is_stable() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir(".git");
     tmp.write("AGENTS.md", "one\n");
     tmp.write("a/CLAUDE.md", "two\n");
@@ -288,7 +277,7 @@ const GOLDEN_DIGEST: &str =
 fn symlink_loops_are_skipped_without_hanging() {
     use std::os::unix::fs::symlink;
 
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir(".git");
     let root_agents = tmp.write("AGENTS.md", "root\n");
     // A file that links to itself.
@@ -321,7 +310,7 @@ fn symlink_loops_are_skipped_without_hanging() {
 fn two_names_for_one_file_load_once() {
     use std::os::unix::fs::symlink;
 
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     let agents = tmp.write("AGENTS.md", "shared\n");
     symlink(&agents, tmp.path().join("CLAUDE.md")).expect("symlink");
 
@@ -333,7 +322,7 @@ fn two_names_for_one_file_load_once() {
 
 #[test]
 fn a_directory_named_agents_md_is_skipped() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir("AGENTS.md");
 
     let snapshot = InstructionLoader::new(tmp.path()).load().expect("load");
@@ -345,14 +334,14 @@ fn a_directory_named_agents_md_is_skipped() {
 
 #[test]
 fn a_missing_working_directory_is_an_error() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     let result = InstructionLoader::new(tmp.path().join("nope")).load();
     assert!(result.is_err());
 }
 
 #[test]
 fn load_closest_finds_new_files_for_a_touched_path() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir(".git");
     let root_agents = tmp.write("AGENTS.md", "root\n");
     tmp.write("src/main.rs", "fn main() {}\n");
@@ -382,7 +371,7 @@ fn load_closest_finds_new_files_for_a_touched_path() {
     );
 
     // Outside the root.
-    let other = TempDir::new();
+    let other = TempRoot::new();
     other.write("AGENTS.md", "elsewhere\n");
     assert_eq!(
         loader
@@ -399,7 +388,7 @@ fn load_closest_finds_new_files_for_a_touched_path() {
 fn load_closest_reports_broken_files_once() {
     use std::os::unix::fs::symlink;
 
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir(".git");
     tmp.write("AGENTS.md", "root\n");
     tmp.mkdir("child");
@@ -429,7 +418,7 @@ fn load_closest_reports_broken_files_once() {
 
 #[test]
 fn claude_imports_recursively_track_sources_and_detect_cycles_through_aliases() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     let root = tmp.write("CLAUDE.md", "See @docs/one.md and @docs/one.md.");
     let first = tmp.write("docs/one.md", "From one @nested/two.md");
     let second = tmp.write("docs/nested/two.md", "From two @../../CLAUDE.md");
@@ -443,7 +432,7 @@ fn claude_imports_recursively_track_sources_and_detect_cycles_through_aliases() 
 #[test]
 fn closer_instruction_discovery_respects_precedence_and_excludes_loaded_imports() {
     use verona_instructions::imports::{InstructionSettings, Precedence};
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     let root = tmp.write("CLAUDE.md", "@shared.md");
     let shared = tmp.write("shared.md", "shared");
     let agents = tmp.write("AGENTS.md", "root agents");
@@ -464,7 +453,7 @@ fn closer_instruction_discovery_respects_precedence_and_excludes_loaded_imports(
 
 #[test]
 fn shorter_paths_can_reach_descendants_previously_skipped_at_the_depth_limit() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.write("CLAUDE.md", "@a.md @d.md");
     tmp.write("a.md", "@b.md");
     tmp.write("b.md", "@c.md");
@@ -481,7 +470,7 @@ fn shorter_paths_can_reach_descendants_previously_skipped_at_the_depth_limit() {
 #[test]
 fn external_files_require_host_authorization_after_symlink_resolution() {
     use verona_instructions::imports::InstructionSettings;
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     let root = tmp.write("repo/CLAUDE.md", "@personal.md @../other.md");
     let approved = tmp.write("personal.md", "Allowed fixture");
     tmp.write("other.md", "Private fixture");
@@ -504,7 +493,7 @@ fn external_files_require_host_authorization_after_symlink_resolution() {
 
 #[test]
 fn oversized_import_does_not_consume_the_budget_for_smaller_files() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.write("CLAUDE.md", "@big @ok");
     tmp.write("big", &"x".repeat(2048));
     let ok = tmp.write("ok", "small");
@@ -520,7 +509,7 @@ fn oversized_import_does_not_consume_the_budget_for_smaller_files() {
 #[test]
 fn aliased_claude_entry_expands_imports_in_both_precedence_orders() {
     use verona_instructions::imports::{InstructionSettings, Precedence};
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.write("AGENTS.md", "See @rules.md.");
     tmp.write("rules.md", "Imported via the Claude alias.");
     std::os::unix::fs::symlink("AGENTS.md", tmp.path().join("CLAUDE.md")).unwrap();
@@ -539,7 +528,7 @@ fn aliased_claude_entry_expands_imports_in_both_precedence_orders() {
 
 #[test]
 fn a_new_instruction_root_can_reach_previously_depth_or_budget_limited_imports() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.write("CLAUDE.md", "@a @big");
     tmp.write("a", "@b");
     tmp.write("b", "@c");
@@ -569,7 +558,7 @@ fn a_new_instruction_root_can_reach_previously_depth_or_budget_limited_imports()
 #[test]
 fn a_shared_import_rechecks_descendants_in_each_scope() {
     use verona_instructions::imports::InstructionSettings;
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     let shared = tmp.write("project/shared.md", "@rules.md");
     let rules = tmp.write("project/rules.md", "Project descendant.");
     tmp.write("user/CLAUDE.md", &format!("@{}", shared.display()));
@@ -601,7 +590,7 @@ fn a_shared_import_rechecks_descendants_in_each_scope() {
 
 #[test]
 fn touching_an_imported_claude_file_promotes_it_to_a_fresh_discovery_root() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.write("CLAUDE.md", "@a");
     tmp.write("a", "@b");
     tmp.write("b", "@c");
@@ -629,7 +618,7 @@ fn touching_an_imported_claude_file_promotes_it_to_a_fresh_discovery_root() {
 #[test]
 fn aliased_user_and_project_discovery_roots_keep_both_scopes_and_order() {
     use std::os::unix::fs::symlink;
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir("user");
     let direct = tmp.write("project/CLAUDE.md", "@rules.md");
     let agents = tmp.write("project/AGENTS.md", "Project defaults.");
@@ -653,7 +642,7 @@ fn aliased_user_and_project_discovery_roots_keep_both_scopes_and_order() {
 #[test]
 fn a_new_claude_alias_can_expand_previously_loaded_agents_content() {
     use std::os::unix::fs::symlink;
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     let old = tmp.write("AGENTS.md", "@rules.md");
     let rules = tmp.write("rules.md", "Instructions behind a new alias.");
     tmp.mkdir("sub");
@@ -682,7 +671,7 @@ fn compatibility_resources_respect_source_toggles_project_boundaries_and_file_ty
         SearchPlan,
         layouts::{Harness, HarnessHomes, HarnessSources, LayoutKind},
     };
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir("repo/.git");
     let cwd = tmp.mkdir("repo/sub");
     let home = tmp.mkdir("home");
@@ -745,7 +734,7 @@ fn override_selection_user_import_roots_and_disabled_sources_apply_to_initial_an
         imports::InstructionSettings,
         layouts::{HarnessHomes, HarnessSources},
     };
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     let root = tmp.mkdir("repo/.git").parent().unwrap().to_owned();
     let home = tmp.mkdir("home");
     let global = tmp.write("home/.codex/AGENTS.md", "personal baseline");
@@ -796,7 +785,7 @@ fn override_selection_user_import_roots_and_disabled_sources_apply_to_initial_an
 #[test]
 fn every_combination_of_layout_switches_preserves_other_sources() {
     use verona_instructions::{imports::InstructionSettings, layouts::HarnessSources};
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     let base = tmp.write("AGENTS.md", "ordinary rules");
     let override_file = tmp.write("AGENTS.override.md", "Codex rules");
     let claude_file = tmp.write(".claude/CLAUDE.md", "Claude rules");
@@ -827,7 +816,7 @@ fn every_combination_of_layout_switches_preserves_other_sources() {
 
 #[test]
 fn an_already_loaded_hidden_instruction_still_allows_a_new_parent_instruction() {
-    let tmp = TempDir::new();
+    let tmp = TempRoot::new();
     tmp.mkdir(".git");
     tmp.write("sub/.claude/CLAUDE.md", "sub rules");
     let loader = InstructionLoader::new(tmp.path().join("sub"));

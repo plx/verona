@@ -473,13 +473,13 @@ fn select(dir: &Path, entries: Vec<Entry>, limit: usize) -> Listing {
 
 #[cfg(test)]
 mod tests {
-    use crate::glob::tests::{TempDir, context, hermetic};
+    use crate::glob::tests::{Workspace, context, hermetic};
 
     use super::*;
 
     /// A repository with ignored, hidden, agent-ignored and nested entries.
-    fn sample_repo() -> TempDir {
-        let dir = TempDir::new();
+    fn sample_repo() -> Workspace {
+        let dir = Workspace::new();
         dir.mkdir(".git");
         dir.write(".gitignore", "target/\n*.log\n");
         dir.write(".veronaignore", "secrets/\n");
@@ -514,7 +514,7 @@ mod tests {
     #[tokio::test]
     async fn lists_two_levels_in_path_order_with_ignore_rules() {
         let repo = sample_repo();
-        let result = list(&repo.0, json!({})).await;
+        let result = list(repo.path(), json!({})).await;
         assert!(!result.is_error, "{}", result.joined_text());
         assert_eq!(
             result.joined_text(),
@@ -544,9 +544,9 @@ mod tests {
     #[tokio::test]
     async fn depth_limits_the_walk() {
         let repo = sample_repo();
-        let result = list(&repo.0, json!({"depth": 1})).await;
+        let result = list(repo.path(), json!({"depth": 1})).await;
         assert_eq!(result.joined_text(), "Cargo.toml\nsrc/\ntests/");
-        let result = list(&repo.0, json!({"path": "src", "depth": 5})).await;
+        let result = list(repo.path(), json!({"path": "src", "depth": 5})).await;
         assert_eq!(
             result.joined_text(),
             "src/a-b.rs\nsrc/lib.rs\nsrc/tools/\nsrc/tools/glob.rs\nsrc/tools/list.rs"
@@ -556,7 +556,7 @@ mod tests {
     #[tokio::test]
     async fn include_ignored_shows_hidden_and_gitignored_but_not_agent_ignored() {
         let repo = sample_repo();
-        let result = list(&repo.0, json!({"depth": 1, "include_ignored": true})).await;
+        let result = list(repo.path(), json!({"depth": 1, "include_ignored": true})).await;
         assert_eq!(
             result.joined_text(),
             ".gitignore\n.veronaignore\nCargo.toml\ndebug.log\nsrc/\ntarget/\ntests/"
@@ -566,14 +566,14 @@ mod tests {
     #[tokio::test]
     async fn an_ignored_directory_can_be_listed_by_name() {
         let repo = sample_repo();
-        let result = list(&repo.0, json!({"path": "target"})).await;
+        let result = list(repo.path(), json!({"path": "target"})).await;
         assert_eq!(result.joined_text(), "target/debug/\ntarget/debug/out");
     }
 
     #[tokio::test]
     async fn cap_keeps_shallow_entries_and_names_what_was_cut() {
         let repo = sample_repo();
-        let result = list(&repo.0, json!({"depth": 3, "limit": 5})).await;
+        let result = list(repo.path(), json!({"depth": 3, "limit": 5})).await;
         assert!(!result.is_error);
         assert_eq!(
             result.joined_text(),
@@ -590,7 +590,7 @@ mod tests {
     #[tokio::test]
     async fn cutting_the_top_level_counts_against_the_listed_directory() {
         let repo = sample_repo();
-        let result = list(&repo.0, json!({"limit": 1})).await;
+        let result = list(repo.path(), json!({"limit": 1})).await;
         assert!(
             result
                 .joined_text()
@@ -608,7 +608,10 @@ mod tests {
             max_scanned: 2,
             ..ListConfig::default()
         });
-        let result = tool.call(&context(&repo.0), json!({})).await.expect("runs");
+        let result = tool
+            .call(&context(repo.path()), json!({}))
+            .await
+            .expect("runs");
         assert_eq!(
             result.joined_text(),
             "Cargo.toml\nsrc/\n\n[Stopped after visiting 2 entries, so the listing is incomplete. \
@@ -621,8 +624,9 @@ mod tests {
     #[tokio::test]
     async fn symbolic_links_are_marked_and_not_followed() {
         let repo = sample_repo();
-        std::os::unix::fs::symlink(repo.0.join("src"), repo.0.join("link")).expect("symlink");
-        let result = list(&repo.0, json!({"depth": 2})).await;
+        std::os::unix::fs::symlink(repo.path().join("src"), repo.path().join("link"))
+            .expect("symlink");
+        let result = list(repo.path(), json!({"depth": 2})).await;
         let text = result.joined_text();
         assert!(text.contains("\nlink@\n"), "{text}");
         assert!(!text.contains("link/"), "{text}");
@@ -632,7 +636,7 @@ mod tests {
     async fn empty_directory_says_so() {
         let repo = sample_repo();
         repo.mkdir("empty");
-        let result = list(&repo.0, json!({"path": "empty"})).await;
+        let result = list(repo.path(), json!({"path": "empty"})).await;
         assert!(!result.is_error);
         assert_eq!(
             result.joined_text(),
@@ -667,7 +671,7 @@ mod tests {
             ),
         ];
         for (args, expected) in cases {
-            let result = list(&repo.0, args.clone()).await;
+            let result = list(repo.path(), args.clone()).await;
             assert!(result.is_error, "{args}");
             assert!(
                 result.joined_text().starts_with(expected),

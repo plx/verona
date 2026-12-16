@@ -665,37 +665,29 @@ fn resolve_hops(
 mod tests {
     use super::*;
     use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// A temporary directory removed on drop. The crate has no `tempfile`
-    /// dependency, so the tests keep their own.
-    struct TempDir(PathBuf);
+    /// A temporary directory, removed on drop. Its path is resolved (macOS
+    /// `/var` is a link), so it matches the resolved paths the policy checks.
+    struct TempRoot {
+        path: PathBuf,
+        _dir: tempfile::TempDir,
+    }
 
-    impl TempDir {
+    impl TempRoot {
         fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path =
-                std::env::temp_dir().join(format!("verona-paths-{}-{n}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("create temp dir");
-            Self(fs::canonicalize(&path).expect("canonicalize temp dir"))
+            let dir = tempfile::tempdir().expect("create temp dir");
+            let path = fs::canonicalize(dir.path()).expect("canonicalize temp dir");
+            Self { path, _dir: dir }
         }
 
         fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            &self.path
         }
     }
 
     /// A workspace `ws` and a sibling `outside`, both under one temp dir.
-    fn fixture() -> (TempDir, PathBuf, PathBuf) {
-        let tmp = TempDir::new();
+    fn fixture() -> (TempRoot, PathBuf, PathBuf) {
+        let tmp = TempRoot::new();
         let ws = tmp.path().join("ws");
         let outside = tmp.path().join("outside");
         fs::create_dir_all(ws.join("src")).expect("mkdir");

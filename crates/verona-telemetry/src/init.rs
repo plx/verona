@@ -962,12 +962,8 @@ pub(crate) mod tests {
 
     #[test]
     fn file_sink_receives_redacted_lines() {
-        let dir = std::env::temp_dir().join(format!(
-            "verona-telemetry-test-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let path = dir.join("nested").join("verona.log");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("nested").join("verona.log");
         let secrets = Arc::new(SecretList::new());
         secrets.add("topsecretvalue");
         let config = LogConfig {
@@ -981,7 +977,6 @@ pub(crate) mod tests {
         });
         assert_eq!(out, "", "stderr is off");
         let written = std::fs::read_to_string(&path).expect("log file written");
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(written.contains(r#""message":"to file""#), "{written}");
         assert!(written.contains(REDACTED), "{written}");
         assert!(!written.contains("topsecretvalue"), "{written}");
@@ -989,20 +984,14 @@ pub(crate) mod tests {
 
     #[test]
     fn unopenable_file_is_reported() {
-        let dir = std::env::temp_dir().join(format!(
-            "verona-telemetry-dir-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = tempfile::tempdir().expect("temp dir");
         let config = LogConfig {
-            file: Some(FileSink::json(&dir)),
+            file: Some(FileSink::json(dir.path())),
             ..LogConfig::default()
         };
         let err = config
             .build_with_writer(Capture::default(), None)
             .expect_err("a directory is not a log file");
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(err, InitError::OpenFile { .. }), "{err}");
     }
 }

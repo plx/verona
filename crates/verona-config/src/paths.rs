@@ -723,29 +723,6 @@ impl BaseDirs {
 mod tests {
     use super::*;
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// A fresh directory under the system temp dir, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir()
-                .join(format!("verona-paths-{label}-{}-{n}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).expect("create temp dir");
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn unreachable_platform() -> Result<BaseDirs, PathsError> {
         panic!("the platform lookup must not run when VERONA_HOME is set")
     }
@@ -967,24 +944,24 @@ mod tests {
 
     #[test]
     fn project_canonicalizes_its_root() {
-        let tmp = TempDir::new("canon");
-        let root = tmp.0.join("repo");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let root = tmp.path().join("repo");
         fs::create_dir_all(root.join("sub")).expect("mkdir");
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
 
         let direct = layout.project(&root).expect("direct");
         let roundabout = layout.project(root.join("sub/..")).expect("roundabout");
         assert_eq!(direct, roundabout);
         assert_eq!(direct.root(), root.canonicalize().expect("canonical"));
 
-        let missing = layout.project(tmp.0.join("missing"));
+        let missing = layout.project(tmp.path().join("missing"));
         assert!(matches!(missing, Err(PathsError::Io { .. })));
     }
 
     #[test]
     fn ensure_creates_every_directory() {
-        let tmp = TempDir::new("ensure");
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
         layout.ensure().expect("ensure");
         layout.ensure().expect("ensure is idempotent");
         for dir in [
@@ -997,7 +974,7 @@ mod tests {
             assert!(dir.is_dir(), "{dir:?}");
         }
 
-        let project = layout.project(&tmp.0).expect("project");
+        let project = layout.project(tmp.path()).expect("project");
         project.ensure().expect("project ensure");
         assert!(project.state_dir().is_dir());
 
@@ -1014,8 +991,8 @@ mod tests {
 
     #[test]
     fn ensure_reports_the_failing_path() {
-        let tmp = TempDir::new("blocked");
-        let file = tmp.0.join("file");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let file = tmp.path().join("file");
         fs::write(&file, b"").expect("write");
         let layout = StorageLayout::under_home(&file);
         let err = layout.ensure().expect_err("cannot create under a file");
@@ -1085,11 +1062,11 @@ mod tests {
 
     #[test]
     fn project_source_prefers_origin_then_repository_then_directory() {
-        let tmp = TempDir::new("source");
-        let clone_a = tmp.0.join("a/verona");
-        let clone_b = tmp.0.join("b/verona-copy");
-        let local = tmp.0.join("local");
-        let plain = tmp.0.join("plain");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let clone_a = tmp.path().join("a/verona");
+        let clone_b = tmp.path().join("b/verona-copy");
+        let local = tmp.path().join("local");
+        let plain = tmp.path().join("plain");
         git_repo(&clone_a, Some("https://github.com/plx/verona.git"));
         git_repo(&clone_b, Some("git@github.com:plx/verona"));
         git_repo(&local, None);
@@ -1165,13 +1142,13 @@ mod tests {
 
     #[test]
     fn project_data_ensure_creates_the_directories() {
-        let tmp = TempDir::new("data-ensure");
+        let tmp = tempfile::tempdir().expect("create temp dir");
         git_repo(
-            &tmp.0.join("repo"),
+            &tmp.path().join("repo"),
             Some("https://example.com/team/app.git"),
         );
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
-        let identity = ProjectIdentity::resolve(tmp.0.join("repo")).expect("identity");
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
+        let identity = ProjectIdentity::resolve(tmp.path().join("repo")).expect("identity");
         let paths = layout.project_data(&identity);
         assert_eq!(
             paths.source(),

@@ -317,7 +317,7 @@ async fn unjoined_child_reports_original_outcome_after_restart_and_inherits_plan
             .await
             .unwrap();
         child.handle().wait_idle().await.unwrap();
-        assert!(!f.0.join("effects").exists());
+        assert!(!f.root.join("effects").exists());
         assert_eq!(parent.reader().state().unwrap().inbox.messages().count(), 0);
         (parent.id(), child.handle().id())
     };
@@ -438,7 +438,7 @@ async fn child_keeps_its_parents_plan_ceiling_after_checkout_trust_changes() {
                 .unwrap();
             child.wait_idle().await.unwrap();
             assert_plan_history(&child);
-            assert!(!f.0.join("effects").exists());
+            assert!(!f.root.join("effects").exists());
         }
     }
 }

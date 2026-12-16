@@ -468,11 +468,8 @@ mod tests {
         format: OutputFormat,
         limit: usize,
     ) -> (Exit, Vec<u8>) {
-        let root = std::env::temp_dir().join(format!(
-            "verona-run-scripted-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
-        let store = Arc::new(ProjectStore::open(&root, Arc::new(ModelIndexer)).unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(ProjectStore::open(root.path(), Arc::new(ModelIndexer)).unwrap());
         let provider = Arc::new(ScriptedProvider::new(script));
         let project = SessionProjectAssigned {
             project_id: "test".into(),
@@ -504,7 +501,7 @@ mod tests {
         .unwrap();
         provider.assert_finished();
         drop(engine);
-        std::fs::remove_dir_all(root).unwrap();
+        root.close().unwrap();
         (exit, bytes)
     }
 

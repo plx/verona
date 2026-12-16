@@ -43,29 +43,32 @@ use verona_store::{
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
 
-struct Fixture(PathBuf);
+/// A temporary directory for one test, removed on drop.
+struct Fixture {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "verona-inspect-{}",
-            SystemIdGen.next_id::<SessionId>()
-        ));
-        fs::create_dir(&root).expect("create fixture directory");
-        Self(root)
+        let dir = tempfile::tempdir().expect("create fixture directory");
+        Self {
+            root: dir.path().to_path_buf(),
+            _dir: dir,
+        }
     }
 
     fn project(&self) -> PathBuf {
-        StorageLayout::under_home(self.0.join("home"))
-            .project_data(&ProjectIdentity::resolve(&self.0).expect("resolve fixture project"))
+        StorageLayout::under_home(self.root.join("home"))
+            .project_data(&ProjectIdentity::resolve(&self.root).expect("resolve fixture project"))
             .dir()
             .to_owned()
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_verona"))
-            .current_dir(&self.0)
-            .env("VERONA_HOME", self.0.join("home"))
+            .current_dir(&self.root)
+            .env("VERONA_HOME", self.root.join("home"))
             .arg("inspect")
             .args(args)
             .output()
@@ -86,12 +89,6 @@ impl Fixture {
         let mut args = args.to_vec();
         args.push("--json");
         serde_json::from_str(&self.output(&args)).expect("parse inspector JSON")
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -446,5 +443,5 @@ fn inspecting_a_missing_project_creates_nothing() {
             .unwrap()
             .contains("catalog")
     );
-    assert!(!fixture.0.join("home").exists());
+    assert!(!fixture.root.join("home").exists());
 }

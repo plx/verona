@@ -19,8 +19,9 @@ const HANDOFF: &str = "Internal notes about the test results.";
 const NARRATION: &str = "I will check the file.";
 
 fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engine {
-    let store = ProjectStore::open(f.0.join("data"), Arc::new(ModelIndexer)).expect("open project");
-    std::fs::write(f.0.join("notes"), "sample").expect("write sample file");
+    let store =
+        ProjectStore::open(f.root.join("data"), Arc::new(ModelIndexer)).expect("open project");
+    std::fs::write(f.root.join("notes"), "sample").expect("write sample file");
     let mut tools = ToolRegistry::new();
     tools
         .register(ToolOrigin::Builtin, Arc::new(ReadTool::new(Arc::default())))
@@ -33,7 +34,7 @@ fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engin
         environment: Some(verona_tools::context::EnvironmentHandle::new::<
             Arc<dyn verona_exec::env::Environment>,
         >(Arc::new(
-            verona_exec::local::LocalEnvironment::new(&f.0).expect("open local workspace"),
+            verona_exec::local::LocalEnvironment::new(&f.root).expect("open local workspace"),
         ))),
         config,
     };
@@ -65,7 +66,7 @@ fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engin
         SessionProjectAssigned {
             project_id: "demo".into(),
             basis: ProjectBasis::Declared,
-            working_directory: Some(f.0.to_string_lossy().into_owned()),
+            working_directory: Some(f.root.to_string_lossy().into_owned()),
             source: None,
         },
         setup,

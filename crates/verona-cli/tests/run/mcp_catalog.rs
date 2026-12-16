@@ -59,7 +59,7 @@ async fn configure(f: &Fixture, url: &str, allowed: &[&str]) {
     }
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../verona-mcp/tests/fixtures/catalog.py");
-    let dir = f.0.join(".verona");
+    let dir = f.root.join(".verona");
     std::fs::create_dir_all(&dir).expect("project config directory");
     std::fs::write(
         dir.join("config.toml"),
@@ -249,7 +249,7 @@ async fn tool_search_loads_a_real_deferred_tool_and_rechecks_it_after_restart() 
             "changed tool was callable at step {i}"
         );
     }
-    let log = std::fs::read_to_string(f.0.join("catalog-methods")).unwrap();
+    let log = std::fs::read_to_string(f.root.join("catalog-methods")).unwrap();
     assert_eq!(log.lines().filter(|m| *m == "tools/call").count(), 3);
 }
 
@@ -301,8 +301,8 @@ async fn changed_inventory_is_journaled_without_replacing_the_epoch() {
     let model = provider().await;
     let f = Fixture::new();
     let id = run(&f, &model.uri()).await;
-    let layout = StorageLayout::under_home(f.0.join("home"));
-    let data = layout.project_data(&ProjectIdentity::resolve(&f.0).unwrap());
+    let layout = StorageLayout::under_home(f.root.join("home"));
+    let data = layout.project_data(&ProjectIdentity::resolve(&f.root).unwrap());
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).unwrap();
     let records = snapshots(&store, id);
     assert_eq!(records.len(), 2);
@@ -339,7 +339,7 @@ async fn changed_inventory_is_journaled_without_replacing_the_epoch() {
             .to_string()
             .contains("unknown tool mcp__notes__added")
     );
-    let log = std::fs::read_to_string(f.0.join("catalog-methods")).unwrap();
+    let log = std::fs::read_to_string(f.root.join("catalog-methods")).unwrap();
     assert_eq!(
         log.lines().filter(|method| *method == "tools/call").count(),
         1
@@ -347,11 +347,11 @@ async fn changed_inventory_is_journaled_without_replacing_the_epoch() {
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).unwrap();
     let mut bundle = Vec::new();
     store.export_session(id, &mut bundle).unwrap();
-    let restored = ProjectStore::open(f.0.join("imported"), Arc::new(ModelIndexer)).unwrap();
+    let restored = ProjectStore::open(f.root.join("imported"), Arc::new(ModelIndexer)).unwrap();
     restored.import_session(&bundle[..]).unwrap();
     verify(&restored, id, &records);
     assert_eq!(
-        std::fs::read_to_string(f.0.join("catalog-methods")).unwrap(),
+        std::fs::read_to_string(f.root.join("catalog-methods")).unwrap(),
         log
     );
 }

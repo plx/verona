@@ -317,19 +317,16 @@ mod tests {
     use super::*;
     use crate::state::{ReadRange, StaleFile};
     use proptest::prelude::*;
-    use std::{
-        fs,
-        sync::atomic::{AtomicU64, Ordering},
-        time::Duration,
-    };
+    use std::{fs, time::Duration};
     use verona_exec::local::LocalEnvironment;
 
     fn physical(path: &Path) -> PathBuf {
         fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
     }
 
+    /// A watched file in a temporary root, removed on drop.
     struct Fixture {
-        root: PathBuf,
+        root: tempfile::TempDir,
         env: LocalEnvironment,
         tracker: Arc<FileStateTracker>,
         watch: FileWatch,
@@ -337,14 +334,8 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "verona-watch-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&root).expect("temporary root");
-            let env = LocalEnvironment::new(&root).unwrap();
+            let root = tempfile::tempdir().expect("temporary root");
+            let env = LocalEnvironment::new(root.path()).unwrap();
             let path = env.resolve(Path::new("seen")).unwrap();
             let tracker = Arc::new(FileStateTracker::new());
             let watch = FileWatch::new(tracker.clone());
@@ -379,11 +370,6 @@ mod tests {
                 .collect()
         }
     }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
 
     #[tokio::test]
     async fn an_own_removal_is_quiet_and_external_recreation_is_reported() {
@@ -403,7 +389,7 @@ mod tests {
         let mut f = Fixture::new();
         f.enroll(b"before", true).await;
         assert_eq!(f.changes().await, []);
-        let replacement = f.root.join("replacement");
+        let replacement = f.root.path().join("replacement");
         fs::write(&replacement, b"after").unwrap();
         fs::rename(replacement, &f.path).unwrap();
         assert_eq!(f.changes().await, [FileChange::Modified]);
@@ -462,8 +448,8 @@ mod tests {
     async fn physical_target_events_reach_the_logical_path_across_directories() {
         use std::os::unix::fs::symlink;
         let mut f = Fixture::new();
-        let data = f.root.join("data");
-        let links = f.root.join("links");
+        let data = f.root.path().join("data");
+        let links = f.root.path().join("links");
         fs::create_dir(&data).unwrap();
         fs::create_dir(&links).unwrap();
         let target = data.join("file");
@@ -478,12 +464,12 @@ mod tests {
     #[tokio::test]
     async fn watches_the_new_directory_after_its_parent_entry_is_replaced() {
         let mut f = Fixture::new();
-        let parent = f.root.join("watched");
+        let parent = f.root.path().join("watched");
         fs::create_dir(&parent).unwrap();
         f.path = f.env.resolve(Path::new("watched/file")).unwrap();
         f.enroll(b"aaaa", true).await;
         assert_eq!(f.changes().await, []);
-        fs::rename(&parent, f.root.join("old")).unwrap();
+        fs::rename(&parent, f.root.path().join("old")).unwrap();
         assert_eq!(f.changes().await, [FileChange::Removed]);
         fs::create_dir(&parent).unwrap();
         f.enroll(b"aaaa", true).await;
@@ -520,7 +506,7 @@ mod tests {
         fs::write(&f.path, b"updated externally").unwrap();
         assert_eq!(f.watch.changes(&f.env, |_| None).await, []);
         assert!(!f.tracker.get(&f.path).unwrap().stale);
-        fs::write(f.root.join("unseen"), b"anything").unwrap();
+        fs::write(f.root.path().join("unseen"), b"anything").unwrap();
         assert_eq!(f.changes().await, [FileChange::Modified]);
     }
 

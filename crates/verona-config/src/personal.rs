@@ -294,33 +294,22 @@ fn read_path(dir: &Path, name: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// A temporary directory, removed on drop. Its path is resolved (macOS
+    /// `/var` is a link), so it matches the resolved paths identities record.
+    struct TempRoot {
+        path: PathBuf,
+        _dir: tempfile::TempDir,
+    }
 
-    /// A fresh, canonical directory under the system temp dir, removed on
-    /// drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "verona-personal-{label}-{}-{n}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).expect("create temp dir");
-            Self(dir.canonicalize().expect("canonical temp dir"))
+    impl TempRoot {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("create temp dir");
+            let path = dir.path().canonicalize().expect("canonical temp dir");
+            Self { path, _dir: dir }
         }
 
         fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            &self.path
         }
     }
 
@@ -345,7 +334,7 @@ mod tests {
 
     #[test]
     fn a_plain_directory_is_its_own_project() {
-        let tmp = TempDir::new("plain");
+        let tmp = TempRoot::new();
         let identity = ProjectIdentity::resolve(tmp.path()).expect("resolves");
         assert_eq!(identity.root(), tmp.path());
         assert_eq!(identity.path(), tmp.path());
@@ -355,7 +344,7 @@ mod tests {
 
     #[test]
     fn a_main_checkout_keys_like_its_state_directory() {
-        let tmp = TempDir::new("main");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         fs::create_dir_all(main.join(".git")).expect("mkdir");
         let identity = ProjectIdentity::resolve(&main).expect("resolves");
@@ -367,7 +356,7 @@ mod tests {
 
     #[test]
     fn a_linked_worktree_shares_the_main_checkouts_identity() {
-        let tmp = TempDir::new("linked");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("repo-feature");
         git_worktree(&main, &worktree, "repo-feature");
@@ -383,7 +372,7 @@ mod tests {
 
     #[test]
     fn a_subdirectory_maps_to_the_same_subdirectory_of_the_main_checkout() {
-        let tmp = TempDir::new("subdir");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("wt");
         git_worktree(&main, &worktree, "wt");
@@ -405,7 +394,7 @@ mod tests {
     fn relative_links_resolve_against_their_own_directories() {
         // Git 2.48 and later can write relative links
         // (`worktree.useRelativePaths`).
-        let tmp = TempDir::new("relative");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("wt");
         let admin = main.join(".git/worktrees/wt");
@@ -421,7 +410,7 @@ mod tests {
 
     #[test]
     fn worktrees_of_a_bare_repository_share_the_git_directory() {
-        let tmp = TempDir::new("bare");
+        let tmp = TempRoot::new();
         let bare = tmp.path().join("repo.git");
         let one = tmp.path().join("one");
         let two = tmp.path().join("two");
@@ -449,7 +438,7 @@ mod tests {
 
     #[test]
     fn a_claimed_worktree_that_the_repository_does_not_list_keeps_its_own_identity() {
-        let tmp = TempDir::new("claimed");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("real");
         git_worktree(&main, &worktree, "real");
@@ -493,7 +482,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_git_symlink_into_a_real_worktree_keeps_its_own_identity() {
-        let tmp = TempDir::new("symlink");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("real");
         git_worktree(&main, &worktree, "real");
@@ -511,7 +500,7 @@ mod tests {
 
     #[test]
     fn other_git_files_keep_their_own_identity() {
-        let tmp = TempDir::new("other");
+        let tmp = TempRoot::new();
         // A submodule: the `.git` file points at a git directory with no
         // `commondir`.
         let modules = tmp.path().join("super/.git/modules/sub");
@@ -531,7 +520,7 @@ mod tests {
     #[test]
     fn the_nearest_git_entry_decides() {
         // A main checkout nested inside a linked worktree is its own project.
-        let tmp = TempDir::new("nested");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("wt");
         git_worktree(&main, &worktree, "wt");
@@ -545,7 +534,7 @@ mod tests {
 
     #[test]
     fn a_missing_root_is_an_error() {
-        let tmp = TempDir::new("missing");
+        let tmp = TempRoot::new();
         let err = ProjectIdentity::resolve(tmp.path().join("nope")).expect_err("missing");
         assert!(matches!(err, PathsError::Io { .. }), "{err}");
     }
@@ -571,7 +560,7 @@ mod tests {
 
     #[test]
     fn ensure_personal_file_writes_a_header_once() {
-        let tmp = TempDir::new("ensure");
+        let tmp = TempRoot::new();
         let layout = StorageLayout::under_home(tmp.path().join("vh"));
         let identity = ProjectIdentity::resolve(tmp.path()).expect("resolves");
 

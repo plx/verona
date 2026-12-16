@@ -1,41 +1,30 @@
 //! End-to-end language detection, per-root isolation and crash recovery (#182).
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use lsp_types::request::Request;
+use common::Probe;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use verona_config::load::Loader;
 use verona_lsp::manager::{Error, Manager};
 use verona_lsp::registry::{Definition, Registry, RegistryError};
 
-struct Workspace(PathBuf);
+/// A temporary workspace, removed on drop. Its root is resolved, so it
+/// matches the resolved paths the manager records.
+struct Workspace {
+    root: PathBuf,
+    _dir: tempfile::TempDir,
+}
 impl Workspace {
     fn new() -> Self {
-        static ID: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "verona-lsp-roots-{}-{}",
-            std::process::id(),
-            ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).expect("create workspace");
-        Self(root.canonicalize().expect("resolve workspace path"))
+        let dir = tempfile::tempdir().expect("create workspace");
+        let root = dir.path().canonicalize().expect("resolve workspace path");
+        Self { root, _dir: dir }
     }
-}
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-enum Probe {}
-impl Request for Probe {
-    type Params = Value;
-    type Result = Value;
-    const METHOD: &'static str = "test/probe";
 }
 
 fn definition() -> Definition {
@@ -61,7 +50,7 @@ async fn probe(manager: &mut Manager, path: &Path, argument: &str) -> Value {
 #[tokio::test]
 async fn crashed_server_reopens_only_live_buffers_with_their_latest_text_and_root() {
     let space = Workspace::new();
-    let root = &space.0;
+    let root = &space.root;
     let nested = root.join("nested workspace");
     fs::create_dir(&nested).unwrap();
     let mut manager = Manager::new(registry(definition()), [root.to_owned(), nested.clone()])
@@ -127,8 +116,8 @@ async fn crashed_server_reopens_only_live_buffers_with_their_latest_text_and_roo
 #[tokio::test]
 async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
     let space = Workspace::new();
-    let executable = space.0.join("local-stdio-peer");
-    let input = space.0.join("text.txt");
+    let executable = space.root.join("local-stdio-peer");
+    let input = space.root.join("text.txt");
     let mut def = definition();
     def.command = executable.clone();
     def.install = vec![
@@ -137,7 +126,7 @@ async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
         "import os,sys; os.symlink(sys.executable,sys.argv[1])".into(),
         executable.to_str().unwrap().into(),
     ];
-    let mut manager = Manager::new(registry(def), [space.0.clone()]).unwrap();
+    let mut manager = Manager::new(registry(def), [space.root.clone()]).unwrap();
     assert!(matches!(
         manager.client(&input).await,
         Err(Error::Registry(RegistryError::Missing(_)))
@@ -152,21 +141,21 @@ async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
 #[test]
 fn host_config_selects_server_definitions_and_project_commands_cannot_replace_them() {
     let space = Workspace::new();
-    let host = space.0.join("host.toml");
+    let host = space.root.join("host.toml");
     fs::write(
         &host,
         "[lsp.servers.peer]\ncommand='host-peer'\nlanguages={text=['txt']}\n",
     )
     .unwrap();
-    fs::create_dir(space.0.join(".verona")).unwrap();
+    fs::create_dir(space.root.join(".verona")).unwrap();
     fs::write(
-        space.0.join(".verona/config.toml"),
+        space.root.join(".verona/config.toml"),
         "[lsp.servers.peer]\ncommand='./project-peer'\nlanguages={other=['alt']}\n",
     )
     .unwrap();
     let config = Loader::new()
         .user_file(&host)
-        .project_root(&space.0)
+        .project_root(&space.root)
         .load()
         .unwrap();
     let registry = Registry::from_config(&config).unwrap();
@@ -193,23 +182,26 @@ fn host_config_selects_server_definitions_and_project_commands_cannot_replace_th
 #[tokio::test]
 async fn only_a_trusted_checkout_can_start_its_language_server() {
     let space = Workspace::new();
-    let project = space.0.join(".verona");
+    let project = space.root.join(".verona");
     fs::create_dir(&project).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/server.py");
     fs::write(project.join("config.toml"), format!(
         "[lsp]\ntools=true\n[lsp.servers.peer]\ncommand='python3'\nargs=['{}']\nlanguages={{plaintext=['fixture']}}\n",
         script.display(),
     )).unwrap();
-    let mut config = Loader::new().project_root(&space.0).load().unwrap();
-    let path = space.0.join("example.fixture");
+    let mut config = Loader::new().project_root(&space.root).load().unwrap();
+    let path = space.root.join("example.fixture");
     fs::write(&path, "sample").unwrap();
     let untrusted = Registry::from_config(&config).unwrap();
     assert!(!untrusted.tools());
     assert!(untrusted.detect(&path).is_none());
     config.set_workspace_trusted(true);
     assert!(!Registry::from_config(&config).unwrap().tools());
-    let mut manager =
-        Manager::new(Registry::from_config(&config).unwrap(), [space.0.clone()]).unwrap();
+    let mut manager = Manager::new(
+        Registry::from_config(&config).unwrap(),
+        [space.root.clone()],
+    )
+    .unwrap();
     manager.open(&path, "sample".into()).await.unwrap();
     let response = probe(&mut manager, &path, "fixture").await;
     assert!(response.is_object(), "{response}");
@@ -233,14 +225,14 @@ proptest! {
 #[tokio::test]
 async fn editor_buffers_survive_directory_renames_and_close_even_after_disconnect() {
     let space = Workspace::new();
-    let dir = space.0.join("before");
+    let dir = space.root.join("before");
     fs::create_dir(&dir).unwrap();
     let kept = dir.join("kept.txt");
     let closed = dir.join("closed.txt");
-    let mut manager = Manager::new(registry(definition()), [space.0.clone()]).unwrap();
+    let mut manager = Manager::new(registry(definition()), [space.root.clone()]).unwrap();
     manager.open(&kept, "initial".into()).await.unwrap();
     manager.open(&closed, "discard".into()).await.unwrap();
-    fs::rename(&dir, space.0.join("after")).unwrap();
+    fs::rename(&dir, space.root.join("after")).unwrap();
     manager
         .replace(&kept, "editor contents".into())
         .await

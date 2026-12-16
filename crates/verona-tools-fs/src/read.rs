@@ -843,48 +843,16 @@ fn env_error_result(env: &dyn Environment, shown: &str, error: &EnvError) -> Too
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use verona_exec::local::LocalEnvironment;
     use verona_tools::context::EnvironmentHandle;
 
     use super::*;
     use crate::state::RecordOrigin;
 
-    /// A directory under the system temp directory, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new() -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "verona-read-test-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).expect("creates the temp dir");
-            Self(path)
-        }
-
-        fn write(&self, name: &str, contents: impl AsRef<[u8]>) {
-            let path = self.0.join(name);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).expect("creates parents");
-            }
-            std::fs::write(path, contents).expect("writes the file");
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// A workspace, a tool, and a context wired together.
+    /// A temporary workspace, a tool, and a context wired together. The
+    /// workspace is removed on drop.
     struct Fixture {
-        dir: TempDir,
+        dir: tempfile::TempDir,
         env: Arc<dyn Environment>,
         tool: ReadTool,
         ctx: ToolContext,
@@ -896,9 +864,9 @@ mod tests {
         }
 
         fn with_limits(limits: ReadLimits) -> Self {
-            let dir = TempDir::new();
+            let dir = tempfile::tempdir().expect("creates the temp dir");
             let env: Arc<dyn Environment> =
-                Arc::new(LocalEnvironment::new(&dir.0).expect("creates the environment"));
+                Arc::new(LocalEnvironment::new(dir.path()).expect("creates the environment"));
             let ctx =
                 ToolContext::new("op-1").with_environment(EnvironmentHandle::new(Arc::clone(&env)));
             let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_limits(limits);
@@ -915,6 +883,14 @@ mod tests {
                 Ok(result) => result,
                 Err(error) => error.into_result(),
             }
+        }
+
+        fn write(&self, name: &str, contents: impl AsRef<[u8]>) {
+            let path = self.dir.path().join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("creates parents");
+            }
+            std::fs::write(path, contents).expect("writes the file");
         }
 
         fn resolved(&self, name: &str) -> PathBuf {
@@ -936,8 +912,7 @@ mod tests {
     #[tokio::test]
     async fn small_file_is_numbered_and_recorded_whole() {
         let fx = Fixture::new();
-        fx.dir
-            .write("src/lib.rs", "fn main() {\n    println!(\"hi\");\n}\n");
+        fx.write("src/lib.rs", "fn main() {\n    println!(\"hi\");\n}\n");
         let result = fx.read(json!({"path": "src/lib.rs"})).await;
         assert!(!result.is_error, "{}", result.joined_text());
         assert_eq!(
@@ -969,7 +944,7 @@ mod tests {
     #[tokio::test]
     async fn large_file_is_capped_with_a_notice() {
         let fx = Fixture::new();
-        fx.dir.write("big.txt", numbered(1..=5000));
+        fx.write("big.txt", numbered(1..=5000));
         let result = fx.read(json!({"path": "big.txt"})).await;
         assert!(!result.is_error);
         let text = result.joined_text();
@@ -997,8 +972,7 @@ mod tests {
             max_bytes: 100,
             ..ReadLimits::default()
         });
-        fx.dir
-            .write("wide.txt", format!("{}\n", "x".repeat(30)).repeat(12));
+        fx.write("wide.txt", format!("{}\n", "x".repeat(30)).repeat(12));
         let result = fx.read(json!({"path": "wide.txt"})).await;
         let text = result.joined_text();
         assert!(
@@ -1016,7 +990,7 @@ mod tests {
     #[tokio::test]
     async fn offset_and_limit_select_lines() {
         let fx = Fixture::new();
-        fx.dir.write("f.txt", numbered(1..=120));
+        fx.write("f.txt", numbered(1..=120));
         let result = fx
             .read(json!({"path": "f.txt", "offset": 98, "limit": 5}))
             .await;
@@ -1046,7 +1020,7 @@ mod tests {
             max_lines: 3,
             ..ReadLimits::default()
         });
-        fx.dir.write("f.txt", numbered(1..=10));
+        fx.write("f.txt", numbered(1..=10));
         let result = fx.read(json!({"path": "f.txt", "limit": 50})).await;
         assert!(result.joined_text().ends_with(
             "[Showing lines 1-3 of 10; one read returns at most 3 lines. Use offset=4 to read \
@@ -1057,7 +1031,7 @@ mod tests {
     #[tokio::test]
     async fn offset_past_the_end_is_an_error() {
         let fx = Fixture::new();
-        fx.dir.write("f.txt", numbered(1..=3));
+        fx.write("f.txt", numbered(1..=3));
         let result = fx.read(json!({"path": "f.txt", "offset": 10})).await;
         assert!(result.is_error);
         assert_eq!(
@@ -1070,7 +1044,7 @@ mod tests {
     #[tokio::test]
     async fn zero_offset_or_limit_is_invalid() {
         let fx = Fixture::new();
-        fx.dir.write("f.txt", "a\n");
+        fx.write("f.txt", "a\n");
         for args in [
             json!({"path": "f.txt", "offset": 0}),
             json!({"path": "f.txt", "limit": 0}),
@@ -1091,8 +1065,8 @@ mod tests {
     #[tokio::test]
     async fn missing_file_is_reported_with_suggestions() {
         let fx = Fixture::new();
-        fx.dir.write("src/Main.rs", "fn main() {}\n");
-        fx.dir.write("src/config.toml", "a = 1\n");
+        fx.write("src/Main.rs", "fn main() {}\n");
+        fx.write("src/config.toml", "a = 1\n");
         let result = fx.read(json!({"path": "src/main.rs"})).await;
         if fx.resolved("src/main.rs").exists() {
             // A case-insensitive file system, as macOS and Windows use by
@@ -1121,7 +1095,7 @@ mod tests {
     #[tokio::test]
     async fn directory_is_refused() {
         let fx = Fixture::new();
-        fx.dir.write("src/lib.rs", "");
+        fx.write("src/lib.rs", "");
         for path in ["src", "."] {
             let result = fx.read(json!({"path": path})).await;
             assert!(result.is_error);
@@ -1151,7 +1125,7 @@ mod tests {
     #[tokio::test]
     async fn empty_file_says_so() {
         let fx = Fixture::new();
-        fx.dir.write("empty.txt", "");
+        fx.write("empty.txt", "");
         let result = fx.read(json!({"path": "empty.txt"})).await;
         assert!(!result.is_error);
         assert_eq!(result.joined_text(), "[empty.txt is empty.]");
@@ -1167,7 +1141,7 @@ mod tests {
             max_line_chars: 10,
             ..ReadLimits::default()
         });
-        fx.dir.write("long.txt", "short\nééééééééééééé\n");
+        fx.write("long.txt", "short\nééééééééééééé\n");
         let result = fx.read(json!({"path": "long.txt"})).await;
         assert_eq!(
             result.joined_text(),
@@ -1185,13 +1159,13 @@ mod tests {
     #[tokio::test]
     async fn crlf_and_legacy_encodings_are_shown_as_text() {
         let fx = Fixture::new();
-        fx.dir.write("dos.txt", "one\r\ntwo\r\n");
+        fx.write("dos.txt", "one\r\ntwo\r\n");
         let result = fx.read(json!({"path": "dos.txt"})).await;
         assert_eq!(result.joined_text(), "1\tone\n2\ttwo");
 
         let mut utf16 = b"\xFF\xFE".to_vec();
         utf16.extend("hé\n".encode_utf16().flat_map(u16::to_le_bytes));
-        fx.dir.write("wide.txt", utf16);
+        fx.write("wide.txt", utf16);
         let result = fx.read(json!({"path": "wide.txt"})).await;
         assert_eq!(
             result.joined_text(),
@@ -1202,7 +1176,7 @@ mod tests {
     #[tokio::test]
     async fn binary_files_are_refused() {
         let fx = Fixture::new();
-        fx.dir.write("blob.bin", b"\x00\x01\x02\x03binary\x00");
+        fx.write("blob.bin", b"\x00\x01\x02\x03binary\x00");
         let result = fx.read(json!({"path": "blob.bin"})).await;
         assert!(result.is_error);
         assert!(
@@ -1213,8 +1187,7 @@ mod tests {
             result.joined_text()
         );
 
-        fx.dir
-            .write("archive", b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03");
+        fx.write("archive", b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03");
         let result = fx.read(json!({"path": "archive"})).await;
         assert!(result.joined_text().contains("(application/gzip)"));
         assert!(fx.tool.tracker().is_empty());
@@ -1231,7 +1204,7 @@ mod tests {
             .write_to(&mut source, ::image::ImageFormat::Bmp)
             .expect("encode fixture");
         let source = source.into_inner();
-        fx.dir.write("capture", &source);
+        fx.write("capture", &source);
         let result = fx.read(json!({"path":"capture"})).await;
         assert!(!result.is_error, "{result:?}");
         let meta = result.structured.expect("native preview metadata");
@@ -1253,7 +1226,7 @@ mod tests {
         use verona_tools::result::ToolContent;
         let fx = Fixture::new();
         let original = include_bytes!("../tests/fixtures/three-pages.pdf");
-        fx.dir.write("manual", original);
+        fx.write("manual", original);
         let out = fx.read(json!({"path":"manual","offset":2,"limit":1})).await;
         assert!(!out.is_error, "{out:?}");
         let [
@@ -1344,7 +1317,7 @@ mod tests {
             ]},
             {"cell_type":"raw","source":"last"}
         ]});
-        fx.dir.write("book.ipynb", book.to_string());
+        fx.write("book.ipynb", book.to_string());
         let actual = fx
             .read(json!({"path":"book.ipynb","offset":2,"limit":1}))
             .await;
@@ -1364,13 +1337,11 @@ mod tests {
     #[tokio::test]
     async fn malformed_images_pdfs_and_notebooks_explain_the_failure() {
         let fx = Fixture::new();
-        fx.dir
-            .write("logo.PNG", b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
-        fx.dir.write("paper.pdf", b"%PDF-1.4\n");
-        fx.dir.write("analysis.ipynb", "{\"cells\": []}\n");
+        fx.write("logo.PNG", b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
+        fx.write("paper.pdf", b"%PDF-1.4\n");
+        fx.write("analysis.ipynb", "{\"cells\": []}\n");
         // An image without an image extension is recognized by its contents.
-        fx.dir
-            .write("picture", b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
+        fx.write("picture", b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR");
         for path in ["logo.PNG", "picture"] {
             let result = fx.read(json!({"path":path})).await;
             assert!(
@@ -1386,7 +1357,7 @@ mod tests {
             );
         }
         // SVG is text.
-        fx.dir.write("icon.svg", "<svg/>\n");
+        fx.write("icon.svg", "<svg/>\n");
         assert!(!fx.read(json!({"path": "icon.svg"})).await.is_error);
     }
 
@@ -1398,7 +1369,7 @@ mod tests {
             },
             ..ReadLimits::default()
         });
-        fx.dir.write("huge.log", "x".repeat(2048));
+        fx.write("huge.log", "x".repeat(2048));
         let result = fx.read(json!({"path": "huge.log"})).await;
         assert!(result.is_error);
         assert!(
@@ -1422,7 +1393,7 @@ mod tests {
     #[tokio::test]
     async fn cancelled_call_does_nothing() {
         let fx = Fixture::new();
-        fx.dir.write("a.txt", "a\n");
+        fx.write("a.txt", "a\n");
         let token = verona_tools::context::CancellationToken::new();
         token.cancel();
         let ctx = fx.ctx.clone().with_cancellation(token);

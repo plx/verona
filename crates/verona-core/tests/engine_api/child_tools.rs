@@ -137,7 +137,7 @@ async fn parent_spawns_named_agent_sends_guidance_and_uses_the_returned_result()
                 .any(|block| block.text.contains("observable facts"))
         );
     }
-    assert!(!f.0.join("effects").exists());
+    assert!(!f.root.join("effects").exists());
     let state = parent.reader().state().unwrap();
     let child = state.outbox.get(task).unwrap().sent.target_session_id;
     let returns = state

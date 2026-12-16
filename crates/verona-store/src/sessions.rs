@@ -311,7 +311,7 @@ impl ProjectStore {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf, sync::Arc};
+    use std::{fs, sync::Arc};
 
     use verona_model::{
         apply::AnyEvent, control::ConfigLayer, event::EventKind, id::ObjectRef,
@@ -326,24 +326,16 @@ mod tests {
         schema::StoreOptions,
     };
 
-    struct Projects(PathBuf);
+    /// Project directories under one temporary directory, removed on drop.
+    struct Projects(tempfile::TempDir);
 
     impl Projects {
         fn new() -> Self {
-            Self(std::env::temp_dir().join(format!(
-                "verona-sessions-{}",
-                SystemIdGen.next_id::<SessionId>()
-            )))
+            Self(tempfile::tempdir().unwrap())
         }
 
         fn open(&self, name: &str) -> ProjectStore {
-            ProjectStore::open(self.0.join(name), Arc::new(ModelIndexer)).unwrap()
-        }
-    }
-
-    impl Drop for Projects {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            ProjectStore::open(self.0.path().join(name), Arc::new(ModelIndexer)).unwrap()
         }
     }
 
@@ -523,7 +515,7 @@ mod tests {
         assert_eq!(other.list_sessions().unwrap()[0].session_id, other_id);
         let store = dirs.open("one");
         // If listing scans a journal, it cannot produce this record.
-        fs::rename(store.session_path(&id), dirs.0.join("offline.db")).unwrap();
+        fs::rename(store.session_path(&id), dirs.0.path().join("offline.db")).unwrap();
         let listed = store.list_sessions().unwrap();
         assert_eq!(listed.len(), 1);
         let record = &listed[0];

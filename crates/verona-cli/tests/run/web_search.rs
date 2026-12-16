@@ -11,7 +11,7 @@ use std::{
 };
 
 fn configure(f: &Fixture, settings: &str) {
-    let dir = f.0.join("home/config");
+    let dir = f.root.join("home/config");
     fs::create_dir_all(&dir).expect("create private configuration directory");
     fs::write(dir.join("config.toml"), settings).expect("write private search settings");
 }
@@ -301,9 +301,9 @@ async fn repository_settings_and_plan_mode_cannot_enable_hosted_search() {
     let model = MockServer::start().await;
     messages(&model, response(), 3).await;
     let f = Fixture::new();
-    fs::create_dir_all(f.0.join(".verona")).unwrap();
+    fs::create_dir_all(f.root.join(".verona")).unwrap();
     fs::write(
-        f.0.join(".verona/config.toml"),
+        f.root.join(".verona/config.toml"),
         "[web_search]\nhosted=true\n",
     )
     .unwrap();

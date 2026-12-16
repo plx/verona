@@ -7452,6 +7452,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "verona-model",
@@ -7559,6 +7560,7 @@ dependencies = [
  "etcetera",
  "proptest",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
  "toml_edit 0.25.21+spec-1.1.0",
@@ -7741,6 +7743,7 @@ dependencies = [
  "proptest",
  "pulldown-cmark",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -7754,6 +7757,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -7834,6 +7838,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "verona-catalog",
@@ -7997,6 +8002,7 @@ name = "verona-roles"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
  "verona-catalog",
@@ -8097,6 +8103,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
@@ -8123,6 +8130,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "turmoil",

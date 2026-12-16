@@ -27,9 +27,9 @@ pub(super) fn assert_recorded(fixture: &Fixture, actor: &ActorRef, expected: &st
         layout::ProjectStore,
         objects::{Digest, ObjectStore},
     };
-    let layout = StorageLayout::under_home(fixture.0.join("home"));
+    let layout = StorageLayout::under_home(fixture.root.join("home"));
     let project =
-        layout.project_data(&ProjectIdentity::resolve(&fixture.0).expect("fixture identity"));
+        layout.project_data(&ProjectIdentity::resolve(&fixture.root).expect("fixture identity"));
     let store = ProjectStore::open(project.dir(), Arc::new(ModelIndexer)).expect("project store");
     let sessions = store.session_ids().expect("open session IDs");
     let mut receipts = vec![];

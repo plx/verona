@@ -4,10 +4,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 use verona_lsp::{
@@ -29,22 +26,18 @@ impl ReadPathFilter for Filter {
 }
 
 const SOURCE: &str = "🚩 def greet():\ngreet()\n";
+/// A symbol tool over a temporary workspace, which is removed on drop.
 struct Fixture {
     root: PathBuf,
     tools: ToolRegistry,
     ctx: ToolContext,
+    _dir: tempfile::TempDir,
 }
 
 impl Fixture {
     fn new(mode: &str) -> Self {
-        static ID: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "verona-symbols-{}-{}",
-            std::process::id(),
-            ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&root).expect("workspace");
-        let root = root.canonicalize().expect("canonical directory");
+        let dir = tempfile::tempdir().expect("workspace");
+        let root = dir.path().canonicalize().expect("canonical directory");
         let source = root.join("names #1.sym");
         fs::write(&source, SOURCE).expect("source");
         fs::write(root.join("other.sym"), "\n\ngreet()\n").expect("other");
@@ -63,7 +56,12 @@ impl Fixture {
         let ctx = ToolContext::new("source")
             .with_environment(EnvironmentHandle::new(AuthorizedFile::new(source)))
             .with_read_filter(Arc::new(Filter));
-        Self { root, tools, ctx }
+        Self {
+            root,
+            tools,
+            ctx,
+            _dir: dir,
+        }
     }
     async fn query(&self, mut args: Value) -> Value {
         args["path"] = json!("names #1.sym");
@@ -89,11 +87,6 @@ impl Fixture {
             assert!(!value.to_string().contains(hidden), "{value}");
         }
         value
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 

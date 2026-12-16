@@ -297,21 +297,6 @@ mod tests {
             "cost":{"input":input,"output":2},"aliases":["latest"]}}}})
     }
 
-    struct Temp(PathBuf);
-    impl Temp {
-        fn new() -> Self {
-            Self(std::env::temp_dir().join(format!(
-                "verona-catalog-{}",
-                SystemIdGen.next_id::<SessionId>()
-            )))
-        }
-    }
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn placeholder_limits_are_skipped_and_an_entirely_unusable_feed_is_rejected() {
         let mut feed = feed(2);
@@ -328,11 +313,12 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_publishes_valid_data_preserves_it_on_error_and_honors_the_schedule() {
-        let tmp = Temp::new();
-        let cache = CatalogCache::new(&tmp.0);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("catalog");
+        let cache = CatalogCache::new(&dir);
         let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
         assert_eq!(cache.load().unwrap().source, Source::Bundled);
-        assert!(!tmp.0.exists());
+        assert!(!dir.exists());
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(200).set_body_json(feed(2)))
@@ -386,8 +372,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_active_refresh_excludes_other_writers_without_blocking_readers() {
-        let tmp = Temp::new();
-        let cache = Arc::new(CatalogCache::new(&tmp.0));
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = Arc::new(CatalogCache::new(&tmp.path().join("catalog")));
         let server = MockServer::start().await;
         let http = HttpClient::new(verona_provider::http::HttpConfig::default()).unwrap();
         Mock::given(method("GET"))
