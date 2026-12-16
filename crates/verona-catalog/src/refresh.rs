@@ -112,7 +112,7 @@ pub enum RefreshError {
     #[error(transparent)]
     Invalid(#[from] CatalogError),
     /// A cache directory, lock or file could not be accessed.
-    #[error("catalog cache I/O: {0}")]
+    #[error("catalog cache I/O")]
     Io(#[from] io::Error),
 }
 

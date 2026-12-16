@@ -25,6 +25,7 @@ use crate::{
     read::ReadTool,
     state::{FileSnapshot, FileStateTracker, ReadRange},
 };
+use verona_types::error::ErrorChain;
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 192 * 1024 * 1024;
@@ -84,7 +85,7 @@ pub(crate) async fn read_bytes(
         Err(EnvError::Unsupported { .. }) => env.read(path).await,
         result => result,
     }
-    .map_err(|e| ToolError::failed(e.to_string()))?;
+    .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?;
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err(too_large());
     }

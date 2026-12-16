@@ -24,6 +24,7 @@ use verona_protocol::{
     event::{ErrorInfo, ErrorKind},
 };
 use verona_store::objects::Digest;
+use verona_types::error::ErrorChain;
 
 /// Resolve the content from a recorded user receipt, even after a carry.
 /// Notices and peer messages can also be rendered in the user role (#665, #666).
@@ -118,19 +119,21 @@ impl Incoming {
                         )
                     })?;
                     let mention = reference.parse().map_err(
-                        |e: verona_prompt::attachments::AttachmentError| invalid(e.to_string()),
+                        |e: verona_prompt::attachments::AttachmentError| {
+                            invalid(ErrorChain::new(&e).to_string())
+                        },
                     )?;
                     let resolver = match &mut resolver {
                         Some(r) => r,
                         empty => empty.insert(
                             AttachmentResolver::new(env.as_ref(), AttachmentLimits::default())
-                                .map_err(|e| invalid(e.to_string()))?,
+                                .map_err(|e| invalid(ErrorChain::new(&e).to_string()))?,
                         ),
                     };
                     let attachment = resolver
                         .resolve(&mention)
                         .await
-                        .map_err(|e| invalid(e.to_string()))?;
+                        .map_err(|e| invalid(ErrorChain::new(&e).to_string()))?;
                     blocks.extend(attachment.blocks.iter().cloned());
                     attachments.push(attachment);
                 }

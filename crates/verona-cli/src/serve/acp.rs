@@ -11,6 +11,7 @@ use verona_model::{
     refs::SourceRef,
 };
 use verona_provider::event::StopReason as ProviderStop;
+use verona_types::error::ErrorChain;
 
 impl Host {
     fn client_mcp_environment(
@@ -54,7 +55,7 @@ impl SessionHost for Host {
         const DEADLINE: Duration = Duration::from_secs(30);
         let secrets = self
             .client_mcp_environment(cwd, servers)
-            .map_err(|e| ErrorInfo::new(ErrorKind::InvalidCommand, e.to_string()))?;
+            .map_err(|e| ErrorInfo::new(ErrorKind::InvalidCommand, format!("{e:#}")))?;
         let engine = self.engine()?;
         if servers.names().any(|name| engine.has_mcp_server(name)) {
             return Err(ErrorInfo::new(
@@ -77,7 +78,7 @@ impl SessionHost for Host {
         let state = session
             .reader()
             .state()
-            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, err.to_string()))?;
+            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&err).to_string()))?;
         Ok(Position {
             after: state.applied_through_seq.unwrap_or_default(),
             revision: state.head_revision_id,
@@ -103,7 +104,7 @@ impl SessionHost for Host {
         let state = session
             .reader()
             .state_at(through)
-            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, err.to_string()))?;
+            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&err).to_string()))?;
         let record = state
             .invocations
             .get(invocation)

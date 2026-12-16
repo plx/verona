@@ -18,6 +18,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::error::ErrorChain;
 
 const SEARCH: &str = "archive_search";
 const LOAD: &str = "archive_load";
@@ -149,7 +150,7 @@ impl Tool for Search {
         })
         .await
         .map_err(|e| ToolError::failed(e.to_string()))?
-        .map_err(|e| ToolError::failed(e.to_string()))?;
+        .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?;
         let hits: Vec<_> = found.hits.iter().map(|hit| json!({
             "handle":hit.handle(), "snippet":hit.snippet.chars().take(240).collect::<String>()
         })).collect();
@@ -196,7 +197,7 @@ impl Tool for Load {
             let page = archive
                 .store
                 .archive_page(&archive.project, archive.session, &args.handle, args.offset)
-                .map_err(|e| ToolError::failed(e.to_string()))?
+                .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?
                 .ok_or_else(|| {
                     ToolError::invalid_arguments("unknown archive handle in this session")
                 })?;

@@ -681,7 +681,7 @@ impl<'de, P: EventPayload> Deserialize<'de> for JournalEvent<P> {
 
 /// A known event whose payload is not valid for its kind and schema version.
 #[derive(Debug, thiserror::Error)]
-#[error("invalid `{kind}` payload at schema version {schema_version}: {source}")]
+#[error("invalid `{kind}` payload at schema version {schema_version}")]
 pub struct DecodeError {
     /// The event's kind.
     pub kind: EventKind,
@@ -836,7 +836,7 @@ pub struct StoredEvent {
 #[derive(Debug, thiserror::Error)]
 pub enum StoredFormError {
     /// The stored bytes are not an event.
-    #[error("corrupt row: the stored event does not read: {0}")]
+    #[error("corrupt row: the stored event does not read")]
     Malformed(#[source] serde_json::Error),
     /// A column disagrees with the stored event, so the row is corrupt.
     #[error(

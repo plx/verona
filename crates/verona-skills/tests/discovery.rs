@@ -12,6 +12,7 @@ use verona_skills::{
     discover::{Cause, Root, discover, standard_roots},
     skill::Skill,
 };
+use verona_types::error::ErrorChain;
 
 fn file(name: &str, description: &str, extra: &str) -> String {
     format!("---\nname: {name}\ndescription: {description}\n{extra}---\nBody\n")
@@ -93,9 +94,8 @@ fn format_errors_identify_the_failed_field_or_delimiter() {
         ),
     ];
     for (directory, text, field) in examples {
-        let err = Skill::parse(directory, &text)
-            .expect_err("rejected")
-            .to_string();
+        let err = Skill::parse(directory, &text).expect_err("rejected");
+        let err = ErrorChain::new(&err).to_string();
         assert!(err.contains(field), "{field} in {err}");
     }
 }

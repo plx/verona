@@ -19,6 +19,7 @@ mod notebook;
 mod pdf;
 
 pub use pdf::{extract_pdf_text, pdf_page_count, pdf_text_matches};
+use verona_types::error::ErrorChain;
 
 const MAX_INPUT: usize = 32 * 1024 * 1024;
 static WORKERS: Semaphore = Semaphore::const_new(2);
@@ -64,7 +65,7 @@ pub(crate) async fn read_bytes(
         Err(EnvError::Unsupported { .. }) => env.read(path).await,
         other => other,
     }
-    .map_err(|e| ToolError::failed(e.to_string()))?;
+    .map_err(|e| ToolError::failed(ErrorChain::new(&e).to_string()))?;
     if bytes.len() > MAX_INPUT {
         return Err(too_large());
     }

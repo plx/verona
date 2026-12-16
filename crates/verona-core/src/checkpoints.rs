@@ -288,7 +288,7 @@ impl<S: CheckpointStore> Checkpoints<S> {
                 &session.state().workspace,
                 reference,
             )
-            .map_err(|error| error.to_string()),
+            .map_err(|error| format!("{error:#}")),
         };
         // Keep machine-readable failures in the journal. Backend messages
         // can contain private local paths, so only the caller gets details.

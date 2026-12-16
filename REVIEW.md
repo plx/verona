@@ -98,9 +98,7 @@ before they ask for review.
 - An error keeps its cause as `source()`. Its message describes only its own
   layer and does not interpolate the value `source()` returns. A wrapper that
   adds nothing is `#[error(transparent)]`. Code that shows an error to a
-  person, a client or the model shows its causes too. Today many messages
-  interpolate their source, and `dispatch` in `crates/verona-cli/src/main.rs`
-  prints the chain with `{error:#}`, so causes print twice. (#739)
+  person, a client or the model shows its causes too.
 - A library crate's public functions return a `thiserror` type, not
   `anyhow::Error`, `String` or `&'static str`. `anyhow` is for `verona-cli`
   only. Today `verona-checkpoint` and `verona-mcp` use `anyhow`, and

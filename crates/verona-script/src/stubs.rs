@@ -71,7 +71,7 @@ pub struct ToolStubs {
 
 /// An input or output schema could not be prepared for a typed script.
 #[derive(Debug, thiserror::Error)]
-#[error("cannot describe {tool}: {source}")]
+#[error("cannot describe {tool}")]
 pub struct StubError {
     /// Qualified tool whose definition could not be prepared.
     pub tool: String,

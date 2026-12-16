@@ -71,7 +71,7 @@ pub fn session_file(session: &SessionId) -> PathBuf {
 #[non_exhaustive]
 pub enum LayoutError {
     /// A filesystem operation failed.
-    #[error("{action} {path:?}: {source}")]
+    #[error("{action} {path:?}")]
     Io {
         /// What was being done, such as "create directory".
         action: &'static str,

@@ -8,8 +8,8 @@ Shared terms, including the config root, and the Types table are in the
 - **Exit code**: `Exit` (`crates/verona-cli/src/main.rs`): 0 success, also for
   `--help` and `--version`; 1 failure; 2 usage error; 130 interrupted; 3 is
   reserved. `EXIT_CODES_HELP` repeats the table, and a test checks that the
-  two agree. A failed command prints `verona <command>: {error:#}`, which
-  repeats a cause that an error's message already includes (#739).
+  two agree. A failed command prints `verona <command>: {error:#}`, its
+  error and then each cause once.
 - **Run status**: the `status` field of `verona run --output-format json`, a
   `&str`: `completed`, `incomplete` (a command ended without a validated scope
   result), `interrupted`, `stopped`, `budget_limit`, `iteration_limit` or

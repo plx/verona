@@ -47,7 +47,7 @@ pub enum Error {
     #[error("permissions.skill_grants requires unique absolute manifest paths without '..'")]
     Path,
     /// A requested ceiling is not representable by the permission matcher.
-    #[error("invalid permissions.skill_grants allow list: {0}")]
+    #[error("invalid permissions.skill_grants allow list")]
     Rules(#[from] ImportError),
 }
 

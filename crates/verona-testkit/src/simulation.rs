@@ -35,6 +35,7 @@ use verona_model::{
 
 /// The simulated host and network API for registering scenario actors.
 pub use turmoil::{Result as SimResult, Sim, net};
+use verona_types::error::ErrorChain;
 
 /// The simulation frontier immediately after a scheduler tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +50,7 @@ pub struct Step {
 
 /// A host failure, timeout or failed invariant at a reproducible frontier.
 #[derive(Debug, thiserror::Error)]
-#[error("simulation seed {seed} failed at tick {tick} ({elapsed:?}): {source}")]
+#[error("simulation seed {seed} failed at tick {tick} ({elapsed:?})")]
 pub struct SimulationError {
     /// The seed that replays the failing schedule.
     pub seed: u64,
@@ -157,7 +158,8 @@ impl JournalCheck {
             )
             .into());
         }
-        let event = AnyEvent::from_raw(row).map_err(|e| format!("event {id} at {seq}: {e}"))?;
+        let event = AnyEvent::from_raw(row)
+            .map_err(|e| format!("event {id} at {seq}: {}", ErrorChain::new(&e)))?;
         self.state
             .apply(&event)
             .map_err(|e| format!("event {id} at {seq}: {e}"))?;

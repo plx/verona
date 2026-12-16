@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde_json::Value;
 use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_provider::http::{HttpError, HttpStatusError};
+use verona_types::error::ErrorChain;
 
 /// Classify an unsuccessful HTTP response, preserving the status, provider
 /// code, request ID, and retry delay where the operation is retryable.
@@ -106,7 +107,7 @@ pub fn map_http_error(error: HttpError) -> ProviderError {
         other => {
             let detail = ErrorDetail {
                 request_id,
-                message: other.to_string(),
+                message: ErrorChain::new(&other).to_string(),
                 ..Default::default()
             };
             match other {

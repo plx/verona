@@ -41,6 +41,7 @@ use crate::detect::{BinaryCategory, FileLimits};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 use crate::text::{self, DecodeError, Decoded};
 use crate::{documents, image};
+use verona_types::error::ErrorChain;
 
 /// The name the read tool registers under.
 pub const READ_TOOL_NAME: &str = "read";
@@ -840,7 +841,10 @@ fn env_error_result(env: &dyn Environment, shown: &str, error: &EnvError) -> Too
         EnvError::PermissionDenied { .. } => {
             ToolResult::error(format!("{shown} cannot be read: permission denied."))
         }
-        _ => ToolResult::error(format!("{shown} cannot be read: {error}.")),
+        _ => ToolResult::error(format!(
+            "{shown} cannot be read: {}.",
+            ErrorChain::new(error)
+        )),
     }
 }
 

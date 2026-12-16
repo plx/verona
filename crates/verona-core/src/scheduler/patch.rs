@@ -11,6 +11,7 @@ use verona_permissions::{
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
 use super::{AgentLoop, Mode, stricter};
+use verona_types::error::ErrorChain;
 
 pub(super) struct Arguments {
     pub args: Value,
@@ -40,13 +41,18 @@ fn evaluate(
         let mut lexical = Vec::new();
         let mut absolute = Vec::new();
         let mut canonical = Vec::new();
-        for planned in patch.plan_paths(env.as_ref()).map_err(|e| e.to_string())? {
+        for planned in patch
+            .plan_paths(env.as_ref())
+            .map_err(|e| ErrorChain::new(&e).to_string())?
+        {
             let target = &planned.absolute;
             let checked = match planned.removed_ancestor.as_deref() {
                 Some(removed) => paths.check_after_unlink(target, removed, Access::Write),
                 None => paths.check(target, Access::Write),
             };
-            let actual = checked.map_err(|e| e.to_string())?.canonical;
+            let actual = checked
+                .map_err(|e| ErrorChain::new(&e).to_string())?
+                .canonical;
             lexical.push(planned.given.to_owned());
             absolute.push(planned.absolute);
             canonical.push(actual.clone());

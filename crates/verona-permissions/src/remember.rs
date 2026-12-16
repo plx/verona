@@ -160,7 +160,7 @@ impl ApprovalFiles {
 #[derive(Debug, thiserror::Error)]
 pub enum RememberError {
     /// File access, locking, or atomic replacement failed.
-    #[error("could not update remembered approvals at {path}: {source}")]
+    #[error("could not update remembered approvals at {path}")]
     Io {
         /// Target configuration.
         path: PathBuf,

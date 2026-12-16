@@ -48,7 +48,7 @@ pub enum SessionError {
     #[error("session {0} already has an active writer")]
     ActiveWriter(SessionId),
     /// The session lease could not be opened or locked.
-    #[error("session writer lease: {0}")]
+    #[error("session writer lease")]
     Lease(#[from] std::io::Error),
     /// A referenced configuration snapshot could not be read.
     #[error(transparent)]

@@ -193,7 +193,7 @@ pub fn default_exempt_paths() -> Vec<String> {
 #[derive(Debug, thiserror::Error)]
 pub enum PathPolicyError {
     /// A root could not be canonicalized, usually because it does not exist.
-    #[error("cannot resolve root {path}: {source}")]
+    #[error("cannot resolve root {path}")]
     Root {
         /// The root as given.
         path: PathBuf,
@@ -202,7 +202,7 @@ pub enum PathPolicyError {
         source: io::Error,
     },
     /// A protected or exempt pattern is not a valid glob.
-    #[error("invalid path pattern {pattern:?}: {source}")]
+    #[error("invalid path pattern {pattern:?}")]
     Pattern {
         /// The pattern as given.
         pattern: String,
@@ -254,7 +254,7 @@ pub enum PathViolation {
     },
     /// The file system refused to resolve the path, for example because a
     /// component is a regular file or a directory is not searchable.
-    #[error("cannot resolve {path}: {source}")]
+    #[error("cannot resolve {path}")]
     Unresolvable {
         /// The path being resolved when the error happened.
         path: PathBuf,

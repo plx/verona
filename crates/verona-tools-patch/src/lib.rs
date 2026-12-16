@@ -22,6 +22,7 @@ mod streaming_parser;
 mod text_file;
 
 use parser::Hunk;
+use verona_types::error::ErrorChain;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -182,12 +183,15 @@ struct Applier<'a, F> {
 
 impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
     async fn resolve(&self, given: &Path) -> Result<(PathBuf, PathBuf), String> {
-        let path = self.env.resolve(given).map_err(|e| e.to_string())?;
+        let path = self
+            .env
+            .resolve(given)
+            .map_err(|e| ErrorChain::new(&e).to_string())?;
         let physical = self
             .env
             .physical_path(&path)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| ErrorChain::new(&e).to_string())?;
         if !(self.allows)(given, &physical) {
             return Err(format!("Permission denied for {}", given.display()));
         }
@@ -208,7 +212,7 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                     .env
                     .read_prefix(&path, MAX_BYTES + 1)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| ErrorChain::new(&e).to_string())?;
                 if bytes.len() > MAX_BYTES {
                     return Err(format!("{} exceeds 16 MiB", given.display()));
                 }
@@ -216,7 +220,7 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                 Some((bytes, snapshot))
             }
             Err(e) if e.is_not_found() => None,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(ErrorChain::new(&e).to_string()),
         };
         let check = self
             .files
@@ -269,7 +273,7 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
         self.env
             .write_atomic(&current.physical, bytes)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| ErrorChain::new(&e).to_string())?;
         let modified = self
             .env
             .metadata(&current.physical)
@@ -291,7 +295,7 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
         self.env
             .remove_file(&target.path)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| ErrorChain::new(&e).to_string())?;
         self.files.forget(&target.path);
         self.completed.push(Change::Removed(target.path.clone()));
         Ok(())
@@ -314,7 +318,7 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                 .env
                 .physical_path(parent)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| ErrorChain::new(&e).to_string())?;
             let suffix = path.strip_prefix(parent).map_err(|e| e.to_string())?;
             let projected = physical_parent.join(suffix);
             if !(self.allows)(given, &projected) {
@@ -339,7 +343,10 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
         // Refuse a stale or denied later path before mutating an earlier file.
         // A never-created path is valid here since an earlier hunk may create it.
         let mut checked_paths = BTreeSet::new();
-        for planned in patch.plan_paths(self.env).map_err(|e| e.to_string())? {
+        for planned in patch
+            .plan_paths(self.env)
+            .map_err(|e| ErrorChain::new(&e).to_string())?
+        {
             if checked_paths.insert(planned.given) {
                 self.preflight(&planned).await?;
             }

@@ -371,7 +371,7 @@ pub enum ApplyError {
 
 /// An event that [`SessionState::replay`] refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("cannot apply event {} (seq {seq}): {source}", event.event_id)]
+#[error("cannot apply event {} (seq {seq})", event.event_id)]
 pub struct ReplayError {
     /// The refused event.
     pub event: EventRef,

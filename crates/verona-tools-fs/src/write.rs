@@ -47,6 +47,7 @@ use verona_tools::tool::Tool;
 use crate::detect::FileLimits;
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange, StaleFile, WriteCheck};
 use crate::text::{self, normalize_line_endings};
+use verona_types::error::ErrorChain;
 
 /// How long [`unified_diff`] may spend finding a minimal diff before it
 /// settles for a larger one.
@@ -443,7 +444,10 @@ pub(crate) fn env_error(action: &str, path: &str, error: EnvError) -> ToolError 
         EnvError::PermissionDenied { .. } => ToolError::failed(format!(
             "Could not {action} {path}: permission denied. The file may be read-only."
         )),
-        other => ToolError::failed(format!("Could not {action} {path}: {other}.")),
+        other => ToolError::failed(format!(
+            "Could not {action} {path}: {}.",
+            ErrorChain::new(&other)
+        )),
     }
 }
 

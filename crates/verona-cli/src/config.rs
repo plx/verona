@@ -15,6 +15,7 @@ use verona_permissions::matcher::{Matcher, PathBases};
 use verona_roles::config::load_roles;
 
 use crate::{Exit, args::ConfigOverride, settings};
+use verona_types::error::ErrorChain;
 
 /// Options shared by configuration inspection commands.
 #[derive(Debug, Args)]
@@ -210,10 +211,10 @@ fn watch(args: &ConfigArgs, cwd: &std::path::Path, out: &mut impl Write) -> Resu
                     writeln!(
                         out,
                         "{}",
-                        json!({"event":"error","error":error.to_string()})
+                        json!({"event":"error","error":ErrorChain::new(&error).to_string()})
                     )?;
                 } else {
-                    writeln!(out, "Configuration error: {error}")?;
+                    writeln!(out, "Configuration error: {}", ErrorChain::new(&error))?;
                 }
             }
         }

@@ -48,17 +48,18 @@ use verona_store::{
     schema::StoreOptions,
 };
 use verona_telemetry::export::{Exporter, Writer};
+use verona_types::error::ErrorChain;
 
 type CommandResult = Result<(), ErrorInfo>;
 
-fn storage(error: impl std::fmt::Display) -> ErrorInfo {
-    ErrorInfo::new(ErrorKind::Storage, error.to_string())
+fn storage(error: impl std::error::Error) -> ErrorInfo {
+    ErrorInfo::new(ErrorKind::Storage, ErrorChain::new(&error).to_string())
 }
 fn run_error(error: LoopError) -> ErrorInfo {
     match error {
         LoopError::Invocation { reason, .. } => crate::stream::failure_info(&reason),
         LoopError::Session(e) => storage(e),
-        other => ErrorInfo::new(ErrorKind::Internal, other.to_string()),
+        other => ErrorInfo::new(ErrorKind::Internal, ErrorChain::new(&other).to_string()),
     }
 }
 
@@ -887,7 +888,7 @@ impl SessionHandle {
                 .to_string(),
         );
         let input = Incoming::notice(notice)
-            .map_err(|e| ErrorInfo::new(ErrorKind::Internal, e.to_string()))?;
+            .map_err(|e| ErrorInfo::new(ErrorKind::Internal, ErrorChain::new(&e).to_string()))?;
         self.dispatch(&id, &Action::Message(Arc::new(input))).await
     }
 
@@ -976,7 +977,7 @@ impl SessionHandle {
                     agent
                         .providers
                         .candidates_at(&settings, role, agent.session.env().clock.now())
-                        .map_err(|e| invalid(e.to_string()))?;
+                        .map_err(|e| invalid(ErrorChain::new(&e).to_string()))?;
                 }
                 let setup = &agent.setup;
                 agent
@@ -986,7 +987,7 @@ impl SessionHandle {
                     })
                     .map_err(|error| match error {
                         crate::commands::EnterError::Session(error) => storage(error),
-                        error => invalid(error.to_string()),
+                        error => invalid(ErrorChain::new(&error).to_string()),
                     })?;
                 self.launch(writer.take().expect("writer checked above"));
             }

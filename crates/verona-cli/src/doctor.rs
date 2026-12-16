@@ -26,6 +26,7 @@ use verona_roles::{
     prefs::ProviderId,
     resolve::Resolver,
 };
+use verona_types::error::ErrorChain;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -130,7 +131,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
         Err(err) => {
             report.failed(
                 "storage",
-                err,
+                ErrorChain::new(&err),
                 "Set VERONA_HOME to an absolute, writable directory.",
             );
             return report;
@@ -150,7 +151,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
         Err(err) => {
             report.failed(
                 "project",
-                err,
+                format!("{err:#}"),
                 "Use -C to choose an existing project directory.",
             );
             return report;
@@ -169,7 +170,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
         }
         Err(err) => report.failed(
             "storage.project",
-            err,
+            ErrorChain::new(&err),
             "Check that the project and its Git metadata are readable.",
         ),
     }
@@ -425,7 +426,7 @@ fn check_roles(
         Err(err) => {
             report.failed(
                 "catalog",
-                err,
+                format!("{err:#}"),
                 "Reinstall Verona with a valid bundled catalog.",
             );
             return;
@@ -543,7 +544,7 @@ fn check_credentials(
                     Some(var) => format!("Set {var} or {alternative}."),
                     None => format!("To supply this key, {alternative}."),
                 };
-                report.failed(name, err, &fix);
+                report.failed(name, ErrorChain::new(&err), &fix);
             }
         }
     }

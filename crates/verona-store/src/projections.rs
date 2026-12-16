@@ -217,7 +217,7 @@ pub enum ProjectionError {
 
     /// A stored event does not read as a model event: the row is corrupt, or
     /// its payload is not valid for its kind (spec 3.2).
-    #[error("session {session}, event {seq}: {source}")]
+    #[error("session {session}, event {seq}")]
     Event {
         /// The session.
         session: String,
@@ -234,7 +234,7 @@ pub enum ProjectionError {
 
     /// The reducer refused an event, so it cannot be projected. When this
     /// comes from an append, nothing was appended.
-    #[error("session {session}: the reducer refused event {seq}: {source}")]
+    #[error("session {session}: the reducer refused event {seq}")]
     Refused {
         /// The session.
         session: String,
@@ -269,7 +269,7 @@ pub enum ProjectionError {
     },
 
     /// A record could not be encoded for its row.
-    #[error("a projection record could not be encoded: {0}")]
+    #[error("a projection record could not be encoded")]
     Encode(#[source] serde_json::Error),
 
     /// A sequence number or time does not fit SQLite's integers.
@@ -277,7 +277,7 @@ pub enum ProjectionError {
     OutOfRange(&'static str),
 
     /// SQLite reported an error.
-    #[error("SQLite error in the projections: {0}")]
+    #[error("SQLite error in the projections")]
     Sqlite(#[from] rusqlite::Error),
 }
 

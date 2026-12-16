@@ -393,7 +393,7 @@ impl ProcessOutput {
 pub enum ProcessError {
     /// The command could not be started, for example because the program
     /// does not exist.
-    #[error("failed to start {}: {source}", .program.to_string_lossy())]
+    #[error("failed to start {}", .program.to_string_lossy())]
     Spawn {
         /// The program that failed to start.
         program: OsString,
@@ -402,10 +402,10 @@ pub enum ProcessError {
         source: std::io::Error,
     },
     /// Waiting for the command to exit failed.
-    #[error("failed to wait for the command: {0}")]
+    #[error("failed to wait for the command")]
     Wait(#[source] std::io::Error),
     /// The output capture task stopped abnormally.
-    #[error("output capture failed: {0}")]
+    #[error("output capture failed")]
     Capture(#[source] tokio::task::JoinError),
 }
 

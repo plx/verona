@@ -223,7 +223,7 @@ pub enum CredentialError {
     #[error(transparent)]
     OAuth(#[from] crate::oauth::OAuthError),
     /// The host-owned storage layout could not be resolved.
-    #[error("cannot locate host credential storage: {0}")]
+    #[error("cannot locate host credential storage")]
     Layout(#[from] PathsError),
     /// The configured credential store failed its privacy checks or was unavailable.
     #[error(transparent)]

@@ -18,6 +18,7 @@ use verona_roles::{
     resolve::{Availability, ModelCatalog, ProviderAvailability, Resolution, Resolver},
     role::RoleId,
 };
+use verona_types::error::ErrorChain;
 
 pub(crate) const SUPPORTED: [&str; 3] = [
     verona_provider_anthropic::lower::PROVIDER,
@@ -96,7 +97,7 @@ impl HeadlessProviders {
             let key = match resolver.resolve(provider) {
                 Ok(key) => key,
                 Err(error) => {
-                    unavailable.insert(provider.into(), error.to_string());
+                    unavailable.insert(provider.into(), ErrorChain::new(&error).to_string());
                     continue;
                 }
             };

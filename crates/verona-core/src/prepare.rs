@@ -100,6 +100,7 @@ mod pdf;
 pub(crate) mod sequence;
 pub(crate) use counts::RequestCounter;
 pub use sequence::MaterializedItem;
+use verona_types::error::ErrorChain;
 
 /// The request source reference for a context entry: the entry id's text
 /// form.
@@ -579,7 +580,7 @@ pub fn load_item(
 ) -> Result<Item, MaterializeError> {
     let object = store
         .get(&Digest::from_bytes(*content_ref.digest()))
-        .map_err(|error| MaterializeError(error.to_string()))?;
+        .map_err(|error| MaterializeError(ErrorChain::new(&error).to_string()))?;
     serde_json::from_slice(&object.bytes).map_err(|error| MaterializeError(error.to_string()))
 }
 
@@ -1074,7 +1075,7 @@ pub enum PrepareError {
         actual: ObjectRef,
     },
     /// The path's attempt stack cannot be derived.
-    #[error("the path's attempt stack is invalid: {0}")]
+    #[error("the path's attempt stack is invalid")]
     Stack(#[from] StackError),
     /// An entry could not be materialized.
     #[error("entry {entry} could not be materialized: {error}")]
@@ -1085,16 +1086,16 @@ pub enum PrepareError {
         error: MaterializeError,
     },
     /// The request does not fit.
-    #[error("the request does not fit: {0}")]
+    #[error("the request does not fit")]
     Fit(#[from] FitFailure),
     /// The adapter could not produce a valid request.
-    #[error("the adapter could not lower the request: {0}")]
+    #[error("the adapter could not lower the request")]
     Lower(#[from] LowerError),
     /// A frozen object could not be encoded.
-    #[error("could not encode a frozen object: {0}")]
+    #[error("could not encode a frozen object")]
     Encode(#[source] serde_json::Error),
     /// The object store failed.
-    #[error("could not store a frozen object: {0}")]
+    #[error("could not store a frozen object")]
     Store(#[from] ObjectError),
 }
 

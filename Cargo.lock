@@ -7530,6 +7530,7 @@ dependencies = [
  "verona-tools-patch",
  "verona-tools-session",
  "verona-tools-web",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7549,6 +7550,7 @@ dependencies = [
  "verona-prompt",
  "verona-roles",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7562,6 +7564,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "toml_edit 0.25.21+spec-1.1.0",
+ "verona-types",
 ]
 
 [[package]]
@@ -7588,6 +7591,7 @@ dependencies = [
  "verona-store",
  "verona-tokens",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7641,6 +7645,7 @@ dependencies = [
  "verona-tools-patch",
  "verona-tools-session",
  "verona-tools-web",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7710,6 +7715,7 @@ dependencies = [
  "uuid",
  "verona-credentials",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7923,6 +7929,7 @@ dependencies = [
  "verona-model",
  "verona-provider",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7993,6 +8000,7 @@ dependencies = [
  "verona-content",
  "verona-model",
  "verona-provider",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8060,6 +8068,7 @@ dependencies = [
  "verona-model",
  "verona-permissions",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -8141,6 +8150,7 @@ dependencies = [
  "verona-skills",
  "verona-syntax",
  "verona-tools-patch",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8211,6 +8221,7 @@ dependencies = [
  "verona-exec",
  "verona-syntax",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -8228,6 +8239,7 @@ dependencies = [
  "verona-exec",
  "verona-tools",
  "verona-tools-fs",
+ "verona-types",
 ]
 
 [[package]]

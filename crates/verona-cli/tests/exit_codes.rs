@@ -69,3 +69,43 @@ fn usage_errors_exit_usage() {
         assert!(error.contains(args.last().unwrap()), "{args:?} {error}");
     }
 }
+
+#[test]
+fn a_failed_command_prints_each_cause_once() {
+    // A directory stands in for an unreadable file: the tests may run as
+    // root, which can read a file whatever its permissions (#739).
+    let root = tempfile::tempdir().expect("isolated root");
+    let project = root.path().join("project");
+    std::fs::create_dir_all(project.join(".verona").join("config.toml"))
+        .expect("configuration path as a directory");
+    // The CLI names the file under the canonical working directory.
+    let config = project
+        .canonicalize()
+        .expect("canonical project")
+        .join(".verona")
+        .join("config.toml");
+    let cause = std::fs::read_to_string(&config)
+        .expect_err("a directory does not read as text")
+        .to_string();
+    let output = Command::new(env!("CARGO_BIN_EXE_verona"))
+        .env_clear()
+        .env("HOME", root.path())
+        .env("VERONA_HOME", root.path().join("home"))
+        .arg("models")
+        .arg("-C")
+        .arg(&project)
+        .arg("roles")
+        .output()
+        .expect("run verona");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.stdout, b"");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.starts_with(&format!(
+            "verona models: could not read {}: ",
+            config.display()
+        )),
+        "{error}"
+    );
+    assert_eq!(error.matches(&cause).count(), 1, "{cause:?} in {error}");
+}

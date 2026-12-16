@@ -114,12 +114,14 @@ impl External {
             .chain(&visible.options)
             .any(|text| self.host.secrets.redact(text).as_ref() != text)
         {
-            return Err(failed("MCP question contains a protected value"));
+            return Err(ToolError::failed("MCP question contains a protected value"));
         }
         let args = serde_json::to_value(&visible).map_err(failed)?;
         let info = ToolInfo::new(verona_tools_session::ask_user::NAME).read_only();
         if self.permissions.decide(&info, &args, self.mode).effect != Effect::Allow {
-            return Err(failed("ask_user is not allowed for this MCP form"));
+            return Err(ToolError::failed(
+                "ask_user is not allowed for this MCP form",
+            ));
         }
         Question::parse(args)
     }
@@ -196,7 +198,9 @@ impl QuestionHost for External {
     ) -> Result<(Answer, AnswerSource), ToolError> {
         let parent = self.parent;
         if operation != parent.to_string() || !self.host.broker.interactive() {
-            return Err(failed("MCP input needs an attached question client"));
+            return Err(ToolError::failed(
+                "MCP input needs an attached question client",
+            ));
         }
         let question = self.visible(question)?;
         let (waiting, deadline) = self.request().await?;
@@ -205,7 +209,7 @@ impl QuestionHost for External {
             if let Answer::Text { text } = answer
                 && secrets.redact(text).as_ref() != text
             {
-                return Err(failed("MCP answer contains a protected value"));
+                return Err(ToolError::failed("MCP answer contains a protected value"));
             }
             check(answer)
         });

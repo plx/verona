@@ -83,7 +83,7 @@ pub enum AccountingError {
         message: String,
     },
     /// The path's scope markers do not form a valid attempt stack.
-    #[error("the path's attempt stack is invalid: {0}")]
+    #[error("the path's attempt stack is invalid")]
     Stack(#[from] StackError),
 }
 

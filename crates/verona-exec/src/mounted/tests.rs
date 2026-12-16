@@ -16,6 +16,7 @@ use crate::{
     output::{CaptureMode, CapturedStreams, OutputLimit},
     process::{Invocation, Outcome},
 };
+use verona_types::error::ErrorChain;
 
 struct Fixture {
     temp: TempDir,
@@ -184,13 +185,17 @@ async fn failed_create_does_not_run_and_failed_teardown_never_reports_success() 
     let partial = Fixture::new();
     partial.mark("partial");
     let err = partial.run().await.expect_err("failed after registration");
-    assert!(err.to_string().contains("creation failed"));
+    assert!(
+        ErrorChain::new(&err)
+            .to_string()
+            .contains("creation failed")
+    );
     assert!(partial.state.join("removed").exists());
     assert!(!partial.state.join("dispatched").exists());
     let busy = Fixture::new();
     busy.mark("busy");
     let err = busy.run().await.expect_err("removal failed");
-    assert!(err.to_string().contains("removal"));
+    assert!(ErrorChain::new(&err).to_string().contains("removal"));
     assert!(busy.state.join("dispatched").exists());
     assert_eq!(
         fs::read_to_string(busy.state.join("attempts"))
@@ -440,7 +445,7 @@ esac
     for marker in ["present", "offline", "warning"] {
         f.mark(marker);
         let err = run().await.expect_err("guest removal unconfirmed");
-        assert!(err.to_string().contains("verona-"));
+        assert!(ErrorChain::new(&err).to_string().contains("verona-"));
         fs::remove_file(f.state.join(marker)).expect("clear marker");
     }
     assert!(run().await.expect("confirmed missing").success());

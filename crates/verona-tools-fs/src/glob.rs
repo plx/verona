@@ -39,6 +39,7 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::ignore::{IgnoreOptions, IgnoreStatus};
+use verona_types::error::ErrorChain;
 
 /// The order glob results are reported in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
@@ -503,7 +504,10 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
         EnvError::InvalidPath { reason, .. } => {
             ToolError::invalid_arguments(format!("`path` is invalid: {reason}"))
         }
-        other => ToolError::failed(format!("Cannot open `{path}`: {other}.")),
+        other => ToolError::failed(format!(
+            "Cannot open `{path}`: {}.",
+            ErrorChain::new(&other)
+        )),
     };
     let resolved = env.resolve(Path::new(path)).map_err(fail)?;
     let metadata = env.metadata(&resolved).await.map_err(fail)?;

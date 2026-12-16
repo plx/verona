@@ -60,6 +60,7 @@ use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
 use crate::ignore::{IgnoreMatcher, IgnoreOptions, IgnoreStatus};
 use crate::structural::Dialect;
 use crate::text::{self, DecodeError};
+use verona_types::error::ErrorChain;
 
 /// The name the grep tool is registered under.
 pub const NAME: &str = "grep";
@@ -395,7 +396,7 @@ fn env_error(error: EnvError) -> ToolError {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
             ToolError::permission_denied(error.to_string())
         }
-        other => ToolError::failed(capitalize(&other.to_string())),
+        other => ToolError::failed(capitalize(&ErrorChain::new(&other).to_string())),
     }
 }
 
