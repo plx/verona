@@ -247,7 +247,7 @@ see the [settings guide](../crates/verona-hooks/README.md#settings-files).
 
 ## Editing tools by model
 
-By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. Each invocation records the interface sent to the selected model.
+By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. `apply_patch`, `edit` and `multi_edit` all write inserted lines in the file's most common line ending. Each invocation records the interface sent to the selected model.
 
 ```toml
 [editing]
