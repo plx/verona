@@ -4,11 +4,11 @@
 //! Application rechecks the current target and the session's read record before
 //! each mutation. Completed operations survive later errors, as in Codex.
 //!
-//! Every path, and the file it leads to through symbolic links, also goes
-//! through the agent ignore check the other file tools make
-//! ([`IgnoreOptions::refuse_agent_ignored`]). A patch that would add, change,
-//! move or delete an excluded path is refused before any file changes, and the
-//! host's authorization cannot lift that (#745).
+//! Every path also goes through the agent ignore check the other file tools
+//! make ([`IgnoreOptions::refuse_agent_ignored`]), at every hop of its
+//! symbolic-link resolution. A patch that would add, change, move or delete
+//! an excluded path is refused before any file changes, and the host's
+//! authorization cannot lift that (#745).
 
 use std::{
     collections::BTreeSet,

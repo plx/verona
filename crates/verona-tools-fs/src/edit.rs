@@ -30,8 +30,8 @@
 //! left. If any fails, [`apply_edits`] returns the failure and the tools
 //! write nothing.
 //!
-//! Like the write tool, both refuse a path that the agent ignore file
-//! excludes, or one that leads there through a symbolic link (#745).
+//! Like the write tool, both refuse a path when the agent ignore file
+//! excludes any hop of its symbolic-link resolution (#745).
 
 use std::borrow::Cow;
 use std::fmt;
@@ -1930,6 +1930,34 @@ mod tests {
         }
         assert_eq!(ws.get("secrets/key.txt"), b"hunter2\n");
 
+        // A chain of links through an excluded directory, back out to a file
+        // that could otherwise be edited.
+        #[cfg(unix)]
+        {
+            let single = edit(
+                &ws,
+                json!({"path": "chain", "old_string": "started", "new_string": "leaked"}),
+            )
+            .await;
+            let several = multi(
+                &ws,
+                json!({"path": "chain", "edits": [{"old_string": "started", "new_string": "leaked"}]}),
+            )
+            .await;
+            for result in [single, several] {
+                let error = result.unwrap_err();
+                assert!(
+                    error.to_string().starts_with(
+                        "Permission denied: `chain` follows symbolic links through a path a \
+                         .veronaignore file excludes, so the agent may not create, change or \
+                         delete it."
+                    ),
+                    "{error}"
+                );
+            }
+            assert_eq!(ws.get("debug.log"), b"started\n");
+        }
+
         // A `.gitignore` rule does not stop an edit.
         edit(
             &ws,
@@ -1944,6 +1972,21 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ws.get("debug.log"), b"done\n");
+
+        // Nor does a chain of links through allowed paths only.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("debug.log", ws.path("log-link")).unwrap();
+            std::os::unix::fs::symlink("log-link", ws.path("log-chain")).unwrap();
+            ws.read("log-chain").await;
+            edit(
+                &ws,
+                json!({"path": "log-chain", "old_string": "done", "new_string": "linked"}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(ws.get("debug.log"), b"linked\n");
+        }
     }
 
     #[test]

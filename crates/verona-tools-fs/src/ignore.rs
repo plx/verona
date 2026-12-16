@@ -32,9 +32,15 @@
 //! - [`IgnoreOptions::refuse_agent_ignored`] is the one check for tools that
 //!   are handed a path: `read` and `view_image`, `edit`, `multi_edit`,
 //!   `write` and `apply_patch`, and the starting path of `glob`, `list` and
-//!   `grep`. It checks the path as spelled, with `.` and `..` resolved, and
-//!   the file it leads to once symbolic links are followed, as path
-//!   protection does, so a link into an excluded directory is refused too.
+//!   `grep`. It checks every hop of the path's resolution that [`link_hops`]
+//!   reports: the path as spelled, with `.` and `..` resolved, each symbolic
+//!   link on the way, where each one points, and the file the path finally
+//!   leads to. So a link into an excluded directory is refused, and so is a
+//!   chain of links that passes through one on the way back out.
+//!
+//! Path policies are checked at every hop of symbolic-link resolution, not
+//! only at the two ends of a path. [`link_hops`] is the walk for that, and a
+//! new path policy should use it too.
 //!
 //! File checkpoints (`verona-checkpoint`) read the agent ignore file
 //! differently, on purpose: only [`DEFAULT_AGENT_IGNORE_FILE`] at the root of
@@ -49,7 +55,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use ::ignore::{IncrementalIgnore, WalkBuilder};
-use verona_exec::env::{Environment, Roots};
+use verona_exec::env::{Environment, Roots, normalize_lexically};
 use verona_tools::result::ToolError;
 
 /// The default name of the agent-specific ignore file.
@@ -164,22 +170,27 @@ impl IgnoreOptions {
     /// read or change one file make it as soon as they have resolved the
     /// path, so the answer is the same whether or not the file exists.
     /// `path` is the path as [`Environment::resolve`] returns it: absolute,
-    /// with `.` and `..` removed lexically. It is
-    /// refused when the agent ignore file excludes it, or excludes the file
-    /// it leads to once [`Environment::physical_path`] has followed its
-    /// symbolic links. So neither a link into an excluded directory nor a
-    /// spelling through one reaches an excluded file. Each path is checked
-    /// against the rules of the deepest environment root that contains it;
-    /// a path in no root is left to path protection. `is_dir` says whether
-    /// the tool expects a directory, for patterns that end in `/`. `shown`
-    /// names the path in the error, the way the model wrote it.
+    /// with `.` and `..` removed lexically. It is refused when the agent
+    /// ignore file excludes any hop of its resolution, as [`link_hops`]
+    /// reports them: the path as spelled, each symbolic link on the way,
+    /// where each link points, and the file the path finally leads to. So a
+    /// link into an excluded directory, a spelling through one, and a chain
+    /// of links that passes through one on the way back out are all refused.
+    /// A path with more than [`MAX_LINK_HOPS`] links on the way, such as a
+    /// loop, is refused too, since its hops cannot all be checked. Each hop
+    /// is checked against the rules of the deepest environment root that
+    /// contains it; a hop in no root is left to path protection. `is_dir`
+    /// says whether the tool expects a directory, for patterns that end in
+    /// `/`; a hop that the rest of the path goes on below counts as a
+    /// directory. `shown` names the path in the error, the way the model
+    /// wrote it.
     ///
-    /// When the environment cannot say where the path leads, only the path
-    /// as spelled is checked: the tool's own access to the path resolves it
-    /// the same way and fails with that error. An environment without
-    /// [host files](Environment::has_host_files) has no ignore files to
-    /// read, so nothing is refused there. No call is refused when
-    /// [`agent_ignore_file`](Self::agent_ignore_file) is `None`.
+    /// An environment without [host files](Environment::has_host_files) has
+    /// no ignore files to read, so nothing is refused there. No call is
+    /// refused when [`agent_ignore_file`](Self::agent_ignore_file) is `None`.
+    /// Like the rest of the agent ignore file, this is a guardrail for
+    /// Verona's own file tools, not a security boundary: it looks at the
+    /// links as they are when the tool checks the path.
     ///
     /// The refusal does not depend on the permission layer, so no permission
     /// rule, mode or approval lifts it. Only a change to the agent ignore
@@ -221,17 +232,35 @@ impl IgnoreOptions {
         if self.agent_ignore_file.is_none() || !env.has_host_files() {
             return None;
         }
-        let physical = env.physical_path(path).await.ok();
+        let Ok(hops) = link_hops(env, path).await else {
+            return Some(AgentExclusion::TooManyLinks);
+        };
         let options = self.clone();
         let roots = env.roots().clone();
-        let spelled = path.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            if options.agent_ignores(&roots, &spelled, is_dir) {
+            // Several hops can share a path, such as the spelled path and the
+            // end of a path without links, so each is checked once.
+            let mut answers: Vec<(PathBuf, bool, bool)> = Vec::new();
+            let mut excluded = |hop: &Hop| {
+                let is_dir = hop.is_dir(is_dir);
+                if let Some(&(_, _, answer)) = answers
+                    .iter()
+                    .find(|(path, dir, _)| *path == hop.path && *dir == is_dir)
+                {
+                    return answer;
+                }
+                let answer = options.agent_ignores(&roots, &hop.path, is_dir);
+                answers.push((hop.path.clone(), is_dir, answer));
+                answer
+            };
+            // The walk starts with the spelled path and ends where it leads.
+            let (spelled, end) = (hops.first()?, hops.last()?);
+            if excluded(spelled) {
                 Some(AgentExclusion::Path)
-            } else if physical.is_some_and(|physical| {
-                physical != spelled && options.agent_ignores(&roots, &physical, is_dir)
-            }) {
+            } else if excluded(end) {
                 Some(AgentExclusion::Target)
+            } else if hops.iter().any(excluded) {
+                Some(AgentExclusion::Route)
             } else {
                 None
             }
@@ -249,8 +278,8 @@ impl IgnoreOptions {
     /// following symbolic links. A path in no root, or a root itself, is not
     /// excluded. This reads ignore files, so call it off the async runtime;
     /// path-taking tools should call
-    /// [`refuse_agent_ignored`](Self::refuse_agent_ignored), which also
-    /// checks where symbolic links lead.
+    /// [`refuse_agent_ignored`](Self::refuse_agent_ignored), which checks
+    /// every hop of symbolic-link resolution.
     #[must_use]
     pub fn agent_ignores(&self, roots: &Roots, path: &Path, is_dir: bool) -> bool {
         let Some(root) = roots
@@ -329,6 +358,178 @@ impl IgnoreOptions {
     }
 }
 
+/// The most symbolic links [`link_hops`] follows while resolving one path,
+/// the limit Linux sets.
+pub const MAX_LINK_HOPS: usize = 40;
+
+/// Every path that resolving `path` in `env` passes through, following
+/// symbolic links one at a time, as the operating system does.
+///
+/// # Every path policy checks every hop
+///
+/// A policy that decides whether a tool may touch a path checks each hop
+/// this returns, not only the path as spelled and the file it finally leads
+/// to. Otherwise a link to a link inside a place the policy guards, which
+/// leads back out, would take the tool through that place unchecked. The
+/// agent ignore check ([`IgnoreOptions::refuse_agent_ignored`]) is the first
+/// policy that does this. A new path policy should use this walk the same
+/// way, rather than check the two ends. Such a check is a guardrail for
+/// Verona's own tools, not a security boundary: it sees the links as they
+/// are during the walk, and confining what a process reaches is the
+/// sandbox's job.
+///
+/// # The hops
+///
+/// `path` is a path as [`Environment::resolve`] returns it: absolute, with
+/// `.` and `..` removed lexically. The hops are, in order:
+///
+/// 1. The path as spelled ([`HopKind::Spelled`]).
+/// 2. For each symbolic link the walk meets, the link itself
+///    ([`HopKind::Link`]) and where it points ([`HopKind::Target`]): its
+///    target, read relative to the link's directory, with `.` and `..`
+///    resolved lexically. The walk goes on through the target's own
+///    components, so it meets the links within a target in turn, wherever
+///    they are, inside the roots or not.
+/// 3. Where the path finally leads ([`HopKind::Final`]).
+///
+/// The walk starts below the deepest root that holds `path`, taking the root
+/// as the environment reports it. A component that is missing, is a file, or
+/// cannot be read ends the walk, and the rest of the path is appended as
+/// spelled: nothing below it is a link that a file operation could follow.
+/// The hops need not exist, and several can share a path, such as the
+/// spelled path and the end of a path without links.
+///
+/// The environment reads each link with [`Environment::read_link`].
+///
+/// # Errors
+///
+/// Returns [`TooManyLinks`] after [`MAX_LINK_HOPS`] links, for a loop of
+/// links or a chain too long to follow. A policy should refuse such a path,
+/// since it cannot check every hop.
+pub async fn link_hops(env: &dyn Environment, path: &Path) -> Result<Vec<Hop>, TooManyLinks> {
+    let mut hops = vec![Hop {
+        path: path.to_path_buf(),
+        kind: HopKind::Spelled,
+        leads_on: false,
+    }];
+    // `resolved` is the part of the path walked so far, which has no links
+    // in it, and `rest` is the part still to walk.
+    let (mut resolved, mut rest) = env
+        .roots()
+        .iter()
+        .filter_map(|root| Some((root, path.strip_prefix(root).ok()?)))
+        .max_by_key(|(root, _)| root.components().count())
+        .map_or_else(
+            || (PathBuf::new(), path.to_path_buf()),
+            |(root, rest)| (root.to_path_buf(), rest.to_path_buf()),
+        );
+    let mut links = 0;
+    loop {
+        let mut components = rest.components();
+        let Some(component) = components.next() else {
+            break;
+        };
+        let after = components.as_path().to_path_buf();
+        match component {
+            Component::Prefix(_) | Component::RootDir => resolved.push(component),
+            Component::CurDir => {}
+            // `resolved` has no links in it, so its lexical parent is the
+            // real one.
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                let candidate = resolved.join(name);
+                match env.read_link(&candidate).await {
+                    Ok(Some(target)) => {
+                        links += 1;
+                        if links > MAX_LINK_HOPS {
+                            return Err(TooManyLinks);
+                        }
+                        let leads_on = !after.as_os_str().is_empty();
+                        let pointed = normalize_lexically(&resolved.join(&target));
+                        hops.push(Hop {
+                            path: candidate,
+                            kind: HopKind::Link,
+                            leads_on,
+                        });
+                        hops.push(Hop {
+                            path: pointed,
+                            kind: HopKind::Target,
+                            leads_on,
+                        });
+                        rest = if after.as_os_str().is_empty() {
+                            target
+                        } else {
+                            target.join(after)
+                        };
+                        continue;
+                    }
+                    Ok(None) => resolved = candidate,
+                    Err(_) => {
+                        resolved = candidate;
+                        rest = after;
+                        break;
+                    }
+                }
+            }
+        }
+        rest = after;
+    }
+    hops.push(Hop {
+        path: normalize_lexically(&resolved.join(rest)),
+        kind: HopKind::Final,
+        leads_on: false,
+    });
+    Ok(hops)
+}
+
+/// One path that resolving a path passes through, as [`link_hops`] reports
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Hop {
+    /// The path, absolute, with `.` and `..` resolved. It need not exist,
+    /// and it can lie outside the environment's roots.
+    pub path: PathBuf,
+    /// What the path is to the resolution.
+    pub kind: HopKind,
+    /// Whether the resolution goes on below this hop, so that it is a
+    /// directory on the way rather than the end of the path. Only a
+    /// [`HopKind::Link`] or [`HopKind::Target`] hop can be.
+    pub leads_on: bool,
+}
+
+impl Hop {
+    /// Whether to check the hop as a directory, given whether the whole
+    /// path names one. Rules such as gitignore patterns that end in `/` need
+    /// to know.
+    #[must_use]
+    pub const fn is_dir(&self, path_is_dir: bool) -> bool {
+        self.leads_on || path_is_dir
+    }
+}
+
+/// What a [`Hop`] is to the resolution of a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HopKind {
+    /// The path as spelled. It is always the first hop.
+    Spelled,
+    /// A symbolic link the walk met and followed, where the link itself is.
+    Link,
+    /// Where a link points: its target, read relative to the link's
+    /// directory. It follows the link's own hop.
+    Target,
+    /// Where the path leads once every link is followed. It is always the
+    /// last hop.
+    Final,
+}
+
+/// [`link_hops`] gave up after [`MAX_LINK_HOPS`] symbolic links: the path
+/// goes through a loop of links, or a chain too long to follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("too many levels of symbolic links")]
+pub struct TooManyLinks;
+
 /// What a tool wants to do with a path it was handed. It words the refusal
 /// of a path the agent ignore file excludes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -344,9 +545,17 @@ pub enum AgentAccess {
 pub enum AgentExclusion {
     /// The path itself, as spelled, is excluded.
     Path,
-    /// The path is not excluded as spelled, but a symbolic link along it
-    /// leads to a file or directory that is.
+    /// The path is not excluded as spelled, but the file or directory it
+    /// leads to through symbolic links is.
     Target,
+    /// Neither the path as spelled nor the file it leads to is excluded, but
+    /// a hop between them is: a symbolic link on the way, or where one
+    /// points. A link to a link inside an excluded directory, which leads
+    /// back out, is one.
+    Route,
+    /// The path goes through more than [`MAX_LINK_HOPS`] symbolic links, as
+    /// a loop does, so its hops cannot all be checked.
+    TooManyLinks,
 }
 
 /// The error for a path the agent ignore file named `file` excludes.
@@ -357,16 +566,26 @@ fn agent_refusal(
     access: AgentAccess,
     is_dir: bool,
 ) -> ToolError {
+    let verb = match (access, is_dir) {
+        (AgentAccess::Read, false) => "read it",
+        (AgentAccess::Read, true) => "look inside it",
+        (AgentAccess::Write, _) => "create, change or delete it",
+    };
     let what = match exclusion {
         AgentExclusion::Path => format!("`{shown}` is excluded by a {file} file"),
         AgentExclusion::Target => {
             format!("`{shown}` leads, through a symbolic link, to a path a {file} file excludes")
         }
-    };
-    let verb = match (access, is_dir) {
-        (AgentAccess::Read, false) => "read it",
-        (AgentAccess::Read, true) => "look inside it",
-        (AgentAccess::Write, _) => "create, change or delete it",
+        AgentExclusion::Route => {
+            format!("`{shown}` follows symbolic links through a path a {file} file excludes")
+        }
+        AgentExclusion::TooManyLinks => {
+            return ToolError::permission_denied(format!(
+                "`{shown}` goes through more than {MAX_LINK_HOPS} symbolic links, so it cannot be \
+                 checked against {file} and the agent may not {verb}. The links on the way may \
+                 form a loop."
+            ));
+        }
     };
     ToolError::permission_denied(format!(
         "{what}, so the agent may not {verb}. That file asks to keep the agent away from the \
@@ -939,6 +1158,133 @@ mod tests {
             refusal(&options, &env, "door", true, AgentAccess::Read)
                 .await
                 .is_some()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn link_hops_follow_one_link_at_a_time() {
+        use std::os::unix::fs::symlink;
+
+        let repo = sample_repo();
+        // An allowed link to a link inside an excluded directory, which leads
+        // back out to an allowed file.
+        symlink("../README.md", repo.0.join("secrets/out")).expect("link");
+        symlink("secrets/out", repo.0.join("chain")).expect("link");
+        // A relative target is read from the link's own directory.
+        symlink("../secrets", repo.0.join("src/up")).expect("link");
+        let env = LocalEnvironment::new(&repo.0).expect("environment");
+        let root = env.roots().primary().to_path_buf();
+        let hop = |path: &str, kind, leads_on| Hop {
+            path: normalize_lexically(&root.join(path)),
+            kind,
+            leads_on,
+        };
+        let walk = async |path: &str| {
+            link_hops(&env, &env.resolve(Path::new(path)).expect("resolves")).await
+        };
+
+        assert_eq!(
+            walk("chain").await,
+            Ok(vec![
+                hop("chain", HopKind::Spelled, false),
+                hop("chain", HopKind::Link, false),
+                hop("secrets/out", HopKind::Target, false),
+                hop("secrets/out", HopKind::Link, false),
+                hop("README.md", HopKind::Target, false),
+                hop("README.md", HopKind::Final, false),
+            ])
+        );
+        // A link the rest of the path goes on below is a directory on the
+        // way, and a missing file ends the walk.
+        assert_eq!(
+            walk("src/up/missing/new.txt").await,
+            Ok(vec![
+                hop("src/up/missing/new.txt", HopKind::Spelled, false),
+                hop("src/up", HopKind::Link, true),
+                hop("secrets", HopKind::Target, true),
+                hop("secrets/missing/new.txt", HopKind::Final, false),
+            ])
+        );
+        // A path without links has only its two ends.
+        assert_eq!(
+            walk("README.md").await,
+            Ok(vec![
+                hop("README.md", HopKind::Spelled, false),
+                hop("README.md", HopKind::Final, false),
+            ])
+        );
+        assert_eq!(walk(".").await.map(|hops| hops.len()), Ok(2));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refusals_check_every_hop() {
+        use std::os::unix::fs::symlink;
+
+        let repo = sample_repo();
+        // Anchored, so only the file at the root is excluded.
+        repo.write(".veronaignore", "secrets/\n.env\n*.pem\n/notes.txt\n");
+        repo.write("notes.txt", "x\n");
+        repo.write("src/notes.txt", "x\n");
+        let link = |target: &str, name: &str| symlink(target, repo.0.join(name)).expect("link");
+        link("../README.md", "secrets/out");
+        link("secrets/out", "chain");
+        link("README.md", "readme-link");
+        link("readme-link", "allowed-chain");
+        // A relative target is read from the link's own directory. Read from
+        // the root instead, `src/key` would leave the workspace and
+        // `src/notes` would reach the excluded `notes.txt`.
+        link("../secrets/key.txt", "src/key");
+        link("notes.txt", "src/notes");
+        link("loop-b", "loop-a");
+        link("loop-a", "loop-b");
+        // A chain of exactly as many links as the walk follows, and one more.
+        link("README.md", "hop-0");
+        for n in 1..=MAX_LINK_HOPS {
+            link(&format!("hop-{}", n - 1), &format!("hop-{n}"));
+        }
+        let env = LocalEnvironment::new(&repo.0).expect("environment");
+        let options = hermetic();
+
+        let last_allowed = format!("hop-{}", MAX_LINK_HOPS - 1);
+        let too_long = format!("hop-{MAX_LINK_HOPS}");
+        for (path, exclusion) in [
+            ("chain", Some(AgentExclusion::Route)),
+            ("src/key", Some(AgentExclusion::Target)),
+            ("loop-a", Some(AgentExclusion::TooManyLinks)),
+            (too_long.as_str(), Some(AgentExclusion::TooManyLinks)),
+            ("allowed-chain", None),
+            ("src/notes", None),
+            (last_allowed.as_str(), None),
+        ] {
+            let resolved = env.resolve(Path::new(path)).expect("resolves");
+            assert_eq!(
+                options.agent_exclusion(&env, &resolved, false).await,
+                exclusion,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            refusal(&options, &env, "chain", false, AgentAccess::Read)
+                .await
+                .as_deref(),
+            Some(
+                "Permission denied: `chain` follows symbolic links through a path a .veronaignore \
+                 file excludes, so the agent may not read it. That file asks to keep the agent \
+                 away from the path, and no permission rule or approval overrides it. Ask the \
+                 user to change .veronaignore if you need this path."
+            )
+        );
+        assert_eq!(
+            refusal(&options, &env, "loop-a", false, AgentAccess::Write)
+                .await
+                .as_deref(),
+            Some(
+                "Permission denied: `loop-a` goes through more than 40 symbolic links, so it \
+                 cannot be checked against .veronaignore and the agent may not create, change or \
+                 delete it. The links on the way may form a loop."
+            )
         );
     }
 

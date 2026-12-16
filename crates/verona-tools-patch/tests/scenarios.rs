@@ -474,6 +474,56 @@ async fn agent_ignored_paths_are_refused_before_any_change() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_chain_through_an_agent_ignored_directory_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let (dir, env, tracker) = ignore_fixture().await;
+    // Records a read of `name`, a link, as the read tool would.
+    let read = async |name: &str| {
+        let path = env.resolve(Path::new(name)).unwrap();
+        let bytes = env.read(&path).await.unwrap();
+        let modified = env.metadata(&path).await.unwrap().modified;
+        tracker.record_read(&path, FileSnapshot::new(&bytes, modified), ReadRange::Full);
+    };
+    // An allowed link to a link inside the excluded directory, which leads
+    // back out to an allowed file.
+    symlink("../debug.log", dir.path().join("secrets/out")).unwrap();
+    symlink("secrets/out", dir.path().join("chain")).unwrap();
+    read("chain").await;
+    let failure = patch("*** Update File: chain\n@@\n-started\n+leaked")
+        .apply(&env, &tracker, |_, _| true)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.completed, []);
+    assert!(
+        failure.message.starts_with(
+            "Permission denied: `chain` follows symbolic links through a path a .veronaignore \
+             file excludes, so the agent may not create, change or delete it."
+        ),
+        "{}",
+        failure.message
+    );
+    assert_eq!(
+        fs::read(dir.path().join("debug.log")).unwrap(),
+        b"started\n"
+    );
+
+    // A chain of links through allowed paths only is patched.
+    symlink("debug.log", dir.path().join("log-link")).unwrap();
+    symlink("log-link", dir.path().join("log-chain")).unwrap();
+    read("log-chain").await;
+    patch("*** Update File: log-chain\n@@\n-started\n+patched")
+        .apply(&env, &tracker, |_, _| true)
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read(dir.path().join("debug.log")).unwrap(),
+        b"patched\n"
+    );
+}
+
 #[tokio::test]
 async fn the_tool_refuses_agent_ignored_paths_the_host_authorized() {
     use std::sync::Arc;

@@ -607,9 +607,17 @@ The built-in file tools treat a matching path as off limits:
   with `include_ignored` or a `glob` filter that names them, and refuse to
   search an excluded directory.
 
-The tools check the path as written, after resolving `.` and `..`, and the
-file it leads to once symbolic links are followed. A link into an excluded
-directory is refused, and so is a path through one, wherever it leads.
+The tools check the path as written, after resolving `.` and `..`. Then they
+follow its symbolic links one at a time, as the operating system does, and
+check every hop: each link on the way, where each link points (read relative
+to the link's own directory), and the file the path finally leads to. The
+path is refused if any hop is excluded. So a link to an excluded file is
+refused, and so is a path through a link to an excluded directory. A chain of
+links that passes through an excluded directory is refused too, even when it
+leads back out to a file that is not excluded. A path that goes through more
+than 40 links, such as a loop of links, is refused because it cannot be
+checked. The check happens before the tool opens the file, so it does not
+see a link that changes in the meantime.
 
 Nothing in a session lifts the refusal: no permission rule, permission mode
 or approval, and no instruction in the conversation. To give the agent a

@@ -317,6 +317,26 @@ impl Environment for LocalEnvironment {
         self.locate(path).await.map(|(_, real)| real)
     }
 
+    /// Reads the link on the host, wherever it is: see the trait method.
+    async fn read_link(&self, path: &Path) -> EnvResult<Option<PathBuf>> {
+        if !path.is_absolute() {
+            return Err(EnvError::InvalidPath {
+                path: path.to_path_buf(),
+                reason: "reading a link needs an absolute path".to_owned(),
+            });
+        }
+        let fail = |err| EnvError::from_io("read link", path, err);
+        if !tokio::fs::symlink_metadata(path)
+            .await
+            .map_err(fail)?
+            .file_type()
+            .is_symlink()
+        {
+            return Ok(None);
+        }
+        tokio::fs::read_link(path).await.map(Some).map_err(fail)
+    }
+
     async fn remove_file(&self, path: &Path) -> EnvResult<()> {
         let (resolved, _) = self.locate(path).await?;
         let (Some(parent), Some(name)) = (resolved.parent(), resolved.file_name()) else {
@@ -884,6 +904,52 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_link_reports_targets_as_stored_anywhere() {
+        let tmp = TempDir::new();
+        let work = tmp.child("work");
+        let outside = tmp.child("outside");
+        std::fs::write(work.join("file.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink("../outside", work.join("relative")).unwrap();
+        std::os::unix::fs::symlink("/nowhere/at/all", outside.join("absolute")).unwrap();
+        let env = LocalEnvironment::new(&work).unwrap();
+        let work = env.roots().primary().to_path_buf();
+        let outside = std::fs::canonicalize(&outside).unwrap();
+
+        // A link's target comes back unresolved, even outside the roots.
+        assert_eq!(
+            env.read_link(&work.join("relative")).await.unwrap(),
+            Some(PathBuf::from("../outside"))
+        );
+        assert_eq!(
+            env.read_link(&outside.join("absolute")).await.unwrap(),
+            Some(PathBuf::from("/nowhere/at/all"))
+        );
+        // Links above the last component are followed.
+        assert_eq!(
+            env.read_link(&work.join("relative/absolute"))
+                .await
+                .unwrap(),
+            Some(PathBuf::from("/nowhere/at/all"))
+        );
+        // Anything else is not a link.
+        assert_eq!(env.read_link(&work.join("file.txt")).await.unwrap(), None);
+        assert_eq!(env.read_link(&work).await.unwrap(), None);
+        assert!(matches!(
+            env.read_link(&work.join("missing")).await,
+            Err(EnvError::NotFound { .. })
+        ));
+        assert!(matches!(
+            env.read_link(&work.join("file.txt/child")).await,
+            Err(EnvError::NotADirectory { .. })
+        ));
+        assert!(matches!(
+            env.read_link(Path::new("relative")).await,
+            Err(EnvError::InvalidPath { .. })
+        ));
     }
 
     #[cfg(unix)]

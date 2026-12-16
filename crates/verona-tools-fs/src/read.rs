@@ -21,9 +21,10 @@
 //!
 //! A path that the agent ignore file excludes is refused as soon as it is
 //! resolved, through [`IgnoreOptions::refuse_agent_ignored`], so the refusal
-//! does not reveal whether the file exists. The same check covers a symbolic
-//! link that leads to an excluded file. A missing file's suggestions leave
-//! excluded files out (#745).
+//! does not reveal whether the file exists. The same check covers every hop
+//! of symbolic-link resolution, so a link that leads to an excluded file, or
+//! through one, is refused too. A missing file's suggestions leave excluded
+//! files out (#745).
 //!
 //! The tool expects the call's environment to be an
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
@@ -1588,6 +1589,59 @@ mod tests {
         assert!(fx.tool.tracker().is_empty());
         let result = fx.read(json!({"path": "log-link"})).await;
         assert_eq!(result.joined_text(), "1\tstarted");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn link_chains_are_checked_at_every_hop() {
+        use std::os::unix::fs::symlink;
+
+        let fx = with_ignore_files();
+        let link = |target: &str, name: &str| symlink(target, fx.dir.0.join(name)).expect("links");
+        // An allowed link to a link inside an excluded directory, which leads
+        // back out to an allowed file.
+        link("../debug.log", "secrets/out");
+        link("secrets/out", "chain");
+        // A relative target is read from the link's own directory.
+        link("../secrets/key.txt", "src/key");
+        link("loop-b", "loop-a");
+        link("loop-a", "loop-b");
+        // Links through allowed paths only.
+        link("debug.log", "log-link");
+        link("log-link", "log-chain");
+        link("../log-chain", "src/log");
+
+        let result = fx.read(json!({"path": "chain"})).await;
+        assert_eq!(
+            result.joined_text(),
+            "Permission denied: `chain` follows symbolic links through a path a .veronaignore \
+             file excludes, so the agent may not read it. That file asks to keep the agent away \
+             from the path, and no permission rule or approval overrides it. Ask the user to \
+             change .veronaignore if you need this path."
+        );
+        let result = fx.read(json!({"path": "src/key"})).await;
+        assert!(
+            result.joined_text().starts_with(
+                "Permission denied: `src/key` leads, through a symbolic link, to a path a \
+                 .veronaignore file excludes"
+            ),
+            "{}",
+            result.joined_text()
+        );
+        let result = fx.read(json!({"path": "loop-a"})).await;
+        assert!(
+            result.joined_text().starts_with(
+                "Permission denied: `loop-a` goes through more than 40 symbolic links"
+            ),
+            "{}",
+            result.joined_text()
+        );
+        assert!(fx.tool.tracker().is_empty());
+
+        for path in ["log-chain", "src/log"] {
+            let result = fx.read(json!({"path": path})).await;
+            assert_eq!(result.joined_text(), "1\tstarted", "{path}");
+        }
     }
 
     #[tokio::test]

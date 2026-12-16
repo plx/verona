@@ -24,8 +24,8 @@
 //!   line endings is converted to the file's style. A new file is written as
 //!   UTF-8, exactly as given.
 //! - **The agent ignore file is off limits.** A tool refuses to create,
-//!   change or delete a path that the agent ignore file excludes, or one
-//!   that leads there through a symbolic link, with
+//!   change or delete a path when the agent ignore file excludes any hop of
+//!   its symbolic-link resolution, with
 //!   [`IgnoreOptions::refuse_agent_ignored`]. No permission rule or approval
 //!   lifts the refusal (#745).
 //! - **Writes are atomic.** Every write goes through
@@ -588,8 +588,9 @@ pub(crate) mod testing {
         /// Makes the workspace a Git checkout whose `.gitignore` excludes
         /// `debug.log` and whose agent ignore file excludes `secrets/`, with
         /// a file in each, both recorded as read. On Unix it also adds
-        /// `alias`, a link to `secrets/key.txt`, and `door`, a link to
-        /// `secrets`.
+        /// `alias`, a link to `secrets/key.txt`, `door`, a link to
+        /// `secrets`, and `chain`, a link to `secrets/out`, which links back
+        /// out to `debug.log`.
         pub(crate) async fn put_ignore_files(&self) {
             std::fs::create_dir_all(self.path(".git")).unwrap();
             self.put(".gitignore", "*.log\n");
@@ -600,9 +601,13 @@ pub(crate) mod testing {
             self.read("debug.log").await;
             #[cfg(unix)]
             {
-                std::os::unix::fs::symlink("secrets/key.txt", self.path("alias")).unwrap();
-                std::os::unix::fs::symlink("secrets", self.path("door")).unwrap();
+                use std::os::unix::fs::symlink;
+                symlink("secrets/key.txt", self.path("alias")).unwrap();
+                symlink("secrets", self.path("door")).unwrap();
+                symlink("../debug.log", self.path("secrets/out")).unwrap();
+                symlink("secrets/out", self.path("chain")).unwrap();
                 self.read("alias").await;
+                self.read("chain").await;
             }
         }
     }
@@ -876,9 +881,10 @@ mod tests {
         #[cfg(unix)]
         {
             // A link to an excluded file, a path through a link to an
-            // excluded directory, and a dangling link into one.
+            // excluded directory, a dangling link into one, and a chain of
+            // links through one that leads back out.
             std::os::unix::fs::symlink("secrets/ghost.txt", ws.path("ghost")).unwrap();
-            refused.extend(["alias", "door/key.txt", "door/new.txt", "ghost"]);
+            refused.extend(["alias", "door/key.txt", "door/new.txt", "ghost", "chain"]);
         }
         for path in refused {
             let error = write(&ws, path, "leaked\n").await.unwrap_err();
@@ -894,6 +900,7 @@ mod tests {
             );
         }
         assert_eq!(ws.get("secrets/key.txt"), b"hunter2\n");
+        assert_eq!(ws.get("debug.log"), b"started\n");
         for created in ["secrets/new.txt", "secrets/ghost.txt"] {
             assert!(!ws.path(created).exists(), "{created}");
         }
@@ -903,6 +910,16 @@ mod tests {
         assert_eq!(ws.get("debug.log"), b"replaced\n");
         write(&ws, "other.log", "new\n").await.unwrap();
         assert_eq!(ws.get("other.log"), b"new\n");
+
+        // Nor does a chain of links through allowed paths only.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("other.log", ws.path("log-link")).unwrap();
+            std::os::unix::fs::symlink("log-link", ws.path("log-chain")).unwrap();
+            ws.read("log-chain").await;
+            write(&ws, "log-chain", "linked\n").await.unwrap();
+            assert_eq!(ws.get("other.log"), b"linked\n");
+        }
     }
 
     #[test]
