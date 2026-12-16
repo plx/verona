@@ -23,7 +23,7 @@ use crate::resolve::{CredentialResolver, CredentialsConfig, KeySource};
 fn fixture(name: &str) -> (TempDir, CredentialStore, OAuthAccount) {
     let dir = TempDir::new().unwrap();
     let store = CredentialStore::simulated(&StorageLayout::under_home(dir.path()));
-    let account = OAuthAccount::new(&store, name);
+    let account = OAuthAccount::new(&store, name.parse().unwrap());
     (dir, store, account)
 }
 
@@ -114,8 +114,11 @@ async fn browser_pkce_state_callback_and_bearer_resolve_through_a_mock_issuer() 
     let credential = resolver.resolve("service").unwrap();
     assert_eq!(credential.key.expose_secret(), "synthetic-access");
     assert_eq!(credential.source, KeySource::OAuth(account.clone()));
-    assert_eq!(OAuthAccount::names(&store).unwrap(), ["service"]);
-    assert_eq!(store.list().unwrap(), Vec::<String>::new());
+    assert_eq!(
+        OAuthAccount::names(&store).unwrap(),
+        ["service".parse().unwrap()]
+    );
+    assert_eq!(store.list().unwrap(), Vec::<CredentialName>::new());
     assert!(!format!("{account:?} {credential:?}").contains("synthetic-"));
     assert!(account.remove().unwrap());
     assert!(resolver.resolve("service").is_err());
@@ -236,7 +239,7 @@ async fn refresh_is_single_flight_per_account_and_honors_refresh_token_rotation(
         );
         thread::scope(|scope| {
             for _ in 0..12 {
-                let independent = OAuthAccount::new(&store, "account");
+                let independent = OAuthAccount::new(&store, "account".parse().unwrap());
                 scope.spawn(move || {
                     assert_eq!(
                         independent.access_at(90).unwrap().unwrap().expose_secret(),

@@ -27,10 +27,13 @@ are in the [root glossary](../../GLOSSARY.md).
   `<data>/credentials`. Its `Backend` is chosen at the first add and
   recorded in a `backend` file: the OS keychain, or owner-only files on
   headless Linux without Secret Service.
-- **Credential name**: the `&str` a stored credential is filed under: 1 to 120
-  ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit
-  (`check_name`). The resolver uses the registration key. #775 adds
-  `CredentialName`.
+- **Credential name**: `CredentialName`
+  (`crates/verona-credentials/src/keychain.rs`), the name a stored
+  credential or OAuth grant is filed under: 1 to 120 ASCII letters, digits,
+  `.`, `_` or `-`, starting with a letter or digit. The resolver uses the
+  registration key, and skips the store and OAuth steps for a key that is
+  not a valid name. MCP grants and registrations use a BLAKE3 hash
+  (`CredentialName::from_hash`).
 - **Native vault**: a sibling of `credentials` that always uses the OS
   keychain (`CredentialStore::native_vault`): `oauth` for OAuth accounts,
   and `mcp-grants` and `mcp-clients` for MCP servers.

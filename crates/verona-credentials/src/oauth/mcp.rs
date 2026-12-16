@@ -28,7 +28,7 @@ use url::Url;
 
 use super::{OAuthAccount, OAuthClient, OAuthError, http};
 use crate::{
-    keychain::{CredentialStore, StoreError},
+    keychain::{CredentialName, CredentialStore, StoreError},
     secret::ApiKey,
 };
 
@@ -218,11 +218,13 @@ impl TokenStore {
     }
 }
 
-fn key(domain: &'static str, issuer: &str, subject: &str) -> String {
+/// The credential name for an issuer and a subject: a BLAKE3 hash keyed by
+/// `domain`, written as 64 hex digits.
+fn key(domain: &'static str, issuer: &str, subject: &str) -> CredentialName {
     let mut digest = blake3::Hasher::new_derive_key(domain);
     // Frame the tuple so adjacent issuer and resource bytes cannot overlap.
     digest.update(&(issuer.len() as u64).to_be_bytes());
     digest.update(issuer.as_bytes());
     digest.update(subject.as_bytes());
-    digest.finalize().to_hex().to_string()
+    CredentialName::from_hash(&digest.finalize())
 }

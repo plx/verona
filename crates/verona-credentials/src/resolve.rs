@@ -41,7 +41,7 @@ use secrecy::zeroize::Zeroize;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    keychain::{CredentialStore, StoreError},
+    keychain::{CredentialName, CredentialStore, StoreError},
     secret::ApiKey,
 };
 use verona_config::paths::{PathsError, StorageLayout};
@@ -503,6 +503,13 @@ impl<E: EnvSource> CredentialResolver<E> {
             checked.push(source);
         }
 
+        // The store and OAuth steps look the provider up by its id as a
+        // credential name. An id that is not a valid name, such as
+        // `openai/compat`, can have nothing filed under it, so both steps
+        // are skipped and the error lists only the sources checked so far.
+        let Ok(name) = CredentialName::new(provider) else {
+            return Err(not_found(provider, checked));
+        };
         let platform;
         let store = match &self.store {
             StoreLookup::None => return Err(not_found(provider, checked)),
@@ -512,7 +519,7 @@ impl<E: EnvSource> CredentialResolver<E> {
                 &platform
             }
         };
-        if let Some(key) = store.get(provider)?
+        if let Some(key) = store.get(&name)?
             && !key.is_blank()
         {
             return Ok(ResolvedKey {
@@ -521,7 +528,7 @@ impl<E: EnvSource> CredentialResolver<E> {
             });
         }
         checked.push(KeySource::Stored);
-        let account = crate::oauth::OAuthAccount::new(store, provider);
+        let account = crate::oauth::OAuthAccount::new(store, name);
         let token = account.access_token()?;
         let source = KeySource::OAuth(account);
         if let Some(key) = token {

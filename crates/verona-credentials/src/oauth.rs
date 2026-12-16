@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    keychain::{CredentialStore, StoreError},
+    keychain::{CredentialName, CredentialStore, StoreError},
     secret::{ApiKey, ExposeSecret},
 };
 
@@ -142,7 +142,6 @@ impl OAuthClient {
         active: impl Fn() -> bool,
         present: impl FnOnce(&Url) -> Result<(), OAuthError>,
     ) -> Result<(), OAuthError> {
-        crate::keychain::check_name(&account.name)?;
         let tokens = browser::authorize(self, authorization_url, &active, present)?;
         if !active() {
             return Err(OAuthError::Cancelled);
@@ -161,7 +160,6 @@ impl OAuthClient {
         device_url: &str,
         present: impl FnOnce(&Url, &str) -> Result<(), OAuthError>,
     ) -> Result<(), OAuthError> {
-        crate::keychain::check_name(&account.name)?;
         let endpoint = DeviceAuthorizationUrl::from_url(http::endpoint(device_url)?);
         let client = self.base().set_device_authorization_url(endpoint);
         let http = http::Http::new()?;
@@ -191,7 +189,7 @@ impl OAuthClient {
 #[derive(Debug, Clone)]
 pub struct OAuthAccount {
     store: CredentialStore,
-    name: String,
+    name: CredentialName,
 }
 
 impl PartialEq for OAuthAccount {
@@ -204,18 +202,19 @@ impl Eq for OAuthAccount {}
 impl OAuthAccount {
     /// Selects the separate, native-only OAuth namespace belonging to this store.
     #[must_use]
-    pub fn new(store: &CredentialStore, name: impl Into<String>) -> Self {
+    pub fn new(store: &CredentialStore, name: CredentialName) -> Self {
         Self {
             store: store.native_vault("oauth"),
-            name: name.into(),
+            name,
         }
     }
 
     /// Lists OAuth account names without reading token values.
     ///
     /// # Errors
-    /// Reports a keychain metadata or host storage failure.
-    pub fn names(store: &CredentialStore) -> Result<Vec<String>, OAuthError> {
+    /// Reports a keychain metadata or host storage failure, or a stored name
+    /// that is not a valid [`CredentialName`].
+    pub fn names(store: &CredentialStore) -> Result<Vec<CredentialName>, OAuthError> {
         Ok(store.native_vault("oauth").list()?)
     }
 

@@ -97,3 +97,36 @@ fn headless_cli_stores_resolves_lists_and_removes_a_synthetic_key() {
     assert!(list.status.success());
     assert_eq!(text(&list), "");
 }
+
+#[test]
+fn an_invalid_credential_name_is_a_usage_error_before_any_storage_is_touched() {
+    let home = TempDir::new().unwrap();
+    let rule = "use a credential name of 1–120 ASCII letters, digits, dots, underscores or \
+                hyphens, starting with a letter or digit";
+    for args in [
+        &["credentials", "add", "openai/compat"][..],
+        &["credentials", "remove", ".hidden"],
+        &[
+            "credentials",
+            "login",
+            "two words",
+            "--client-id",
+            "client",
+            "--token-url",
+            "https://auth.example.test/token",
+            "--device-url",
+            "https://auth.example.test/device",
+        ],
+    ] {
+        let output = command(&home).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {}", text(&output));
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(rule), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!("'{}'", args[2])),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(!home.path().join("data").exists());
+}

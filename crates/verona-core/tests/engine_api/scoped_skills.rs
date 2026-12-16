@@ -188,6 +188,72 @@ async fn a_denied_missing_or_already_loaded_skill_never_opens_an_attempt() {
     }
 }
 
+/// `guide` in full-width compatibility characters, which NFKC maps to ASCII.
+const WIDE_GUIDE: &str = "\u{ff47}\u{ff55}\u{ff49}\u{ff44}\u{ff45}";
+
+#[tokio::test]
+async fn an_equivalent_skill_name_loads_the_installed_skill_and_an_invalid_one_is_refused() {
+    for (case, tool, name) in [
+        ("plain", "load_skill", WIDE_GUIDE),
+        ("scoped", "scope_enter", WIDE_GUIDE),
+        ("plain invalid", "load_skill", "Guide"),
+        ("scoped invalid", "scope_enter", "Guide"),
+    ] {
+        let f = Fixture::new();
+        let skills = install(&f, 0);
+        let call = if tool == "load_skill" {
+            Turn::new().tool_call("open", "load_skill", json!({ "name": name }))
+        } else {
+            enter(name)
+        };
+        let valid = name == WIDE_GUIDE;
+        let scoped = valid && tool == "scope_enter";
+        let mut script = Script::new().turn(call);
+        if scoped {
+            script = script.turn(finish());
+        }
+        let provider = ScriptedProvider::new(script.turn(Turn::new().text("Done.")));
+        let engine = f
+            .builder_with_catalog(provider.clone(), true, &[], Some(&skills))
+            .permissions(permissions())
+            .interactive_approvals()
+            .build();
+        let handle = engine.open(start()).unwrap();
+        handle.submit(message(&handle)).await.unwrap();
+        if scoped {
+            approve_lifecycle(&handle, &["scope_enter", "scope_finish"]).await;
+        }
+        tokio::time::timeout(Duration::from_secs(10), handle.wait_idle())
+            .await
+            .expect("the run settles without another approval")
+            .unwrap();
+        provider.assert_finished();
+        let sent = provider.canonical_requests();
+        assert_eq!(results(&sent[1], "open"), [!valid], "{case}");
+        assert_eq!(
+            Matcher::contains_text(MARKER).matches(&sent[1]),
+            valid,
+            "{case}"
+        );
+        assert_eq!(
+            Matcher::contains_text("invalid skill name: use lowercase letters").matches(&sent[1]),
+            !valid,
+            "{case}"
+        );
+        let state = handle.reader().state().unwrap();
+        assert_eq!(
+            state.attempts.attempts().count(),
+            usize::from(scoped),
+            "{case}"
+        );
+        assert_eq!(
+            capability::active(state.context.head().unwrap()).len(),
+            usize::from(valid && !scoped),
+            "{case}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_second_opening_in_the_same_response_stays_outside_the_first_scope() {
     let f = Fixture::new();

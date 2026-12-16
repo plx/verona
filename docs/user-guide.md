@@ -247,7 +247,7 @@ The engine records a warning at 80% of each limit, rounded down. Time warnings a
 
 ## Activate an installed skill
 
-The model can call `load_skill` with a skill's exact name. Verona appends its frozen manual once to the current region and reports the package directory. A repeated activation in the same live context reuses the manual. Closing the region removes its loads. When several skills are requested in one response, the engine settles their native tool results before presenting their manuals.
+The model can call `load_skill` with a skill's name. Verona normalizes the name to Unicode NFKC, as it does each manifest's name, so a name that differs only in its normalization form loads the same skill; a name that breaks the naming rules is an invalid argument. Verona appends its frozen manual once to the current region and reports the package directory. A repeated activation in the same live context reuses the manual. Closing the region removes its loads. When several skills are requested in one response, the engine settles their native tool results before presenting their manuals.
 
 Use the ordinary `read` tool with a path such as `skill://guide/references/checklist.md` to read a file relative to an active package. Verona resolves the physical file within the frozen package and applies the environment's normal read permissions. Run a bundled script using its recorded package directory and the usual `shell` tool. By default activation grants no file or shell permissions. A host can [preapprove specific skill allowances](configuration.md#skill-allowances) for the lifetime of the activation. [Installed skill activation](../crates/verona-skills/README.md#activation-and-bundled-files)
 

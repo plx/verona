@@ -183,7 +183,7 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
         );
         assert!(reopened.access_token(&other_issuer).unwrap().is_none());
         assert!(reopened.access_token(&other_resource).unwrap().is_none());
-        assert_eq!(OAuthAccount::names(&native).unwrap(), Vec::<String>::new());
+        assert_eq!(OAuthAccount::names(&native).unwrap(), []);
         assert!(matches!(
             store.sign_in(&other_issuer, &server, &client, &[], |_| panic!(
                 "wrong issuer"

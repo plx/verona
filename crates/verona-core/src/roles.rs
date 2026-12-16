@@ -691,7 +691,10 @@ mod tests {
 
         let home = tempfile::tempdir().expect("isolated home");
         let layout = verona_config::paths::StorageLayout::under_home(home.path());
-        let account = OAuthAccount::new(&CredentialStore::new(&layout), "alpha");
+        let account = OAuthAccount::new(
+            &CredentialStore::new(&layout),
+            "alpha".parse().expect("valid credential name"),
+        );
         let mut run = harness(&configured(&["alpha"]));
         let id = ProviderId::from("alpha");
         run.agent.providers.register_resolved(
