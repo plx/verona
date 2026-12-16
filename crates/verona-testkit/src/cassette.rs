@@ -67,6 +67,8 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use verona_provider::http::{HttpClient, HttpConfig, HttpError};
 
+use crate::env;
+
 /// The cassette format version this module reads and writes.
 pub const CASSETTE_VERSION: u32 = 1;
 
@@ -75,11 +77,13 @@ pub const REDACTED: &str = "[REDACTED]";
 
 /// The environment variable that switches [`CassetteSession`] to recording.
 ///
-/// Any value other than empty, `0`, `false`, `no` or `off` records.
+/// It is read with [`env::flag`]: any value other than empty, `0`, `false`,
+/// `no` or `off` records.
 pub const RECORD_ENV: &str = "VERONA_RECORD";
 
-/// The environment variable CI systems set. When it is set to anything other
-/// than empty, `0`, `false`, `no` or `off`, recording is refused.
+/// The environment variable CI systems set. It is read with [`env::flag`]:
+/// when it is set to anything other than empty, `0`, `false`, `no` or `off`,
+/// recording is refused.
 pub const CI_ENV: &str = "CI";
 
 /// A header the cassette servers add to responses they make up themselves,
@@ -641,39 +645,30 @@ impl Mode {
     ///
     /// [`CassetteError::RecordingInCi`] when recording is asked for and
     /// [`CI_ENV`] is set.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test harness's switches: VERONA_RECORD asks to record and CI forbids it"
-    )]
     pub fn from_env() -> Result<Self, CassetteError> {
-        Self::resolve(
-            std::env::var(RECORD_ENV).ok().as_deref(),
-            std::env::var(CI_ENV).ok().as_deref(),
-        )
+        Self::from_switches(env::flag(RECORD_ENV), env::flag(CI_ENV))
     }
 
-    /// The mode for the given values of [`RECORD_ENV`] and [`CI_ENV`].
+    /// The mode for the given values of [`RECORD_ENV`] and [`CI_ENV`], `None`
+    /// for a variable that is unset. Each is read as [`env::flag`] reads it.
     ///
     /// # Errors
     ///
     /// [`CassetteError::RecordingInCi`] when `record` and `ci` are both set.
     pub fn resolve(record: Option<&str>, ci: Option<&str>) -> Result<Self, CassetteError> {
-        if !is_set(record) {
+        Self::from_switches(env::is_on(record), env::is_on(ci))
+    }
+
+    /// The mode for the given states of the two switches.
+    fn from_switches(record: bool, ci: bool) -> Result<Self, CassetteError> {
+        if !record {
             Ok(Self::Replay)
-        } else if is_set(ci) {
+        } else if ci {
             Err(CassetteError::RecordingInCi)
         } else {
             Ok(Self::Record)
         }
     }
-}
-
-/// Whether a flag variable is set to something other than a "no" value.
-fn is_set(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        let value = value.trim().to_ascii_lowercase();
-        !matches!(value.as_str(), "" | "0" | "false" | "no" | "off")
-    })
 }
 
 /// An error from loading, saving, recording or replaying a cassette.
@@ -1292,10 +1287,6 @@ impl CassetteSession {
     /// set, the errors of [`Cassette::load`] when replaying, and
     /// [`CassetteError::Server`] or [`CassetteError::Client`] if the server
     /// or client cannot start.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test harness refuses to record when CI is set"
-    )]
     pub async fn start_with_mode(
         mode: Mode,
         path: impl AsRef<Path>,
@@ -1309,7 +1300,7 @@ impl CassetteSession {
                 Ok(Self::Replay(ReplayServer::start(cassette, &config).await?))
             }
             Mode::Record => {
-                if is_set(std::env::var(CI_ENV).ok().as_deref()) {
+                if env::flag(CI_ENV) {
                     return Err(CassetteError::RecordingInCi);
                 }
                 let client =
