@@ -9,6 +9,7 @@ use std::{
 };
 use verona_commands::{
     claude::Sources,
+    command::CommandName,
     registry::{CommandInfo, Invocation, Registry, Source, discover_local},
 };
 use verona_config::paths::StorageLayout;
@@ -37,7 +38,8 @@ enum Action {
     /// Invoke a command and print its help, rendered template, or MCP messages.
     Invoke {
         /// Slash command name (with or without the slash).
-        name: String,
+        #[arg(value_parser = CommandName::from_typed)]
+        name: CommandName,
         /// Arguments passed in the given order. Use -- before option-like values.
         arguments: Vec<String>,
     },
@@ -57,8 +59,11 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            let result =
-                runtime.block_on(registry.invoke(name, arguments, &arguments.join(" ")))?;
+            let result = runtime.block_on(registry.invoke(
+                name.as_str(),
+                arguments,
+                &arguments.join(" "),
+            ))?;
             if args.json {
                 serde_json::to_writer(&mut *out, &result)?;
                 writeln!(out)?;

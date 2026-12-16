@@ -7,8 +7,8 @@ pub(crate) use arguments::Arguments;
 pub use discovery::{Report, Warning, discover_agents, discover_commands};
 
 use crate::{
-    agent::{self, Agent, ModelPin},
-    command::{self, Command, definition_name, frontmatter},
+    agent::{self, Agent, AgentName, ModelPin},
+    command::{self, Command, CommandName, definition_name, frontmatter},
 };
 use serde_json::Value;
 use std::{
@@ -120,7 +120,7 @@ fn unsupported(fields: &Header, restricted: &[&str]) -> Result<BTreeSet<String>,
     }
 }
 
-fn command_name(relative: &Path) -> Result<String, Error> {
+fn command_name(relative: &Path) -> Result<CommandName, Error> {
     let mut parts = Vec::new();
     for component in relative.parent().into_iter().flat_map(Path::components) {
         let Component::Normal(s) = component else {
@@ -132,12 +132,12 @@ fn command_name(relative: &Path) -> Result<String, Error> {
         }
         parts.push(s);
     }
-    let leaf = definition_name(relative)?;
-    if leaf.contains(':') {
+    let leaf: CommandName = definition_name(relative)?;
+    if leaf.as_str().contains(':') {
         return Err(command::Error::Name.into());
     }
-    parts.push(leaf);
-    Ok(parts.join(":"))
+    parts.push(leaf.as_str());
+    CommandName::new(parts.join(":")).map_err(|_| command::Error::Name.into())
 }
 
 /// Reads a file relative to a Claude `commands/` directory. Subdirectories
@@ -234,15 +234,18 @@ pub fn command(
 ///
 /// Reports missing required fields, unresolvable model names, or an unrepresentable restriction.
 pub fn agent(path: &Path, source: &str, sources: &Sources) -> Result<Imported<Agent>, Error> {
-    let filename = definition_name(path)?;
+    // The file's stem names the template; it follows the agent name rule.
+    let filename: AgentName = definition_name(path)?;
     let (mut fields, body) = header(source)?;
     let name = string(&mut fields, "name")?.ok_or(Error::Field("name"))?;
+    // Claude's own rule for a declared name is stricter than AgentName's.
     if !name
         .bytes()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
     {
         return Err(Error::Field("name"));
     }
+    let name = AgentName::new(name).map_err(|_| Error::Field("name"))?;
     let description = string(&mut fields, "description")?.ok_or(Error::Field("description"))?;
     let model = string(&mut fields, "model")?;
     let allow = list(&mut fields, "tools")?;

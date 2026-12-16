@@ -244,7 +244,7 @@ impl Group {
             revision: settings.revision.clone(),
             model: self.dataset.model.clone(),
             split: Split::Development,
-            policies: vec![settings.policy()?],
+            policies: vec![settings.policy()],
             cases: vec![],
         };
         let mut observations = BTreeMap::new();

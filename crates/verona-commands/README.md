@@ -1,6 +1,6 @@
 # Slash command definitions
 
-Put a Markdown file in the project's `.verona/commands/` directory or the Verona user configuration's `commands/` directory. Its filename supplies the slash command name. For example, `review.md` defines `/review`.
+Put a Markdown file in the project's `.verona/commands/` directory or the Verona user configuration's `commands/` directory. Its filename supplies the slash command name. For example, `review.md` defines `/review`. A command name is not empty and has no `/`, `\` or whitespace (`CommandName`), and a user may type it with or without one leading slash.
 
 ```markdown
 ---
@@ -26,7 +26,7 @@ The remaining fields are optional. `capabilities` specifies capability names to 
 
 ## Named child agent profiles
 
-Put a profile in `.verona/agents/<name>.md` or your Verona user config's `agents/<name>.md`. The body is the child's prompt. For example, `reviewer.md` can contain:
+Put a profile in `.verona/agents/<name>.md` or your Verona user config's `agents/<name>.md`. The name follows the command name rule (`AgentName`). The body is the child's prompt. For example, `reviewer.md` can contain:
 
 ```markdown
 ---

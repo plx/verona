@@ -8,7 +8,7 @@ mod pack;
 mod tests;
 
 use super::{Error, EvidenceKind, Input, RUBRIC_VERSION, Restriction, Route, Source};
-use crate::{answer::DecisionAnswer, question::DecisionQuestion};
+use crate::{answer::DecisionAnswer, mode::Threshold, question::DecisionQuestion};
 pub use pack::Axis;
 use serde::{Deserialize, Serialize};
 
@@ -37,14 +37,59 @@ enum Pack {
     Development,
 }
 
+/// The two independent, inclusive cutoffs a [`Policy`] applies to each
+/// answer. Naming the fields keeps the two from being swapped.
+///
+/// It serializes as the two-element array `[probability, confidence]`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(from = "(Threshold, Threshold)", into = "(Threshold, Threshold)")]
+pub struct Cutoffs {
+    /// The least probability of an answer's top option.
+    pub probability: Threshold,
+    /// The least confidence of an answer.
+    pub confidence: Threshold,
+}
+
+impl Cutoffs {
+    /// The initial, unfitted cutoffs: 0.9 top probability and 0.8
+    /// confidence.
+    pub const INITIAL: Self = Self {
+        probability: initial(0.9),
+        confidence: initial(0.8),
+    };
+}
+
+/// A threshold for [`Cutoffs::INITIAL`]. An invalid value would be a compile
+/// error, because the constant is evaluated when the crate is compiled.
+const fn initial(value: f64) -> Threshold {
+    match Threshold::new(value) {
+        Ok(threshold) => threshold,
+        Err(_) => panic!("an initial cutoff is between 0 and 1"),
+    }
+}
+
+impl From<(Threshold, Threshold)> for Cutoffs {
+    fn from((probability, confidence): (Threshold, Threshold)) -> Self {
+        Self {
+            probability,
+            confidence,
+        }
+    }
+}
+
+impl From<Cutoffs> for (Threshold, Threshold) {
+    fn from(cutoffs: Cutoffs) -> Self {
+        (cutoffs.probability, cutoffs.confidence)
+    }
+}
+
 /// Fixed question and composition revisions with two independent thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Config", into = "Config")]
 pub struct Policy {
     pack: Pack,
     strategy: Strategy,
-    min_probability: f64,
-    min_confidence: f64,
+    cutoffs: Cutoffs,
 }
 
 // Canonical decimal strings preserve the cutoff across JSON readers, including
@@ -69,8 +114,8 @@ impl From<Policy> for Config {
             .into(),
             composition: COMPOSITION_VERSION.into(),
             strategy: p.strategy,
-            min_probability: p.min_probability.to_string(),
-            min_confidence: p.min_confidence.to_string(),
+            min_probability: p.cutoffs.probability.value().to_string(),
+            min_confidence: p.cutoffs.confidence.value().to_string(),
         }
     }
 }
@@ -88,12 +133,17 @@ impl TryFrom<Config> for Policy {
             _ => return Err(Error::Invalid("policy version or strategy")),
         };
         let parse = |s: &str| {
-            s.parse::<f64>()
+            let value = s
+                .parse::<f64>()
                 .ok()
                 .filter(|v| v.to_string() == s)
-                .ok_or(Error::Invalid("noncanonical threshold"))
+                .ok_or(Error::Invalid("noncanonical threshold"))?;
+            Threshold::new(value).map_err(|_| Error::Invalid("policy threshold"))
         };
-        policy.with_thresholds(parse(&c.min_probability)?, parse(&c.min_confidence)?)
+        Ok(policy.with_thresholds(Cutoffs {
+            probability: parse(&c.min_probability)?,
+            confidence: parse(&c.min_confidence)?,
+        }))
     }
 }
 
@@ -142,14 +192,14 @@ pub struct Assessment {
 }
 
 impl Policy {
-    /// Initial, unfitted cutoffs of 0.9 top probability and 0.8 confidence.
+    /// Initial, unfitted cutoffs of 0.9 top probability and 0.8 confidence
+    /// ([`Cutoffs::INITIAL`]).
     #[must_use]
     pub const fn new(strategy: Strategy) -> Self {
         Self {
             pack: Pack::Original,
             strategy,
-            min_probability: 0.9,
-            min_confidence: 0.8,
+            cutoffs: Cutoffs::INITIAL,
         }
     }
 
@@ -168,19 +218,15 @@ impl Policy {
     }
 
     /// Select independent inclusive cutoffs for an offline comparison.
-    ///
-    /// # Errors
-    ///
-    /// Both must be finite probabilities in the closed interval from zero to one.
-    pub fn with_thresholds(self, min_probability: f64, min_confidence: f64) -> Result<Self, Error> {
-        if !(0.0..=1.0).contains(&min_probability) || !(0.0..=1.0).contains(&min_confidence) {
-            return Err(Error::Invalid("policy threshold"));
-        }
-        Ok(Self {
-            min_probability,
-            min_confidence,
-            ..self
-        })
+    #[must_use]
+    pub const fn with_thresholds(self, cutoffs: Cutoffs) -> Self {
+        Self { cutoffs, ..self }
+    }
+
+    /// The cutoffs this configuration applies to each answer.
+    #[must_use]
+    pub const fn cutoffs(&self) -> Cutoffs {
+        self.cutoffs
     }
 
     /// Request strategy used by this configuration.
@@ -268,8 +314,8 @@ impl Policy {
             .probabilities()
             .iter()
             .any(|p| p.option != answer.top() && top - p.probability <= 1e-9);
-        let low_probability = top < self.min_probability;
-        let low_confidence = answer.confidence() < self.min_confidence;
+        let low_probability = !self.cutoffs.probability.admits(top);
+        let low_confidence = !self.cutoffs.confidence.admits(answer.confidence());
         if tie {
             reasons.push(Reason::Tie(axis));
         }

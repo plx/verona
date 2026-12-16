@@ -19,9 +19,11 @@ use serde::{Deserialize, Serialize};
 use verona_decision::{
     eval::{
         Corpus, Split,
+        policy::Cutoffs,
         run::{Job, Plan, Status},
         score::report,
     },
+    mode::Threshold,
     subq::MODEL,
 };
 use verona_provider::adapter::CancelToken;
@@ -87,10 +89,10 @@ pub(crate) struct Args {
     timeout_ms: u64,
     /// Offline development or calibration sweep, together with --min-confidence.
     #[arg(long, requires = "min_confidence")]
-    min_probability: Option<f64>,
+    min_probability: Option<Threshold>,
     /// Offline confidence cutoff, together with --min-probability.
     #[arg(long, requires = "min_probability")]
-    min_confidence: Option<f64>,
+    min_confidence: Option<Threshold>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -106,6 +108,17 @@ struct Limits {
 }
 
 impl Args {
+    /// The exploratory cutoffs, when both flags are given. clap requires
+    /// each flag with the other.
+    fn sweep(&self) -> Option<Cutoffs> {
+        self.min_probability
+            .zip(self.min_confidence)
+            .map(|(probability, confidence)| Cutoffs {
+                probability,
+                confidence,
+            })
+    }
+
     fn limits(&self, plan: &Plan) -> Result<Limits> {
         let live = self.mode == Mode::Live;
         if live {
@@ -156,7 +169,7 @@ impl Limits {
 pub(crate) fn run(args: &Args, out: &mut impl Write) -> Result<Exit> {
     let corpus: Corpus = serde_json::from_reader(BufReader::new(File::open(&args.corpus)?))?;
     let plan: Plan = serde_json::from_reader(BufReader::new(File::open(&args.plan)?))?;
-    let sweep = args.min_probability.zip(args.min_confidence);
+    let sweep = args.sweep();
     ensure!(
         sweep.is_none() || (args.mode == Mode::Replay && plan.split != Split::Holdout),
         "threshold sweeps require development or calibration replay"

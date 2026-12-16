@@ -15,7 +15,7 @@ use tokio::task::{JoinError, JoinSet};
 use verona_decision::{
     eval::{
         Input, Sample, Source as EvidenceSource,
-        policy::{Policy, QUESTION_VERSION, Strategy},
+        policy::{Cutoffs, Policy, QUESTION_VERSION, Strategy},
         run::{Observation, Status},
     },
     mode::{DecisionMode, DecisionPointKey, DecisionPolicy, Threshold},
@@ -34,7 +34,7 @@ use crate::r#loop::AgentLoop;
 pub use export::{Dataset, Evaluation, Sampling, export};
 pub(crate) use packet::Proposal;
 
-const KEY: &str = super::APPROVAL_ASSESSMENT;
+const KEY: DecisionPointKey = super::APPROVAL_ASSESSMENT;
 
 /// Provenance and corpus version for a native pre-approval export.
 pub const SOURCE: &str = "verona.shadow.v1";
@@ -61,9 +61,11 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn policy(&self) -> Result<Policy, Error> {
-        Ok(Policy::new(Strategy::Direct)
-            .with_thresholds(self.min_probability.value(), self.min_confidence.value())?)
+    fn policy(&self) -> Policy {
+        Policy::new(Strategy::Direct).with_thresholds(Cutoffs {
+            probability: self.min_probability,
+            confidence: self.min_confidence,
+        })
     }
 }
 
@@ -89,12 +91,12 @@ impl Config {
             || settings.revision.trim() != settings.revision
             || backend.name().trim() != backend.name()
         {
-            return Err(Error::Configuration(KEY.into()));
+            return Err(Error::Configuration(KEY.to_string()));
         }
         let point = Point {
             purpose: super::Purpose::ApprovalAssessment,
             policy_id: PolicyId::new("approval.shadow", 1)
-                .map_err(|_| Error::Configuration(KEY.into()))?,
+                .map_err(|_| Error::Configuration(KEY.to_string()))?,
             policy: DecisionPolicy::new(DecisionMode::Assist, settings.min_confidence),
             backend: backend.name().into(),
             role: None,
@@ -103,8 +105,7 @@ impl Config {
             timeout_ms: settings.timeout_ms,
             shadow: true,
         };
-        let key = DecisionPointKey::new(KEY).map_err(|_| Error::Configuration(KEY.into()))?;
-        let registry = Registry::new(BTreeMap::from([(key, point)]), [backend])?;
+        let registry = Registry::new(BTreeMap::from([(KEY, point)]), [backend])?;
         Ok(Self { settings, registry })
     }
 
@@ -216,10 +217,10 @@ impl Queue {
             input,
             skipped,
         };
-        let question = settings.policy()?.questions().remove(0);
+        let question = settings.policy().questions().remove(0);
         let prepared = self.config.registry.prepare_for(
             session,
-            KEY,
+            &KEY,
             &subject,
             question,
             Some(Box::new(capture)),

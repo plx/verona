@@ -138,10 +138,14 @@ async fn prompts_have_named_arguments_and_keep_order_and_media_in_the_command_re
         commands
             .register_mcp("docs", server.list_prompts().await.unwrap(), server.clone())
             .unwrap();
-        assert!(commands.list().any(|cmd| cmd.name == "mcp__docs__overview"));
+        assert!(
+            commands
+                .list()
+                .any(|cmd| cmd.name.as_str() == "mcp__docs__overview")
+        );
         let cmd = commands
             .list()
-            .find(|cmd| cmd.name == "mcp__docs__review")
+            .find(|cmd| cmd.name.as_str() == "mcp__docs__review")
             .unwrap();
         assert_eq!(cmd.argument_hint.as_deref(), Some("<topic> [format]"));
         assert_eq!(cmd.description, "Review notes");

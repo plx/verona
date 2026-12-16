@@ -540,8 +540,10 @@ Snap use `Backend::Snap` to keep sanitized wire evidence in addition to
 the normalized answers. A remote backend receives the retained state and
 question, so only enable one for data the provider may process.
 
-Call `Registry::consult` with a session, point name, subject, typed question
-and cancellation token. The engine snapshots the proposed action, selected
+Call `Registry::consult` with a session, a `DecisionPointKey`, subject, typed
+question and cancellation token. Build the key from the point's name with
+`DecisionPointKey::new`, or with `DecisionPointKey::from_static` for a name
+fixed in code, such as the reserved `APPROVAL_ASSESSMENT`. The engine snapshots the proposed action, selected
 context, policy and control identities before querying. The cap counts
 section body characters. The default is 12,000. The deadline covers queue
 and service time. For background work, prepare with the session writer,

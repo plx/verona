@@ -73,14 +73,21 @@ async fn plain_expansion_replays_once_and_invalid_invocations_leave_the_session_
         .build();
     let handle = engine.open(start()).unwrap();
     let before = handle.reader().head().unwrap();
-    for (name, grants, message) in [
+    for (index, (name, grants, message)) in [
         ("missing", vec![], "unknown command capability"),
         ("plain", vec!["change"], "did not request"),
         ("unavailable", vec!["unavailable"], "is unavailable"),
-        ("unknown", vec![], "unknown local command"),
-    ] {
+        ("unknown", vec![], "unknown local command /unknown"),
+        ("/unknown", vec![], "unknown local command /unknown"),
+        // Only one leading slash is optional, so the second makes the name invalid.
+        ("//plain", vec![], r#"invalid command name "//plain""#),
+        ("two words", vec![], "invalid command name"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let err = handle
-            .submit(invoke(&handle, name, name, &grants))
+            .submit(invoke(&handle, &format!("rejected-{index}"), name, &grants))
             .await
             .unwrap_err();
         assert!(err.error.message.contains(message), "{err:?}");

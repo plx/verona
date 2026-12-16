@@ -34,8 +34,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `DecisionPointKey` and `Threshold` validate; `eval` thresholds are raw
-  `f64` until #775, and `DecisionUsage.cost_usd` is `f64` until #787.
+- `DecisionPointKey`, `Threshold` and `eval::policy::Cutoffs` validate.
+  Name a key fixed in code with `DecisionPointKey::from_static`.
+  `DecisionUsage.cost_usd` is `f64` until #787.
 
 ## Tests
 
