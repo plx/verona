@@ -935,8 +935,11 @@ verona run --otel-traces-endpoint http://127.0.0.1:4318/v1/traces "Review this c
 ```
 
 Export is off by default. Environment variables alone do not enable it.
-The URL must omit credentials, query and fragment. The OpenTelemetry SDK
-supports collector headers through `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
+The URL must omit credentials, query and fragment. Verona checks the URL
+when it parses the command line and exits with status 2 if the URL is
+invalid. The error names the flag and the rule but not the URL. The
+OpenTelemetry SDK supports collector headers through
+`OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
 The flag also applies to a session writer started by `sessions resume` or
 `serve`. Offline inspection never exports. Restarting a writer begins a
 new trace for the same conversation ID. Already recorded calls stay in
