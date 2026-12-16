@@ -9,7 +9,7 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
-use crate::manager::{Error, Manager};
+use crate::manager::{Manager, ManagerError};
 use crate::registry::Registry;
 
 /// How a host exposes new diagnostics after an edit.
@@ -99,7 +99,7 @@ impl EditDiagnostics {
     pub fn new(
         registry: Registry,
         roots: impl IntoIterator<Item = PathBuf>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ManagerError> {
         let settings = registry.diagnostics;
         let manager = Manager::new(registry, roots)?.with_timeout(settings.deadline());
         Ok(Self { manager, settings })

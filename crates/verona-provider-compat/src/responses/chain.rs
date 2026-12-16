@@ -20,7 +20,7 @@ use verona_provider::{
 use verona_provider_openai::{client::ClientError, stream::StreamDecoder};
 
 use super::{
-    Error, OpenResponsesClient, Profile,
+    OpenResponsesClient, OpenResponsesError, Profile,
     prepare::{self, Material, Prefix},
     unsupported,
 };
@@ -58,11 +58,15 @@ impl OpenResponsesClient {
         &self,
         model: impl Into<ModelId>,
         credentials: Credentials,
-    ) -> Result<Conversation, Error> {
+    ) -> Result<Conversation, OpenResponsesError> {
         let model = model.into();
-        let profile = self.models.get(&model).copied().ok_or(Error::Model)?;
+        let profile = self
+            .models
+            .get(&model)
+            .copied()
+            .ok_or(OpenResponsesError::Model)?;
         if model.as_str().trim().is_empty() || !(profile.websocket || profile.compact) {
-            return Err(Error::Model);
+            return Err(OpenResponsesError::Model);
         }
         let config = self.http.config();
         let http = HttpClient::single_request(config.clone())

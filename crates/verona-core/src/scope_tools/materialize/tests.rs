@@ -142,6 +142,10 @@ fn open_scope(s: &mut Session, group: Option<ProtocolGroupId>) -> AttemptId {
     id
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn close_scope(
     s: &mut Session,
     attempt_id: AttemptId,
@@ -626,6 +630,10 @@ fn round(s: &mut Session, name: &str) -> [EntryId; 2] {
     ids
 }
 
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn fold_trace(
     s: &mut Session,
     after: EntryId,

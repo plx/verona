@@ -279,10 +279,10 @@ impl Materialize for StoreMaterializer<'_> {
         &self,
         entry: &ContextEntry,
         action: CapabilityAction,
-        reference: &ObjectRef,
+        capability_ref: &ObjectRef,
     ) -> Result<Option<Item>, MaterializeError> {
         Ok(self
-            .capability_item(entry, action, reference)?
+            .capability_item(entry, action, capability_ref)?
             .map(|request| request.item))
     }
 
@@ -298,9 +298,9 @@ impl Materialize for StoreMaterializer<'_> {
     fn content(
         &self,
         _entry: &ContextEntry,
-        reference: &ObjectRef,
+        content_ref: &ObjectRef,
     ) -> Result<Item, MaterializeError> {
-        load_item(self.store, reference)
+        load_item(self.store, content_ref)
     }
 
     fn scope_result(
@@ -365,17 +365,17 @@ impl Materialize for ScopeCutRules<'_> {
         &self,
         entry: &ContextEntry,
         action: CapabilityAction,
-        reference: &ObjectRef,
+        capability_ref: &ObjectRef,
     ) -> Result<Option<Item>, MaterializeError> {
-        self.materializer.capability(entry, action, reference)
+        self.materializer.capability(entry, action, capability_ref)
     }
 
     fn content(
         &self,
         entry: &ContextEntry,
-        reference: &ObjectRef,
+        content_ref: &ObjectRef,
     ) -> Result<Item, MaterializeError> {
-        self.materializer.content(entry, reference)
+        self.materializer.content(entry, content_ref)
     }
 
     fn scope_result(
@@ -453,13 +453,13 @@ impl ScopeCutRules<'_> {
 }
 
 impl ProtocolRules for ScopeCutRules<'_> {
-    fn check_rebuild(&self, entries: &[&ContextEntry]) -> Result<(), CutError> {
-        let Some(first) = entries.first() else {
+    fn check_rebuild(&self, sequence: &[&ContextEntry]) -> Result<(), CutError> {
+        let Some(first) = sequence.first() else {
             return Ok(());
         };
-        self.check_sequence(entries)?;
+        self.check_sequence(sequence)?;
         {
-            let all = self.materialized(entries)?;
+            let all = self.materialized(sequence)?;
             let items: Vec<_> = all.items.iter().map(|it| &it.request.item).collect();
             let complete = if self.materializer.responses {
                 responses::trace_rounds_complete(&items)
@@ -475,7 +475,7 @@ impl ProtocolRules for ScopeCutRules<'_> {
         }
         // A selective rebuild must retain both sides of each live entering call,
         // positioned so that a later finish replaces only its own acknowledgment.
-        for (i, entry) in entries.iter().enumerate() {
+        for (i, entry) in sequence.iter().enumerate() {
             let EntryBody::ScopeOpen { attempt_id } = entry.body else {
                 continue;
             };
@@ -497,7 +497,7 @@ impl ProtocolRules for ScopeCutRules<'_> {
             else {
                 continue;
             };
-            let prefix = self.materialized(&entries[..i])?;
+            let prefix = self.materialized(&sequence[..i])?;
             let mut unanswered = std::collections::BTreeSet::new();
             for it in prefix.items.iter().filter(|it| it.group == Some(group)) {
                 let item = &it.request.item;
@@ -513,7 +513,7 @@ impl ProtocolRules for ScopeCutRules<'_> {
                 ));
             }
             drop(prefix);
-            let ack = entries
+            let ack = sequence
                 .get(i + 1)
                 .filter(|e| protocol_group(e) == Some(group));
             let answered = if let Some(ack) = ack {
@@ -543,11 +543,11 @@ impl ProtocolRules for ScopeCutRules<'_> {
         Ok(())
     }
 
-    fn group_complete(&self, group: ProtocolGroupId, entries: &[&ContextEntry]) -> bool {
-        let Ok(sequence) = self.materialized(entries) else {
+    fn group_complete(&self, group: ProtocolGroupId, sequence: &[&ContextEntry]) -> bool {
+        let Ok(materialized) = self.materialized(sequence) else {
             return false;
         };
-        let items = sequence
+        let items = materialized
             .items
             .iter()
             .map(|item| (item.group, &item.request.item));

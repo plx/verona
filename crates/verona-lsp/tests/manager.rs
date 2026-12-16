@@ -9,7 +9,7 @@ use lsp_types::request::Request;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use verona_config::load::Loader;
-use verona_lsp::manager::{Error, Manager};
+use verona_lsp::manager::{Manager, ManagerError};
 use verona_lsp::registry::{Definition, Registry, RegistryError};
 
 struct Workspace(PathBuf);
@@ -140,7 +140,7 @@ async fn missing_binary_uses_an_installer_only_when_the_host_opts_in() {
     let mut manager = Manager::new(registry(def), [space.0.clone()]).unwrap();
     assert!(matches!(
         manager.client(&input).await,
-        Err(Error::Registry(RegistryError::Missing(_)))
+        Err(ManagerError::Registry(RegistryError::Missing(_)))
     ));
     assert!(!executable.exists());
     let mut manager = manager.with_installation(true);

@@ -46,7 +46,7 @@ impl Default for ClientOptions {
 
 /// Failure to run the process, exchange a message or synchronize a document.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum ClientError {
     /// Process or pipe I/O failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -92,7 +92,7 @@ impl Client {
     /// # Errors
     ///
     /// Returns a process, transport or protocol error if initialization fails.
-    pub async fn spawn(command: &mut Command, options: ClientOptions) -> Result<Self, Error> {
+    pub async fn spawn(command: &mut Command, options: ClientOptions) -> Result<Self, ClientError> {
         verona_credentials::environment::SecretEnvironment::default().scrub(command.as_std_mut());
         let mut child = command
             .stdin(Stdio::piped())
@@ -103,11 +103,11 @@ impl Client {
         let stdin = child
             .stdin
             .take()
-            .ok_or(Error::Protocol("missing server stdin"))?;
+            .ok_or(ClientError::Protocol("missing server stdin"))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or(Error::Protocol("missing server stdout"))?;
+            .ok_or(ClientError::Protocol("missing server stdout"))?;
         let (connection, outgoing) = Connection::new();
         let (activity, _) = watch::channel(Activity::default());
         let tx = connection.clone();
@@ -172,7 +172,7 @@ impl Client {
             .as_ref()
             .is_some_and(|e| *e != lsp_types::PositionEncodingKind::UTF16)
         {
-            return Err(Error::Protocol(
+            return Err(ClientError::Protocol(
                 "server selected an unsupported position encoding",
             ));
         }
@@ -198,7 +198,7 @@ impl Client {
     /// # Errors
     ///
     /// Reports transport, timeout, decoding and server response errors.
-    pub async fn request<R: Request>(&self, params: R::Params) -> Result<R::Result, Error> {
+    pub async fn request<R: Request>(&self, params: R::Params) -> Result<R::Result, ClientError> {
         self.connection.request::<R>(params, self.limit).await
     }
 
@@ -207,7 +207,7 @@ impl Client {
     /// # Errors
     ///
     /// Reports a disconnected or busy transport or an encoding failure.
-    pub fn notify<N: Notification>(&self, params: N::Params) -> Result<(), Error> {
+    pub fn notify<N: Notification>(&self, params: N::Params) -> Result<(), ClientError> {
         self.connection
             .notify(N::METHOD, serde_json::to_value(params)?)
     }
@@ -230,9 +230,9 @@ impl Client {
     /// # Errors
     ///
     /// Fails for a duplicate open, an exhausted version range or an unavailable transport.
-    pub fn open(&mut self, uri: Uri, language_id: &str, text: String) -> Result<(), Error> {
+    pub fn open(&mut self, uri: Uri, language_id: &str, text: String) -> Result<(), ClientError> {
         if self.documents.contains_key(&uri) {
-            return Err(Error::Protocol("document is already open"));
+            return Err(ClientError::Protocol("document is already open"));
         }
         let version = self.next_version()?;
         let params = self.sync_options().0.then(
@@ -251,10 +251,10 @@ impl Client {
         uri: &Uri,
         language: &str,
         text: &str,
-    ) -> Result<(), Error> {
+    ) -> Result<(), ClientError> {
         loop {
             match self.open(uri.clone(), language, text.to_owned()) {
-                Err(Error::Busy) => self.connection.writable().await?,
+                Err(ClientError::Busy) => self.connection.writable().await?,
                 result => return result,
             }
         }
@@ -267,19 +267,23 @@ impl Client {
     ///
     /// Fails for unopened documents, a server without change support, an
     /// exhausted version/position range or an unavailable transport.
-    pub fn replace(&mut self, uri: &Uri, text: String) -> Result<(), Error> {
+    pub fn replace(&mut self, uri: &Uri, text: String) -> Result<(), ClientError> {
         let (_, sync) = self.sync_options();
         let doc = self
             .documents
             .get(uri)
-            .ok_or(Error::Protocol("document is not open"))?;
+            .ok_or(ClientError::Protocol("document is not open"))?;
         let version = self.next_version()?;
         let change = match sync {
             TextDocumentSyncKind::INCREMENTAL => {
                 json!({"range":{"start":Position::new(0,0),"end":end_position(doc)?},"text":text})
             }
             TextDocumentSyncKind::FULL => json!({"text":text}),
-            _ => return Err(Error::Protocol("server does not accept document changes")),
+            _ => {
+                return Err(ClientError::Protocol(
+                    "server does not accept document changes",
+                ));
+            }
         };
         let params =
             json!({"textDocument":{"uri":uri,"version":version},"contentChanges":[change]});
@@ -296,9 +300,9 @@ impl Client {
     /// # Errors
     ///
     /// Reports an unopened document or an unavailable transport.
-    pub fn close(&mut self, uri: &Uri) -> Result<(), Error> {
+    pub fn close(&mut self, uri: &Uri) -> Result<(), ClientError> {
         if !self.documents.contains_key(uri) {
-            return Err(Error::Protocol("document is not open"));
+            return Err(ClientError::Protocol("document is not open"));
         }
         let params = self
             .sync_options()
@@ -313,10 +317,10 @@ impl Client {
         Ok(())
     }
 
-    fn next_version(&self) -> Result<i32, Error> {
+    fn next_version(&self) -> Result<i32, ClientError> {
         self.last_version
             .checked_add(1)
-            .ok_or(Error::Protocol("document version exhausted"))
+            .ok_or(ClientError::Protocol("document version exhausted"))
     }
 
     // Hold the same activity write lock used by the incoming diagnostics
@@ -327,11 +331,11 @@ impl Client {
         method: &str,
         params: Option<Value>,
         update: impl FnOnce(&mut Activity),
-    ) -> Result<(), Error> {
+    ) -> Result<(), ClientError> {
         let mut sent = Ok(());
         self.activity.send_if_modified(|activity| {
             if activity.closed {
-                sent = Err(Error::Closed);
+                sent = Err(ClientError::Closed);
                 return false;
             }
             if let Some(params) = params {
@@ -359,7 +363,7 @@ impl Client {
     /// # Errors
     ///
     /// Returns an error on disconnect or when the configured deadline expires.
-    pub async fn wait_for_idle(&self, quiet: Duration) -> Result<(), Error> {
+    pub async fn wait_for_idle(&self, quiet: Duration) -> Result<(), ClientError> {
         self.settle(quiet, |_| Some(())).await
     }
 
@@ -374,7 +378,7 @@ impl Client {
         &self,
         uri: &Uri,
         quiet: Duration,
-    ) -> Result<PublishDiagnosticsParams, Error> {
+    ) -> Result<PublishDiagnosticsParams, ClientError> {
         self.settle(quiet, |a| a.diagnostics.get(uri).cloned())
             .await
     }
@@ -383,14 +387,14 @@ impl Client {
         &self,
         quiet: Duration,
         ready: impl Fn(&Activity) -> Option<T>,
-    ) -> Result<T, Error> {
+    ) -> Result<T, ClientError> {
         let mut events = self.activity.subscribe();
         timeout(self.limit, async {
             loop {
                 let deadline = {
                     let a = events.borrow_and_update();
                     if a.closed {
-                        return Err(Error::Closed);
+                        return Err(ClientError::Closed);
                     }
                     let now = Instant::now();
                     if a.active.is_empty()
@@ -405,16 +409,16 @@ impl Client {
                 };
                 if let Some(deadline) = deadline {
                     tokio::select! {
-                        changed = events.changed() => changed.map_err(|_| Error::Closed)?,
+                        changed = events.changed() => changed.map_err(|_| ClientError::Closed)?,
                         () = sleep_until(deadline) => {},
                     }
                 } else {
-                    events.changed().await.map_err(|_| Error::Closed)?;
+                    events.changed().await.map_err(|_| ClientError::Closed)?;
                 }
             }
         })
         .await
-        .map_err(|_| Error::Timeout("waiting for diagnostics and indexing"))?
+        .map_err(|_| ClientError::Timeout("waiting for diagnostics and indexing"))?
     }
 
     /// Request shutdown, send exit, and reap the process.
@@ -422,14 +426,16 @@ impl Client {
     /// # Errors
     ///
     /// Fails on a transport error, a timeout or an unsuccessful server exit.
-    pub async fn shutdown(mut self) -> Result<(), Error> {
+    pub async fn shutdown(mut self) -> Result<(), ClientError> {
         self.request::<lsp_types::request::Shutdown>(()).await?;
         self.notify::<lsp_types::notification::Exit>(())?;
         let status = timeout(self.limit, self.child.wait())
             .await
-            .map_err(|_| Error::Timeout("exit"))??;
+            .map_err(|_| ClientError::Timeout("exit"))??;
         if !status.success() {
-            return Err(Error::Protocol("language server exited unsuccessfully"));
+            return Err(ClientError::Protocol(
+                "language server exited unsuccessfully",
+            ));
         }
         Ok(())
     }
@@ -443,11 +449,12 @@ impl Drop for Client {
     }
 }
 
-fn end_position(text: &str) -> Result<Position, Error> {
+fn end_position(text: &str) -> Result<Position, ClientError> {
     let mut lines = text.split(['\r', '\n']).count() - 1;
     lines -= text.matches("\r\n").count();
     let tail = text.rsplit(['\r', '\n']).next().unwrap_or_default();
-    let to_u32 = |n| u32::try_from(n).map_err(|_| Error::Protocol("document position exceeds u32"));
+    let to_u32 =
+        |n| u32::try_from(n).map_err(|_| ClientError::Protocol("document position exceeds u32"));
     Ok(Position::new(
         to_u32(lines)?,
         to_u32(tail.encode_utf16().count())?,

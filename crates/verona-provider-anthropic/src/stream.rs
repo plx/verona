@@ -674,8 +674,8 @@ impl StreamDecoder {
 }
 
 impl SseDecoder for StreamDecoder {
-    fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
-        self.decode(event)
+    fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
+        self.decode(frame)
     }
     fn finish(&mut self) -> Result<(), ProviderError> {
         self.finish()
@@ -683,8 +683,8 @@ impl SseDecoder for StreamDecoder {
     fn is_finished(&self) -> bool {
         self.is_finished()
     }
-    fn sequence_error(&self, err: EventSequenceError) -> ProviderError {
-        self.malformed(err)
+    fn sequence_error(&self, error: EventSequenceError) -> ProviderError {
+        self.malformed(error)
     }
 }
 

@@ -43,7 +43,7 @@ pub struct Exporter(SdkTracerProvider);
 
 /// Initialization failed. The endpoint and any headers stay private.
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum ExporterError {
     /// The supplied URL is invalid or includes credentials.
     #[error("expected an HTTP(S) traces endpoint without credentials, a query or a fragment")]
     Endpoint,
@@ -64,8 +64,8 @@ impl Exporter {
     ///
     /// # Errors
     /// Returns an error for an invalid URL or SDK initialization failure.
-    pub fn otlp(endpoint: &str) -> Result<Self, Error> {
-        let url = Url::parse(endpoint).map_err(|_| Error::Endpoint)?;
+    pub fn otlp(endpoint: &str) -> Result<Self, ExporterError> {
+        let url = Url::parse(endpoint).map_err(|_| ExporterError::Endpoint)?;
         if !matches!(url.scheme(), "http" | "https")
             || url.host().is_none()
             || !url.username().is_empty()
@@ -73,14 +73,14 @@ impl Exporter {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(Error::Endpoint);
+            return Err(ExporterError::Endpoint);
         }
         let exporter = opentelemetry_otlp::SpanExporter::builder()
             .with_http()
             .with_endpoint(url.as_str())
             .with_timeout(Duration::from_secs(2))
             .build()
-            .map_err(|_| Error::Exporter)?;
+            .map_err(|_| ExporterError::Exporter)?;
         let provider = SdkTracerProvider::builder()
             .with_resource(
                 Resource::builder_empty()

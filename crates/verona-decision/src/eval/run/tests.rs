@@ -83,7 +83,7 @@ fn revised_questions_change_only_the_decomposed_jobs_and_stay_in_development() {
         plan.split = split;
         assert!(matches!(
             plan.jobs(&corpus),
-            Err(Error::Invalid(
+            Err(EvalError::Invalid(
                 "question revision requires the development split"
             ))
         ));

@@ -273,7 +273,7 @@ impl AgentLoop {
             return Ok(None);
         }
         config.tool_choice = ToolChoice::None;
-        let max = u32::try_from(model.output_limit.min(1024)).expect("bounded");
+        let max = u32::try_from(model.output_limit).map_or(1024, |limit| limit.min(1024));
         config.output.max_output_tokens =
             Some(config.output.max_output_tokens.unwrap_or(max).min(max));
         let session = &self.session;

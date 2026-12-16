@@ -43,10 +43,10 @@ impl WireSession for Example {
     fn id(&self) -> SessionId {
         SequentialIdGen::new().next_id()
     }
-    async fn submit(&self, cmd: ClientCommand) -> Result<(), Rejection> {
+    async fn submit(&self, command: ClientCommand) -> Result<(), Rejection> {
         Err(Rejection::new(
-            cmd.id,
-            cmd.command.session(),
+            command.id,
+            command.command.session(),
             ErrorInfo::new(ErrorKind::InvalidCommand, "fixture rejection"),
         ))
     }

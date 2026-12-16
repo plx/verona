@@ -343,7 +343,7 @@ pub(super) fn pages(source: &Document, selected: &[ObjectId]) -> Result<Vec<u8>>
         }
         kids.push(Object::Reference(export.output.add_object(page)));
     }
-    let count = i64::try_from(kids.len()).expect("bounded selected pages");
+    let count = i64::try_from(kids.len()).map_err(invalid)?;
     export.output.set_object(
         parent,
         dictionary! {"Type"=>"Pages", "Count"=>count, "Kids"=>kids},

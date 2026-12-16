@@ -1667,8 +1667,8 @@ mod tests {
             })
         );
         assert!(native.headers.contains(&(
-            "anthropic-beta".to_string(),
-            "existing-beta,inline-tools-2026-09-15".to_string()
+            "anthropic-beta".to_owned(),
+            "existing-beta,inline-tools-2026-09-15".to_owned()
         )));
         assert!(!wire["tools"].to_string().contains("weather"));
 

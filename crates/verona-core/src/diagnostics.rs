@@ -9,7 +9,7 @@ use std::{
 };
 use verona_lsp::{
     diagnostics::{Baseline, EditDiagnostics, Mode, Report},
-    manager::Error,
+    manager::ManagerError,
     registry::Registry,
 };
 use verona_model::id::SessionId;
@@ -39,7 +39,7 @@ impl DiagnosticFeedback {
     ///
     /// # Errors
     /// Reports an unavailable workspace directory.
-    pub fn configured(registry: Registry, cwd: &Path) -> Result<Option<Arc<Self>>, Error> {
+    pub fn configured(registry: Registry, cwd: &Path) -> Result<Option<Arc<Self>>, ManagerError> {
         let mode = registry.diagnostics().mode;
         if mode == Mode::Off {
             return Ok(None);

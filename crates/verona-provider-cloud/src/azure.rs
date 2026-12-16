@@ -53,7 +53,7 @@ const SCOPE: &str = "https://ai.azure.com/.default";
 
 /// Failure to configure an Azure deployment, before any model request.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum AzureError {
     /// Expected a resource origin in the public Azure cloud.
     #[error("expected an Azure OpenAI or Foundry resource origin")]
     Endpoint,
@@ -93,7 +93,7 @@ impl Azure {
     ///
     /// # Errors
     /// Rejects invalid resource origins, deployment names and HTTP settings.
-    pub fn new(endpoint: &str, deployment: &str) -> Result<Self, Error> {
+    pub fn new(endpoint: &str, deployment: &str) -> Result<Self, AzureError> {
         let http = HttpClient::new(HttpConfig::default()).map_err(ClientError::Http)?;
         Self::with_http(endpoint, deployment, http)
     }
@@ -105,15 +105,19 @@ impl Azure {
     /// Rejects credentials, paths, queries, fragments, non-Azure origins
     /// and invalid deployment names. Numeric loopback HTTP is supported
     /// for isolated replay with synthetic credentials.
-    pub fn with_http(endpoint: &str, deployment: &str, http: HttpClient) -> Result<Self, Error> {
+    pub fn with_http(
+        endpoint: &str,
+        deployment: &str,
+        http: HttpClient,
+    ) -> Result<Self, AzureError> {
         if deployment.is_empty()
             || !deployment
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
         {
-            return Err(Error::Deployment);
+            return Err(AzureError::Deployment);
         }
-        let mut url = Url::parse(endpoint).map_err(|_| Error::Endpoint)?;
+        let mut url = Url::parse(endpoint).map_err(|_| AzureError::Endpoint)?;
         let namespace = resource(&url)?;
         url.set_path("/openai/v1");
         // Native Responses blocks are bound to a provider. Distinct Azure
@@ -134,9 +138,9 @@ impl Azure {
     /// No token is sought until dispatch.
     ///
     /// # Errors
-    /// Returns [`Error::Identity`] if the SDK cannot create the chain.
-    pub fn with_developer_identity(self) -> Result<Self, Error> {
-        let credential = DeveloperToolsCredential::new(None).map_err(|_| Error::Identity)?;
+    /// Returns [`AzureError::Identity`] if the SDK cannot create the chain.
+    pub fn with_developer_identity(self) -> Result<Self, AzureError> {
+        let credential = DeveloperToolsCredential::new(None).map_err(|_| AzureError::Identity)?;
         Ok(self.with_credential(credential))
     }
 
@@ -210,25 +214,25 @@ struct Target<'a> {
     store: bool,
 }
 
-fn resource(url: &Url) -> Result<String, Error> {
+fn resource(url: &Url) -> Result<String, AzureError> {
     if !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
         || url.path() != "/"
     {
-        return Err(Error::Endpoint);
+        return Err(AzureError::Endpoint);
     }
     match (url.scheme(), url.host()) {
         ("https", Some(Host::Domain(host))) if url.port().is_none() => {
-            let (label, suffix) = host.split_once('.').ok_or(Error::Endpoint)?;
+            let (label, suffix) = host.split_once('.').ok_or(AzureError::Endpoint)?;
             if !matches!(suffix, "openai.azure.com" | "services.ai.azure.com")
                 || label.is_empty()
                 || !label
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             {
-                return Err(Error::Endpoint);
+                return Err(AzureError::Endpoint);
             }
             Ok(format!("resource.{host}"))
         }
@@ -238,7 +242,7 @@ fn resource(url: &Url) -> Result<String, Error> {
         ("http", Some(Host::Ipv6(ip))) if ip.is_loopback() => {
             Ok(format!("loopback-ipv6-{}", url.port().unwrap_or(80)))
         }
-        _ => Err(Error::Endpoint),
+        _ => Err(AzureError::Endpoint),
     }
 }
 

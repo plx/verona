@@ -67,7 +67,7 @@ pub struct RenderedCommand {
 
 /// A malformed definition or a goal that could not be rendered.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum CommandError {
     /// A definition lacks an unambiguous name.
     #[error("expected a non-empty command filename without whitespace or path separators")]
     Name,
@@ -88,23 +88,23 @@ pub enum Error {
     Template(#[from] TemplateError),
 }
 
-pub(crate) fn definition_name(path: &Path) -> Result<&str, Error> {
+pub(crate) fn definition_name(path: &Path) -> Result<&str, CommandError> {
     let name = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .ok_or(Error::Name)?;
+        .ok_or(CommandError::Name)?;
     if name.is_empty() || name.contains(['/', '\\']) || name.chars().any(char::is_whitespace) {
-        return Err(Error::Name);
+        return Err(CommandError::Name);
     }
     Ok(name)
 }
 
-pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), Error> {
+pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), CommandError> {
     let text = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut lines = text.split_inclusive('\n');
-    let first = lines.next().ok_or(Error::Delimiter("opening"))?;
+    let first = lines.next().ok_or(CommandError::Delimiter("opening"))?;
     if first.trim_end() != "---" {
-        return Err(Error::Delimiter("opening"));
+        return Err(CommandError::Delimiter("opening"));
     }
     let mut offset = first.len();
     for line in lines {
@@ -113,7 +113,7 @@ pub(crate) fn frontmatter(source: &str) -> Result<(&str, &str), Error> {
         }
         offset += line.len();
     }
-    Err(Error::Delimiter("closing"))
+    Err(CommandError::Delimiter("closing"))
 }
 
 impl Command {
@@ -123,23 +123,23 @@ impl Command {
     /// # Errors
     ///
     /// Reports the field, schema, or template that fails validation.
-    pub fn parse(path: &Path, source: &str) -> Result<Self, Error> {
+    pub fn parse(path: &Path, source: &str) -> Result<Self, CommandError> {
         let name = definition_name(path)?;
         let (header, body) = frontmatter(source)?;
         let metadata: Metadata =
-            serde_saphyr::from_str(header).map_err(|e| Error::Yaml(Box::new(e)))?;
+            serde_saphyr::from_str(header).map_err(|e| CommandError::Yaml(Box::new(e)))?;
         if metadata.description.trim().is_empty() {
-            return Err(Error::Empty("description"));
+            return Err(CommandError::Empty("description"));
         }
         if body.trim().is_empty() {
-            return Err(Error::Empty("goal"));
+            return Err(CommandError::Empty("goal"));
         }
         for (field, values) in [
             ("capabilities", &metadata.capabilities),
             ("tool_grants", &metadata.tool_grants),
         ] {
             if values.iter().any(|v| v.trim().is_empty()) {
-                return Err(Error::Empty(field));
+                return Err(CommandError::Empty(field));
             }
         }
         if let Some(schema) = &metadata.result_contract {
@@ -205,7 +205,7 @@ impl Command {
     /// # Errors
     ///
     /// An unavailable argument, a template error or an empty rendered goal.
-    pub fn render(&self, args: &[String]) -> Result<RenderedCommand, Error> {
+    pub fn render(&self, args: &[String]) -> Result<RenderedCommand, CommandError> {
         match &self.body {
             Body::Native(_) => self.render_with_input(args, ""),
             Body::Claude(_) => self.render_with_input(args, &args.join(" ")),
@@ -223,7 +223,7 @@ impl Command {
         &self,
         args: &[String],
         input: &str,
-    ) -> Result<RenderedCommand, Error> {
+    ) -> Result<RenderedCommand, CommandError> {
         #[derive(Serialize)]
         struct Arguments<'a> {
             args: &'a [String],
@@ -237,7 +237,7 @@ impl Command {
             Body::Claude(body) => body.render(args, input),
         };
         if goal.trim().is_empty() {
-            return Err(Error::Empty("rendered goal"));
+            return Err(CommandError::Empty("rendered goal"));
         }
         Ok(RenderedCommand {
             goal,

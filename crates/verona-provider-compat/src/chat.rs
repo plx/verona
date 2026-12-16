@@ -205,23 +205,23 @@ impl ProviderAdapter for ChatClient {
         }
         Some(scope)
     }
-    fn lower(&self, input: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
-        lower::request(input, self.info(), self.local)
+    fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {
+        lower::request(request, self.info(), self.local)
     }
     fn stream(
         &self,
-        input: LoweredRequest,
+        request: LoweredRequest,
         credentials: Credentials,
         cancel: CancelToken,
     ) -> ProviderStream {
-        let request = self.request(&input, &credentials);
-        let budget = TokenBudget::for_request(&input);
+        let prepared = self.request(&request, &credentials);
+        let budget = TokenBudget::for_request(&request);
         let provider = self.provider.clone();
         let local = self.local;
         let http = self.http.clone();
         let open = async move {
             let response = {
-                let pending = pin!(http.execute_model(request?, &provider, credentials, budget));
+                let pending = pin!(http.execute_model(prepared?, &provider, credentials, budget));
                 match future::select(pin!(cancel.cancelled()), pending).await {
                     Either::Left(_) => return Err(ProviderError::Cancelled),
                     Either::Right((result, _)) => result.map_err(http_error)?,

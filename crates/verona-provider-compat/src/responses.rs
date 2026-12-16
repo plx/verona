@@ -46,7 +46,7 @@ use verona_provider_openai::{
 
 /// Deployment setup errors. No model is contacted during setup.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum OpenResponsesError {
     /// Provide a separate, nonempty deployment name.
     #[error("invalid or reserved Open Responses provider name")]
     Provider,
@@ -98,7 +98,7 @@ impl OpenResponsesClient {
     ///
     /// # Errors
     /// Rejects invalid provider names, roots and HTTP configuration.
-    pub fn new(provider: &str, base_url: &str) -> Result<Self, Error> {
+    pub fn new(provider: &str, base_url: &str) -> Result<Self, OpenResponsesError> {
         let http = HttpClient::new(HttpConfig::default()).map_err(ClientError::Http)?;
         Self::with_http(provider, base_url, http)
     }
@@ -108,14 +108,18 @@ impl OpenResponsesClient {
     /// # Errors
     /// Rejects invalid provider names, the built-in OpenAI identity, and
     /// invalid roots, including embedded credentials, queries or fragments.
-    pub fn with_http(provider: &str, base_url: &str, http: HttpClient) -> Result<Self, Error> {
+    pub fn with_http(
+        provider: &str,
+        base_url: &str,
+        http: HttpClient,
+    ) -> Result<Self, OpenResponsesError> {
         if provider.is_empty()
             || provider.eq_ignore_ascii_case(lower::PROVIDER)
             || !provider
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         {
-            return Err(Error::Provider);
+            return Err(OpenResponsesError::Provider);
         }
         let adapter = AdapterInfo::new(provider, "open-responses-v1");
         Ok(Self {
