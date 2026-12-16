@@ -149,6 +149,26 @@ unused_result_ok = "warn"
 allow_attributes = "warn"
 derive_partial_eq_without_eq = "warn"
 same_name_method = "warn"
+# Ratchet batch 3, second part, measured the same way on top of batch 4:
+# expect_used 1,092 / 84, plus 20 in tests with verona-provider-cloud's
+# optional transports. clippy.toml's allow-expect-in-tests covers #[test]
+# functions and #[cfg(test)] modules only.
+# - All but one test hit were helpers in integration-test crates. An
+#   integration-test crate whose helpers call expect starts with
+#   #![cfg(test)], which makes clippy treat the whole crate as test code. A
+#   target with harness = false is not compiled with cfg(test), so
+#   wire_stdio carries a crate-level #[expect] instead. Clippy recognizes
+#   only a plain cfg(test): write #[cfg(test)] #[cfg(unix)], not
+#   #[cfg(all(test, unix))].
+# - An expect that stays states its invariant in the #[expect] reason. Prefer
+#   propagating the error, a pattern that cannot fail, or for a constant an
+#   inline const block, where clippy allows expect.
+# - Mutex poisoning: production code recovers a poisoned std::sync::Mutex or
+#   RwLock with .unwrap_or_else(PoisonError::into_inner), never
+#   .lock().expect(..). A poisoned lock means another thread already
+#   panicked; panicking again only spreads that failure, and in a Drop impl
+#   during unwinding it aborts the process.
+expect_used = "warn"
 # Ratchet batch 4, measured with clippy 0.1.100 (toolchain 1.100.1) on
 # 2026-12-16 as hits in all targets / in library and binary targets:
 # unwrap_in_result 39 / 15, renamed_function_params 28 / 25,

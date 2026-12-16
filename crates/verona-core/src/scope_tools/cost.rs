@@ -34,6 +34,10 @@ pub(crate) fn record(
     Ok(())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "record runs after the transition was validated against the live path, so its basis is on that path and its result outcome has a closure"
+)]
 fn estimate(
     s: &Session,
     state: &SessionState,
@@ -137,6 +141,10 @@ fn estimate(
 // An anchored copy names its source directly. A trace can also replay
 // archived items, but only if that rung was selected and the native rounds
 // fit. Ask the ordinary placement code so a cached rendering counts as new.
+#[expect(
+    clippy::expect_used,
+    reason = "record runs after the transition was validated against the live path, so its basis is on that path and its result outcome has a closure"
+)]
 fn copied_entries(
     s: &Session,
     prefix: &Path,

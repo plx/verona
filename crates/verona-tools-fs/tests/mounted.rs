@@ -1,5 +1,6 @@
 //! Drive the file and shell tools through both #189 backends using real guests.
 #![cfg(unix)]
+#![cfg(test)]
 
 use std::{
     os::unix::fs::MetadataExt,

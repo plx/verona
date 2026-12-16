@@ -1,5 +1,7 @@
 //! Layer precedence, value inspection and offline validation through the CLI (#193).
 
+#![cfg(test)]
+
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
 use verona_model::id::{IdGen, SessionId, SystemIdGen};

@@ -1,5 +1,7 @@
 //! Exercise the isolated official Monty worker through the runtime trait (#210).
 
+#![cfg(test)]
+
 use serde_json::json;
 use std::{
     env,

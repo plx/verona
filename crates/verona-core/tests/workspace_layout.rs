@@ -12,6 +12,8 @@
 //!   `allow_attributes` enforces this for compiled outer attributes, and a
 //!   test here covers the rest: inner attributes and `cfg_attr`.
 
+#![cfg(test)]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;

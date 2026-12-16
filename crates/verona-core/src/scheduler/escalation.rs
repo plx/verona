@@ -152,11 +152,16 @@ impl AgentLoop {
             self.grant_retry(op, original, grant)?;
             self.start_operations(std::slice::from_mut(op))?;
         }
-        *outcome = self
+        #[expect(
+            clippy::expect_used,
+            reason = "execute_batch returns one result for each pending operation, and there is one"
+        )]
+        let result = self
             .execute_batch(std::slice::from_mut(op), invocation, interrupted)
             .await?
             .pop()
             .expect("one shell outcome");
+        *outcome = result;
         outcome.0.content.push(ToolContent::text(
             "The first command failed under confinement and may have made partial changes.",
         ));

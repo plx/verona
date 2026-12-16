@@ -1,5 +1,7 @@
 //! Exercise explicit mentions against the confined local backend and a fixture HTTP server (#169).
 
+#![cfg(test)]
+
 use proptest::prelude::*;
 use std::{
     fs,

@@ -1,5 +1,7 @@
 //! Exercise the Responses adapter through its public transport API (#196).
 
+#![cfg(test)]
+
 use std::time::Duration;
 
 use futures::StreamExt;

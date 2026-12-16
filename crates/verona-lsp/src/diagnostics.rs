@@ -42,9 +42,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mode: Mode::Off,
-            limit: NonZeroUsize::new(10).expect("nonzero"),
+            limit: const { NonZeroUsize::new(10).expect("nonzero") },
             quiet_ms: 100,
-            timeout_ms: NonZeroUsize::new(5000).expect("nonzero"),
+            timeout_ms: const { NonZeroUsize::new(5000).expect("nonzero") },
         }
     }
 }

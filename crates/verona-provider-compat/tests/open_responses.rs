@@ -1,5 +1,7 @@
 //! Exercise the portable Responses profile through its provider interface (#221).
 
+#![cfg(test)]
+
 use futures::StreamExt;
 use serde_json::{Value, json};
 use verona_content::{

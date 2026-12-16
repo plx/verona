@@ -36,6 +36,10 @@ impl Dimension {
             Self::Project => "project-tokens",
         }
     }
+    #[expect(
+        clippy::expect_used,
+        reason = "a rate of at most u32::MAX per minute gives a period of at least 14 ns, never zero"
+    )]
     pub(super) fn quota(self, rate: NonZeroU32) -> Quota {
         // Round the period upward so integer nanoseconds never raise the rate.
         let period = Duration::from_nanos(60_000_000_000u64.div_ceil(u64::from(rate.get())));

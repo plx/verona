@@ -1,5 +1,7 @@
 //! End-to-end checkpoint tests using only disposable fixture workspaces (#190).
 
+#![cfg(test)]
+
 use std::{
     collections::BTreeMap,
     fs,

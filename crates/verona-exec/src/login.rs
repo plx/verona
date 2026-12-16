@@ -47,7 +47,7 @@ impl Default for LoginSettings {
             enabled: false,
             mise: false,
             direnv: false,
-            timeout_ms: NonZeroU16::new(3000).expect("nonzero default timeout"),
+            timeout_ms: const { NonZeroU16::new(3000).expect("nonzero default timeout") },
         }
     }
 }
@@ -238,11 +238,10 @@ async fn probe(
     );
     for name in PATHS {
         if !secrets.names().any(|secret| secret == *name) {
-            writeln!(
+            let _ = writeln!(
                 inner,
                 r#"printf '%s\000' '{name}' "${{{name}+x}}" "${{{name}-}}""#
-            )
-            .expect("write shell probe");
+            );
         }
     }
     inner.push_str(r"printf 'end\000'");

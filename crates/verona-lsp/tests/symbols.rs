@@ -1,5 +1,7 @@
 //! Exercise every symbol operation through the normal registry and stdio (#213).
 
+#![cfg(test)]
+
 use serde_json::{Value, json};
 use std::{
     fs,

@@ -1,5 +1,7 @@
 //! Mock-server tests for the HTTP client and retry policy (#53).
 
+#![cfg(test)]
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::Mutex;

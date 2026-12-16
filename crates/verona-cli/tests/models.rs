@@ -1,5 +1,7 @@
 //! Exercise the model inspection CLI with isolated configuration (#198).
 
+#![cfg(test)]
+
 use serde_json::Value;
 use std::{
     fs,

@@ -1,5 +1,7 @@
 //! Explicit checkout trust answers through the real command line (#184).
 
+#![cfg(test)]
+
 use std::{
     fs,
     io::Write,

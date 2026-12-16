@@ -177,6 +177,10 @@ impl AgentLoop {
                 self.session.env().clock.now(),
             )?
             .primary;
+        #[expect(
+            clippy::expect_used,
+            reason = "the resolver chooses only among registered providers"
+        )]
         let provider = self
             .providers
             .get(&choice.provider)
@@ -199,6 +203,10 @@ impl AgentLoop {
         else {
             return Ok(None);
         };
+        #[expect(
+            clippy::expect_used,
+            reason = "fit_thresholds caps the soft percent at 100, so the soft threshold never exceeds the budget"
+        )]
         let limits = fit_thresholds(
             model,
             &prepared.request.output,

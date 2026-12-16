@@ -1,5 +1,7 @@
 //! Compare Git summaries with real fixture repositories (#191).
 
+#![cfg(test)]
+
 use std::{
     fs,
     path::Path,

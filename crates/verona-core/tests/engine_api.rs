@@ -1,4 +1,7 @@
 //! Complete scripted sessions driven by client commands alone (#116, #693).
+
+#![cfg(test)]
+
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;

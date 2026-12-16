@@ -1,5 +1,7 @@
 //! Parallel session workspaces with disposable Git repositories (#216).
 
+#![cfg(test)]
+
 use std::{
     fs,
     path::{Path, PathBuf},

@@ -99,7 +99,10 @@ impl TokenEstimator for AnthropicEstimator<'_> {
         let body = anthropic_count_body(input.body).map_err(backend_error)?;
         let mut url = self.client.messages_url().clone();
         url.path_segments_mut()
-            .expect("the validated base URL supports paths")
+            .map_err(|()| EstimateError::Backend {
+                message: "the base URL cannot have a path".to_owned(),
+                source: None,
+            })?
             .push("count_tokens");
         let mut request = self
             .client

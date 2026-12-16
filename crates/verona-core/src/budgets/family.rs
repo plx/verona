@@ -335,7 +335,9 @@ impl Family {
         }
         let now = session.env().clock.now().as_millis();
         for id in order.into_iter().rev() {
-            let mut n = nodes.remove(&id).expect("node visited once");
+            let mut n = nodes.remove(&id).ok_or_else(|| {
+                LoopError::BudgetFamily("visited session missing from the session tree".into())
+            })?;
             // With the dispatch lease held, any unresolved dispatch predates
             // this owner. Until recovery records its outcome, billing is unknown.
             if self.permit.is_some() {
@@ -361,9 +363,9 @@ impl Family {
                 && id != root
             {
                 let total = n.totals.get(&None).copied().unwrap_or_default();
-                let parent = nodes
-                    .get_mut(&p.parent_session_id)
-                    .expect("parent visited after descendants");
+                let parent = nodes.get_mut(&p.parent_session_id).ok_or_else(|| {
+                    LoopError::BudgetFamily("parent session missing from the session tree".into())
+                })?;
                 for scope in parent.scopes(p.parent_attempt_id) {
                     parent.totals.entry(scope).or_default().add(total);
                 }

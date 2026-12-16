@@ -1,5 +1,7 @@
 //! Golden Responses wire transcripts and interrupted stream coverage (#156).
 
+#![cfg(test)]
+
 use futures::{StreamExt, executor::block_on, stream};
 use proptest::prelude::*;
 use serde_json::{Value, json};

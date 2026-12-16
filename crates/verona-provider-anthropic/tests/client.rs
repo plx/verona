@@ -9,6 +9,8 @@
 //! skips itself when no key resolves; run it with
 //! `ANTHROPIC_API_KEY=... cargo test -p verona-provider-anthropic --test client -- --ignored`.
 
+#![cfg(test)]
+
 use std::path::Path;
 use std::time::Duration;
 

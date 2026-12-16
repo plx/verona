@@ -108,6 +108,10 @@ pub fn golden<T: Serialize + ?Sized>(value: &T) -> Value {
 ///
 /// If `value` cannot be represented as JSON.
 #[must_use]
+#[expect(
+    clippy::expect_used,
+    reason = "a golden value is test data, so one that JSON cannot represent fails the test"
+)]
 pub fn golden_with<T: Serialize + ?Sized>(value: &T, redactor: &Redactor) -> Value {
     let value = serde_json::to_value(value).expect("golden value serializes to JSON");
     redactor.apply(normalize(value))

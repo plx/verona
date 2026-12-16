@@ -1,6 +1,8 @@
 //! Full-engine scripted scenarios (#119). Each runs through the normal
 //! loop, checks its effects, and reopens the journal and objects from disk.
 
+#![cfg(test)]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

@@ -1,5 +1,7 @@
 //! End-to-end setup diagnostics with isolated keys, config and storage (#293).
 
+#![cfg(test)]
+
 use serde_json::Value;
 use std::{
     fs,

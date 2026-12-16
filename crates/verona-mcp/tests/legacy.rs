@@ -1,5 +1,7 @@
 //! Opt-in role sampling and roots through a real 2025 stdio server (#235).
 
+#![cfg(test)]
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU32,

@@ -194,8 +194,7 @@ impl Writer<'_> {
         // A single generic alias keeps nested arrays linear in schema depth.
         let name = format!("_array_{}", self.function);
         if !self.array_defined {
-            writeln!(self.text, "type {name}[T] = list[T] | tuple[T, ...]")
-                .expect("writing to a String cannot fail");
+            let _ = writeln!(self.text, "type {name}[T] = list[T] | tuple[T, ...]");
             self.array_defined = true;
         }
         format!("{name}[{item}]")
@@ -226,12 +225,11 @@ impl Writer<'_> {
         };
         let name = format!("_{}_{}", self.function, self.next);
         self.next += 1;
-        writeln!(
+        let _ = writeln!(
             self.text,
             "{name} = TypedDict(\"{name}\", {{{}}}{extra})",
             fields.join(", ")
-        )
-        .expect("writing to a String cannot fail");
+        );
         name
     }
 }

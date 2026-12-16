@@ -669,6 +669,10 @@ impl AgentLoop {
         if !interrupted {
             self.start_operations(pending)?;
         }
+        #[expect(
+            clippy::expect_used,
+            reason = "execute_batch returns one result for each pending operation, and there is one"
+        )]
         let (result, end, _) = self
             .execute_batch(pending, invocation, interrupted)
             .await?

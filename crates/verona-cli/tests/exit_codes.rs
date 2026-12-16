@@ -1,5 +1,7 @@
 //! Command exit status and output streams through the real binary (#643).
 
+#![cfg(test)]
+
 use std::process::{Command, Output};
 
 fn invoke(args: &[&str], code: i32) -> Output {

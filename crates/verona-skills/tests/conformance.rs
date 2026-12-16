@@ -1,5 +1,7 @@
 //! Differential acceptance corpus for the Agent Skills reference validator (#208).
 
+#![cfg(test)]
+
 use std::{fs, path::Path, process::Command};
 use tempfile::tempdir;
 use verona_skills::skill::Skill;

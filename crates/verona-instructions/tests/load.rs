@@ -1,5 +1,7 @@
 //! Temp-directory tests for instruction discovery and loading (#60).
 
+#![cfg(test)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};

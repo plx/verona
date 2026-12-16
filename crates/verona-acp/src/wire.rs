@@ -58,7 +58,7 @@ impl Drop for Question<'_> {
     fn drop(&mut self) {
         self.questions
             .lock()
-            .expect("permission replies")
+            .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
     }
 }
@@ -90,7 +90,7 @@ impl Peer {
         let (tx, rx) = oneshot::channel();
         self.questions
             .lock()
-            .expect("permission replies")
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(question.id.clone(), tx);
         self.write(&json!({"jsonrpc":"2.0","id":question.id,"method":"session/request_permission","params":params})).await?;
         rx.await
@@ -101,7 +101,7 @@ impl Peer {
             && let Some(tx) = self
                 .questions
                 .lock()
-                .expect("permission replies")
+                .unwrap_or_else(PoisonError::into_inner)
                 .remove(id)
         {
             // Error and malformed replies fail closed in the approval adapter.
@@ -154,8 +154,8 @@ async fn read_frames<H: SessionHost>(
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            result = tasks.join_next(), if !tasks.is_empty() => {
-                result.expect("pending prompt").map_err(io::Error::other)??;
+            Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                result.map_err(io::Error::other)??;
             }
             line = lines.next() => {
                 let Some(line) = line else { break };

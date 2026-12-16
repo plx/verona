@@ -89,7 +89,10 @@ impl WebFetch {
         let url = destination(args).ok_or_else(|| {
             ToolError::invalid_arguments("Use an HTTP(S) URL without credentials.")
         })?;
-        let host = url.host_str().expect("validated HTTP host").to_owned();
+        let host = url
+            .host_str()
+            .ok_or_else(|| ToolError::invalid_arguments("Use an HTTP(S) URL with a host."))?
+            .to_owned();
         let request = self
             .client
             .request(Method::GET, url)
@@ -161,7 +164,7 @@ impl WebFetch {
                 .clone()
                 .acquire_owned()
                 .await
-                .expect("never closed");
+                .map_err(|_| conversion_error())?;
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 article(&text)

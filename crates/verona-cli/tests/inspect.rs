@@ -1,5 +1,7 @@
 //! Inspector CLI tests over an on-disk scripted session. Owned by #114.
 
+#![cfg(test)]
+
 #[path = "inspect/decisions.rs"]
 mod decisions;
 #[path = "inspect/diffs.rs"]

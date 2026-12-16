@@ -83,6 +83,10 @@ impl ClaudeEstimator {
     ///
     /// Panics if the pinned ctok vocabulary embedded in this build cannot load.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "the vocabulary is compiled into the binary, and the tests load every family"
+    )]
     pub fn count_user_message(&self, text: &str) -> TokenEstimate {
         let counter = ctok_rs::counter(self.version).expect("pinned embedded ctok vocabulary");
         TokenEstimate::new(counter.count(text) as u64, Precision::Offline)
@@ -100,6 +104,10 @@ impl TokenEstimator for ClaudeEstimator {
         &self.family
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the vocabulary is compiled into the binary, and the tests load every family"
+    )]
     fn count_text(&self, text: &str) -> TokenEstimate {
         let tokens = if text.is_empty() {
             // Older generations' full empty message includes a boundary

@@ -1,6 +1,8 @@
 //! Compare single-message offline estimates to the actual count transport (#245).
 //! The live test requires explicit opt-in. Every other test uses local fixtures.
 
+#![cfg(test)]
+
 use std::{env, fs::OpenOptions, io::Write, time::Duration};
 
 use proptest::prelude::*;

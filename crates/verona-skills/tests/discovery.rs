@@ -1,5 +1,7 @@
 //! Public Agent Skills format and discovery regressions (#179).
 
+#![cfg(test)]
+
 use std::{
     fs,
     path::{Path, PathBuf},

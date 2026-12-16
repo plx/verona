@@ -1,5 +1,7 @@
 //! Frozen writer fixtures at the journal, projection and replay interfaces. Owned by #252.
 
+#![cfg(test)]
+
 use std::{fs, path::PathBuf, sync::Arc};
 
 use proptest::prelude::*;

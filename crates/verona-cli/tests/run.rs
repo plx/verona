@@ -1,4 +1,7 @@
 //! Execute the headless CLI against scripted Anthropic events (#118).
+
+#![cfg(test)]
+
 #[path = "run/ask_user.rs"]
 mod ask_user;
 #[path = "run/chat.rs"]

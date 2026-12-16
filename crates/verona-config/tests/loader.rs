@@ -2,6 +2,8 @@
 //! environment and flags, merged with provenance. The personal layer is
 //! #347's.
 
+#![cfg(test)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

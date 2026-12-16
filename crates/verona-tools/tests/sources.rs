@@ -1,5 +1,7 @@
 //! Tool source lifecycle and dispatch through the public registry (#172).
 
+#![cfg(test)]
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 

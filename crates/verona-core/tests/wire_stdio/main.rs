@@ -1,4 +1,11 @@
 //! A scripted engine is a separate OS process, speaking Verona on its pipes (#286).
+// This target runs without the libtest harness, so cfg(test) is off and
+// clippy's allow-expect-in-tests does not reach it.
+#![expect(
+    clippy::expect_used,
+    reason = "a failed setup step or protocol read fails this test process"
+)]
+
 use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use async_trait::async_trait;

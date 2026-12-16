@@ -1,5 +1,7 @@
 //! End-to-end language detection, per-root isolation and crash recovery (#182).
 
+#![cfg(test)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

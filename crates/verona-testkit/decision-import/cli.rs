@@ -1,5 +1,7 @@
 //! The real decision-import CLI against synthetic public hook examples (#550).
 
+#![cfg(test)]
+
 use serde_json::{Value, json};
 use std::{
     fs,

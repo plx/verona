@@ -329,6 +329,10 @@ fn blocks(body: &Value) -> Vec<Block> {
         } else {
             serde_json::to_vec(&(kind, value))
         };
+        #[expect(
+            clippy::expect_used,
+            reason = "a JSON value, or a string-keyed map of them, always serializes"
+        )]
         let digest = ObjectRef::of(&bytes.expect("JSON value is serializable"));
         let eligible = kind == "tools"
             || value.as_str().is_some_and(|v| !v.is_empty())

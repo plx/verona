@@ -1,5 +1,7 @@
 //! Azure Responses v1 replay through the public adapter and SDK chain (#224).
 
+#![cfg(test)]
+
 use std::{
     ffi::OsStr,
     fmt::Write as _,
