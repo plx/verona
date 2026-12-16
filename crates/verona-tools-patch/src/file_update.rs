@@ -4,7 +4,7 @@ use crate::parser::UpdateFileChunk;
 use crate::seek_sequence;
 use crate::text_file::{Replacement, SourceFile};
 
-/// Apply parsed update chunks to already verified UTF-8 contents.
+/// Apply parsed update chunks to a file's decoded text.
 pub(crate) fn updated_text(
     path: &str,
     contents: &str,
