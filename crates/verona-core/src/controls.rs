@@ -885,7 +885,10 @@ mod tests {
         session.apply_config(&config).unwrap();
         let settings = session.settings().unwrap();
         let limits = crate::budgets::Limits::parse(settings.ambient.get("budgets")).unwrap();
-        assert_eq!(limits.session.cost_microusd, Some(100));
+        assert_eq!(
+            limits.session.cost_microusd,
+            Some(verona_types::MicroUsd::new(100))
+        );
         assert_eq!(limits.session.tokens, None);
         let head = session.head();
         for bad in ["budgets.session.tokens=-1", "budgets.scope.unknown=10"] {

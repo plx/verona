@@ -7456,6 +7456,7 @@ dependencies = [
  "tokio",
  "verona-model",
  "verona-provider",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7638,6 +7639,7 @@ dependencies = [
  "verona-tools-patch",
  "verona-tools-session",
  "verona-tools-web",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7686,6 +7688,7 @@ dependencies = [
  "verona-provider",
  "verona-testkit",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
