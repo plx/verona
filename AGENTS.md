@@ -40,7 +40,8 @@ tracks the build, and each task issue names the crate and files it owns.
 ## Dependency direction
 
 - `verona-types` depends on nothing in the workspace, does no I/O and uses
-  only the dependencies on its allow-list. Every crate may depend on it.
+  only the dependencies on its allow-list: `blake3`, `serde`, `serde_json`
+  and `thiserror`. Every crate may depend on it.
 - `verona-model` and `verona-content` do no I/O. They depend on nothing in
   the workspace except each other and `verona-types`.
 - Leaf crates never depend on `verona-core`.
