@@ -2,8 +2,7 @@
 //! names and [`validated_string!`] for validated strings. The crate
 //! documentation describes both shapes.
 //!
-//! Owned by the issue "Create verona-types and revise the workspace structure
-//! rules".
+//! Owned by #716.
 //!
 //! [`string_id!`]: crate::string_id
 //! [`validated_string!`]: crate::validated_string
