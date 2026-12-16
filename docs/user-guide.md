@@ -335,7 +335,7 @@ The journal records the pressure measurement, policy version, estimated rebill a
 
 ### Find and load deferred tools
 
-In a new session with a deferred catalogue, the model can call `tool_search` with `{"query":"calendar meeting"}`. Verona matches every word against the qualified name and description, ignoring case. An exact qualified name selects only that tool. A query can be up to 256 bytes. Each search loads at most three complete definitions in catalogue order, with a combined limit of 64 KiB of serialized definitions. Narrow the query to find a specific tool.
+In a new session with a deferred catalogue, the model can call `tool_search` with `{"query":"calendar meeting"}`. Verona matches every word against the qualified name and description, ignoring case. An exact qualified name selects only that tool. A query can be up to 256 characters. Each search loads at most three complete definitions in catalogue order, with a combined limit of 64 KiB of serialized definitions. Narrow the query to find a specific tool.
 
 Wait for the search result before using a match. Supported Claude models receive an [inline tool definition](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages) at a legal system turn. OpenAI Responses uses [client-executed tool search](https://developers.openai.com/api/docs/guides/tools-tool-search) on GPT-5.4 and later GPT models. When a native definition cannot be placed, Verona supplies a manual. Follow it with `call_tool`, for example `{"name":"mcp__notes__archive","arguments":{"id":"meeting-7"}}`.
 
