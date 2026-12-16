@@ -2,10 +2,10 @@
 
 | Environment | Support | CI coverage |
 | --- | --- | --- |
-| macOS | First tier | The `macos-latest` job builds all targets and runs the workspace tests. |
-| Linux | First tier | The `ubuntu-latest` job builds all targets and runs the workspace tests. Linux also runs Clippy, rustdoc, formatting, hooks and the minimum supported Rust check. |
+| macOS | First tier | The `macos-latest` jobs build all targets, run the workspace tests and run Clippy on the workspace with its default features. |
+| Linux | First tier | The `ubuntu-latest` job builds all targets and runs the workspace tests. Linux also runs Clippy, rustdoc, formatting, hooks and the minimum supported Rust check. Clippy and rustdoc also cover the optional cloud transports with every feature, and Clippy covers `verona-syntax` with no features and with each grammar alone, and `verona-script` with no features. |
 | Windows with WSL | Run the Linux build inside a WSL distribution. Use the distribution's Rust toolchain and shell. | The Linux job exercises the Unix implementation. WSL host integration has no dedicated runner. |
-| Native Windows | Outside the initial support matrix | The gaps below track the work needed for native support. |
+| Native Windows | Outside the initial support matrix | No job builds or lints Windows-only code, such as `cfg(windows)` and `cfg(not(unix))` items, so review it by hand. The gaps below track the work needed for native support. |
 
 The test matrix runs on pull requests and pushes to the main branch. Contributors can run the same workspace tests locally with `cargo test --workspace --locked`. [CI workflow](../.github/workflows/ci.yml)
 

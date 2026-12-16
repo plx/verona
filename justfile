@@ -18,8 +18,10 @@ check *args:
 test *args:
     cargo test --workspace {{ args }}
 
-# Run clippy with warnings treated as errors. A clippy.toml path that no
-# longer resolves is only a warning, even under -D warnings, so fail on it too.
+# Run clippy with warnings treated as errors, on the workspace and on the
+# optional cloud transports, which no workspace crate enables. A clippy.toml
+# path that no longer resolves is only a warning, even under -D warnings, so
+# fail on it too.
 clippy *args:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -28,6 +30,7 @@ clippy *args:
     # Output goes through tee, so keep cargo's colours when it reaches a terminal.
     if [ -t 1 ]; then export CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-always}"; fi
     cargo clippy --workspace --all-targets {{ args }} -- -D warnings 2>&1 | tee "$log"
+    cargo clippy -p verona-provider-cloud --all-features --all-targets {{ args }} -- -D warnings 2>&1 | tee -a "$log"
     if grep -qF 'does not refer to a' "$log"; then
         echo 'error: a clippy.toml path no longer resolves; fix or remove the entry' >&2
         exit 1
@@ -61,9 +64,12 @@ skill-conformance:
 acp-conformance:
     python3 crates/verona-acp/tests/sdk-client/check.py
 
-# Build the docs, failing on any rustdoc warning.
+# Build the docs, failing on any rustdoc warning. The optional cloud
+# transports are documented on their own with every feature. Both runs would
+# write the same output directory, so the workspace run leaves that crate out.
 doc *args:
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps {{ args }}
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude verona-provider-cloud --no-deps {{ args }}
+    RUSTDOCFLAGS="-D warnings" cargo doc -p verona-provider-cloud --all-features --no-deps {{ args }}
 
 # Check the locked dependency graph against the license, advisory and ban policy.
 audit:

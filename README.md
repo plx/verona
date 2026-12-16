@@ -63,8 +63,8 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
 - **pre-push** runs `cargo fmt --check`, clippy with `-D warnings`, and the
   full test suite.
 
-CI runs the same `hk check --all` alongside separate fmt, clippy, test (Linux
-and macOS), docs, MSRV and dependency audit jobs. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
+CI runs the same `hk check --all` alongside separate fmt, clippy (Linux and
+macOS), test (Linux and macOS), micro-VM, docs, MSRV and dependency audit jobs. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
 
 ## License
 
