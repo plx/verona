@@ -453,6 +453,12 @@ impl EphemeralEvent {
 }
 
 /// A recorded fact, as a client sees it. Tagged by `type`.
+///
+/// Approvals are not durable events. A client learns of pending approvals
+/// only from the active writer's `session/approvals` feed, and answers them
+/// with an `answer_approval` command. A replay shows no approval requests or
+/// answers, only their effect on each call: a denied call finishes with
+/// status `denied`.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -547,8 +553,8 @@ pub enum Durable {
         #[cfg_attr(test, ts(optional, as = "Option<_>"))]
         usage: Usage,
     },
-    /// The harness took up a tool call: it will check permissions, perhaps
-    /// ask for approval, and run it.
+    /// The harness took up a tool call, after its permission check and any
+    /// approval. A denied call finishes without running.
     ToolCallStarted {
         /// The operation that tracks the call.
         #[cfg_attr(test, ts(as = "String"))]
@@ -578,11 +584,6 @@ pub enum Durable {
         /// The result.
         result: ToolOutput,
     },
-    /// A tool call needs a person's approval. Answer it with an
-    /// `answer_approval` command.
-    ApprovalRequested(ApprovalRequest),
-    /// An approval request was settled.
-    ApprovalResolved(ApprovalResolution),
     /// A scope attempt opened: a goal the agent is now working on.
     ScopeEntered {
         /// The scope: the goal.
@@ -648,8 +649,6 @@ impl Durable {
             Self::InvocationFinished { .. } => "invocation_finished",
             Self::ToolCallStarted { .. } => "tool_call_started",
             Self::ToolCallFinished { .. } => "tool_call_finished",
-            Self::ApprovalRequested(_) => "approval_requested",
-            Self::ApprovalResolved(_) => "approval_resolved",
             Self::ScopeEntered { .. } => "scope_entered",
             Self::ScopeClosed { .. } => "scope_closed",
             Self::Notice(_) => "notice",
@@ -1634,32 +1633,6 @@ mod tests {
                     arguments,
                 },
             ),
-            ids.durable(
-                8,
-                Durable::ApprovalRequested(ApprovalRequest {
-                    approval: ApprovalId::new("toolu_01"),
-                    operation: ids.operation,
-                    tool: "Bash".into(),
-                    summary: "cargo test".into(),
-                    reason: ApprovalReason::NotReadOnly,
-                    explanation: "ask: no rule matched and `Bash` is not read-only".into(),
-                    suggested_rule: Some(r#"allow Bash(command "cargo test")"#.into()),
-                }),
-            ),
-            ids.durable(
-                9,
-                Durable::ApprovalResolved(ApprovalResolution {
-                    approval: ApprovalId::new("toolu_01"),
-                    answer: ApprovalAnswer::AllowAndRemember {
-                        scope: RememberScope::Project,
-                    },
-                    source: ApprovalSource::Person,
-                    remembered: Some(RememberedRule {
-                        scope: RememberScope::Project,
-                        rule: r#"allow Bash(command "cargo test")"#.into(),
-                    }),
-                }),
-            ),
             ids.ephemeral(Ephemeral::ToolCallProgress {
                 operation: ids.operation,
                 progress: 3.0,
@@ -1807,32 +1780,6 @@ mod tests {
                 },
             ),
             ids.durable(
-                25,
-                Durable::ApprovalRequested(ApprovalRequest {
-                    approval: ApprovalId::new("toolu_02"),
-                    operation: ids.operation,
-                    tool: "Bash".into(),
-                    summary: "rm -rf target".into(),
-                    reason: ApprovalReason::Rule {
-                        rule: "ask Bash(command \"rm *\")".into(),
-                        layer: RuleLayer::Personal,
-                    },
-                    explanation: "ask: rule 0 of the personal layer".into(),
-                    suggested_rule: None,
-                }),
-            ),
-            ids.durable(
-                26,
-                Durable::ApprovalResolved(ApprovalResolution {
-                    approval: ApprovalId::new("toolu_02"),
-                    answer: ApprovalAnswer::Deny {
-                        message: Some("No one answered within 30 seconds.".into()),
-                    },
-                    source: ApprovalSource::TimedOut { after_ms: 30_000 },
-                    remembered: None,
-                }),
-            ),
-            ids.durable(
                 27,
                 Durable::ScopeClosed {
                     scope: ids.scope,
@@ -1968,6 +1915,48 @@ mod tests {
         });
         assert!(serde_json::from_value::<ClientEvent>(json.clone()).is_err());
         assert!(!jsonschema::is_valid(&event_schema(), &json));
+    }
+
+    // Approvals reach clients only through the active writer's
+    // `session/approvals` feed, so the durable stream has no event for them
+    // (#827).
+    #[test]
+    fn approvals_are_not_durable_events() {
+        let ids = Ids::new();
+        let schema = event_schema();
+        let tags = schema_tags(&schema, "Durable", "type");
+        // The events as the protocol used to define them.
+        let removed = [
+            json!({
+                "type": "approval_requested",
+                "approval": "toolu_01",
+                "operation": ids.operation.to_string(),
+                "tool": "Bash",
+                "summary": "cargo test",
+                "reason": {"kind": "not_read_only"},
+                "explanation": "ask: no rule matched and `Bash` is not read-only",
+            }),
+            json!({
+                "type": "approval_resolved",
+                "approval": "toolu_01",
+                "answer": {"kind": "allow_once"},
+                "source": {"kind": "person"},
+            }),
+        ];
+        for event in removed {
+            let kind = event["type"].as_str().expect("a type tag");
+            assert!(!tags.contains(kind), "the schema lists `{kind}`");
+            let json = json!({
+                "delivery": "durable",
+                "session": ids.session.to_string(),
+                "seq": 3,
+                "id": ids.idgen.next_id::<EventId>().to_string(),
+                "recorded_at_ms": 0,
+                "event": event,
+            });
+            assert!(serde_json::from_value::<ClientEvent>(json.clone()).is_err());
+            assert!(!jsonschema::is_valid(&schema, &json));
+        }
     }
 
     #[test]

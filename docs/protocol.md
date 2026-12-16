@@ -34,6 +34,8 @@ Each command uses the Rust command fields below as named parameters, with `comma
 
 Subscribe again from the last processed durable sequence to reconnect. A live writer includes pending questions when that capability was negotiated. A closed writer replays its durable journal and closes the feed. To answer a pending question, send `session/answer_approval` with `command_id`, `session`, the question’s `approval` ID and an `answer` such as `{"kind":"allow_once"}`. Pending approvals belong to the active writer. `session/unsubscribe` takes the session ID and stops its feed. Closing the transport releases the connection’s handles. [Wire API](../crates/verona-protocol/src/wire.rs)
 
+Approvals reach a client only from the active writer. With `pending_approvals` negotiated, each `session/approvals` notification replaces the session's list of pending requests, and an empty list withdraws them. A Rust host watches the same list with `SessionHandle::approvals`. The durable event stream has no approval events, so a replay or a closed writer shows no requests or answers. It shows only their effect on each call: `tool_call_started` follows the settled approval, and a denied call ends with `tool_call_finished` whose `status` is `{"kind":"denied"}`.
+
 The inbound frame limit is 16 MiB. Invalid JSON receives a parse error. Invalid UTF-8 or an oversized frame receives an error and closes the connection. JSON-RPC notifications omit the request ID and receive no reply. A batch returns one array of replies, while server events are separate frames. [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification)
 
 ## Rust client commands
