@@ -21,6 +21,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `StreamDecoder::api_error` maps prompt-too-long to `InvalidRequest` (#747).
 - Any change in lowered bytes bumps `lower::ADAPTER_VERSION`, which Bedrock
   and Vertex embed; review the insta snapshots it changes.
+- Send every request through `verona_provider::http::HttpClient`.
 - Credentials enter a request only in `AnthropicClient::build_post`, as
   sensitive headers; `crates/verona-provider-anthropic/tests/secrets.rs`
   checks that logs never show them.

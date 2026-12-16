@@ -9,8 +9,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   environment that Verona interprets. Other readers: `verona-credentials`
   (secrets), `verona-telemetry` (`VERONA_LOG`, `RUST_LOG`, `NO_COLOR`), and
   code that copies named variables into a child whose environment it
-  cleared (checkpoint Git, exec login capture). Today four crates resolve
-  the home four ways, and no snapshot exists yet (#752).
+  cleared (checkpoint Git, exec login capture). `verona-instructions`
+  takes its values from its caller. Today four crates resolve the home four
+  ways, and no snapshot exists yet (#752).
 - `verona-store` owns the names inside a project directory. Today
   `crates/verona-config/src/paths.rs` also defines them (#753).
 

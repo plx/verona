@@ -13,9 +13,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - A change to a type the spec names cites its section, and the spec edit
   lands first, in the same PR or an earlier one.
-- No file system, environment, process or clock; the layout test checks
-  only dependencies. Take an `IdGen` for ids; `SystemIdGen` is the one
-  clock read. `apply` reads only the event and the state.
+- No file system, environment, process or clock, and no dependency
+  outside `PURE_ALLOWED`; the layout test checks only dependencies. Take
+  an `IdGen` for ids; `SystemIdGen` is the one clock read. `apply` reads
+  only the event and the state.
 - Recorded events still read: a new field is `#[serde(default)]`, a
   payload older readers would misread raises its version in
   `version_for_kind`, and unknown data is written back unchanged.

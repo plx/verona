@@ -11,9 +11,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns spawning child processes and killing their whole tree; other crates
   call it. Today MCP stdio and LSP servers spawn their own (#750), and so
   do credential helpers, checkpoint Git and the Monty probe (#751).
-- Lexical normalization and the `FileType` to `FileKind` mapping have one
-  home. Today `normalize` (`crates/verona-permissions/src/matcher.rs`)
-  copies `normalize_lexically`, and `file_kind`
+- The `FileType` to `FileKind` mapping is this crate's, and lexical
+  normalization has the one home #757 picks. Today `normalize`
+  (`crates/verona-permissions/src/matcher.rs`) copies
+  `normalize_lexically`, and `file_kind`
   (`crates/verona-tools-fs/src/list.rs`) copies this crate's (#757).
 - Takes the user's environment from its caller. Today `LocalEnvironment`
   reads `SHELL` itself (#752). Copying named parent variables into a

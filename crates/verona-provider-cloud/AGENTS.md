@@ -17,6 +17,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - SDK and gateway error text never reaches an `ErrorDetail` or a log; keep
   a fixed message with the status, request id and known codes.
+- Vertex and Azure send through `verona_provider::http::HttpClient`; only
+  Bedrock uses the AWS SDK's client.
 - One inference request per dispatch: `Bedrock::from_config` turns off SDK
   retries, and retries belong to the caller.
 - Bedrock and Vertex take only `Credentials::None`. Azure takes an API key

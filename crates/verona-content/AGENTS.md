@@ -11,6 +11,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Rules
 
+- No file system, environment, process or clock, and no dependency
+  outside `PURE_ALLOWED`; the layout test checks only dependencies.
 - Every block round-trips through `serde_json` unchanged. Nothing reshapes
   or drops the provider JSON in `NativePayload.value`, `OpaqueBlock.raw`,
   `ServerToolCallBlock.input` or `ServerToolResultBlock.content`.
