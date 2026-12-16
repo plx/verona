@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 verona-catalog = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 verona-content = { workspace = true }
 async-trait = { workspace = true }
 schemars = { workspace = true }

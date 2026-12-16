@@ -3,6 +3,7 @@
 use std::{collections::VecDeque, time::Instant};
 
 use anyhow::{Context, Result};
+use tokio_util::sync::CancellationToken;
 use verona_credentials::resolve::{CredentialResolver, CredentialsConfig, ProcessEnv};
 use verona_decision::{
     answer::DecisionAnswer,
@@ -13,7 +14,6 @@ use verona_decision::{
     },
     subq::{SubqBackend, SubqConfig},
 };
-use verona_provider::adapter::CancelToken;
 
 use super::{Ledger, Limits, now};
 
@@ -56,7 +56,7 @@ impl Worker {
         &self,
         job: Job,
         queued: Instant,
-        cancel: &CancelToken,
+        cancel: &CancellationToken,
         limits: Limits,
     ) -> Result<Observation> {
         let started_ms = now();

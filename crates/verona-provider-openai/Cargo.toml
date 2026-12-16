@@ -19,6 +19,7 @@ verona-catalog = { workspace = true }
 verona-content = { workspace = true }
 verona-model = { workspace = true }
 verona-provider = { workspace = true }
+tokio-util = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

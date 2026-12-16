@@ -6,9 +6,10 @@
 //!
 //! ```no_run
 //! use futures::StreamExt;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::item::{Item, Role};
 //! use verona_provider::{
-//!     adapter::{CancelToken, Credentials, ProviderAdapter},
+//!     adapter::{Credentials, ProviderAdapter},
 //!     request::{CanonicalRequest, RequestItem},
 //! };
 //! use verona_provider_cloud::bedrock::Bedrock;
@@ -18,7 +19,7 @@
 //! let mut request = CanonicalRequest::new("us.anthropic.claude-sonnet-4-6");
 //! request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
 //! let prepared = client.lower(&request)?;
-//! let mut response = client.stream(prepared, Credentials::None, CancelToken::new());
+//! let mut response = client.stream(prepared, Credentials::None, CancellationToken::new());
 //! while let Some(event) = response.next().await {
 //!     let event = event?;
 //!     // Forward the canonical event to the caller.
@@ -37,11 +38,11 @@ use aws_sdk_bedrockruntime::{
     types::ResponseStream,
 };
 use futures::{StreamExt, stream};
+use tokio_util::sync::CancellationToken;
 use verona_catalog::bedrock::claude;
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     request::{CanonicalRequest, ModelId},
@@ -85,7 +86,7 @@ impl Bedrock {
         self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> Result<ProviderStream, ProviderError> {
         if !matches!(credentials, Credentials::None) {
             return Err(ProviderError::Auth(ErrorDetail::new(
@@ -153,7 +154,7 @@ impl ProviderAdapter for Bedrock {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         stream::once(self.clone().open(request, credentials, cancel))
             .flat_map(|opened| opened.unwrap_or_else(|e| stream::iter([Err(e)]).boxed()))

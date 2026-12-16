@@ -16,6 +16,7 @@ use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use futures::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use verona_decision::{
     eval::{
         Corpus, Split,
@@ -24,7 +25,6 @@ use verona_decision::{
     },
     subq::MODEL,
 };
-use verona_provider::adapter::CancelToken;
 
 use crate::Exit;
 use ledger::Ledger;
@@ -263,7 +263,7 @@ async fn drive(
     freeze: &str,
     limits: Limits,
 ) -> Result<Exit> {
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     let start = Instant::now();
     let mut running = FuturesUnordered::new();
     let mut exit = Exit::Success;

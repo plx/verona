@@ -15,7 +15,8 @@
 //!
 //! ```
 //! use futures::{executor::block_on, stream, StreamExt};
-//! use verona_provider::{adapter::CancelToken, event::{ProviderEvent, StopReason}};
+//! use tokio_util::sync::CancellationToken;
+//! use verona_provider::event::{ProviderEvent, StopReason};
 //! use verona_provider_openai::stream::StreamDecoder;
 //!
 //! let bytes = concat!(
@@ -23,7 +24,7 @@
 //!     "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"output\":[]}}\n\n"
 //! );
 //! let body = stream::iter([Ok(bytes.as_bytes())]);
-//! let events = block_on(StreamDecoder::new().into_stream(body, CancelToken::new()).collect::<Vec<_>>());
+//! let events = block_on(StreamDecoder::new().into_stream(body, CancellationToken::new()).collect::<Vec<_>>());
 //! assert_eq!(events.last(), Some(&Ok(ProviderEvent::Stop { reason: StopReason::EndTurn })));
 //! ```
 
@@ -34,12 +35,13 @@ use futures::Stream;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use tokio_util::sync::CancellationToken;
 use verona_content::block::{
     Citation, CitationTarget, ContentBlock, NativePayload, OpaqueBlock, ProviderBinding,
     ReasoningBlock, ToolCallBlock, ToolCaller,
 };
 use verona_provider::{
-    adapter::{CancelToken, ProviderStream},
+    adapter::ProviderStream,
     error::{ErrorDetail, EventSequenceError, ProviderError},
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent, decoded_stream},
@@ -196,7 +198,7 @@ impl StreamDecoder {
 
     /// Decode a cancellable byte stream, preserving all previously yielded
     /// data in a [`ProviderError::StreamInterrupted`] after a failure.
-    pub fn into_stream<S, B>(self, chunks: S, cancel: CancelToken) -> ProviderStream
+    pub fn into_stream<S, B>(self, chunks: S, cancel: CancellationToken) -> ProviderStream
     where
         S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
         B: AsRef<[u8]> + Send + 'static,

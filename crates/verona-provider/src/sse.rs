@@ -47,7 +47,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::{
-    adapter::{CancelToken, ProviderStream},
+    adapter::ProviderStream,
     error::{EventSequenceError, ProviderError},
     event::{DecodedResponse, ProviderEvent, ResponseAccumulator},
 };
@@ -55,6 +55,7 @@ use futures::{
     future::{self, Either},
     stream::{BoxStream, FusedStream, Stream, StreamExt},
 };
+use tokio_util::sync::CancellationToken;
 
 /// The UTF-8 byte order mark, dropped once at the start of a stream.
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -389,7 +390,7 @@ pub trait SseDecoder {
 
 /// Decode an SSE body, honoring cancellation and preserving already-yielded
 /// canonical output in [`ProviderError::StreamInterrupted`] on failure.
-pub fn decoded_stream<S, B, D>(decoder: D, chunks: S, cancel: CancelToken) -> ProviderStream
+pub fn decoded_stream<S, B, D>(decoder: D, chunks: S, cancel: CancellationToken) -> ProviderStream
 where
     S: Stream<Item = Result<B, ProviderError>> + Send + 'static,
     B: AsRef<[u8]> + Send + 'static,
@@ -399,7 +400,11 @@ where
 }
 
 // Both SSE and WebSocket feed complete messages through the same accumulator.
-pub(super) fn decoded_events<S, D>(decoder: D, events: S, cancel: CancelToken) -> ProviderStream
+pub(super) fn decoded_events<S, D>(
+    decoder: D,
+    events: S,
+    cancel: CancellationToken,
+) -> ProviderStream
 where
     S: Stream<Item = Result<SseEvent, ProviderError>> + Send + Unpin + 'static,
     D: SseDecoder + Send + 'static,
@@ -424,7 +429,7 @@ impl<S: Stream<Item = Result<SseEvent, ProviderError>> + Unpin + Send> EventSour
 pub(super) fn decode_with_completion<'a, S, D>(
     decoder: D,
     events: S,
-    cancel: CancelToken,
+    cancel: CancellationToken,
     complete: impl FnOnce(S, DecodedResponse) + Send + 'a,
 ) -> BoxStream<'a, Result<ProviderEvent, ProviderError>>
 where
@@ -473,7 +478,7 @@ struct Reader<S, D> {
     yielded: bool,
     /// Whether the stream has ended.
     done: bool,
-    cancel: CancelToken,
+    cancel: CancellationToken,
 }
 
 impl<S: EventSource, D: SseDecoder> Reader<S, D> {

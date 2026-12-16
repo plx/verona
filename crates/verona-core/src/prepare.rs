@@ -1628,6 +1628,7 @@ mod tests {
     use std::collections::HashMap;
 
     use serde_json::json;
+    use tokio_util::sync::CancellationToken;
     use verona_content::block::{ReasoningBlock, ToolCallBlock};
     use verona_content::item::Role;
     use verona_model::entry::{EntryBase, EntryBody, Retention};
@@ -1635,7 +1636,7 @@ mod tests {
     use verona_model::id::{EpochId, EventId, IdGen, SequentialIdGen};
     use verona_model::invocation::{DispatchStatus, InvocationRecord};
     use verona_model::tree::EntryTree;
-    use verona_provider::adapter::{CancelToken, Credentials};
+    use verona_provider::adapter::Credentials;
     use verona_provider::request::CacheBreakpoint;
     use verona_store::objects::MemoryObjectStore;
     use verona_testkit::scripted::{Script, ScriptedProvider, Turn, collect};
@@ -2013,7 +2014,7 @@ mod tests {
         let stream = provider.stream(
             prepared.lowered.clone(),
             Credentials::None,
-            CancelToken::new(),
+            CancellationToken::new(),
         );
         collect(stream).await.expect("scripted response");
 
@@ -2636,7 +2637,7 @@ mod tests {
             &self,
             request: LoweredRequest,
             credentials: Credentials,
-            cancel: CancelToken,
+            cancel: CancellationToken,
         ) -> verona_provider::adapter::ProviderStream {
             self.inner.stream(request, credentials, cancel)
         }

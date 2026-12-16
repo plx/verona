@@ -6,9 +6,10 @@
 //!
 //! ```no_run
 //! use futures::StreamExt;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::item::{Item, Role};
 //! use verona_provider::{
-//!     adapter::{CancelToken, Credentials, ProviderAdapter},
+//!     adapter::{Credentials, ProviderAdapter},
 //!     request::{CanonicalRequest, RequestItem},
 //! };
 //! use verona_provider_cloud::azure::Azure;
@@ -19,7 +20,7 @@
 //! let mut request = CanonicalRequest::new("team-chat");
 //! request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
 //! let prepared = client.lower(&request)?;
-//! let mut events = client.stream(prepared, Credentials::None, CancelToken::new());
+//! let mut events = client.stream(prepared, Credentials::None, CancellationToken::new());
 //! while let Some(event) = events.next().await {
 //!     let event = event?;
 //!     // Forward the canonical event to the caller.
@@ -34,11 +35,12 @@ use azure_core::{credentials::TokenCredential, time::OffsetDateTime};
 use azure_identity::DeveloperToolsCredential;
 use futures::{StreamExt, TryStreamExt, stream};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use url::{Host, Url};
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream, Secret,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+        Secret,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig},
@@ -159,7 +161,7 @@ impl Azure {
         self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> Result<ProviderStream, ProviderError> {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
@@ -280,7 +282,7 @@ impl ProviderAdapter for Azure {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         stream::once(self.clone().open(request, credentials, cancel))
             .try_flatten()

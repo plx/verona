@@ -18,11 +18,11 @@ use futures::{
 use reqwest::{Url, header::HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::block::ToolCallBlock;
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
     },
     error::{LowerError, ProviderError},
     http::{HttpClient, HttpConfig, HttpError, HttpResponse},
@@ -207,7 +207,7 @@ pub fn lower_request(
 pub fn decode_response(
     request: &LoweredRequest,
     response: HttpResponse,
-    cancel: CancelToken,
+    cancel: CancellationToken,
 ) -> ProviderStream {
     let decoder = stream::Decoder::new(request, response.request_id().map(str::to_owned));
     let chunks = response.into_byte_stream().map_err(error::http);
@@ -255,7 +255,7 @@ impl ProviderAdapter for GeminiClient {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         let http = self.http.clone();
         let prepared = self.build(&request, &credentials);

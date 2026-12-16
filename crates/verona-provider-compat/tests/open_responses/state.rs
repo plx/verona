@@ -10,9 +10,10 @@ use tokio_tungstenite::{
         handshake::server::{Request, Response},
     },
 };
+use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{CancelToken, Credentials, ProviderAdapter, Secret},
+    adapter::{Credentials, ProviderAdapter, Secret},
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator},
     request::{CanonicalRequest, Provenance, RequestItem, SystemBlock, ToolDefinition},
@@ -97,7 +98,10 @@ fn answer() -> Value {
     json!([{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"OK","annotations":[]}]}])
 }
 
-async fn drain(turn: Turn<'_>, cancel: CancelToken) -> Result<DecodedResponse, ProviderError> {
+async fn drain(
+    turn: Turn<'_>,
+    cancel: CancellationToken,
+) -> Result<DecodedResponse, ProviderError> {
     let mut events = turn.stream(cancel);
     let mut response = ResponseAccumulator::new();
     while let Some(event) = events.try_next().await? {
@@ -131,7 +135,7 @@ async fn seed(
         reply(&mut peer, "resp_1", answer()).await;
         peer
     };
-    let (result, peer) = tokio::join!(drain(turn, CancelToken::new()), serve);
+    let (result, peer) = tokio::join!(drain(turn, CancellationToken::new()), serve);
     extend(request, "first", result.expect("first response"), "Next");
     peer
 }
@@ -201,7 +205,7 @@ async fn sequential_calls_reuse_the_socket_and_only_the_exact_original_prefix() 
         assert_eq!(receive(&mut peer).await, wire);
         reply(&mut peer, "resp_2", answer()).await;
     };
-    let (reply2, ()) = tokio::join!(drain(turn, CancelToken::new()), serve);
+    let (reply2, ()) = tokio::join!(drain(turn, CancellationToken::new()), serve);
     assert_eq!(
         reply2.expect("success").response_id.as_deref(),
         Some("resp_2")
@@ -217,7 +221,7 @@ async fn sequential_calls_reuse_the_socket_and_only_the_exact_original_prefix() 
         );
         reply(&mut peer, "resp_3", answer()).await;
     };
-    let (third, ()) = tokio::join!(drain(turn, CancelToken::new()), serve);
+    let (third, ()) = tokio::join!(drain(turn, CancellationToken::new()), serve);
     assert_eq!(
         third.expect("success").response_id.as_deref(),
         Some("resp_3")
@@ -243,7 +247,7 @@ async fn failed_continuations_lose_their_socket_and_never_retry_silently() {
                 .await
                 .expect("fail");
         };
-        let (result, ()) = tokio::join!(drain(turn, CancelToken::new()), serve);
+        let (result, ()) = tokio::join!(drain(turn, CancellationToken::new()), serve);
         let error = result.expect_err("no implicit retry");
         let detail = error.detail().expect("provider error");
         assert_eq!(detail.code.as_deref(), Some(code));
@@ -257,7 +261,7 @@ async fn failed_continuations_lose_their_socket_and_never_retry_silently() {
             assert_eq!(receive(&mut fresh).await, wire);
             reply(&mut fresh, "resp_new", answer()).await;
         };
-        let (result, ()) = tokio::join!(drain(turn, CancelToken::new()), serve);
+        let (result, ()) = tokio::join!(drain(turn, CancellationToken::new()), serve);
         assert_eq!(
             result.expect("recovered").response_id.as_deref(),
             Some("resp_new")
@@ -270,7 +274,7 @@ async fn cancellation_preserves_partial_output_but_forgets_the_chain() {
     let (listener, mut chain) = bind().await;
     let mut request = question();
     let mut peer = seed(&listener, &mut chain, &mut request).await;
-    let token = CancelToken::new();
+    let token = CancellationToken::new();
     let turn = chain.turn(&request, "second").expect("turn");
     let mut events = turn.stream(token.clone());
     let serve = async {
@@ -335,7 +339,7 @@ async fn compact_binds_a_window_preserves_unknown_fields_and_rebases_sources() {
         .expect(1)
         .mount(&server)
         .await;
-    let receipt = post.send(CancelToken::new()).await.expect("window");
+    let receipt = post.send(CancellationToken::new()).await.expect("window");
     assert_eq!(receipt.request_id.as_deref(), Some("request-a"));
     assert_eq!(receipt.id, "compact_1");
     assert!(!format!("{receipt:?}").contains("opaque"));
@@ -404,7 +408,7 @@ async fn refused_or_malformed_compaction_does_not_publish_a_window() {
         let err = chain
             .compact(&request)
             .expect("prepared")
-            .send(CancelToken::new())
+            .send(CancellationToken::new())
             .await
             .expect_err("reject");
         assert_eq!(
@@ -437,7 +441,9 @@ async fn fresh_process_recovers_from_only_the_canonical_history() {
             serde_json::from_reader(std::io::stdin()).expect("read history");
         let mut child = conversation(&format!("http://127.0.0.1:{port}/v1"), "gpt-5.4");
         let turn = child.turn(&history, "second").expect("recover");
-        let response = drain(turn, CancelToken::new()).await.expect("cold stream");
+        let response = drain(turn, CancellationToken::new())
+            .await
+            .expect("cold stream");
         assert_eq!(response.response_id.as_deref(), Some("new_session"));
         return;
     }
@@ -508,7 +514,7 @@ async fn tool_continuation_validates_the_whole_round_before_sending_only_the_res
         .await;
         peer
     };
-    let (result, mut peer) = tokio::join!(drain(turn, CancelToken::new()), serve);
+    let (result, mut peer) = tokio::join!(drain(turn, CancellationToken::new()), serve);
     request.items.push(RequestItem::new(
         "assistant",
         Item::assistant(result.expect("tool call").blocks),
@@ -529,7 +535,7 @@ async fn tool_continuation_validates_the_whole_round_before_sending_only_the_res
         assert_eq!(wire["input"][0]["type"], "function_call_output");
         reply(&mut peer, "final", answer()).await;
     };
-    let (result, ()) = tokio::join!(drain(turn, CancelToken::new()), serve);
+    let (result, ()) = tokio::join!(drain(turn, CancellationToken::new()), serve);
     assert!(result.expect("answer").is_complete());
 }
 
@@ -538,7 +544,7 @@ async fn cancelled_compaction_sends_nothing_and_oversize_replies_are_bounded() {
     let server = MockServer::start().await;
     let mut chain = conversation(&server.uri(), "gpt-5.4");
     let request = question();
-    let cancel = CancelToken::new();
+    let cancel = CancellationToken::new();
     cancel.cancel();
     let error = chain
         .compact(&request)
@@ -560,7 +566,7 @@ async fn cancelled_compaction_sends_nothing_and_oversize_replies_are_bounded() {
     let error = chain
         .compact(&request)
         .expect("prepare")
-        .send(CancelToken::new())
+        .send(CancellationToken::new())
         .await
         .expect_err("too large");
     let detail = error.detail().expect("detail");
@@ -593,7 +599,7 @@ async fn check_cooldown(client: &super::OpenResponsesClient) {
     let request = question();
     let turn = another.turn(&request, "next").expect("valid turn");
     assert!(matches!(
-        drain(turn, CancelToken::new()).await,
+        drain(turn, CancellationToken::new()).await,
         Err(ProviderError::Admission(_))
     ));
     let lowered = client.lower(&request).expect("lower HTTP request");
@@ -617,7 +623,7 @@ async fn rejected_upgrade_shares_retry_after_with_websocket_and_http() {
         .expect("session");
     let request = question();
     let turn = chain.turn(&request, "reply").expect("turn");
-    assert!(matches!(drain(turn,CancelToken::new()).await,
+    assert!(matches!(drain(turn,CancellationToken::new()).await,
         Err(ProviderError::RateLimited {retry_after: Some(wait),..}) if wait == std::time::Duration::from_secs(120)));
     check_cooldown(&client).await;
     let mut other = client
@@ -625,7 +631,7 @@ async fn rejected_upgrade_shares_retry_after_with_websocket_and_http() {
         .expect("different account");
     let turn = other.turn(&request, "reply").expect("turn");
     assert!(matches!(
-        drain(turn, CancelToken::new()).await,
+        drain(turn, CancellationToken::new()).await,
         Err(ProviderError::RateLimited { .. })
     ));
     assert_eq!(server.received_requests().await.expect("requests").len(), 2);
@@ -660,13 +666,13 @@ async fn accepted_upgrade_shares_quota_with_websocket_and_http() {
         receive(&mut peer).await;
         reply(&mut peer, "resp_1", answer()).await;
     };
-    let (result, ()) = tokio::join!(drain(turn, CancelToken::new()), serve);
+    let (result, ()) = tokio::join!(drain(turn, CancellationToken::new()), serve);
     assert!(result.expect("completed").is_complete());
     drop(listener);
     check_cooldown(&client).await;
     let turn = chain.turn(&request, "later").expect("reused connection");
     assert!(matches!(
-        drain(turn, CancelToken::new()).await,
+        drain(turn, CancellationToken::new()).await,
         Err(ProviderError::Admission(_))
     ));
 }

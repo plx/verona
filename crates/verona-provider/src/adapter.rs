@@ -24,11 +24,12 @@
 //! ```
 //! use futures::{StreamExt, stream};
 //! use serde_json::json;
+//! use tokio_util::sync::CancellationToken;
 //! use verona_content::block::ContentBlock;
 //! use verona_content::item::{Item, Role};
 //! use verona_provider::adapter::{
-//!     AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-//!     ProviderStream, SourceMap,
+//!     AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
+//!     SourceMap,
 //! };
 //! use verona_provider::error::LowerError;
 //! use verona_provider::event::{Delta, ProviderEvent, ResponseAccumulator, StopReason};
@@ -73,7 +74,7 @@
 //!         &self,
 //!         request: LoweredRequest,
 //!         _credentials: Credentials,
-//!         _cancel: CancelToken,
+//!         _cancel: CancellationToken,
 //!     ) -> ProviderStream {
 //!         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
 //!         let text = body["messages"][0]["text"].as_str().unwrap_or_default().to_owned();
@@ -104,7 +105,7 @@
 //! assert_eq!(lowered.unaccounted_sources(&request), ["system-1"]);
 //!
 //! // Stream it and rebuild the response.
-//! let events = adapter.stream(lowered, Credentials::None, CancelToken::new());
+//! let events = adapter.stream(lowered, Credentials::None, CancellationToken::new());
 //! let events: Vec<_> = futures::executor::block_on(events.collect());
 //! let mut accumulator = ResponseAccumulator::new();
 //! for event in events {
@@ -118,12 +119,11 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use crate::error::{LowerError, ProviderError};
 use crate::event::ProviderEvent;
@@ -182,7 +182,7 @@ pub trait ProviderAdapter: Send + Sync + fmt::Debug {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream;
 }
 
@@ -516,56 +516,12 @@ pub fn registration_fingerprint(
     Some(hash.finalize().to_hex().to_string())
 }
 
-/// Tells a stream to stop. Clones share one signal; cancelling is permanent.
+/// The old path of the token that tells a stream to stop.
 ///
-/// ```
-/// use verona_provider::adapter::CancelToken;
-///
-/// let token = CancelToken::new();
-/// let watcher = token.clone();
-/// assert!(!watcher.is_cancelled());
-/// token.cancel();
-/// assert!(watcher.is_cancelled());
-/// futures::executor::block_on(watcher.cancelled()); // Returns at once.
-/// ```
-#[derive(Debug, Clone)]
-pub struct CancelToken {
-    signal: Arc<watch::Sender<bool>>,
-}
-
-impl CancelToken {
-    /// A token that has not been cancelled.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            signal: Arc::new(watch::Sender::new(false)),
-        }
-    }
-
-    /// Cancel every clone of this token.
-    pub fn cancel(&self) {
-        self.signal.send_replace(true);
-    }
-
-    /// Whether the token has been cancelled.
-    #[must_use]
-    pub fn is_cancelled(&self) -> bool {
-        *self.signal.borrow()
-    }
-
-    /// Wait until the token is cancelled.
-    pub async fn cancelled(&self) {
-        let mut receiver = self.signal.subscribe();
-        // The sender lives as long as `self`, so waiting cannot fail.
-        let _ = receiver.wait_for(|cancelled| *cancelled).await;
-    }
-}
-
-impl Default for CancelToken {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+/// Provider streams and tool calls share one token type,
+/// [`tokio_util::sync::CancellationToken`]. Name it there.
+#[deprecated(note = "name tokio_util::sync::CancellationToken directly, #831")]
+pub type CancelToken = CancellationToken;
 
 #[cfg(test)]
 mod tests {
@@ -693,7 +649,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_wakes_a_waiting_task() {
-        let token = CancelToken::new();
+        let token = CancellationToken::new();
         let waiter = tokio::spawn({
             let token = token.clone();
             async move { token.cancelled().await }

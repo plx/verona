@@ -20,6 +20,7 @@ http = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 backon = { workspace = true }
 jiter = { workspace = true }
 async-trait = { workspace = true }

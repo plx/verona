@@ -26,14 +26,14 @@ pub use compact::{CompactRequest, Compaction};
 use std::collections::BTreeMap;
 
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::{ContentBlock, MediaSource},
     item::Role,
 };
 use verona_provider::{
     adapter::{
-        AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream,
+        AdapterInfo, Capabilities, Credentials, LoweredRequest, ProviderAdapter, ProviderStream,
     },
     error::LowerError,
     http::{HttpClient, HttpConfig},
@@ -214,7 +214,7 @@ impl ProviderAdapter for OpenResponsesClient {
         &self,
         request: LoweredRequest,
         credentials: Credentials,
-        cancel: CancelToken,
+        cancel: CancellationToken,
     ) -> ProviderStream {
         self.transport.stream(&request, credentials, cancel)
     }

@@ -16,12 +16,13 @@ use azure_identity::{DeveloperToolsCredential, DeveloperToolsCredentialOptions, 
 use futures::{FutureExt, StreamExt};
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use verona_content::{
     block::{ContentBlock, DocumentBlock, ImageBlock, MediaSource},
     item::{Item, Role},
 };
 use verona_provider::{
-    adapter::{CancelToken, Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
+    adapter::{Change, Credentials, LoweredRequest, ProviderAdapter, Secret},
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
@@ -80,7 +81,7 @@ async fn collect(
     request: LoweredRequest,
     credentials: Credentials,
 ) -> Result<DecodedResponse, ProviderError> {
-    let mut events = client.stream(request, credentials, CancelToken::new());
+    let mut events = client.stream(request, credentials, CancellationToken::new());
     let mut response = ResponseAccumulator::new();
     while let Some(event) = events.next().await {
         response.apply(&event?).expect("Responses event sequence");
@@ -277,7 +278,7 @@ async fn token_failure_and_cancellation_never_contact_the_deployment() {
     }
     for before in [true, false] {
         let (client, runner) = entra(base.clone(), Outcome::Pending);
-        let cancel = CancelToken::new();
+        let cancel = CancellationToken::new();
         let mut stream = client.stream(request.clone(), Credentials::None, cancel.clone());
         if !before {
             assert!(stream.next().now_or_never().is_none());

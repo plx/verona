@@ -477,9 +477,9 @@ mod tests {
 
     use async_trait::async_trait;
     use serde_json::json;
+    use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::context::CancellationToken;
     use crate::context::tests::block_on;
     use crate::result::ToolContent;
 

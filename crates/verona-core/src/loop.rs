@@ -55,6 +55,7 @@ use std::sync::Arc;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 use verona_config::load::Config;
 use verona_content::block::{ContentBlock, ImageBlock, MediaSource, ToolCallBlock};
 use verona_content::item::Item;
@@ -71,7 +72,7 @@ use verona_model::refs::{ActorRef, EventRef, SourceRef};
 use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::event::{ClientEvent, ErrorInfo, ErrorKind, InvocationOutcome};
-use verona_provider::adapter::{CancelToken, Credentials, LoweredRequest, ProviderAdapter};
+use verona_provider::adapter::{Credentials, LoweredRequest, ProviderAdapter};
 use verona_provider::error::{EventSequenceError, ProviderError};
 use verona_provider::event::{DecodedResponse, ProviderEvent, ResponseAccumulator, StopReason};
 use verona_roles::resolve::Resolution;
@@ -1207,12 +1208,18 @@ impl AgentLoop {
 
     /// Sends the request and rebuilds the response. On failure, returns why
     /// and what was decoded before it.
+    ///
+    /// A call that a tool call started passes that call's token as `owner`.
+    /// The stream then listens on a child of it, so cancelling the tool call
+    /// also stops its model call, while stopping the stream leaves the tool
+    /// call's token alone.
     pub(crate) async fn stream(
         &mut self,
         dispatch: Dispatch,
         lowered: LoweredRequest,
         provider_id: &verona_roles::prefs::ProviderId,
         provider: &RoleProvider,
+        owner: Option<&CancellationToken>,
     ) -> Result<DecodedResponse, Box<StreamFailure>> {
         let invocation = dispatch.invocation;
         let credentials = dispatch
@@ -1224,7 +1231,7 @@ impl AgentLoop {
         if dispatch.deadline.elapsed() {
             return Err(StreamFailure::new(InvocationFailure::ToolTimeout, None));
         }
-        let cancel = CancelToken::new();
+        let cancel = owner.map_or_else(CancellationToken::new, CancellationToken::child_token);
         let mut events = provider
             .adapter
             .stream(lowered, credentials, cancel.clone());
