@@ -23,6 +23,10 @@ tracks the build, and each task issue names the crate and files it owns.
 - Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
   and the `REVIEW.md` of each crate the PR changes. Check both before you
   ask for review.
+- CI fails a PR that adds a copy of 50 or more tokens of code that another
+  crate already has. The fix is to move the code to one home, and `just dupes`
+  runs the same check locally. A copy that has to stay is wrapped in
+  `// jscpd:ignore-start <reason, #issue>` and `// jscpd:ignore-end`.
 - Add dependencies through `[workspace.dependencies]` in the root
   `Cargo.toml`, at the versions the epics name unless there is a reason, and
   say why in the PR. Crate manifests refer to them with `workspace = true`.
