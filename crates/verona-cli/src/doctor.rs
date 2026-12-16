@@ -9,7 +9,7 @@ use std::{
     collections::BTreeSet,
     fmt::Display,
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::Path,
 };
 use verona_config::{
@@ -551,11 +551,13 @@ fn check_credentials(
     available
 }
 
-// Doctor inspects the declarations without starting a server.
+// Doctor inspects the declarations without starting a server. It reads the
+// manifest with the same rules as session startup.
 fn check_manifest(report: &mut Report, path: &Path, trusted: bool) {
-    const MAX_MANIFEST_SIZE: u64 = 1024 * 1024;
-    match fs::metadata(path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+    use verona_mcp::config::{Enablement, ManifestError};
+    let servers = match verona_mcp::config::inspect_project_manifest(path) {
+        Ok(Some(servers)) => servers,
+        Ok(None) => {
             report.add(
                 "servers.project",
                 Status::Ok,
@@ -564,49 +566,37 @@ fn check_manifest(report: &mut Report, path: &Path, trusted: bool) {
             );
             return;
         }
-        Ok(meta) if meta.is_file() => {}
-        _ => {
-            report.failed(
-                "servers.project",
-                format!("Cannot read {} as a file.", path.display()),
-                "Check the project MCP manifest path.",
-            );
+        Err(err) => {
+            let (message, fix) = match err {
+                ManifestError::Inaccessible(_) | ManifestError::NotAFile => (
+                    format!("Cannot read {} as a file.", path.display()),
+                    "Check the project MCP manifest path.",
+                ),
+                ManifestError::Read(err) => (
+                    format!("Cannot read {}: {err}", path.display()),
+                    "Check the MCP manifest permissions.",
+                ),
+                ManifestError::TooLarge => (
+                    "The MCP manifest exceeds 1 MiB.".to_owned(),
+                    "Reduce the size of the project MCP manifest.",
+                ),
+                ManifestError::InvalidJson
+                | ManifestError::MissingServers
+                | ManifestError::InvalidServers => (
+                    format!("{} has no valid mcpServers object.", path.display()),
+                    "Use JSON with a top-level mcpServers object.",
+                ),
+                ManifestError::InvalidDeclaration => (
+                    format!(
+                        "{} declares a server that is not an object.",
+                        path.display()
+                    ),
+                    "Use a JSON object for each server under mcpServers.",
+                ),
+            };
+            report.failed("servers.project", message, fix);
             return;
         }
-    }
-    // Bound reads of a project-supplied file, including files that grow
-    // between metadata lookup and open.
-    let mut bytes = Vec::new();
-    if let Err(err) = fs::File::open(path)
-        .and_then(|file| file.take(MAX_MANIFEST_SIZE + 1).read_to_end(&mut bytes))
-    {
-        report.failed(
-            "servers.project",
-            format!("Cannot read {}: {err}", path.display()),
-            "Check the MCP manifest permissions.",
-        );
-        return;
-    }
-    if bytes.len() as u64 > MAX_MANIFEST_SIZE {
-        report.failed(
-            "servers.project",
-            "The MCP manifest exceeds 1 MiB.",
-            "Reduce the size of the project MCP manifest.",
-        );
-        return;
-    }
-    let manifest = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
-    let Some(servers) = manifest
-        .as_ref()
-        .and_then(|v| v.get("mcpServers"))
-        .and_then(|v| v.as_object())
-    else {
-        report.failed(
-            "servers.project",
-            format!("{} has no valid mcpServers object.", path.display()),
-            "Use JSON with a top-level mcpServers object.",
-        );
-        return;
     };
     if servers.is_empty() {
         report.add(
@@ -616,13 +606,20 @@ fn check_manifest(report: &mut Report, path: &Path, trusted: bool) {
             None,
         );
     }
-    for (name, entry) in servers {
-        server(
-            report,
-            name,
-            entry.get("disabled").and_then(serde_json::Value::as_bool) == Some(true),
-            trusted,
-        );
+    for declared in servers {
+        match declared.enablement {
+            Enablement::Invalid => report.failed(
+                format!("server.{}", declared.name),
+                "The enabled or disabled flag is not a boolean.",
+                "Set enabled or disabled to true or false.",
+            ),
+            enablement => server(
+                report,
+                &declared.name,
+                enablement == Enablement::Disabled,
+                trusted,
+            ),
+        }
     }
 }
 
