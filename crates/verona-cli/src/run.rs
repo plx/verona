@@ -157,12 +157,14 @@ async fn drive(
                     cwd: None,
                     controls,
                 }))
+                .await
                 .map_err(|e| rejection(&e))?,
             Seq::ZERO,
         ),
         Opening::Resume(session) => {
             let handle = engine
                 .open(command(Command::ResumeSession { session }))
+                .await
                 .map_err(|e| rejection(&e))?;
             let head = handle.reader().head()?;
             (handle, head)

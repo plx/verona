@@ -130,7 +130,7 @@ impl WireEngine for Host {
         let engine = self.engine().await.map_err(|error| {
             Rejection::new(command.id.clone(), command.command.session(), error)
         })?;
-        engine.open(command)
+        engine.open(command).await
     }
 
     fn subscribe(

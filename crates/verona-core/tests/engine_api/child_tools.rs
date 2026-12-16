@@ -99,7 +99,7 @@ async fn parent_spawns_named_agent_sends_guidance_and_uses_the_returned_result()
             ),
     );
     let engine = delegated_engine(&f, p.clone(), worker.clone(), child_profile());
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     parent.submit(message(&parent)).await.unwrap();
     let task = tokio::time::timeout(Duration::from_secs(15), rx)
         .await
@@ -168,6 +168,7 @@ async fn check_after_restart(f: &Fixture, child: SessionId) {
             "resume",
             Command::ResumeSession { session: child },
         ))
+        .await
         .expect("resume detached child");
     resumed
         .submit(message(&resumed))
@@ -230,7 +231,7 @@ async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
         .config(config)
         .with_child_tools([child_profile()])
         .build();
-    let first = engine.open(start()).unwrap();
+    let first = engine.open(start()).await.unwrap();
     let child = engine
         .spawn_child(&first, task, "private task")
         .await
@@ -244,6 +245,7 @@ async fn model_tools_reject_unknown_profiles_and_another_parents_task() {
                 controls: vec![],
             },
         ))
+        .await
         .unwrap();
     other.submit(message(&other)).await.unwrap();
     other.wait_idle().await.unwrap();
@@ -288,7 +290,7 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
             ),
     );
     let engine = delegated_engine(&f, model.clone(), worker.clone(), child_profile());
-    let parent = engine.open(start()).unwrap();
+    let parent = engine.open(start()).await.unwrap();
     let mut events = parent.reader().subscribe(Seq::ZERO).unwrap();
     parent.submit(message(&parent)).await.unwrap();
     let task = rx.await.unwrap();

@@ -566,7 +566,7 @@ impl Engine {
         let reserved = parent
             .with_writer(move |s| reserve(s, task, &text, &selection, profile.as_ref(), limits))
             .await?;
-        let child = self.open_child(&reserved)?;
+        let child = self.open_child(reserved).await?;
         child.run_pending_child(task);
         Ok(ChildSession {
             parent: parent.clone(),
@@ -590,7 +590,7 @@ impl Engine {
                 saved_reservation(s, sent)
             })
             .await?;
-        let child = self.open_child(&reserved)?;
+        let child = self.open_child(reserved).await?;
         child.run_pending_child(task);
         Ok(ChildSession {
             parent: parent.clone(),
@@ -599,13 +599,19 @@ impl Engine {
         })
     }
 
-    fn open_child(&self, reservation: &Reservation) -> Result<SessionHandle, ErrorInfo> {
+    // Like `Engine::open`, this replays or creates a session on a blocking thread.
+    async fn open_child(&self, reservation: Reservation) -> Result<SessionHandle, ErrorInfo> {
+        self.offload(move |engine| engine.open_child_inner(&reservation))
+            .await
+    }
+
+    fn open_child_inner(&self, reservation: &Reservation) -> Result<SessionHandle, ErrorInfo> {
+        crate::api::assert_blocking_allowed();
         let id = reservation.task.sent.target_session_id;
         let env = SessionEnv::new(
             self.builder.store.clone(),
             self.builder.store.objects().clone(),
         );
-        let mut sessions = lock(&self.sessions);
         self.ensure_running()?;
         if env.journal.head(&id.to_string()).map_err(storage)? != Seq::ZERO {
             let state = SessionReader::open(&env, id)
@@ -616,11 +622,9 @@ impl Engine {
             {
                 return Err(invalid("existing session has another creation cause"));
             }
-            if let Some(inner) = sessions.get(&id).and_then(std::sync::Weak::upgrade) {
-                return Ok(SessionHandle { inner });
+            if let Some(handle) = self.active(id) {
+                return Ok(handle);
             }
-
-            drop(sessions);
             return self.open_inner(
                 &ClientCommand::new(
                     format!("child-resume/{id}"),
@@ -637,7 +641,7 @@ impl Engine {
             },
         );
         let (agent, lease) = self.create(&env, &create, Some(reservation), None)?;
-        Ok(self.attach(&mut sessions, agent, lease))
+        Ok(self.attach(agent, lease))
     }
 }
 

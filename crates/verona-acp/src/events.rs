@@ -45,12 +45,12 @@ impl Events {
         })
     }
 
-    pub(crate) fn map(
+    pub(crate) async fn map(
         &mut self,
         event: &ClientEvent,
         cwd: &Path,
         history: bool,
-        internal: impl FnOnce(Seq, InvocationId, &str) -> Result<bool, ErrorInfo>,
+        internal: impl AsyncFnOnce(Seq, InvocationId, &str) -> Result<bool, ErrorInfo>,
     ) -> Result<Vec<Value>, ErrorInfo> {
         Ok(match event {
             ClientEvent::Durable(frame) if frame.seq > self.after => {
@@ -59,7 +59,7 @@ impl Events {
                 if let Durable::InvocationStarted {
                     invocation, role, ..
                 } = &frame.event
-                    && internal(frame.seq, *invocation, role)?
+                    && internal(frame.seq, *invocation, role).await?
                 {
                     self.silent.insert(*invocation);
                 }
@@ -296,6 +296,7 @@ fn created_file(filename: &str, patch: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::executor::block_on;
     use proptest::prelude::*;
     use verona_model::id::{IdGen, SequentialIdGen};
     use verona_protocol::event::{
@@ -337,15 +338,16 @@ mod tests {
         let cwd = Path::new("/project");
         let error = ErrorInfo::new(ErrorKind::Storage, "failed read");
         assert_eq!(
-            events.map(&start, cwd, false, |_, _, _| Err(error.clone())),
+            block_on(events.map(&start, cwd, false, async |_, _, _| Err(error.clone()))),
             Err(error)
         );
         assert_eq!(events.after, Seq::ZERO);
-        events.map(&start, cwd, false, |_, _, _| Ok(true)).unwrap();
+        block_on(events.map(&start, cwd, false, async |_, _, _| Ok(true))).unwrap();
         assert_eq!(events.after, Seq::new(1));
-        events
-            .map(&start, cwd, false, |_, _, _| panic!("repeated lookup"))
-            .unwrap();
+        block_on(events.map(&start, cwd, false, async |_, _, _| {
+            panic!("repeated lookup")
+        }))
+        .unwrap();
     }
 
     proptest! {
@@ -360,10 +362,11 @@ mod tests {
             let session = ids.next_id();
             let invocation = ids.next_id();
             let render = |events: &mut Events, event: &ClientEvent, history| {
-                text(events.map(event, Path::new("/project"), history, |seq, id, role| {
+                let lookup = async |seq, id, role: &str| {
                     assert_eq!((seq, id, role), (Seq::new(1), invocation, "compaction"));
                     Ok(internal)
-                }).unwrap())
+                };
+                text(block_on(events.map(event, Path::new("/project"), history, lookup)).unwrap())
             };
             let start = ClientEvent::Durable(DurableEvent::new(
                 session, Seq::new(1), ids.next_id(), 0, started(invocation),
