@@ -27,8 +27,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior};
 use rusqlite_migration::{M, Migrations};
 use verona_model::apply::Payload;
 use verona_model::event::JournalEvent;
@@ -378,8 +379,14 @@ pub enum CatalogError {
 /// One instance holds one connection and serializes its callers. Several
 /// instances, in this process or others, can share a file: every update runs
 /// in an immediate transaction and starts from the head it finds there.
+///
+/// An update that finds another connection writing waits for it, up to the
+/// busy timeout, without holding this instance's lock. Reads and other
+/// sessions' updates in this process therefore do not queue behind one
+/// wait (#793).
 pub struct Catalog {
     conn: Mutex<Connection>,
+    busy_timeout: Duration,
 }
 
 impl fmt::Debug for Catalog {
@@ -414,6 +421,7 @@ impl Catalog {
         migrations().to_latest(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            busy_timeout: options.busy_timeout,
         })
     }
 
@@ -421,6 +429,42 @@ impl Catalog {
     /// poisoned by a panic is safe to reuse.
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `write` in an immediate transaction and commits what it wrote.
+    ///
+    /// SQLite's busy handler would wait for another connection's write
+    /// lock while this instance's lock is held. Each attempt here takes the
+    /// write lock without waiting instead, and the pause between attempts
+    /// releases the instance's lock. The attempts stop at the busy timeout
+    /// the connection was configured with.
+    fn update<T>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, CatalogError>,
+    ) -> Result<T, CatalogError> {
+        let deadline = Instant::now() + self.busy_timeout;
+        let mut pause = FIRST_PAUSE;
+        loop {
+            let mut conn = self.conn();
+            conn.busy_timeout(Duration::ZERO)?;
+            let error = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
+                Ok(tx) => {
+                    tx.busy_timeout(self.busy_timeout)?;
+                    let written = write(&tx)?;
+                    tx.commit()?;
+                    return Ok(written);
+                }
+                Err(error) => error,
+            };
+            conn.busy_timeout(self.busy_timeout)?;
+            let now = Instant::now();
+            if error.sqlite_error_code() != Some(ErrorCode::DatabaseBusy) || now >= deadline {
+                return Err(error.into());
+            }
+            drop(conn);
+            std::thread::sleep(pause.min(deadline - now));
+            pause = (pause * 2).min(LONGEST_PAUSE);
+        }
     }
 
     /// The session's database, relative to the project directory, if the
@@ -592,22 +636,23 @@ impl Catalog {
         let mut read_after = self.indexed_head(session)?;
         loop {
             let events = journal.read(&key, read_after)?;
-            let mut conn = self.conn();
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let head = indexed_head(&tx, session)?;
-            if head < read_after {
-                // A rebuild reset the session's row since the read. Read
-                // again from where the catalog now stands.
-                read_after = head;
-                continue;
+            let caught_up = self.update(|tx| {
+                let head = indexed_head(tx, session)?;
+                if head < read_after {
+                    // A rebuild reset the session's row since the read.
+                    return Ok(Err(head));
+                }
+                let fresh: Vec<StoredEvent> = events
+                    .into_iter()
+                    .filter(|event| event.seq > head)
+                    .collect();
+                index_events(tx, session, file, head, &fresh, indexer).map(Ok)
+            })?;
+            match caught_up {
+                Ok(head) => return Ok(head),
+                // Read again from where the catalog now stands.
+                Err(head) => read_after = head,
             }
-            let fresh: Vec<StoredEvent> = events
-                .into_iter()
-                .filter(|event| event.seq > head)
-                .collect();
-            let head = index_events(&tx, session, file, head, &fresh, indexer)?;
-            tx.commit()?;
-            return Ok(head);
         }
     }
 
@@ -637,23 +682,29 @@ impl Catalog {
             })
             .collect::<Result<Vec<_>, CatalogError>>()?;
 
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch("DELETE FROM links; DELETE FROM sessions;")?;
-        for (source, events) in &read {
-            index_events(
-                &tx,
-                &source.session_id,
-                source.file,
-                Seq::ZERO,
-                events,
-                indexer,
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
+        self.update(|tx| {
+            tx.execute_batch("DELETE FROM links; DELETE FROM sessions;")?;
+            for (source, events) in &read {
+                index_events(
+                    tx,
+                    &source.session_id,
+                    source.file,
+                    Seq::ZERO,
+                    events,
+                    indexer,
+                )?;
+            }
+            Ok(())
+        })
     }
 }
+
+/// The first pause while another connection holds the catalog's write lock.
+/// Each later pause doubles, up to [`LONGEST_PAUSE`].
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
+
+/// The longest pause between attempts to take the catalog's write lock.
+const LONGEST_PAUSE: Duration = Duration::from_millis(50);
 
 /// The columns [`RawSession::from_row`] reads, in order.
 const SESSION_COLUMNS: &str =
@@ -921,6 +972,86 @@ mod tests {
         assert_eq!(catalog.links_to(&b).expect("to"), [link]);
         assert_eq!(catalog.locate(&a).expect("locate"), Some(file.into()));
         assert_eq!(catalog.locate(&b).expect("locate"), None);
+    }
+
+    #[test]
+    fn an_update_waiting_for_another_connection_leaves_this_catalog_usable() {
+        use std::sync::{Arc, mpsc};
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("catalog.db");
+        let patient = StoreOptions {
+            busy_timeout: Duration::from_secs(60),
+        };
+        let catalog = Arc::new(Catalog::open(&path, &patient).expect("catalog"));
+        let ids = SequentialIdGen::new();
+        let (held, waiting, other): (SessionId, SessionId, SessionId) =
+            (ids.next_id(), ids.next_id(), ids.next_id());
+        let journal = Arc::new(SqliteJournal::open_in_memory().expect("journal"));
+        for session in [held, waiting] {
+            journal
+                .append(
+                    &session.to_string(),
+                    Seq::ZERO,
+                    &[event("e1", "k", 1, "title:t")],
+                )
+                .expect("append");
+        }
+
+        // Another connection, as another process would, holds the write
+        // lock while it indexes `held`.
+        let (locked, lock_taken) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let holder = std::thread::spawn({
+            let (path, journal) = (path.clone(), journal.clone());
+            move || {
+                let elsewhere = Catalog::open(&path, &StoreOptions::default()).expect("catalog");
+                let released = Mutex::new(released);
+                let slow = move |_: &StoredEvent| -> Result<Vec<CatalogFact>, IndexError> {
+                    locked.send(()).expect("report the held lock");
+                    let released = released.lock().expect("release channel");
+                    let _ = released.recv_timeout(Duration::from_secs(30));
+                    Ok(Vec::new())
+                };
+                elsewhere.catch_up(&held, Path::new("held.db"), journal.as_ref(), &slow)
+            }
+        });
+        lock_taken
+            .recv()
+            .expect("the other connection holds the lock");
+        let update = std::thread::spawn({
+            let (catalog, journal) = (catalog.clone(), journal.clone());
+            move || {
+                catalog.catch_up(
+                    &waiting,
+                    Path::new("waiting.db"),
+                    journal.as_ref(),
+                    &indexer,
+                )
+            }
+        });
+        // Give the update time to start waiting.
+        std::thread::sleep(Duration::from_millis(100));
+
+        let (read, reading) = mpsc::channel();
+        std::thread::spawn({
+            let catalog = catalog.clone();
+            move || read.send(catalog.indexed_head(&other))
+        });
+        let unindexed = reading
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a read queued behind the waiting update")
+            .expect("read");
+        assert_eq!(unindexed, Seq::ZERO);
+        assert!(!update.is_finished(), "the update waits for the lock");
+
+        release.send(()).expect("release the lock");
+        assert_eq!(holder.join().expect("holder").expect("held"), Seq::new(1));
+        assert_eq!(
+            update.join().expect("update").expect("waiting"),
+            Seq::new(1)
+        );
+        assert_eq!(catalog.indexed_head(&waiting).expect("head"), Seq::new(1));
     }
 
     #[test]

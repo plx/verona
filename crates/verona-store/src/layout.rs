@@ -104,6 +104,9 @@ pub struct ProjectStore {
     catalog: Catalog,
     indexer: Arc<dyn CatalogIndexer>,
     sessions: Mutex<HashMap<SessionId, Arc<SqliteJournal>>>,
+    /// One lock for each session whose database is being opened, so two
+    /// first opens of one session do not both create and migrate its file.
+    opening: Mutex<HashMap<SessionId, Arc<Mutex<()>>>>,
 }
 
 impl fmt::Debug for ProjectStore {
@@ -161,6 +164,7 @@ impl ProjectStore {
             catalog,
             indexer,
             sessions: Mutex::new(HashMap::new()),
+            opening: Mutex::new(HashMap::new()),
         })
     }
 
@@ -201,27 +205,39 @@ impl ProjectStore {
     }
 
     fn open_sessions(&self) -> MutexGuard<'_, HashMap<SessionId, Arc<SqliteJournal>>> {
-        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.sessions)
     }
 
     /// The journal of one session, opening its database, and creating it if
     /// needed. The journal holds this session alone.
+    ///
+    /// Every read and append takes the lock on the open sessions, so a first
+    /// open, which can create and migrate a file or wait for another
+    /// connection's lock, runs without it. Only first opens of the same
+    /// session wait for each other (#793).
     ///
     /// # Errors
     ///
     /// Returns [`JournalError::Schema`] if the database cannot be opened,
     /// configured, or migrated.
     pub fn session(&self, session: &SessionId) -> Result<Arc<SqliteJournal>, JournalError> {
-        let mut open = self.open_sessions();
-        if let Some(journal) = open.get(session) {
+        if let Some(journal) = self.open_sessions().get(session) {
             return Ok(Arc::clone(journal));
         }
-        let journal = Arc::new(SqliteJournal::open_with(
-            &self.session_path(session),
-            &self.options,
-        )?);
-        open.insert(*session, Arc::clone(&journal));
-        Ok(journal)
+        let gate = Arc::clone(lock(&self.opening).entry(*session).or_default());
+        let _opening = lock(&gate);
+        // Another caller may have opened it while this one waited.
+        if let Some(journal) = self.open_sessions().get(session) {
+            return Ok(Arc::clone(journal));
+        }
+        let opened = SqliteJournal::open_with(&self.session_path(session), &self.options);
+        let journal = opened.map(|journal| {
+            let journal = Arc::new(journal);
+            self.open_sessions().insert(*session, Arc::clone(&journal));
+            journal
+        });
+        lock(&self.opening).remove(session);
+        journal
     }
 
     /// The journal of one session if its database exists. Unlike
@@ -352,6 +368,12 @@ impl ProjectStore {
         self.catalog.rebuild(sources, self.indexer.as_ref())?;
         Ok(())
     }
+}
+
+/// Locks `mutex`. Each value it guards is whole between operations, so a
+/// lock poisoned by a panic is safe to reuse.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Parses the session string the [`Journal`] trait passes.
@@ -730,6 +752,56 @@ mod tests {
         assert_eq!(store.session_ids().expect("ids"), [a, b]);
         store.rebuild_catalog().expect("rebuild");
         assert_eq!(store.catalog().sessions().expect("sessions").len(), 2);
+    }
+
+    #[test]
+    fn a_first_open_that_waits_stalls_only_its_own_session() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let tmp = TempDir::new();
+        let patient = StoreOptions {
+            busy_timeout: Duration::from_secs(60),
+        };
+        let store = Arc::new(
+            ProjectStore::open_with(tmp.project(), Arc::new(indexer), patient).expect("open"),
+        );
+        let ids = SequentialIdGen::new();
+        let (slow, fast): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
+        // Another connection holds an exclusive lock on `slow`'s new file,
+        // so configuring and migrating it waits.
+        let blocker = rusqlite::Connection::open(store.session_path(&slow)).expect("create");
+        blocker
+            .execute_batch("BEGIN EXCLUSIVE")
+            .expect("lock the file");
+        let opening = [(); 2].map(|()| {
+            let store = store.clone();
+            std::thread::spawn(move || store.session(&slow))
+        });
+        // Give both opens time to start waiting.
+        std::thread::sleep(Duration::from_millis(100));
+
+        let (opened, open) = mpsc::channel();
+        std::thread::spawn({
+            let store = store.clone();
+            move || opened.send(store.session(&fast).map(|_| ()))
+        });
+        open.recv_timeout(Duration::from_secs(10))
+            .expect("a first open waited for another session's")
+            .expect("open the other session");
+        assert!(opening.iter().all(|open| !open.is_finished()));
+
+        blocker.execute_batch("ROLLBACK").expect("release the file");
+        drop(blocker);
+        let [first, second] = opening.map(|open| {
+            open.join()
+                .expect("thread")
+                .expect("open the waiting session")
+        });
+        // The two first opens of one session share one connection.
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(&first, &store.session(&slow).expect("open")));
+        assert!(lock(&store.opening).is_empty());
     }
 
     #[test]
