@@ -109,6 +109,16 @@ verbose_file_reads = "warn"
 # clippy.toml. `verona serve --stdio` speaks its protocol on stdout, where a
 # stray print would corrupt the stream, so each deliberate print or exit
 # carries its own #[expect] and no crate is exempt as a whole.
+# Measured in the same run and left off, because every hit is deliberate and
+# would need a permanent exception:
+# - filetype_is_file (4 / 4): each site wants regular files only, and the two
+#   file_kind functions test symlinks and directories first.
+# - empty_structs_with_brackets (4 / 2) and empty_enum_variants_with_brackets
+#   (5 / 4): every hit is a serde or JSON Schema shape where `{}` differs from
+#   the unit form. A journal payload such as SessionCreated {} serializes as
+#   `{}` where a unit struct serializes as `null`, and a unit variant of an
+#   internally tagged enum silently drops extra fields. Changing them would
+#   change the journal, wire and TypeScript binding shapes.
 allow_attributes_without_reason = "warn"
 exit = "warn"
 if_then_some_else_none = "warn"
@@ -119,16 +129,6 @@ print_stderr = "warn"
 print_stdout = "warn"
 unnecessary_self_imports = "warn"
 unused_result_ok = "warn"
-# Measured in batch 2 and left off, because every hit is deliberate and would
-# need a permanent exception:
-# - filetype_is_file (4 / 4): each site wants regular files only, and the two
-#   file_kind functions test symlinks and directories first.
-# - empty_structs_with_brackets (4 / 2) and empty_enum_variants_with_brackets
-#   (5 / 4): every hit is a serde or JSON Schema shape where `{}` differs from
-#   the unit form. A journal payload such as SessionCreated {} serializes as
-#   `{}` where a unit struct serializes as `null`, and a unit variant of an
-#   internally tagged enum silently drops extra fields. Changing them would
-#   change the journal, wire and TypeScript binding shapes.
 
 # The scaffold (#49) declares each crate's dependencies before the code that
 # uses them, so later pull requests rarely touch a manifest or Cargo.lock.
