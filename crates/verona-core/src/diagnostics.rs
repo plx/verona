@@ -242,9 +242,12 @@ mod tests {
             json!({"test":{"command":MISSING,"languages":{"fixture":["diag"]}}}),
         )
         .expect("server definition");
-        let mut registry = Registry::new(definitions).expect("valid registry");
-        registry.diagnostics.mode = Mode::Auto;
-        let feedback = DiagnosticFeedback::configured(registry, &root)
+        let registry = Registry::new(definitions).expect("valid registry");
+        let settings = Settings {
+            mode: Mode::Auto,
+            ..registry.diagnostics()
+        };
+        let feedback = DiagnosticFeedback::configured(registry.with_diagnostics(settings), &root)
             .expect("configured")
             .expect("active");
         let lines = Lines::default();

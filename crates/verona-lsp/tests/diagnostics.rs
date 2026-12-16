@@ -25,10 +25,12 @@ fn feedback(root: &Path, command: &str, args: &[&str], timeout_ms: usize) -> Edi
         "fixture": {"command": command, "args": args, "languages": {"fixture": ["diag"]}}
     }))
     .expect("decode fixture server definition");
-    let mut registry = Registry::new(definitions).expect("index fixture language");
-    registry.diagnostics.quiet_ms = 10;
-    registry.diagnostics.timeout_ms = NonZeroUsize::new(timeout_ms).expect("nonzero deadline");
-    EditDiagnostics::new(registry, [root.to_owned()]).expect("valid workspace")
+    let registry = Registry::new(definitions).expect("index fixture language");
+    let mut settings = registry.diagnostics();
+    settings.quiet_ms = 10;
+    settings.timeout_ms = NonZeroUsize::new(timeout_ms).expect("nonzero deadline");
+    EditDiagnostics::new(registry.with_diagnostics(settings), [root.to_owned()])
+        .expect("valid workspace")
 }
 
 #[tokio::test]
