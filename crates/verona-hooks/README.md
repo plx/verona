@@ -92,7 +92,15 @@ refusals and interruptions. Replay never resends a request.
 | `AfterTool` | A recorded tool outcome, including a refusal or failure, before the next preparation or stop |
 | `ScopeEnter` and `ScopeClose` | Each attempt opened or closed in a committed transition |
 | `Stop` | Each candidate turn ending or a terminal interruption, budget, iteration or provider stop |
-| `SessionEnd` | An explicit `agent.end_session().await?` before the journal is sealed |
+| `SessionEnd` | An explicit `agent.end_session().await?` before the journal is sealed, in a library host only |
+
+Only a library host that owns an `AgentLoop` delivers `SessionEnd`, by
+calling `end_session`. The `verona` CLI never calls it. Sessions under
+`verona run`, `verona serve` and `verona serve --acp` stay resumable, so
+their `SessionEnd` handlers, including imported Claude Code hooks, do not
+run until the engine can end a session
+([#399](https://github.com/plx/verona/issues/399)). `verona config validate`
+and `verona doctor` name such handlers in a warning.
 
 A turn can stop and another can begin in the same session. A host that
 disconnects temporarily can return the session with `agent.into_session()`.

@@ -17,6 +17,10 @@ tracks the build, and each task issue names the crate and files it owns.
   needs a follow-up issue.
 - Run `just ci` before pushing. Warnings are errors, and `unsafe` is
   forbidden.
+- CI fails a PR that adds a copy of 50 or more tokens of code that another
+  crate already has. The fix is to move the code to one home, and `just dupes`
+  runs the same check locally. A copy that has to stay is wrapped in
+  `// jscpd:ignore-start <reason, #issue>` and `// jscpd:ignore-end`.
 - Add dependencies through `[workspace.dependencies]` in the root
   `Cargo.toml`, at the versions the epics name unless there is a reason, and
   say why in the PR. Crate manifests refer to them with `workspace = true`.
@@ -109,7 +113,7 @@ dependencies for `verona-types` and for the two pure crates.
 | `verona-tokens` | Token estimation. |
 | `verona-prompt` | Templates, system prompt, notices, attachments. |
 | `verona-instructions` | AGENTS.md and CLAUDE.md loading. |
-| `verona-context` | Accounting, output spill, cache placement, compaction. |
+| `verona-context` | Model limits, output spill, cache placement, compaction. |
 | `verona-tools` | Tool trait, registry, schemas, results. |
 | `verona-tools-fs` | Read, edit, write, glob, list, grep. |
 | `verona-tools-patch` | Patch tool. |
