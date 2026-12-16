@@ -32,8 +32,8 @@ trivial_numeric_casts = "warn"
 unit_bindings = "warn"
 # With unreachable_pub, this keeps every `pub` item both reachable and
 # nameable from outside its crate. The sealed-trait pattern trips it, so a
-# sealed trait needs #[expect(unnameable_types, reason = "sealed")]; sealing
-# verona_model::id::Id is the first case.
+# sealed trait needs #[expect(unnameable_types, reason = "sealed")], which
+# #729 will need when it seals verona_model::id::Id.
 unnameable_types = "warn"
 unused_import_braces = "warn"
 unused_lifetimes = "warn"
@@ -51,9 +51,10 @@ trivial_casts = "warn"
 unused_qualifications = "warn"
 
 # Lint ratchet. Lints are only ever switched on, a batch at a time, and each
-# batch is one pull request. Every level in these tables is "warn" (except
-# unsafe_code, which is "forbid" so nothing can lift it); CI, `just clippy`
-# and the hk clippy step pass `-D warnings`, which makes every warning fatal.
+# batch is one pull request under #715. Every level in these tables is "warn"
+# (except unsafe_code, which is "forbid" so nothing can lift it); CI,
+# `just clippy` and the hk clippy step pass `-D warnings`, which makes every
+# warning fatal.
 # There is no non-fatal tier, so a lint lands either with zero hits or with
 # an #[expect(lint, reason = "...")] on the smallest item around each
 # existing hit. Never #[allow]: an expect whose lint stops firing fails the
