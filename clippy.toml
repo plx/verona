@@ -1,6 +1,8 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-dbg-in-tests = true
+# Tests may print; print_stdout and print_stderr cover the rest.
+allow-print-in-tests = true
 # Product names that rustdoc prose uses without backticks. `..` keeps the
 # default list.
 doc-valid-idents = ["OpenAI", "OpenRouter", ".."]
