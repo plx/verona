@@ -56,6 +56,29 @@ pub(super) fn directory(
     })
 }
 
+// The block that carries a binary attachment of this category, or `None` when
+// the category cannot be attached. A new category must be placed here.
+fn media_block(category: BinaryCategory) -> Option<fn(MediaSource) -> ContentBlock> {
+    match category {
+        BinaryCategory::Image => Some(|source| ContentBlock::Image(ImageBlock { source })),
+        BinaryCategory::Pdf => Some(|source| {
+            ContentBlock::Document(DocumentBlock {
+                source,
+                title: None,
+                context: None,
+                enable_citations: false,
+            })
+        }),
+        BinaryCategory::Archive
+        | BinaryCategory::Audio
+        | BinaryCategory::Video
+        | BinaryCategory::Font
+        | BinaryCategory::Document
+        | BinaryCategory::Application
+        | BinaryCategory::Other => None,
+    }
+}
+
 pub(super) fn body(
     mut bytes: Vec<u8>,
     mention: &Mention,
@@ -65,18 +88,18 @@ pub(super) fn body(
     bytes.truncate(limits.source_bytes);
     let digest = (!clipped).then(|| blake3::hash(&bytes).to_hex().to_string());
     let magic = detect::BinaryInfo::identify(&bytes);
-    let classification = if matches!(magic.category, BinaryCategory::Image | BinaryCategory::Pdf) {
+    let classification = if media_block(magic.category).is_some() {
         Classification::Binary(magic)
     } else {
         detect::classify(&bytes)
     };
     if let Classification::Binary(info) = classification {
         let mime = info.mime_type.unwrap_or("application/octet-stream");
-        if !matches!(info.category, BinaryCategory::Image | BinaryCategory::Pdf)
-            || matches!(mention, Mention::Selection { .. })
-        {
+        let Some(block) =
+            media_block(info.category).filter(|_| !matches!(mention, Mention::Selection { .. }))
+        else {
             return Err(AttachmentError::Binary(mime.into()));
-        }
+        };
         if clipped {
             return Ok(Body {
                 digest,
@@ -91,18 +114,9 @@ pub(super) fn body(
             media_type: mime.into(),
             data: BASE64_STANDARD.encode(&bytes),
         };
-        let content = match info.category {
-            BinaryCategory::Pdf => ContentBlock::Document(DocumentBlock {
-                source,
-                title: None,
-                context: None,
-                enable_citations: false,
-            }),
-            _ => ContentBlock::Image(ImageBlock { source }),
-        };
         return Ok(Body {
             digest,
-            content: Some(content),
+            content: Some(block(source)),
             truncation: None,
         });
     }

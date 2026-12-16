@@ -395,7 +395,15 @@ fn env_error(error: EnvError) -> ToolError {
         EnvError::OutsideRoots { .. } | EnvError::EscapesRoots { .. } => {
             ToolError::permission_denied(error.to_string())
         }
-        other => ToolError::failed(capitalize(&other.to_string())),
+        other @ (EnvError::InvalidPath { .. }
+        | EnvError::NotFound { .. }
+        | EnvError::IsADirectory { .. }
+        | EnvError::NotADirectory { .. }
+        | EnvError::PermissionDenied { .. }
+        | EnvError::Unsupported { .. }
+        | EnvError::Io { .. }
+        | EnvError::Backend(_)
+        | EnvError::Process(_)) => ToolError::failed(capitalize(&other.to_string())),
     }
 }
 

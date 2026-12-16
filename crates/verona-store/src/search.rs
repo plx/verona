@@ -96,7 +96,6 @@ pub struct ArchiveResults {
 
 /// Failure to synchronize or query a session archive index.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SearchError {
     /// The project's session databases could not be enumerated.
     #[error(transparent)]

@@ -204,7 +204,7 @@ fn list_current(project: &Path) -> Result<Vec<SessionRecord>> {
                         CatalogFact::Title(t) => row.title = Some(t),
                         CatalogFact::WorkingDir(d) => row.working_dir = Some(d),
                         CatalogFact::ClearWorkingDir => row.working_dir = None,
-                        _ => {} // Other catalog facts do not affect the list columns.
+                        CatalogFact::Link { .. } => {} // Links do not affect the list columns.
                     }
                 }
                 row.head = event.seq;

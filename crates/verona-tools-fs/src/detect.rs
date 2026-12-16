@@ -48,7 +48,6 @@ impl Classification {
 /// What kind of binary content a file holds, as far as its magic number
 /// tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum BinaryCategory {
     /// An image, such as PNG, JPEG or GIF.
     Image,

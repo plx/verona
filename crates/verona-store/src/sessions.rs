@@ -39,7 +39,6 @@ pub struct SessionStart {
 
 /// A session lifecycle or writer-lease operation failed.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SessionError {
     /// No journaled events exist for this ID in the selected project.
     #[error("session {0} has no events in this project")]

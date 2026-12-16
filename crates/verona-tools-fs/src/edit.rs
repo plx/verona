@@ -106,7 +106,6 @@ impl Edit {
 
 /// A near miss that explains why `old_string` matched nowhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum NearMatch {
     /// `old_string` matches once the line-number prefixes that the read tool
     /// puts before each line (spaces, digits and a tab) are removed.
@@ -122,7 +121,6 @@ pub enum NearMatch {
 /// Why an edit could not be applied. The messages are written for the
 /// model.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum EditError {
     /// `old_string` is empty.
     EmptyOldString,

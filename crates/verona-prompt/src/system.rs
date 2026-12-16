@@ -200,7 +200,6 @@ impl SystemPrompt {
 
 /// An error from assembling the system prompt.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SystemPromptError {
     /// Two tools have the same name.
     #[error("tool {0:?} has more than one guidance section")]

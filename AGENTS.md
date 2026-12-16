@@ -38,6 +38,14 @@ tracks the build, and each task issue names the crate and files it owns.
 `crates/verona-core/tests/workspace_layout.rs` checks these rules, so
 `just ci` fails if a change breaks one.
 
+## Types and shared definitions
+
+- Use `#[non_exhaustive]` only on types that Rust code outside the workspace
+  matches, which today means `verona-protocol`. Elsewhere it only forces
+  wildcard arms, which take in a new variant without a compile error. A
+  struct may use it to force construction through a constructor, with a
+  comment saying so.
+
 ## Layout
 
 - The workspace uses `members = ["crates/*"]`, so a new crate needs no root

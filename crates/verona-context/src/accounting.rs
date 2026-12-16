@@ -70,7 +70,6 @@ pub fn content_digest(entry: &ContextEntry) -> Option<ContentDigest> {
 
 /// Why an entry or a path could not be accounted.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum AccountingError {
     /// The entry's content could not be loaded.
     #[error("content {digest} of entry {entry_id} could not be loaded: {message}")]

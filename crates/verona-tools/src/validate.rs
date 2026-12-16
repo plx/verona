@@ -446,7 +446,6 @@ impl fmt::Display for Repair {
 
 /// The kinds of fix the repair pass makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum RepairKind {
     /// A string holding a JSON object or array, where the schema expects an
     /// object or array, was parsed.

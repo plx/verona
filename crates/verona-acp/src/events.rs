@@ -83,9 +83,15 @@ impl Events {
                         .push_str(text);
                     vec![assistant(text)]
                 }
+                // ACP previews only assistant text. Any other live update,
+                // including a new kind, shows nothing until it is committed.
                 _ => vec![],
             },
-            _ => vec![],
+            // Frames already published, previews after a gap, and rejections,
+            // which ACP reads from the submit result, send nothing.
+            ClientEvent::Durable(_) | ClientEvent::Ephemeral(_) | ClientEvent::Rejected(_) => {
+                vec![]
+            }
         })
     }
 
@@ -129,6 +135,8 @@ impl Events {
                             InputPart::Text { text } => text_block(text),
                             InputPart::Image { media_type, data } => image(data, media_type),
                             InputPart::Attachment { reference } => text_block(reference),
+                            // A new input kind is left out of the replayed
+                            // message until it is mapped here.
                             _ => return None,
                         };
                         Some(json!({"sessionUpdate":"user_message_chunk","content":block}))
@@ -201,6 +209,7 @@ impl Events {
                 ))]
             }
             Durable::Notice(notice) => vec![assistant(&format!("{}\n", notice.text))],
+            // Other committed events, including a new kind, send no update.
             _ => vec![],
         }
     }
@@ -237,6 +246,8 @@ fn tool_content(cwd: &Path, result: &ToolOutput) -> (Vec<Value>, Vec<Value>) {
             ToolContent::Document {
                 title, media_type, ..
             } => text_block(&format!("{title} ({media_type})")),
+            // A new content kind is left out of the tool call's ACP content
+            // until it is mapped here.
             _ => continue,
         };
         content.push(json!({"type":"content","content":block}));
@@ -258,6 +269,8 @@ fn tool_content(cwd: &Path, result: &ToolOutput) -> (Vec<Value>, Vec<Value>) {
                 }
             }
         }
+        // No rendering, or a new kind of rendering, adds nothing. The content
+        // blocks above still show the result.
         _ => {}
     }
     (content, locations)

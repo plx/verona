@@ -170,6 +170,7 @@ pub trait ReadPathFilter: fmt::Debug + Send + Sync {
 /// The fields follow MCP progress notifications: an amount done so far, an
 /// optional total, and an optional message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+// Forces construction through `Progress::new` outside this crate.
 #[non_exhaustive]
 pub struct Progress {
     /// How much is done. It should increase with each update.

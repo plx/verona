@@ -55,7 +55,6 @@ pub fn migrations() -> Migrations<'static> {
 /// How one session relates to another, as an event in the first session's
 /// journal records it (spec 3.7, 14.2, 16.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum LinkKind {
     /// This session continues the other one, as a handoff successor
     /// (`session.continued_from`).
@@ -124,7 +123,6 @@ impl FromStr for LinkKind {
 ///
 /// When several events set the same field, the latest one wins.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum CatalogFact {
     /// The session's status, in the data model's vocabulary.
     Status(String),
@@ -321,7 +319,6 @@ impl fmt::Debug for CatalogSource<'_> {
 
 /// An error from the catalog.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum CatalogError {
     /// A session's journal could not be read.
     #[error(transparent)]

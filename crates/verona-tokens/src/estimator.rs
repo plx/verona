@@ -130,7 +130,6 @@ pub struct CountRequest {
 
 /// Why a whole-request count failed.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum EstimateError {
     /// The estimator's backend, such as a count endpoint, failed.
     #[error("token count failed: {message}")]

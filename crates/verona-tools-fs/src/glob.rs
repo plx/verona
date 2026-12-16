@@ -503,7 +503,13 @@ pub(crate) async fn resolve_dir(env: &dyn Environment, path: &str) -> Result<Pat
         EnvError::InvalidPath { reason, .. } => {
             ToolError::invalid_arguments(format!("`path` is invalid: {reason}"))
         }
-        other => ToolError::failed(format!("Cannot open `{path}`: {other}.")),
+        other @ (EnvError::IsADirectory { .. }
+        | EnvError::NotADirectory { .. }
+        | EnvError::PermissionDenied { .. }
+        | EnvError::Unsupported { .. }
+        | EnvError::Io { .. }
+        | EnvError::Backend(_)
+        | EnvError::Process(_)) => ToolError::failed(format!("Cannot open `{path}`: {other}.")),
     };
     let resolved = env.resolve(Path::new(path)).map_err(fail)?;
     let metadata = env.metadata(&resolved).await.map_err(fail)?;
