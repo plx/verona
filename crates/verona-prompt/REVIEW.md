@@ -16,19 +16,18 @@ to `verona-prompt`.
   file or git, and the caller passes `EnvironmentFacts`. Blocks stay in
   `SystemBlockKind` order, most stable first, so the cached prefix
   survives.
-- A fact the prompt states is true. `EnvironmentFacts::git: None` renders
-  as "not in a git repository". Today the CLI passes `None` for any git
-  failure ({{KEY:false-facts}}).
+- A fact the prompt states is true. `EnvironmentFacts::git: None` renders as
+  "not in a git repository". Today the CLI passes `None` for any git failure
+  (#740).
 - A notice starts with `AUTHORITY_LABEL` and is a harness-authored user
   item. `Notice::at_tail` returns `None` while an invocation is in flight
   or a tool call awaits its result, so a notice never lands between a call
   and its result. `FileChange` serializes into model-visible text, so its
   snake_case names stay byte-identical.
-- An attachment reads a local path only through the caller's
-  `Environment`, never `std::fs`. A URL is HTTP(S) without user info, every
-  redirect passes `checked_url` (at most 10 hops), the request has a 30 s
-  timeout, and the body read stops at `source_bytes + 1`. The resolver
-  holds no credentials. Replay uses the stored `Attachment` and never reads
-  the path or URL again. Today the client bypasses the shared HTTP policy
-  ({{KEY:http-clients}}), and a literal path that contains `#L` and a digit
-  parses as a selection ({{KEY:attachment-ref}}).
+- An attachment reads a local path only through the caller's `Environment`,
+  never `std::fs`. A URL is HTTP(S) without user info, every redirect passes
+  `checked_url` (at most 10 hops), the request has a 30 s timeout, and the body
+  read stops at `source_bytes + 1`. The resolver holds no credentials. Replay
+  uses the stored `Attachment` and never reads the path or URL again. Today the
+  client bypasses the shared HTTP policy (#749), and a literal path that
+  contains `#L` and a digit parses as a selection (#734).

@@ -36,18 +36,18 @@ to `verona-model`.
   [AGENTS.md](../../AGENTS.md#dependency-direction))
 - A value whose constructor proves a check can be built no other way:
   `LegalCut` only through `LegalCut::validate`, and `Scope` has no public
-  field. No new `pub` field, constructor or `From` impl skips the check.
-  Today `Id` is not sealed, and the `compile_fail` doctests in `scope.rs`
-  and `cut.rs` have no compiling twin ({{KEY:doctest-guards}}).
+  field. No new `pub` field, constructor or `From` impl skips the check. Today
+  `Id` is not sealed, and the `compile_fail` doctests in `scope.rs` and
+  `cut.rs` have no compiling twin (#729).
   ([spec 19](../../docs/spec/data-model.md#19-rust-realization-notes))
-- A new generated id is named in spec section 2 first, uses `define_id!`
-  with a prefix no other id has, and is added to the prefix table in the
-  `id` module docs, to `for_each_id!` in its tests and to
-  `VERONA_ID_PREFIXES` in `crates/verona-testkit/src/golden.rs`. Today
-  that list holds 15 of the 21 prefixes ({{KEY:golden-id-prefixes}}).
+- A new generated id is named in spec section 2 first, uses `define_id!` with a
+  prefix no other id has, and is added to the prefix table in the `id` module
+  docs, to `for_each_id!` in its tests and to `VERONA_ID_PREFIXES` in
+  `crates/verona-testkit/src/golden.rs`. Today that list holds 15 of the 21
+  prefixes (#743).
   ([spec 2](../../docs/spec/data-model.md#2-vocabulary-and-ordering))
 - A new event kind is also handled where `verona-store` reads events by
   kind; see [its review notes](../verona-store/REVIEW.md).
-- Tests reuse the helpers in `src/fold/harness.rs` instead of copying
-  them; this crate cannot use `verona-testkit`, which depends on it. Today
-  nine test modules copy `round_trip` ({{KEY:test-scaffolding}}).
+- Tests reuse the helpers in `src/fold/harness.rs` instead of copying them;
+  this crate cannot use `verona-testkit`, which depends on it. Today nine test
+  modules copy `round_trip` (#756).

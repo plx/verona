@@ -33,14 +33,13 @@ bindings that clients outside the workspace build against.
   nothing builds them, and no issue changes that.
   ([GLOSSARY.md](GLOSSARY.md))
 - `serve` (`src/wire/connection.rs`) calls `Connection::frame`,
-  `WireEngine::open` and `WireEngine::subscribe` inside its `select!` loop,
-  so work that waits goes into the returned future, never into those calls.
-  Answers and interrupts take `steering` permits, apart from
-  `submissions`, so queued commands cannot block them
+  `WireEngine::open` and `WireEngine::subscribe` inside its `select!` loop, so
+  work that waits goes into the returned future, never into those calls.
+  Answers and interrupts take `steering` permits, apart from `submissions`, so
+  queued commands cannot block them
   (`a_batch_of_pending_requests_leaves_capacity_for_an_interrupt`). Today
-  `WireEngine::open` is synchronous, and the CLI host builds an engine,
-  takes a file lock and replays a journal in it ({{KEY:async-cli}},
-  {{KEY:async-store}}).
+  `WireEngine::open` is synchronous, and the CLI host builds an engine, takes a
+  file lock and replays a journal in it (#792, #793).
 - `LocalListener::accept` (`src/wire/local.rs`) drops a peer whose
   effective user id differs before reading a byte. Only Linux also binds
   the socket with mode `0o600`, so elsewhere that check is the only guard.

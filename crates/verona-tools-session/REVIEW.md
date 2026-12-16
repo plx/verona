@@ -24,13 +24,12 @@ to `verona-tools-session`.
   out of scripts (`script_target`,
   `crates/verona-core/src/scheduler/scripts.rs`) and handles them specially in
   `scheduler.rs`, `questions/external.rs` and `decisions/shadow/packet.rs`.
-  Renaming one compiles and breaks those checks ({{KEY:tool-names}}).
+  Renaming one compiles and breaks those checks (#765).
 - `ask_user` returns only a label from the question's own options or a
   free-text answer the question allows (`Question::resolve`), and cancellation
   wins over a pending answer. `QuestionHost::ask` returns after the answer is
   recorded, and an `AnswerCheck` error carries no private form values. Two to
   four options match the `[ask_user]` `default_option` range of 1 to 4
-  (`docs/configuration.md`). Today the operation is passed as `&str`
-  ({{KEY:operation-id-boundaries}}).
+  (`docs/configuration.md`). Today the operation is passed as `&str` (#779).
 - Text limits are counted in characters, as the schemas' `maxLength` counts.
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))

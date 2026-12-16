@@ -36,12 +36,10 @@ to `verona-store`.
   exported bundle. `ModelIndexer::facts` (`src/catalog.rs`) and
   `index_event` (`src/search/index.rs`) end in `_ =>`, so check them by
   hand. A change to a bundle `Record` raises `VERSION` in `src/bundle.rs`.
-- Times and ids come from the caller's clock and id generator, and new
-  APIs take `SessionId`, `EventId` and `Timestamp`. Today
-  `commit_lifecycle` (`src/sessions.rs`) uses `SystemIdGen` and
-  `UnixMillis::now` ({{KEY:time}}), and the `Journal` trait takes
-  `session: &str` ({{KEY:journal-ids}}).
+- Times and ids come from the caller's clock and id generator, and new APIs
+  take `SessionId`, `EventId` and `Timestamp`. Today `commit_lifecycle`
+  (`src/sessions.rs`) uses `SystemIdGen` and `UnixMillis::now` (#762), and the
+  `Journal` trait takes `session: &str` (#763).
 - Every store call can block: it fsyncs, and SQLite waits up to
   `DEFAULT_BUSY_TIMEOUT` (5 s) for a lock. Async code makes the call on a
-  blocking thread. Today the session writer does not
-  ({{KEY:async-store}}).
+  blocking thread. Today the session writer does not (#793).

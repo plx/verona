@@ -11,8 +11,7 @@ to `verona-context`.
   model input, so it stays byte-identical.
 - A limit the model sees is enforced in the unit its schema advertises.
   `archive_search` counts characters, as its `maxLength` does. Today
-  `tool_search` advertises 256 characters and checks 256 bytes
-  ({{KEY:tool-search-chars}}).
+  `tool_search` advertises 256 characters and checks 256 bytes (#738).
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
 - `place` (`src/cache.rs`) depends only on the request and the previous
   plan. A change to the element order or the mark priorities in its module
@@ -31,12 +30,11 @@ to `verona-context`.
   own checks. The archive tools are bound to one project and session, and
   call arguments cannot widen them.
 - `Spiller` and the archive tools reach the object store and SQLite, which
-  block. Async code calls them on a blocking thread, as `archive_search`
-  does (`src/archive.rs`). Today `verona-core`'s spill reader resolves a
-  whole spilled object inline ({{KEY:async-store}}).
+  block. Async code calls them on a blocking thread, as `archive_search` does
+  (`src/archive.rs`). Today `verona-core`'s spill reader resolves a whole
+  spilled object inline (#793).
 - `Accountant` and `PathAccount` count baseline tokens, and
   `Headroom.estimated_tokens` holds a baseline sum. A new caller says which
   kind it needs. Today no code outside `src/accounting.rs` uses them, and
-  `verona-core` measures requests with its own `RequestCosts`
-  ({{KEY:token-kinds}}).
+  `verona-core` measures requests with its own `RequestCosts` (#773).
   ([GLOSSARY.md](../../GLOSSARY.md#tokens))

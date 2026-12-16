@@ -13,19 +13,17 @@ Messages lowerer and stream decoder, which Bedrock and Vertex also use.
   unchanged, and only from an original item in its epoch to a model that
   can read it.
   ([spec 4.5](../../docs/spec/data-model.md#45-provider-bound-content))
-- An Anthropic error maps the same way over HTTP (`classify` in
-  `src/error.rs`) and inside a stream (`StreamDecoder::api_error` in
-  `src/stream.rs`). Today the stream maps a prompt-too-long
-  `invalid_request_error` to `InvalidRequest` and ignores
-  `details.error_code` ({{KEY:anthropic-error-classes}}).
-- No `match` on model ids decides a capability here; the catalog's table
-  in `crates/verona-catalog/src/anthropic.rs` does. Today
-  `ModelRules::for_model` (`src/lower.rs`), the default effort in
-  `src/cache.rs` and the effort cap in `src/lower/reasoning.rs` match model
-  ids and cover different models ({{KEY:model-capability-tables}}).
+- An Anthropic error maps the same way over HTTP (`classify` in `src/error.rs`)
+  and inside a stream (`StreamDecoder::api_error` in `src/stream.rs`). Today
+  the stream maps a prompt-too-long `invalid_request_error` to `InvalidRequest`
+  and ignores `details.error_code` (#747).
+- No `match` on model ids decides a capability here; the catalog's table in
+  `crates/verona-catalog/src/anthropic.rs` does. Today `ModelRules::for_model`
+  (`src/lower.rs`), the default effort in `src/cache.rs` and the effort cap in
+  `src/lower/reasoning.rs` match model ids and cover different models (#778).
 - Media types are compared without regard to case or parameters. Today
   `src/lower/media.rs` compares exact strings, so a tool image typed
-  `image/PNG` makes every later request fail to lower ({{KEY:media-type}}).
+  `image/PNG` makes every later request fail to lower (#772).
 - Unknown events, blocks, deltas and fields pass through as
   `ProviderEvent::Passthrough` ("Nothing is lost" in `src/stream.rs`). The
   goldens in `tests/fixtures/stream/` change only through `UPDATE_GOLDEN=1`,

@@ -18,21 +18,19 @@ to `verona-decision`.
   (`crates/verona-core/src/decisions/roles.rs`, `decisions/shadow.rs`). A
   new `[decision]` key is added there too, or every backend fails to load.
 - Remote replies are bounded and untrusted. Bodies are capped
-  (`RESPONSE_LIMIT`, `MAX_RESPONSE_BYTES`), an error names the HTTP
-  status but never copies the provider's text, and the local backend
-  escalates on a missing option score instead of inventing a probability.
-  Today each backend writes its own capped read loop
-  ({{KEY:http-clients}}).
+  (`RESPONSE_LIMIT`, `MAX_RESPONSE_BYTES`), an error names the HTTP status but
+  never copies the provider's text, and the local backend escalates on a
+  missing option score instead of inventing a probability. Today each backend
+  writes its own capped read loop (#749).
 - Probabilities and confidence round-trip exactly when stored: `serde_json`
   keeps its `float_roundtrip` feature (`Cargo.toml`), so a stored answer
   stays on the same side of its threshold.
-- A backend that resolves a credential is built outside async code,
-  because the resolver can run helpers (`SubqBackend::from_config`). Today
-  `subq.rs` and `jev.rs` copy the `ApiKey` into a provider `Secret`
-  ({{KEY:secrets}}).
+- A backend that resolves a credential is built outside async code, because the
+  resolver can run helpers (`SubqBackend::from_config`). Today `subq.rs` and
+  `jev.rs` copy the `ApiKey` into a provider `Secret` (#755).
 - The SubQ cassette (`tests/cassettes/subq/snap.json`) changes only
   through `capture_snap_contract`, an ignored test that needs explicit
   authorization and a new output directory.
 - Test-only API sits behind a `test-support` feature, as in
-  `verona-credentials`. Today `ScriptedBackend::then_fail` is public with
-  only test callers ({{KEY:dead-api}}).
+  `verona-credentials`. Today `ScriptedBackend::then_fail` is public with only
+  test callers (#798).

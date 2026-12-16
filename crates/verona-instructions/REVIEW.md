@@ -9,11 +9,10 @@ to `verona-instructions`.
   Only the host sets `external_imports`: the CLI takes it from the host
   layers (`instruction_settings`, `crates/verona-cli/src/settings.rs`).
   ([GLOSSARY.md](GLOSSARY.md))
-- A file or setting that cannot be used is reported, as discovery and
-  imports report a `SkippedFile` with its reason: a cycle, the depth
-  limit, the byte budget, a read error. Today `read` drops
-  `external_imports` entries that are not absolute or do not canonicalize,
-  without a word ({{KEY:config-paths}}).
+- A file or setting that cannot be used is reported, as discovery and imports
+  report a `SkippedFile` with its reason: a cycle, the depth limit, the byte
+  budget, a read error. Today `read` drops `external_imports` entries that are
+  not absolute or do not canonicalize, without a word (#770).
 - Discovery walks the components of the resolved working directory and
   never traverses the file system, so a symlink loop cannot make it spin.
   A looped, dangling or non-regular file is skipped, and two names for one
@@ -26,11 +25,9 @@ to `verona-instructions`.
   records and the text. A change to what it covers or how it is encoded
   changes `SNAPSHOT_DIGEST_DOMAIN` (`src/snapshot.rs`).
 - The crate reads no process environment: the caller passes the home and
-  harness directories (`HarnessHomes::under`). Today
-  `HarnessHomes::from_env` reads the home directory, `CLAUDE_CONFIG_DIR`
-  and `CODEX_HOME`, and `Reader::visit` reads the home for `~`
-  ({{KEY:env-home}}).
+  harness directories (`HarnessHomes::under`). Today `HarnessHomes::from_env`
+  reads the home directory, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and
+  `Reader::visit` reads the home for `~` (#752).
 - The crate docs describe what production does. Today they say
-  `InstructionLoader::load_closest` loads the files for a path touched
-  later in a session; only tests call it
-  ({{KEY:touched-dir-instructions}}).
+  `InstructionLoader::load_closest` loads the files for a path touched later in
+  a session; only tests call it (#797).

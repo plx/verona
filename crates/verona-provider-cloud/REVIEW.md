@@ -4,8 +4,9 @@ Apply the [root checklist](../../REVIEW.md) first. These items cover the
 Bedrock, Vertex and Azure transports.
 
 - Every module sits behind a feature (`bedrock`, `vertex`, `azure`) that no
-  workspace crate enables, so `just ci` compiles none of them, and CI runs
-  their tests (on Linux) but not clippy or rustdoc. The PR runs
+  workspace crate enables, so `just ci` compiles none of them. CI runs
+  their tests (on Linux) but not rustdoc, and not clippy until #721 adds
+  that step. The PR runs
   `cargo test -p verona-provider-cloud --all-features` and
   `cargo clippy -p verona-provider-cloud --all-features --all-targets`
   with `-- -D warnings`.
@@ -28,10 +29,8 @@ Bedrock, Vertex and Azure transports.
   the `ADAPTER_VERSION` they embed.
 - Role params reach Bedrock and Vertex under the extras key the Messages
   lowerer reads, `anthropic`. Today `model_config`
-  (`crates/verona-core/src/roles.rs`) writes them under the adapter id,
-  which `prepare` in both rejects, and Azure gets the Messages cut rules
-  ({{KEY:wire-dialect}}).
+  (`crates/verona-core/src/roles.rs`) writes them under the adapter id, which
+  `prepare` in both rejects, and Azure gets the Messages cut rules (#731).
 - A Claude error classifies as the Anthropic adapter classifies it. Today
   Bedrock matches its own `"prompt is too long"` literal and Vertex the
-  exported `PROMPT_TOO_LONG` ({{KEY:anthropic-error-classes}}), and their
-  status fallbacks differ ({{KEY:status-mapping}}).
+  exported `PROMPT_TOO_LONG` (#747), and their status fallbacks differ (#748).

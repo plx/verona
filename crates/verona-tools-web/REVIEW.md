@@ -23,21 +23,20 @@ to `verona-tools-web`.
   count without recursion before the recursive conversion, which runs in
   `spawn_blocking` under a two-permit semaphore. `prompt` and `query` are
   checked in characters, as their schemas' `maxLength` counts. Today the
-  messages restate limits as literals ({{KEY:sizes-durations}}).
+  messages restate limits as literals (#774).
   ([GLOSSARY.md](../../GLOSSARY.md#bytes-characters-and-lines))
 - Only the host's `[web_search]` settings choose the SearXNG endpoint: HTTPS or
   a loopback IP, with no credentials, query or fragment. Tool arguments carry
   only the query, and `Settings`' `Debug` hides the URL. Today
-  `WebSearch::build` checks the URL by hand ({{KEY:http-endpoint}}).
+  `WebSearch::build` checks the URL by hand (#768).
 - `Registration` is frozen in each epoch (`RequestPreamble.web_search`,
   `crates/verona-core/src/prepare.rs`), with the endpoint as the BLAKE3 hash of
   its URL text, serialized as 32 integers, for resume checks. Its fields, their
-  serde form and the hashed text stay as they are; {{KEY:fingerprints}} types
-  the hash and keeps that form.
+  serde form and the hashed text stay as they are; #761 types the hash and
+  keeps that form.
 - `hosted_tool` offers provider search by adapter id (`anthropic`, `openai`)
   and by model tables (`claude_search`, `responses_search`). Hosted search is a
-  per-provider feature, so {{KEY:wire-dialect}} keeps this id match, and
-  {{KEY:provider-adapter-ids}} types the id. A model added to a table gets a
-  case in
+  per-provider feature, so #731 keeps this id match, and #785 types the id. A
+  model added to a table gets a case in
   `only_supported_adapters_with_a_surviving_approved_tool_offer_native_search`.
   ([GLOSSARY.md](GLOSSARY.md))

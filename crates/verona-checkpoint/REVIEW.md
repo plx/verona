@@ -15,19 +15,18 @@ to `verona-checkpoint`.
   (`GitCheckpoints::open`). ([README](README.md))
 - `restore_files` checks every object and obstruction before it deletes
   anything, and never removes a skipped or excluded file. A path joins the
-  workspace root only after `tree::relative` accepts it: normal
-  components only, and no `.git`. Today `Snapshot.skipped` is
-  deserialized without that check ({{KEY:workspace-paths}}).
-- A capture failure keeps its cause. `Workspace::capture` returns `Option`
-  by design, because a missing reference means drift is unknown (spec
-  8.7), but the error is logged or exposed, not dropped. Today
-  `Evidence::capture` calls `.ok()`, and one oversized untracked file with
-  a non-UTF-8 name fails every capture ({{KEY:checkpoint-non-utf8}}).
-  Skipped names stay exact, because `restore_files` protects them.
-  ([spec](../../docs/spec/data-model.md))
-- `git::inspect` tells "no repository" apart from a repository it cannot
-  read. Today both fail alike, and the CLI tells the model "not in a git
-  repository" ({{KEY:false-facts}}).
+  workspace root only after `tree::relative` accepts it: normal components
+  only, and no `.git`. Today `Snapshot.skipped` is deserialized without that
+  check (#771).
+- A capture failure keeps its cause. `Workspace::capture` returns `Option` by
+  design, because a missing reference means drift is unknown (spec 8.7), but
+  the error is logged or exposed, not dropped. Today `Evidence::capture` calls
+  `.ok()`, and one oversized untracked file with a non-UTF-8 name fails every
+  capture (#737). Skipped names stay exact, because `restore_files` protects
+  them. ([spec](../../docs/spec/data-model.md))
+- `git::inspect` tells "no repository" apart from a repository it cannot read.
+  Today both fail alike, and the CLI tells the model "not in a git repository"
+  (#740).
 - Stored descriptors still decode: the `Snapshot` JSON in the object store
   (`tree`, `skipped` and `exclusions`) and the worktree marker
   `verona-session.json`. `Evidence::snapshot` checks a descriptor against

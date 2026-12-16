@@ -21,13 +21,13 @@ also use.
   tool search and the `openai-beta` header, is never sent for them. The PR
   runs `cargo test -p verona-provider-cloud --all-features`, which
   `just ci` does not.
-- `classify` (`src/error.rs`) is the one classifier for HTTP and stream
-  errors, and it drops the message of an authentication error, whose body
-  can echo the credential. Today its status fallbacks differ from the
-  other adapters' ({{KEY:status-mapping}}).
+- `classify` (`src/error.rs`) is the one classifier for HTTP and stream errors,
+  and it drops the message of an authentication error, whose body can echo the
+  credential. Today its status fallbacks differ from the other adapters'
+  (#748).
 - The decoder assigns block indices itself: a Responses `output_index` or
   `content_index` is never used as one. An event it does not map passes
   through as `ProviderEvent::Passthrough`. ([GLOSSARY.md](GLOSSARY.md))
 - Media types are compared without regard to case or parameters. Today
-  `src/lower.rs` tests `starts_with("image/")` and picks a file name by
-  exact match ({{KEY:media-type}}).
+  `src/lower.rs` tests `starts_with("image/")` and picks a file name by exact
+  match (#772).

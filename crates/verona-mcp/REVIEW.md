@@ -3,29 +3,26 @@
 Apply the [root checklist](../../REVIEW.md) first. These items are specific
 to `verona-mcp`.
 
-- A server starts only from a host-approved declaration
-  (`Servers::discover`, `src/config.rs`): the host's Claude state file,
-  the project's `.mcp.json` only when `config.workspace_trusted()`, and the
-  execution settings. `validate_namespace` runs before any launch. Manifest
-  parsing and the enablement rule (`enabled = false` or `disabled = true`;
-  any other type is an error) live only here. Today `verona doctor` parses
-  manifests itself ({{KEY:doctor-fixes}}).
+- A server starts only from a host-approved declaration (`Servers::discover`,
+  `src/config.rs`): the host's Claude state file, the project's `.mcp.json`
+  only when `config.workspace_trusted()`, and the execution settings.
+  `validate_namespace` runs before any launch. Manifest parsing and the
+  enablement rule (`enabled = false` or `disabled = true`; any other type is an
+  error) live only here. Today `verona doctor` parses manifests itself (#733).
 - An error about a declaration names the file and the server, never a
   value: `manifest` and `server` replace serde's message, because `env`
   values can be secrets.
 - A stdio server runs without a shell, and `SecretEnvironment::scrub` runs
-  after the declaration's `env` is applied, so a declaration cannot put back
-  a scrubbed name. Today `env` keys are not validated, so a key such as
-  `ANTHROPIC_API_KEY=x` gets past the scrub ({{KEY:env-var-names}}), and
-  `kill_on_drop` kills the server but not its children
-  ({{KEY:process-spawn}}).
+  after the declaration's `env` is applied, so a declaration cannot put back a
+  scrubbed name. Today `env` keys are not validated, so a key such as
+  `ANTHROPIC_API_KEY=x` gets past the scrub (#769), and `kill_on_drop` kills
+  the server but not its children (#750).
 - The Streamable HTTP client follows no redirects and has timeouts. Today
-  `http_client` (`src/connection.rs`) sets none ({{KEY:http-clients}}). A
-  bearer token goes only to the approved URL (`AuthorizedEndpoint::send`
-  refuses another URI; `validate_resource` checks origin and path), and a
-  request is resent only after an HTTP authentication rejection, since
-  any other failure may follow a call the server already ran. OAuth store
-  calls run in `spawn_blocking`.
+  `http_client` (`src/connection.rs`) sets none (#749). A bearer token goes
+  only to the approved URL (`AuthorizedEndpoint::send` refuses another URI;
+  `validate_resource` checks origin and path), and a request is resent only
+  after an HTTP authentication rejection, since any other failure may follow a
+  call the server already ran. OAuth store calls run in `spawn_blocking`.
 - A tool call is never replayed on a new connection (crate docs in
   `src/lib.rs`), and cancelling a call drops its future.
 - Server text is untrusted. Every tool description starts with `NOTICE` and
@@ -38,7 +35,6 @@ to `verona-mcp`.
   input or encoding changes every id, so every remembered MCP approval asks
   again. `Snapshot` is the stored object of a `snapshot.recorded` event
   under `mcp:<server>`; its camelCase JSON stays readable.
-- A value from a server that other crates rely on is checked where it
-  enters. Today `tool_result` copies an image's `mime_type` unchecked, so
-  `image/PNG` makes later Anthropic requests fail to lower
-  ({{KEY:media-type}}).
+- A value from a server that other crates rely on is checked where it enters.
+  Today `tool_result` copies an image's `mime_type` unchecked, so `image/PNG`
+  makes later Anthropic requests fail to lower (#772).

@@ -21,8 +21,7 @@ to `verona-skills`.
   turn (`crates/verona-core/src/scheduler.rs`).
 - A name from the model is normalized to NFKC before it is compared with a
   stored name, as `Metadata::validate` normalizes the manifest's. Today
-  `Snapshot::package` and `ScopedSkill::resolve` compare the raw text
-  ({{KEY:validated-names}}).
+  `Snapshot::package` and `ScopedSkill::resolve` compare the raw text (#775).
 - Parsing follows the Agent Skills specification revision pinned in
   `README.md`. A parser change passes `just skill-conformance`, which needs
   Python 3.11 and runs in CI's `skill-conformance` job, not in `just ci`. A

@@ -11,11 +11,11 @@ Completions, local servers, Open Responses and native Gemini.
   `aborted_or_contradictory_streams_never_yield_a_completed_tool_call`
   (`src/chat/tests.rs`) that sends a private string and checks the error
   does not contain it.
-- Chat Completions classifies an error payload with one function on the
-  HTTP and stream paths, as Gemini does with `gemini::error::response`.
-  Today `Decoder::decode` (`src/chat/decode.rs`) reports every error frame
-  and unparsable chunk as a retryable `Server` error and drops the serde
-  error ({{KEY:chat-stream-errors}}).
+- Chat Completions classifies an error payload with one function on the HTTP
+  and stream paths, as Gemini does with `gemini::error::response`. Today
+  `Decoder::decode` (`src/chat/decode.rs`) reports every error frame and
+  unparsable chunk as a retryable `Server` error and drops the serde error
+  (#741).
 - A change that lowers any request to different bytes bumps that adapter's
   version: `chat-completions-v1`, `LocalServer::version`,
   `gemini::ADAPTER_VERSION` (which Vertex embeds), or `open-responses-v1`,
@@ -28,10 +28,10 @@ Completions, local servers, Open Responses and native Gemini.
 - A `Conversation`'s previous response id and compacted window stay in
   memory, private to one session and epoch, and never enter the journal
   (`src/responses/chain.rs`, `src/responses/prepare.rs`).
-- Local discovery and `LocalServer::client` (`src/chat/local.rs`) reach
-  only loopback addresses, with proxies and redirects off, and discovery
-  sends no key or custom header. Today each client checks its base URL by
-  hand, with its own rule for plain `http` ({{KEY:http-endpoint}}).
+- Local discovery and `LocalServer::client` (`src/chat/local.rs`) reach only
+  loopback addresses, with proxies and redirects off, and discovery sends no
+  key or custom header. Today each client checks its base URL by hand, with its
+  own rule for plain `http` (#768).
 - A change to Open Responses lowering or transport runs the ignored
   `official_` acceptance tests, which CI does not run
   ([how](../../docs/testing/open-responses.md#reproduce-the-acceptance-run)).

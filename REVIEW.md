@@ -83,41 +83,36 @@ before they ask for review.
 - Code picks behavior from what a thing declares, such as adapter metadata,
   tool metadata or a catalog entry, not by comparing its id or name with a
   string. Today `with_adapter` in
-  `crates/verona-core/src/scope_tools/materialize.rs` compares the adapter
-  id. ({{KEY:wire-dialect}}, [GLOSSARY.md](GLOSSARY.md#provider))
+  `crates/verona-core/src/scope_tools/materialize.rs` compares the adapter id.
+  (#731, [GLOSSARY.md](GLOSSARY.md#provider))
 
 ## Errors
 
-- No `.ok()`, `.ok()?`, `map_err(|_| ..)`, `let _ =` or `Err(_) =>` turns
-  a failure that a user or the model should hear about into absence, a
-  default or a different error. Only "not found" becomes absence. Today
-  `git_state` in `crates/verona-cli/src/run/setup.rs` tells the model "not
-  in a git repository" for any git failure. ({{KEY:false-facts}},
-  {{KEY:error-collapse}})
+- No `.ok()`, `.ok()?`, `map_err(|_| ..)`, `let _ =` or `Err(_) =>` turns a
+  failure that a user or the model should hear about into absence, a default or
+  a different error. Only "not found" becomes absence. Today `git_state` in
+  `crates/verona-cli/src/run/setup.rs` tells the model "not in a git
+  repository" for any git failure. (#740, #791)
 - A deliberate discard says why at the site, in a comment or an
-  `#[expect(.., reason = "...")]`. Today most do not.
-  ({{KEY:error-collapse}})
-- An error keeps its cause as `source()`. Its message describes only its
-  own layer and does not interpolate the value `source()` returns. A
-  wrapper that adds nothing is `#[error(transparent)]`. Code that shows an
-  error to a person, a client or the model shows its causes too. Today many
-  messages interpolate their source, and `dispatch` in
-  `crates/verona-cli/src/main.rs` prints the chain with `{error:#}`, so
-  causes print twice. ({{KEY:error-display}})
+  `#[expect(.., reason = "...")]`. Today most do not. (#791)
+- An error keeps its cause as `source()`. Its message describes only its own
+  layer and does not interpolate the value `source()` returns. A wrapper that
+  adds nothing is `#[error(transparent)]`. Code that shows an error to a
+  person, a client or the model shows its causes too. Today many messages
+  interpolate their source, and `dispatch` in `crates/verona-cli/src/main.rs`
+  prints the chain with `{error:#}`, so causes print twice. (#739)
 - A library crate's public functions return a `thiserror` type, not
   `anyhow::Error`, `String` or `&'static str`. `anyhow` is for `verona-cli`
   only. Today `verona-checkpoint` and `verona-mcp` use `anyhow`, and
-  `verona-hooks` returns strings. ({{KEY:error-style}})
+  `verona-hooks` returns strings. (#790)
 
 ## Async code
 
-- Async code does no blocking file, SQLite, file-lock, fsync or process
-  work on a runtime worker. It runs that work in
-  `tokio::task::spawn_blocking`, as `persist_approval` in
-  `crates/verona-core/src/scheduler.rs` does, or on a dedicated thread.
-  Today the session writer appends to SQLite inline
-  (`Session::commit_recorded` in `crates/verona-core/src/session.rs`).
-  ({{KEY:async-store}})
+- Async code does no blocking file, SQLite, file-lock, fsync or process work on
+  a runtime worker. It runs that work in `tokio::task::spawn_blocking`, as
+  `persist_approval` in `crates/verona-core/src/scheduler.rs` does, or on a
+  dedicated thread. Today the session writer appends to SQLite inline
+  (`Session::commit_recorded` in `crates/verona-core/src/session.rs`). (#793)
 
 ## Secrets
 
@@ -125,18 +120,18 @@ before they ask for review.
   `Secret`, never in a `String` or collection field of a type that derives
   `Debug`. Today the testkit cassette `Redactor`
   (`crates/verona-testkit/src/cassette.rs`) holds `Vec<String>` and derives
-  `Debug` ({{KEY:testkit-redaction}}), and {{KEY:secrets}} merges the two
-  types. ([AGENTS.md](AGENTS.md#types-and-shared-definitions),
+  `Debug` (#742), and #755 merges the two types.
+  ([AGENTS.md](AGENTS.md#types-and-shared-definitions),
   [GLOSSARY.md](GLOSSARY.md#secrets))
 - Code exposes a secret only to send it, as in a request header or a
   child's environment. No secret reaches a log, a format string, an error,
   the journal, a snapshot or a cassette.
   ([GLOSSARY.md](GLOSSARY.md#secrets))
-- A parser's error message (serde, TOML) can quote the value it rejected.
-  Where that value can be a secret, as in the `credentials` section, the
-  error keeps the key and location and drops the message. Today
-  `Config::section` (`crates/verona-config/src/load.rs`) returns the
-  message, and some callers pass it on. ({{KEY:error-collapse}})
+- A parser's error message (serde, TOML) can quote the value it rejected. Where
+  that value can be a secret, as in the `credentials` section, the error keeps
+  the key and location and drops the message. Today `Config::section`
+  (`crates/verona-config/src/load.rs`) returns the message, and some callers
+  pass it on. (#791)
 
 ## Compatibility
 
@@ -167,32 +162,30 @@ before they ask for review.
 
 ## Matches and lints
 
-- A `match` on an enum defined in this workspace has no `_ =>` arm unless
-  the enum must keep `#[non_exhaustive]` (a `verona-protocol` type) or the
-  arm fails closed. Such an arm has a comment saying what a new variant
-  does there, as the wildcard arms over protocol enums in
-  `crates/verona-acp/src/events.rs` do once {{KEY:non-exhaustive}} has
-  commented them. Today `result_blocks` in `crates/verona-core/src/loop.rs`
-  drops any new `ToolContent` variant from what the model sees.
-  ({{KEY:non-exhaustive}})
+- A `match` on an enum defined in this workspace has no `_ =>` arm unless the
+  enum must keep `#[non_exhaustive]` (a `verona-protocol` type) or the arm
+  fails closed. Such an arm has a comment saying what a new variant does there,
+  as the wildcard arms over protocol enums in `crates/verona-acp/src/events.rs`
+  do once #758 has commented them. Today `result_blocks` in
+  `crates/verona-core/src/loop.rs` drops any new `ToolContent` variant from
+  what the model sees. (#758)
 - A new `#[non_exhaustive]` is on a `verona-protocol` type, which Rust code
-  outside the workspace matches, or on a struct to force construction
-  through a constructor, with a comment saying so.
-  ({{KEY:non-exhaustive}})
-- A lint exception is `#[expect(lint, reason = "...")]` on the smallest
-  item that needs it, never `#[allow]` and never crate-wide. An `expect`
-  fails the build once its lint stops firing; an `allow` goes stale. Today
-  25 `#[allow]` attributes remain under `crates/`. ({{KEY:lint-3}})
+  outside the workspace matches, or on a struct to force construction through a
+  constructor, with a comment saying so. (#758)
+- A lint exception is `#[expect(lint, reason = "...")]` on the smallest item
+  that needs it, never `#[allow]` and never crate-wide. An `expect` fails the
+  build once its lint stops firing; an `allow` goes stale. Today 25 `#[allow]`
+  attributes remain under `crates/`. (#723)
 
 ## Tests
 
 - Each behavior the PR claims, including each failure and refusal path, has
   a test that fails without the change.
 - A `compile_fail` doctest has a compiling twin that differs only in the
-  failing line, as in `crates/verona-types/src/newtype.rs`. Stable rustdoc
-  does not check why an example fails. ({{KEY:doctest-guards}})
+  failing line, as in `crates/verona-types/src/newtype.rs`. Stable rustdoc does
+  not check why an example fails. (#729)
 - A test that needs a directory uses `tempfile`, not a new hand-written
-  `TempDir`. ({{KEY:test-scaffolding}})
+  `TempDir`. (#756)
 
 ## Crate review notes
 

@@ -18,28 +18,26 @@ to `verona-tools-fs`.
 - A tool that walks a tree builds its walker with
   `IgnoreOptions::filtered_walk` and the call's `ToolContext::read_filter`, and
   refuses an agent-ignored start. Today read, edit and write do not check the
-  agent ignore file ({{KEY:agent-ignore}}).
+  agent ignore file (#745).
 - `verona-core` picks behavior by tool name: the read-rule filter for `list`,
   `glob` and `grep` (`authorize`), path arguments (`tool_info`), the after-edit
   check (`changed_file`, `checks.rs`) and the file watch
   (`scheduler/file_changes.rs`). A new or renamed tool here goes into each list
   that applies to it, or it silently loses that check. `read`, `view_image`,
   `glob`, `list` and `grep` declare `ToolMeta::read_only()`, so they run
-  without approval and in plan mode. ({{KEY:tool-names}},
-  {{KEY:tool-capabilities}})
+  without approval and in plan mode. (#765, #766)
 - Edits keep bytes nobody edited. They work on `Decoded::normalized` and write
   back with `TextFormat::encode`, which keeps the encoding, byte order mark and
   line endings, and new line breaks take `LineEndingCounts::dominant`. A file
   that `decode` marks `lossy` is refused. Today `apply_patch` inserts the
-  file's first line ending instead ({{KEY:line-endings}}).
+  file's first line ending instead (#746).
 - Model-facing text is stable. The read tool's line prefix
   (`{number:>width$}\t` in `src/read.rs`) and `strip_line_numbers`
   (`src/edit.rs`) change together. Results come in path order so that paging is
   stable, a cut ends with a notice saying how to get the rest, and a limit is
   reported in the unit it is enforced in. Today grep shows byte caps as whole
-  KiB rounded down ({{KEY:sizes-durations}}), and read, write, grep and glob
-  each display paths their own way ({{KEY:workspace-paths}}).
-  ([GLOSSARY.md](../../GLOSSARY.md#paths))
+  KiB rounded down (#774), and read, write, grep and glob each display paths
+  their own way (#771). ([GLOSSARY.md](../../GLOSSARY.md#paths))
 - Walks, searches and image and PDF work run in `spawn_blocking`, and each walk
   checks cancellation as it goes. Today `unified_diff`, which can take up to
-  its 1 s timeout, runs inline in write and edit ({{KEY:async-store}}).
+  its 1 s timeout, runs inline in write and edit (#793).

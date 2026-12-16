@@ -15,19 +15,19 @@ provider, and the sources other crates compile from here.
   `DEFAULT_REDACTED_QUERY_PARAMS` and each `Redactor::secret`, and works
   chunk by chunk, so a secret split across response chunks stays. A
   provider header that carries a credential joins the default list.
-- A secret the test tooling holds, such as a value given to
-  `Redactor::secret`, never shows in `Debug` output, a panic message or a
-  snapshot. Today `Redactor` derives `Debug` over `secrets: Vec<String>`
-  ({{KEY:testkit-redaction}}). ([GLOSSARY.md](../../GLOSSARY.md#secrets))
+- A secret the test tooling holds, such as a value given to `Redactor::secret`,
+  never shows in `Debug` output, a panic message or a snapshot. Today
+  `Redactor` derives `Debug` over `secrets: Vec<String>` (#742).
+  ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - Checked-in cassettes keep loading: those in `tests/provider_smoke/` and
   `crates/verona-decision/tests/cassettes/`. `Cassette::from_json` refuses
   any version but `CASSETTE_VERSION`, so a PR that raises it, or changes
   the shape so older files fail to parse, converts those files too.
-- A golden snapshot changes only when behavior does. `assert_golden!`
-  sorts keys and replaces generated ids and RFC 3339 timestamps, so a
-  snapshot that shows a raw id or timestamp lacks a redaction rule.
-  `VERONA_ID_PREFIXES` (`src/golden.rs`) lists every `define_id!` prefix.
-  Today it lists 15 of 21 ({{KEY:golden-id-prefixes}}).
+- A golden snapshot changes only when behavior does. `assert_golden!` sorts
+  keys and replaces generated ids and RFC 3339 timestamps, so a snapshot that
+  shows a raw id or timestamp lacks a redaction rule. `VERONA_ID_PREFIXES`
+  (`src/golden.rs`) lists every `define_id!` prefix. Today it lists 15 of 21
+  (#743).
 - A test that uses a `ScriptedProvider` ends with `assert_finished`, and
   one that uses a `ReplayServer` or `CassetteSession` with `finish()`.
   Nothing checks on drop, so without them an unplayed turn or interaction

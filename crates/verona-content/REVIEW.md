@@ -19,13 +19,11 @@ to `verona-content`.
   reader rejects a block whose `type` it does not know
   (`unknown_block_type_is_an_error`), so a new `ContentBlock` variant is
   a format change that the PR names.
-- A field that gains a type still reads every value that a provider or an
-  older writer recorded: values are checked where they enter, such as
-  client input, adapters and MCP results, not when a block is read. Today
-  `provider`, `media_type` and the call ids are `String`
-  ({{KEY:shared-ids}}, {{KEY:media-type}}, {{KEY:tool-call-ids}}), and
-  {{KEY:media-type}} plans a lenient read path for recorded media types.
-  ([GLOSSARY.md](GLOSSARY.md))
+- A field that gains a type still reads every value that a provider or an older
+  writer recorded: values are checked where they enter, such as client input,
+  adapters and MCP results, not when a block is read. Today `provider`,
+  `media_type` and the call ids are `String` (#759, #772, #764), and #772 plans
+  a lenient read path for recorded media types. ([GLOSSARY.md](GLOSSARY.md))
 - Only `ReasoningBlock` and `OpaqueBlock` carry a `ProviderBinding`: a
   copy keeps its text and tool calls, so those are never bound.
   `ProviderBinding::readable_by` checks only the reader; the caller checks

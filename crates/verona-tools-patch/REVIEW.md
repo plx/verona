@@ -9,8 +9,7 @@ to `verona-tools-patch`.
   spelling whose physical target is the one the host authorized in
   `PatchAccess`. `recheck` compares the target and its bytes again before each
   mutation. A new hunk kind or path goes through all three. Today the given and
-  physical paths are plain `PathBuf`s, told apart only by position
-  ({{KEY:workspace-paths}}).
+  physical paths are plain `PathBuf`s, told apart only by position (#771).
 - `apply_patch` shares the `FileStateTracker` of the file tools: an existing
   file matches its last read, overwriting or deleting a whole file needs a full
   read, and a contextual update keeps the extent of a partial read. A failure
@@ -29,14 +28,14 @@ to `verona-tools-patch`.
   so on the issue. ([AGENTS.md](../../AGENTS.md#working-agreement))
 - Patch and the edit tools insert line breaks the same way. Today patch takes
   the file's first line ending, through a private `LineEnding`
-  (`SourceFile::parse`), and reads only UTF-8 ({{KEY:line-endings}}).
+  (`SourceFile::parse`), and reads only UTF-8 (#746).
 - `MAX_BYTES` (16 MiB) bounds the patch text and each file, in bytes, and files
   are read with `read_prefix` so a growing file cannot pass it. Today the
-  messages spell "16 MiB" by hand ({{KEY:sizes-durations}}).
+  messages spell "16 MiB" by hand (#774).
 - `EditPolicy` is the `[editing]` section. Each epoch stores it
   (`RequestPreamble.editing`) and each invocation its `EditStyle`
   (`FrozenModelConfig`, both in `crates/verona-core/src/prepare.rs`), so
   `patch` and `exact-replace` are stored names. `EditPolicy::select` runs on
   the stored policy for every request, so a change to it, or to its `gpt`
   default, also changes the tools that existing sessions offer.
-  `EditStyle::offers` matches tool names as strings ({{KEY:tool-names}}).
+  `EditStyle::offers` matches tool names as strings (#765).

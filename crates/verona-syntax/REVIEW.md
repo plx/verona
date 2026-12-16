@@ -19,9 +19,13 @@ to `verona-syntax`.
   depth with a cursor before ast-grep recurses, so deep or long input
   cannot exhaust the Rust stack.
 - A change to `src/shell.rs` passes the parser fuzz job. `fuzz_shell`
-  (`crates/verona-testkit/tests/parser_fuzz_shell.rs`) runs only in CI's
-  "Parser fuzzing" workflow (`.github/workflows/parser-fuzz.yml`), on a
-  pinned nightly, not in `just ci`.
+  (`crates/verona-testkit/tests/parser_fuzz_shell.rs`) is a bolero test, so
+  `cargo test --workspace`, and with it `just ci`, runs it over a small set
+  of generated inputs. The coverage-guided run, on a pinned nightly, happens
+  only in CI's "Parser fuzzing" workflow
+  (`.github/workflows/parser-fuzz.yml`), so a passing `just ci` does not show
+  that the fuzz job passes. Today `fuzz_shell` crashes with SIGSEGV on some
+  random inputs (#720).
 - A structural rewrite plan (`Query::plan`, `src/structural.rs`) is
   refused, not applied, when the input or the output does not parse, a
   template names an uncaptured metavariable, or a limit is exceeded. Its

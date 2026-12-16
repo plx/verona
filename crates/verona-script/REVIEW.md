@@ -23,22 +23,21 @@ to `verona-script`.
   it dispatches or resumes.
 - `MontyRuntime.key` is the snapshot MAC key. Only the hand-written `Debug`
   keeps it out of output, and `MontyRuntime` derives `Clone`, so it is never
-  logged, serialized or copied into another type that derives `Debug`
-  ({{KEY:secrets}} gives it its own type).
-  ([GLOSSARY.md](../../GLOSSARY.md#secrets))
+  logged, serialized or copied into another type that derives `Debug` (#755
+  gives it its own type). ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - `ToolStubs::from_registry` hashes each origin, local name, definition and
   declaration in registry order. The epoch freezes the fingerprint in the
   script tool's source (`with_scripts`,
   `crates/verona-core/src/scheduler/scripts.rs`), and typed snapshots are bound
   to it, so a PR that changes the hashed values, their serde form or the output
   of `render::declaration` says so. A tool has three names here: qualified,
-  local and the Python function; today all are strings
-  ({{KEY:tool-namespaces}}). ([GLOSSARY.md](GLOSSARY.md))
+  local and the Python function; today all are strings (#767).
+  ([GLOSSARY.md](GLOSSARY.md))
 - `MontyRuntime::new` accepts only an absolute worker path that reports exactly
   `monty-runtime {MONTY_VERSION}`. Steps run in `spawn_blocking` (`advance`,
   `src/tools.rs`), and `isolated` (`src/monty/worker.rs`) gives each step its
   own thread and runtime, so a step never blocks a Tokio worker. Today the
-  `--version` probe has no timeout ({{KEY:process-primitive}}).
+  `--version` probe has no timeout (#751).
 - A change to `src/monty/` or to the engine's script path passes
   `python3 crates/verona-script/tests/worker/check.py`. It installs the pinned
   worker from `tests/worker/requirements.txt` and runs the ignored tests here

@@ -30,11 +30,10 @@ to `verona-hooks`.
   blocks the call by default; imported `PreToolUse` defaults to
   `continue`.
 - An error never includes a command, its arguments or a settings file's
-  contents (`config::Error`). Today `load` replaces the `Config::section`
-  error with a fixed message, losing key, file and line
-  ({{KEY:error-collapse}}), and `Handler::run` and `Registry::register`
-  return `String` and `&'static str` ({{KEY:error-style}}).
-- Every point and stop reason the README lists comes from a production
-  path. Today only tests call `AgentLoop::end_session`, so `session_end`
-  never fires in the CLI ({{KEY:session-end}}), and `verona-core` reports
-  every `LoopStop::Stopped` as `provider` ({{KEY:turn-completion}}).
+  contents (`config::Error`). Today `load` replaces the `Config::section` error
+  with a fixed message, losing key, file and line (#791), and `Handler::run`
+  and `Registry::register` return `String` and `&'static str` (#790).
+- Every point and stop reason the README lists comes from a production path.
+  Today only tests call `AgentLoop::end_session`, so `session_end` never fires
+  in the CLI (#795), and `verona-core` reports every `LoopStop::Stopped` as
+  `provider` (#754).

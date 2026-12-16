@@ -27,9 +27,9 @@ to `verona-sandbox`.
   egress, bypass never widens the writable root, and a proxy and a retry grant
   never combine. Invalid settings or a failed probe are errors
   (`Settings::open`), never an unconfined shell. An answer is matched to its
-  operation by `OperationId`, not by string equality. Today `bind_egress`
-  and `approved_retry` take the operation as `&str` and compare it with the
-  answer's id ({{KEY:operation-id-boundaries}}).
+  operation by `OperationId`, not by string equality. Today `bind_egress` and
+  `approved_retry` take the operation as `&str` and compare it with the
+  answer's id (#779).
 - The workspace root and the retry directory are pinned by canonical path,
   device and inode, and the worker checks them again before and after it
   installs the policy. The worker path is absolute and outside the workspace.
@@ -39,7 +39,7 @@ to `verona-sandbox`.
   body or credential from the command passes. It resolves the domain once,
   requires every address to be public on port 443, pins them, follows no
   redirect and does not retry. Its `reqwest` client is the deliberate exception
-  to `HttpClient` ({{KEY:http-clients}}).
+  to `HttpClient` (#749).
 - `Settings` is the `[sandbox]` section. Today it is not a registered section,
   so a documented `[sandbox]` table draws an "unknown configuration key"
-  warning ({{KEY:config-sections}}). ([GLOSSARY.md](GLOSSARY.md))
+  warning (#732). ([GLOSSARY.md](GLOSSARY.md))

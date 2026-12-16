@@ -11,9 +11,8 @@ token estimators, the count cache and calibration.
   counts is checked with the live drift test, which CI runs only on an
   opt-in schedule ([token drift](../../docs/testing/token-drift.md)).
 - No code compares, adds or subtracts a baseline count and an estimated,
-  reported or budget count without `InputEstimate::at_baseline`. Today all
-  of them are `u64` ({{KEY:token-kinds}}).
-  ([GLOSSARY.md](../../GLOSSARY.md#tokens))
+  reported or budget count without `InputEstimate::at_baseline`. Today all of
+  them are `u64` (#773). ([GLOSSARY.md](../../GLOSSARY.md#tokens))
 - `InputEstimate` and `Reconciliation` (`src/endpoint.rs`) keep a serde
   form that older journals can read. verona-core stores them in each
   `TransportAttempt`, and `TransportAttempt::reconciliation_from` drops
@@ -25,6 +24,5 @@ token estimators, the count cache and calibration.
   as its derived `Ord` promises.
 - A tokenizer is chosen from a typed provider value and the model, not by
   comparing a string with `"anthropic"` or `"openai"`. Today
-  `EstimatorRegistry::family_for` does, and verona-core passes the adapter
-  id, so Bedrock, Vertex and Azure fall back to the heuristic
-  ({{KEY:provider-adapter-ids}}).
+  `EstimatorRegistry::family_for` does, and verona-core passes the adapter id,
+  so Bedrock, Vertex and Azure fall back to the heuristic (#785).

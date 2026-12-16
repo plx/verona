@@ -10,13 +10,13 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   event at `info` or above shows content only as `ContentSummary`.
   ([GLOSSARY.md](GLOSSARY.md))
 - Every sink that `LogConfig::build_inner` creates wraps its writer in
-  `Redacting`, so the `Redact` hook sees each line before the sink does,
-  and a new sink does too. `SecretList` matches each secret as written,
-  JSON-escaped and `Debug`-escaped; a formatter that escapes another way
-  adds its form. Credentials go in through `add_credential`, because `add`
-  ignores values shorter than `MIN_LEN` (8 bytes). Today `SecretList`
-  keeps the values as `String` and is one of three scrubbers
-  ({{KEY:secrets}}). ([GLOSSARY.md](../../GLOSSARY.md#secrets))
+  `Redacting`, so the `Redact` hook sees each line before the sink does, and a
+  new sink does too. `SecretList` matches each secret as written, JSON-escaped
+  and `Debug`-escaped; a formatter that escapes another way adds its form.
+  Credentials go in through `add_credential`, because `add` ignores values
+  shorter than `MIN_LEN` (8 bytes). Today `SecretList` keeps the values as
+  `String` and is one of three scrubbers (#755).
+  ([GLOSSARY.md](../../GLOSSARY.md#secrets))
 - The OTLP export does not pass through the `Redact` hook, so it sends only
   listed metadata: ids, registered tool names, provider and model names,
   outcomes and token counts. `src/export/fields.rs` reads frozen objects
@@ -32,13 +32,12 @@ setup, the redaction hook, span conventions and the OpenTelemetry export.
   a missing object leaves out a label and never fails a commit.
 - Span names and fields change in three places together: the table in
   `src/span.rs`, the constants in `span::names` and `span::fields`, and
-  [the user guide](../../docs/user-guide.md#read-local-session-traces).
-  Today the export also ends spans as `transferred` or `detached`, bare
-  strings outside `Outcome` (`src/export.rs`) ({{KEY:store-closed-sets}}).
-- `Exporter::otlp` refuses an endpoint with credentials, a query or a
-  fragment, and its errors never include the URL. Today the check is
-  written by hand ({{KEY:http-endpoint}}), and the CLI flag reaches it
-  only when an engine is built ({{KEY:otel-endpoint}}).
+  [the user guide](../../docs/user-guide.md#read-local-session-traces). Today
+  the export also ends spans as `transferred` or `detached`, bare strings
+  outside `Outcome` (`src/export.rs`) (#782).
+- `Exporter::otlp` refuses an endpoint with credentials, a query or a fragment,
+  and its errors never include the URL. Today the check is written by hand
+  (#768), and the CLI flag reaches it only when an engine is built (#736).
 - `init` installs the process-wide subscriber, which a process can do once.
   A test that calls it gets its own integration-test binary, as
   `tests/global_init.rs` does; other tests build a scoped `Dispatch` with
