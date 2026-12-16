@@ -14,6 +14,7 @@ use verona_content::item::{Item, Role};
 use verona_model::cut::{CutError, ProtocolRules, protocol_group};
 use verona_model::entry::{CapabilityAction, ContextEntry, EntryBody};
 use verona_model::id::{AttemptId, EntryId, InvocationId, ObjectRef, ProtocolGroupId};
+use verona_model::invocation::{InvocationInput, WireDialect as RecordedDialect};
 use verona_model::outcome::{Outcome, Rung};
 use verona_model::proposal::ProposalSurface;
 use verona_model::scope::ClosureDisposition;
@@ -45,20 +46,40 @@ impl std::fmt::Debug for StoreMaterializer<'_> {
     }
 }
 
-/// The dialect assumed for an invocation that is already in the journal.
+/// The dialect an invocation in the journal was lowered in (spec 13.1).
 ///
-/// The journal records only the adapter id and version (spec 13.1), and an
-/// id names an adapter instance, not its wire format. Until invocations
-/// record their dialect, replay keeps the rule it has always used: the
-/// built-in OpenAI adapter speaks Responses and every other adapter is
-/// treated as Messages. Azure and Open Responses invocations therefore
-/// replay under the Messages rules. A live invocation asks its adapter
-/// instead.
-pub(crate) fn recorded_dialect(adapter_id: &str) -> WireDialect {
-    if adapter_id == verona_provider_openai::lower::PROVIDER {
-        WireDialect::Responses
-    } else {
-        WireDialect::Messages
+/// An input records the dialect its adapter declared when it was prepared.
+/// An input recorded before inputs carried it has none, and this falls back
+/// to the rule the harness used then: the built-in OpenAI adapter speaks
+/// Responses and every other adapter Messages. The adapter id never
+/// overrides a recorded dialect, because an id names an adapter instance,
+/// not its wire format.
+pub(crate) fn recorded_dialect(input: &InvocationInput) -> WireDialect {
+    match input.wire_dialect {
+        Some(recorded) => from_recorded(recorded),
+        None if input.adapter_id == verona_provider_openai::lower::PROVIDER => {
+            WireDialect::Responses
+        }
+        None => WireDialect::Messages,
+    }
+}
+
+/// The journal's form of `dialect`, recorded with every invocation input.
+pub(crate) const fn to_recorded(dialect: WireDialect) -> RecordedDialect {
+    match dialect {
+        WireDialect::Messages => RecordedDialect::Messages,
+        WireDialect::Responses => RecordedDialect::Responses,
+        WireDialect::ChatCompletions => RecordedDialect::ChatCompletions,
+        WireDialect::Gemini => RecordedDialect::Gemini,
+    }
+}
+
+const fn from_recorded(dialect: RecordedDialect) -> WireDialect {
+    match dialect {
+        RecordedDialect::Messages => WireDialect::Messages,
+        RecordedDialect::Responses => WireDialect::Responses,
+        RecordedDialect::ChatCompletions => WireDialect::ChatCompletions,
+        RecordedDialect::Gemini => WireDialect::Gemini,
     }
 }
 
@@ -104,7 +125,7 @@ impl<'a> StoreMaterializer<'a> {
     ) -> Self {
         let materializer = Self::new(store).with_state(state);
         match invocation.and_then(|id| state.invocations.get(id)) {
-            Some(record) => materializer.with_dialect(recorded_dialect(&record.input.adapter_id)),
+            Some(record) => materializer.with_dialect(recorded_dialect(&record.input)),
             None => materializer,
         }
     }

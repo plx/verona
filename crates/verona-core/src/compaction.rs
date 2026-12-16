@@ -27,6 +27,7 @@ use verona_model::{
     transition::LifecycleDecision,
 };
 use verona_provider::{
+    adapter::WireDialect,
     event::{DecodedResponse, StopReason},
     request::{CanonicalRequest, RequestItem, SystemBlock, ToolChoice},
 };
@@ -40,7 +41,9 @@ const INSTRUCTION: &str = "Write a concise handoff so the coding agent can conti
 pub(crate) struct Pending {
     revision: RevisionId,
     pressure: EventRef,
-    adapter: String,
+    /// The dialect the pressured invocation was lowered in. The handoff
+    /// checks its rebuild with that dialect's rules.
+    dialect: WireDialect,
     budget: u64,
     retained: u64,
     main_estimate: InputEstimate,
@@ -138,9 +141,10 @@ impl Pending {
         let path = s.state().context.head().ok_or(LoopError::NoEpoch)?;
         let entries = path.entries();
         let sources: BTreeSet<_> = compaction::sources(path).into_iter().collect();
+        let dialect = recorded_dialect(input);
         let mat = StoreMaterializer::new(s.store())
             .with_state(s.state())
-            .with_dialect(recorded_dialect(&input.adapter_id));
+            .with_dialect(dialect);
         let items = sequence::materialize(&entries, path.epoch_id(), &mat)
             .map_err(|(_, e)| LoopError::Compaction(e.to_string()))?;
         let estimator = EstimatorRegistry::default()
@@ -214,7 +218,7 @@ impl Pending {
             revision: input.context_revision_id,
             pressure,
             budget,
-            adapter: input.adapter_id.clone(),
+            dialect,
             retained,
             main_estimate: main_estimate.clone(),
             bound,
@@ -499,7 +503,7 @@ impl AgentLoop {
         };
         let rules = StoreMaterializer::new(s.store())
             .with_state(s.state())
-            .with_dialect(recorded_dialect(&plan.adapter))
+            .with_dialect(plan.dialect)
             .cut_rules();
         Ok(facts.transition(s.state(), s.env().ids.as_ref(), &rules)?)
     }
