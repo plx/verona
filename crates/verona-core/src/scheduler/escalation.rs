@@ -11,9 +11,9 @@ use verona_telemetry::init::Redact;
 use verona_tools::context::EnvironmentHandle;
 
 use super::{
-    ActorRef, AgentLoop, ApprovalOutcome, ApprovalRequest, Authorization, End, EventDraft,
-    EventRef, ExecutionResult, Grant, GrantScope, InvocationId, LoopError, OperationId, Payload,
-    Pending, ResultContext, Spiller, ToolContent, ToolContext, Value,
+    ActorRef, AgentLoop, ApprovalOutcome, ApprovalRequest, ArgumentCheck, Authorization, End,
+    EventDraft, EventRef, ExecutionResult, Grant, GrantScope, InvocationId, LoopError, OperationId,
+    Payload, Pending, ResultContext, Spiller, ToolContent, ToolContext, Value,
 };
 use crate::session::Session;
 
@@ -141,6 +141,8 @@ impl AgentLoop {
                 approval: op.approval.as_ref(),
                 denial: None,
                 control_revision: op.control_revision,
+                argument_repairs: op.arguments.as_ref().map_or(&[], ArgumentCheck::repairs),
+                argument_validation_skipped: op.arguments.as_ref().and_then(ArgumentCheck::skipped),
             },
         )?;
 
