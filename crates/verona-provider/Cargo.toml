@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 verona-content = { workspace = true }
+verona-types = { workspace = true }
 verona-tokens = { workspace = true }
 blake3 = { workspace = true }
 governor = { workspace = true }

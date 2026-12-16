@@ -191,8 +191,8 @@ impl ProviderAdapter for OpenResponsesClient {
                 match block {
                     ContentBlock::ToolCall(call) => {
                         if call.toolset.is_some()
-                            || call.id.is_empty()
-                            || call.id.chars().count() > 64
+                            || call.id.as_str().is_empty()
+                            || call.id.as_str().chars().count() > 64
                         {
                             return Err(unsupported("function namespace or call identifier"));
                         }

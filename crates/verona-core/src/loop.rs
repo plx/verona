@@ -1943,7 +1943,7 @@ mod tests {
         assert_eq!(live[5].1, None);
 
         let result = tool_result(&live[2].2);
-        assert_eq!(result.call_id, "call_1");
+        assert_eq!(result.call_id.as_str(), "call_1");
         assert_eq!(result.content, [ContentBlock::text("a.txt says hello")]);
         assert!(!result.is_error);
         assert_eq!(
@@ -2624,7 +2624,7 @@ mod tests {
                     r.items
                         .iter()
                         .flat_map(|i| i.item.tool_calls())
-                        .all(|c| c.id != "unfinished")
+                        .all(|c| c.id.as_str() != "unfinished")
                 }))
                 .text("Continuing."),
         );

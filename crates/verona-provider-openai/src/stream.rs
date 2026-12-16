@@ -44,6 +44,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent, decoded_stream},
 };
+use verona_types::ServerToolCallId;
 
 const PROVIDER: &str = "openai";
 /// Error code used when a known Responses event violates the wire protocol.
@@ -920,7 +921,7 @@ fn function_block(value: &Value) -> WireResult<ToolCallBlock> {
     if let Some(ToolCallCaller::Program(program)) = wire.caller {
         block.caller = Some(ToolCaller {
             tool_type: "program".into(),
-            call_id: program.caller_id,
+            call_id: ServerToolCallId::new(program.caller_id),
         });
     }
     Ok(block)

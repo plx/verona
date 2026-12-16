@@ -56,5 +56,14 @@
 //! A type that holds a secret never derives `Debug`, and implements neither
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value.
+//!
+//! # Types
+//!
+//! - [`ToolCallId`], the provider's id for a call to a tool the harness
+//!   runs, and [`ServerToolCallId`], its id for a call to a tool the
+//!   provider runs.
 
 mod newtype;
+mod tool_call;
+
+pub use tool_call::{ServerToolCallId, ToolCallId};

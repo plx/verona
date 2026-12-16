@@ -112,6 +112,7 @@ use verona_provider::event::{
     DecodedResponse, Delta, ProviderEvent, ResponseAccumulator, StopReason, Usage,
 };
 use verona_provider::request::{CanonicalRequest, ModelId};
+use verona_types::ToolCallId;
 
 /// The adapter id a [`ScriptedProvider`] reports by default.
 pub const ADAPTER_ID: &str = "scripted";
@@ -216,10 +217,13 @@ impl Matcher {
 
     /// Some item holds a result for the tool call `call_id`.
     #[must_use]
-    pub fn tool_result(call_id: impl Into<String>) -> Self {
+    pub fn tool_result(call_id: impl Into<ToolCallId>) -> Self {
         let call_id = call_id.into();
         Self::new(
-            format!("the request holds a result for tool call {call_id:?}"),
+            format!(
+                "the request holds a result for tool call {:?}",
+                call_id.as_str()
+            ),
             move |request| {
                 request
                     .items
@@ -329,7 +333,7 @@ enum Step {
     Block(ContentBlock),
     /// A tool call whose argument fragments are sent verbatim.
     RawToolCall {
-        id: String,
+        id: ToolCallId,
         name: String,
         arguments: String,
     },
@@ -465,7 +469,7 @@ impl Turn {
     #[must_use]
     pub fn tool_call(
         self,
-        id: impl Into<String>,
+        id: impl Into<ToolCallId>,
         name: impl Into<String>,
         arguments: Value,
     ) -> Self {
@@ -477,7 +481,7 @@ impl Turn {
     #[must_use]
     pub fn tool_call_text(
         mut self,
-        id: impl Into<String>,
+        id: impl Into<ToolCallId>,
         name: impl Into<String>,
         arguments: impl Into<String>,
     ) -> Self {

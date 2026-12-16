@@ -6,6 +6,7 @@ use super::{
     CanonicalRequest, ContentBlock, RequestItem, SourceRef, Sources, ToolChoice, Value, json,
 };
 use verona_provider::request::ToolLoad;
+use verona_types::ToolCallId;
 
 /// Earlier models, private aliases and non-Responses providers use the
 /// accompanying manual. GPT-5.4 introduced client tool search on Responses.
@@ -23,7 +24,7 @@ fn supported(model: &str) -> bool {
 #[derive(Default)]
 pub(super) struct ClientSearch<'a> {
     pub(super) enabled: bool,
-    outputs: BTreeMap<&'a str, Vec<(&'a SourceRef, &'a ToolLoad)>>,
+    outputs: BTreeMap<&'a ToolCallId, Vec<(&'a SourceRef, &'a ToolLoad)>>,
     inline: BTreeSet<&'a SourceRef>,
 }
 
@@ -49,13 +50,13 @@ impl<'a> ClientSearch<'a> {
                             && call.caller.is_none()
                             && call.toolset.is_none() =>
                     {
-                        pending.insert(call.id.as_str());
+                        pending.insert(&call.id);
                     }
                     // A native search output carries definitions and status
                     // only. Keep a failed call and its result as an ordinary
                     // function pair so the model receives the actual error.
                     ContentBlock::ToolResult(result)
-                        if !result.is_error && pending.remove(result.call_id.as_str()) =>
+                        if !result.is_error && pending.remove(&result.call_id) =>
                     {
                         plan.outputs.insert(&result.call_id, Vec::new());
                     }
@@ -72,7 +73,7 @@ impl<'a> ClientSearch<'a> {
                     .name
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-                && let Some(output) = plan.outputs.get_mut(load.call_id.as_str())
+                && let Some(output) = plan.outputs.get_mut(&load.call_id)
             {
                 output.push((&item.source, load));
                 plan.inline.insert(&item.source);
@@ -85,11 +86,16 @@ impl<'a> ClientSearch<'a> {
         self.inline.contains(&item.source)
     }
 
-    pub(super) fn searched(&self, call_id: &str) -> bool {
+    pub(super) fn searched(&self, call_id: &ToolCallId) -> bool {
         self.outputs.contains_key(call_id)
     }
 
-    pub(super) fn output(&self, call_id: &str, index: usize, sources: &mut Sources) -> Value {
+    pub(super) fn output(
+        &self,
+        call_id: &ToolCallId,
+        index: usize,
+        sources: &mut Sources,
+    ) -> Value {
         let tools: Vec<_> = self.outputs[call_id]
             .iter()
             .enumerate()

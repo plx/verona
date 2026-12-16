@@ -255,7 +255,7 @@ fn output_part(block: &ContentBlock) -> OutputPart {
             redacted: reasoning.encrypted.is_some(),
         },
         ContentBlock::ToolCall(call) => OutputPart::ToolCall {
-            call: call.id.clone().into(),
+            call: call.id.clone(),
             tool: call.name.clone(),
             arguments: call.arguments.clone(),
         },

@@ -22,7 +22,7 @@ fn ask_for_task(tx: tokio::sync::oneshot::Sender<MessageId>) -> Matcher {
             .items
             .iter()
             .flat_map(|i| i.item.tool_results())
-            .find(|r| r.call_id == "spawn")
+            .find(|r| r.call_id.as_str() == "spawn")
         else {
             return false;
         };

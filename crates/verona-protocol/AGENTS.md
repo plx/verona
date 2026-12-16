@@ -37,8 +37,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `ToolCallId` is defined in `crates/verona-protocol/src/event.rs` until
-  #764 moves it to `verona-types`.
+- `event::ToolCallId` re-exports `verona_types::ToolCallId`. A field of
+  that type names `ToolCallIdSchema` in `#[schemars(with)]` and, in tests,
+  `#[ts(as)]`, so the bindings keep their `ToolCallId`.
 - `CommandId` (`crates/verona-protocol/src/command.rs`) is the client's id,
   not `verona_model::id::CommandId`. #780 renames it `ClientCommandId` and
   merges this crate's `ApprovalId` with `verona-permissions`'.

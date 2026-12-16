@@ -18,11 +18,12 @@ session model; this file points to it instead of repeating it.
 - An entry says what the code does today. Where that is not the intended
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
-- Shared vocabulary types belong in `verona-types`. It defines no vocabulary
-  types yet, only two macros: `string_id!` for a tagging name and
-  `validated_string!` for a validated string. Its crate documentation
+- Shared vocabulary types belong in `verona-types`. It defines two macros,
+  `string_id!` for a tagging name and `validated_string!` for a validated
+  string, and the types made with them: `ToolCallId` and
+  `ServerToolCallId`. Its crate documentation
   (`crates/verona-types/src/lib.rs`) defines both shapes. The issues in the
-  Planned change column move types there.
+  Planned change column move more types there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
   `verona_model::id` and stay there.
 - When a concept is missing, and it crosses crates or shares a word with
@@ -199,15 +200,19 @@ The spec defines these. Their ids are in `verona_model::id`.
 
 - **Tool call id**: the provider's id for a call to a tool the harness runs,
   `ToolCallBlock.id` (`crates/verona-content/src/block.rs`).
-  `ToolResultBlock.call_id` answers it. Content blocks hold it as a
-  `String`; the protocol has the type `ToolCallId`
-  (`crates/verona-protocol/src/event.rs`).
+  `ToolResultBlock.call_id` answers it. Type: `ToolCallId`
+  (`crates/verona-types/src/tool_call.rs`), which the protocol re-exports as
+  `verona_protocol::event::ToolCallId`. The harness mints a few for calls
+  no model made, each beside the code that makes the call, such as
+  `after_edit_check_call_id` (`crates/verona-core/src/scheduler.rs`).
 - **Server tool call id**: the provider's id for a call to a tool it runs,
   `ServerToolCallBlock.id`. `ServerToolResultBlock.call_id` answers it.
+  Type: `ServerToolCallId` (`crates/verona-types/src/tool_call.rs`).
 - **Tool caller**: `ToolCaller.call_id` names the server tool call whose
-  code made a harness tool call. It is a server tool call id, not a tool call
-  id.
-- #764 types both as `ToolCallId` and `ServerToolCallId`.
+  code made a harness tool call. It is a `ServerToolCallId`, not a
+  `ToolCallId`.
+- Provider wire structs keep both ids as `String`, as the provider's JSON
+  has them. An adapter converts where it lowers and decodes.
 
 ### Operation, approval and command ids
 
@@ -715,8 +720,8 @@ by line, so every row keeps this format:
 | Model-facing content block of a tool result | `ToolContent` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) | a JSON object tagged by `type`, such as `text`; the protocol form is tagged by `kind` |  |
 | One file's change as a unified diff, shown to the client | `FileDiff` | `crates/verona-tools/src/result.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) |  |  |
 | Line-ending style of a text file | `LineEnding` | `crates/verona-tools-fs/src/text.rs` | `crates/verona-tools-patch/src/text_file.rs` (duplicate, removed by #746) |  | #746 |
-| Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-protocol/src/event.rs` |  | the provider's id, such as `toolu_01A…` | #764 |
-| Tool call id of a tool the provider runs | `String` | `crates/verona-content/src/block.rs` |  | the provider's id | #764 |
+| Tool call id of a tool the harness runs | `ToolCallId` | `crates/verona-types/src/tool_call.rs` |  | any string: the provider's id, such as `toolu_01A…` |  |
+| Tool call id of a tool the provider runs | `ServerToolCallId` | `crates/verona-types/src/tool_call.rs` |  | any string: the provider's id, such as `srvtoolu_01A…` |  |
 | Approval request id | `ApprovalId` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (duplicate, removed by #780) | any string; the engine uses the operation id's text | #780 |
 | The question put to a person about one tool call | `ApprovalRequest` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) |  |  |
 | Who settled an approval request | `ApprovalSource` | `crates/verona-permissions/src/approval.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form) | a JSON object tagged by `kind`, such as `headless` |  |

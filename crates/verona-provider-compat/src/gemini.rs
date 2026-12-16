@@ -40,7 +40,7 @@ const GENERATED_ID: &str = "verona-gemini:";
 
 fn function_call(call: &ToolCallBlock) -> Value {
     let mut value = json!({"name":call.name,"args":call.arguments});
-    if !call.id.starts_with(GENERATED_ID) {
+    if !call.id.as_str().starts_with(GENERATED_ID) {
         value["id"] = json!(call.id);
     }
     json!({"functionCall":value})

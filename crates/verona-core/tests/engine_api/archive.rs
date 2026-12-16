@@ -28,7 +28,7 @@ fn tool_result(provider: &ScriptedProvider, call: &str) -> ToolResultBlock {
         .items
         .iter()
         .flat_map(|i| i.item.tool_results())
-        .find(|r| r.call_id == call)
+        .find(|r| r.call_id.as_str() == call)
         .expect("result sent to the model")
         .clone()
 }

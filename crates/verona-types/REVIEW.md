@@ -18,9 +18,9 @@ to `verona-types`.
   generate, in every crate. The serde form stays a bare string, a
   validated string gains no `From<String>`, and neither kind gains
   `Deref`. The tests in `src/newtype.rs` cover each constructor and the
-  JSON form. `ToolCallId`, `ApprovalId` and `CommandId` in
-  `verona-protocol` come from `string_id!`, so `just protocol-bindings`
-  leaves no diff. ([crate docs](src/lib.rs))
+  JSON form. `ToolCallId`, which `verona-protocol` re-exports, and its
+  `ApprovalId` and `CommandId` come from `string_id!`, so
+  `just protocol-bindings` leaves no diff. ([crate docs](src/lib.rs))
 - `Borrow<str>` is sound only while `Eq`, `Ord` and `Hash` compare the inner
   string exactly, as the derives do. A type that compares text loosely, such as
   without case, keeps exact `Eq` and `Hash` and offers the loose comparison as

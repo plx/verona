@@ -94,6 +94,7 @@ use verona_tools::{
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
+use verona_types::ToolCallId;
 
 mod counts;
 mod pdf;
@@ -482,7 +483,7 @@ pub enum ResultLowering {
     /// is the result for that call.
     AnswersCall {
         /// The entering call's id.
-        call_id: String,
+        call_id: ToolCallId,
         /// The expanded projection.
         content: Vec<ContentBlock>,
         /// Whether the result reports a failure.

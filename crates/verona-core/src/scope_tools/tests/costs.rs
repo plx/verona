@@ -106,7 +106,11 @@ async fn finish_bills_carried_corrections_and_only_drops_originals_beyond_the_cu
     let removed = before
         .items
         .iter()
-        .find(|i| i.item.tool_calls().any(|call| call.id == "inspect"))
+        .find(|i| {
+            i.item
+                .tool_calls()
+                .any(|call| call.id.as_str() == "inspect")
+        })
         .unwrap();
     assert!(
         removed
@@ -236,13 +240,15 @@ async fn only_selected_native_trace_items_are_billed_without_their_bound_reasoni
         let call = requests[2]
             .items
             .iter()
-            .find(|i| i.item.tool_calls().any(|c| c.id == "lookup"))
+            .find(|i| i.item.tool_calls().any(|c| c.id.as_str() == "lookup"))
             .unwrap();
         let mut copied = 0;
         let mut tokens = 0;
         for i in &requests[3].items {
-            if i.item.tool_calls().any(|c| c.id == "lookup")
-                || i.item.tool_results().any(|r| r.call_id == "lookup")
+            if i.item.tool_calls().any(|c| c.id.as_str() == "lookup")
+                || i.item
+                    .tool_results()
+                    .any(|r| r.call_id.as_str() == "lookup")
             {
                 assert_eq!(i.provenance, verona_provider::request::Provenance::Copy);
                 copied += 1;
@@ -307,8 +313,10 @@ async fn a_retained_native_trace_loses_cache_coverage_at_its_live_placement() {
         let trace = shared
             .iter()
             .filter(|i| {
-                i.item.tool_calls().any(|c| c.id == "lookup")
-                    || i.item.tool_results().any(|c| c.call_id == "lookup")
+                i.item.tool_calls().any(|c| c.id.as_str() == "lookup")
+                    || i.item
+                        .tool_results()
+                        .any(|c| c.call_id.as_str() == "lookup")
             })
             .count();
         assert_eq!(trace, 2);

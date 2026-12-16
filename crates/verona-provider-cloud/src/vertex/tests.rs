@@ -171,7 +171,7 @@ async fn exchange(model: &str, operation: &str, call: &str, answer: &str) {
             .blocks
             .iter()
             .any(|b| matches!(b, ContentBlock::ToolCall(c)
-        if c.id=="read-01" && c.name=="read" && c.arguments==json!({"path":"file.txt"})))
+        if c.id.as_str()=="read-01" && c.name=="read" && c.arguments==json!({"path":"file.txt"})))
     );
 
     let stored = serde_json::to_vec(&reply.blocks).expect("store call");
