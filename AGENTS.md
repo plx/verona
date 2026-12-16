@@ -69,8 +69,12 @@ dependencies for `verona-types` and for the two pure crates.
   tool arguments.
 - Use a tagging newtype where a value crosses crates or where one primitive
   carries two meanings.
+- Hold an id in its newtype, a duration in `Duration`, a wall-clock
+  instant in `Timestamp` and a token count in a `u64`, converting a string
+  or number where it enters. A tuple struct's field is never `pub`.
 - Convert a wire mirror of a type with one `From` impl, not field by field.
-- A secret never sits in a `String` field of a type that derives `Debug`.
+- A secret never sits in a `String` field, or a collection of strings, of a
+  type that derives `Debug`.
 - Migrations use the deprecation ledger. Keep the old path working as a
   deprecated alias, such as
   `#[deprecated(note = "... #N")] pub type Old = new_home::Type;`, or a

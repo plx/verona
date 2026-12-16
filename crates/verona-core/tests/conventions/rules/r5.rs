@@ -288,7 +288,7 @@ mod tests {
         let roles = (
             "verona-roles",
             "crates/verona-roles/src/prefs.rs",
-            "pub struct ProviderId(pub String);",
+            "pub struct ProviderId(String);",
         );
         let found = enforced_in(&[types, catalog, roles]);
         assert_eq!(
