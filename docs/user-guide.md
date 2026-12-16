@@ -586,7 +586,7 @@ The [end-to-end tests](../crates/verona-tools-fs/tests/mounted.rs) use Docker CL
 
 ## Changes to files you have read
 
-During a local run, Verona watches files returned by `read` and `view_image`. If another program modifies, removes or recreates one, Verona records a file-change notice for the next model turn. The model must read the file again before writing over stale contents. The watcher checks current read permissions before inspecting a path and coalesces repeated notifications. Writes performed by the same session update its recorded view of the file.
+During a local run, Verona watches files returned by `read` and `view_image`. If another program modifies, removes or recreates one, Verona records a file-change notice for the next model turn. The model must read the file again before writing over stale contents. The watcher checks current read permissions before inspecting a path and coalesces repeated notifications. Writes performed by the same session update its recorded view of the file. The notice names the file the way the file tools do: relative to the workspace root with `/` separators, `.` for the root itself, and by its absolute path when it is outside the workspace root.
 
 ## Inspect a recorded session
 

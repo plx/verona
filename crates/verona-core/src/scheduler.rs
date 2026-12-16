@@ -50,7 +50,7 @@ use verona_permissions::approval::{
 };
 use verona_permissions::matcher::{Decision, Matcher, MatcherError, PathBases, ToolInfo};
 use verona_permissions::mode::Mode;
-use verona_permissions::paths::{Access, PathPolicy, PathPolicyError, RootAccess};
+use verona_permissions::paths::{Access, CheckedPath, PathPolicy, PathPolicyError, RootAccess};
 use verona_permissions::provenance::{Authority, Observations, Source};
 use verona_permissions::remember::{ApprovalFiles, RememberError};
 use verona_permissions::rule::{Effect, RuleSet};
@@ -58,7 +58,7 @@ use verona_provider::request::{CanonicalRequest, ToolSpec};
 use verona_store::objects::Digest;
 use verona_telemetry::init::Redact;
 use verona_tokens::heuristic::HeuristicEstimator;
-use verona_tools::context::{ReadPathFilter, ToolContext};
+use verona_tools::context::{EnvironmentHandle, ReadPathFilter, ToolContext};
 use verona_tools::meta::ConcurrencyClass;
 use verona_tools::registry::ToolRegistry;
 use verona_tools::result::{ToolContent, ToolError, ToolResult};
@@ -168,13 +168,14 @@ struct WalkPolicy {
 }
 
 impl WalkPolicy {
-    fn bind(self, mut context: ToolContext) -> ToolContext {
+    /// Install the read filter, and for the LSP tool the file that the path
+    /// policy allowed for this call.
+    fn bind(self, mut context: ToolContext, checked: Option<CheckedPath>) -> ToolContext {
         if self.info.name == LSP
-            && let Some(canonical) = self.args["path"].as_str()
+            && let Some(checked) = checked
         {
-            context = context.with_environment(verona_tools::context::EnvironmentHandle::new(
-                AuthorizedFile::new(PathBuf::from(canonical)),
-            ));
+            context =
+                context.with_environment(EnvironmentHandle::new(AuthorizedFile::new(checked)));
         }
         context.with_read_filter(Arc::new(self))
     }
@@ -203,12 +204,12 @@ impl ReadPathFilter for WalkPolicy {
                         .effect
                         == Effect::Allow
             };
-            return [path, &checked.canonical].into_iter().all(|p| {
+            return [path, checked.canonical()].into_iter().all(|p| {
                 permitted(p) && p.strip_prefix(self.paths.workspace()).is_ok_and(permitted)
             });
         }
         let mut args = self.args.clone();
-        let Some(path) = checked.canonical.to_str() else {
+        let Some(path) = checked.canonical().to_str() else {
             return false;
         };
         args["path"] = Value::String(path.to_owned());
@@ -1043,6 +1044,7 @@ impl AgentLoop {
             decision,
             mut denied,
             access,
+            path: checked_path,
         } = checked;
         let mut approval = None;
         if denied.is_none() && !self.steering.interrupted() {
@@ -1066,8 +1068,7 @@ impl AgentLoop {
         let target = diagnostic_paths.first();
         let mut context = self.tool_context(id, &call.name, target, matcher, mode, at);
         if let Some(access) = access {
-            context =
-                context.with_environment(verona_tools::context::EnvironmentHandle::new(access));
+            context = context.with_environment(EnvironmentHandle::new(access));
         } else if let Some(handle) =
             self.builtin_context(call, denied.is_none(), mode, id, approval.as_ref())?
         {
@@ -1083,7 +1084,7 @@ impl AgentLoop {
                 args,
                 decision: decision.clone(),
             }
-            .bind(context);
+            .bind(context, checked_path);
         }
         if let Some(rule) = approval.as_ref().and_then(|a| a.remembered.as_ref()) {
             match self.persist_approval(rule).await {
@@ -1201,7 +1202,7 @@ impl AgentLoop {
         mode: Mode,
         id: OperationId,
         approval: Option<&ApprovalOutcome>,
-    ) -> Result<Option<verona_tools::context::EnvironmentHandle>, SessionError> {
+    ) -> Result<Option<EnvironmentHandle>, SessionError> {
         if allowed
             && call.name == verona_exec::shell_tool::SHELL_TOOL_NAME
             && let Some(sandbox) = &self.scheduler.shell_sandbox
@@ -1217,10 +1218,10 @@ impl AgentLoop {
                 ),
                 None => sandbox.bind(environment.clone(), mode),
             };
-            return Ok(Some(verona_tools::context::EnvironmentHandle::new(access)));
+            return Ok(Some(EnvironmentHandle::new(access)));
         }
         if allowed && self.prompted_fetch(call) {
-            return Ok(Some(verona_tools::context::EnvironmentHandle::new(
+            return Ok(Some(EnvironmentHandle::new(
                 verona_tools_web::fetch::SummaryInput::default(),
             )));
         }
@@ -1231,9 +1232,7 @@ impl AgentLoop {
                 .as_object()
                 .is_some_and(serde_json::Map::is_empty)
         {
-            return Ok(Some(verona_tools::context::EnvironmentHandle::new(
-                self.session.plan()?,
-            )));
+            return Ok(Some(EnvironmentHandle::new(self.session.plan()?)));
         }
         Ok(None)
     }
@@ -1321,12 +1320,12 @@ impl AgentLoop {
                     mode,
                     control_revision: state.controls.revision.or(state.session.created_by),
                 });
-            return context.with_environment(verona_tools::context::EnvironmentHandle::new(host));
+            return context.with_environment(EnvironmentHandle::new(host));
         }
         if name == verona_tools_session::ask_user::NAME && self.has_frozen_builtin(name) {
             let host: Arc<dyn verona_tools_session::ask_user::QuestionHost> =
                 Arc::new(self.question_host());
-            return context.with_environment(verona_tools::context::EnvironmentHandle::new(host));
+            return context.with_environment(EnvironmentHandle::new(host));
         }
         if name == crate::diagnostics::TOOL
             && let Some(target) = target.filter(|t| t.readable)
@@ -1366,7 +1365,7 @@ impl AgentLoop {
                 .targets()
                 .filter_map(|(given, authorized)| {
                     let target = diagnose(&serde_json::json!({"path":given}))?;
-                    (target.path == *authorized).then_some(target)
+                    (target.path == authorized.as_path()).then_some(target)
                 })
                 .collect()
         } else if matches!(
@@ -1962,14 +1961,20 @@ fn call_decision(
     stricter(named, underlying)
 }
 
+/// Check the tool's first path argument against the path policy.
+///
+/// On success the argument is rewritten to the canonical path, because the
+/// permission matcher works on the JSON arguments, and the policy's
+/// [`CheckedPath`] is returned for code that acts on the file. A tool with no
+/// path argument returns `None`.
 fn check_argument_path(
     info: &ToolInfo,
     args: &mut Value,
     paths: &PathPolicy,
     env: Option<&SharedEnvironment>,
-) -> Result<(), String> {
+) -> Result<Option<CheckedPath>, String> {
     let Some(field) = info.path_args.first() else {
-        return Ok(());
+        return Ok(None);
     };
     let path = match args.get(field) {
         None | Some(Value::Null) => ".",
@@ -1987,13 +1992,13 @@ fn check_argument_path(
     )?;
     let checked = paths.check(&target, access).map_err(|e| e.to_string())?;
     let path = checked
-        .canonical
+        .canonical()
         .to_str()
         .ok_or_else(|| format!("{field} does not resolve to a UTF-8 path"))?;
     if let Some(fields) = args.as_object_mut() {
         fields.insert(field.clone(), Value::String(path.to_owned()));
     }
-    Ok(())
+    Ok(Some(checked))
 }
 
 #[cfg(test)]

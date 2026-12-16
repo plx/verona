@@ -38,9 +38,8 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct LocalEnvironment {
     id: EnvironmentId,
     roots: Roots,
-    /// Each root as it was given, paired with its canonical path, when the
-    /// two differ.
-    aliases: Vec<(PathBuf, PathBuf)>,
+    /// The roots whose spelling as given differs from their canonical path.
+    aliases: Vec<RootAlias>,
     secret_env: verona_credentials::environment::SecretEnvironment,
     /// The shell that runs command lines.
     shell: Shell,
@@ -60,17 +59,17 @@ impl LocalEnvironment {
     /// [`EnvError::NotADirectory`] if it is not a directory, or another
     /// error if it cannot be canonicalized.
     pub fn new(primary: impl AsRef<Path>) -> EnvResult<Self> {
-        let (given, canonical) = canonical_root(primary.as_ref())?;
+        let root = canonical_root(primary.as_ref())?;
         let mut env = Self {
             id: EnvironmentId::new("local"),
-            roots: Roots::new(&canonical)?,
+            roots: Roots::new(&root.canonical)?,
             aliases: Vec::new(),
             shell: user_shell(),
             #[cfg(unix)]
             login: crate::login::Login::default(),
             secret_env: verona_credentials::environment::SecretEnvironment::default(),
         };
-        env.add_alias(given, canonical);
+        env.add_alias(root);
         Ok(env)
     }
 
@@ -92,9 +91,9 @@ impl LocalEnvironment {
     ///
     /// Fails as [`LocalEnvironment::new`] does.
     pub fn with_additional_root(mut self, root: impl AsRef<Path>) -> EnvResult<Self> {
-        let (given, canonical) = canonical_root(root.as_ref())?;
-        self.roots = self.roots.with_additional(&canonical)?;
-        self.add_alias(given, canonical);
+        let root = canonical_root(root.as_ref())?;
+        self.roots = self.roots.with_additional(&root.canonical)?;
+        self.add_alias(root);
         Ok(self)
     }
 
@@ -112,21 +111,18 @@ impl LocalEnvironment {
         self
     }
 
-    fn add_alias(&mut self, given: PathBuf, canonical: PathBuf) {
-        if given != canonical && !self.aliases.iter().any(|(alias, _)| *alias == given) {
-            self.aliases.push((given, canonical));
+    fn add_alias(&mut self, root: RootAlias) {
+        if root.given != root.canonical && !self.aliases.iter().any(|a| a.given == root.given) {
+            self.aliases.push(root);
         }
     }
 
     /// Resolves `path` and then checks, following symbolic links, that it
     /// really leads somewhere within the roots.
-    ///
-    /// Returns the resolved path, for error messages and listings, and the
-    /// real path to operate on.
-    async fn locate(&self, path: &Path) -> EnvResult<(PathBuf, PathBuf)> {
+    async fn locate(&self, path: &Path) -> EnvResult<Located> {
         let resolved = self.resolve(path)?;
         let real = self.confine(&resolved).await?;
-        Ok((resolved, real))
+        Ok(Located { resolved, real })
     }
 
     /// Canonicalizes the longest existing prefix of `resolved`, appends the
@@ -174,6 +170,30 @@ impl LocalEnvironment {
             })
         }
     }
+}
+
+/// A root as it was given, made absolute and normalized, and its canonical
+/// path.
+#[derive(Debug, Clone)]
+struct RootAlias {
+    /// The root as the caller spelled it.
+    given: PathBuf,
+    /// The root with every symbolic link resolved.
+    canonical: PathBuf,
+}
+
+/// Where a path leads, in the two forms a file operation needs. They differ
+/// when the path goes through a symbolic link, and using one in place of the
+/// other acts on the wrong file.
+#[derive(Debug)]
+struct Located {
+    /// The path resolved lexically against the roots, with links not
+    /// followed. Errors and listings name it, and an operation on a link
+    /// itself, rather than its target, uses it.
+    resolved: PathBuf,
+    /// The real path, with every symbolic link followed. An operation on the
+    /// file a link leads to uses it.
+    real: PathBuf,
 }
 
 /// How many dangling links [`LocalEnvironment::confine`] follows before
@@ -231,7 +251,7 @@ async fn dangling_link_target(path: &Path) -> Option<PathBuf> {
 }
 
 /// Makes a root absolute and normalized, then canonicalizes it.
-fn canonical_root(root: &Path) -> EnvResult<(PathBuf, PathBuf)> {
+fn canonical_root(root: &Path) -> EnvResult<RootAlias> {
     let given = std::path::absolute(root)
         .map(|path| normalize_lexically(&path))
         .map_err(|err| EnvError::from_io("resolve root", root, err))?;
@@ -240,7 +260,7 @@ fn canonical_root(root: &Path) -> EnvResult<(PathBuf, PathBuf)> {
     if !canonical.is_dir() {
         return Err(EnvError::NotADirectory { path: given });
     }
-    Ok((given, canonical))
+    Ok(RootAlias { given, canonical })
 }
 
 fn file_kind(file_type: FileType) -> FileKind {
@@ -279,12 +299,12 @@ impl Environment for LocalEnvironment {
     fn resolve(&self, path: &Path) -> EnvResult<PathBuf> {
         match self.roots.resolve(path) {
             Err(EnvError::OutsideRoots { path: resolved }) => {
-                for (alias, canonical) in &self.aliases {
-                    if let Ok(rest) = resolved.strip_prefix(alias) {
+                for alias in &self.aliases {
+                    if let Ok(rest) = resolved.strip_prefix(&alias.given) {
                         return Ok(if rest.as_os_str().is_empty() {
-                            canonical.clone()
+                            alias.canonical.clone()
                         } else {
-                            canonical.join(rest)
+                            alias.canonical.join(rest)
                         });
                     }
                 }
@@ -295,16 +315,16 @@ impl Environment for LocalEnvironment {
     }
 
     async fn read(&self, path: &Path) -> EnvResult<Vec<u8>> {
-        let (resolved, real) = self.locate(path).await?;
-        tokio::fs::read(&real)
+        let located = self.locate(path).await?;
+        tokio::fs::read(&located.real)
             .await
-            .map_err(|err| EnvError::from_io("read", &resolved, err))
+            .map_err(|err| EnvError::from_io("read", &located.resolved, err))
     }
 
     async fn read_prefix(&self, path: &Path, limit: usize) -> EnvResult<Vec<u8>> {
-        let (resolved, real) = self.locate(path).await?;
-        let fail = |error| EnvError::from_io("read", &resolved, error);
-        let file = tokio::fs::File::open(real).await.map_err(fail)?;
+        let located = self.locate(path).await?;
+        let fail = |error| EnvError::from_io("read", &located.resolved, error);
+        let file = tokio::fs::File::open(&located.real).await.map_err(fail)?;
         let mut bytes = Vec::new();
         file.take(limit as u64)
             .read_to_end(&mut bytes)
@@ -314,11 +334,14 @@ impl Environment for LocalEnvironment {
     }
 
     async fn physical_path(&self, path: &Path) -> EnvResult<PathBuf> {
-        self.locate(path).await.map(|(_, real)| real)
+        self.locate(path).await.map(|located| located.real)
     }
 
     async fn remove_file(&self, path: &Path) -> EnvResult<()> {
-        let (resolved, _) = self.locate(path).await?;
+        // `locate` confirms the whole path stays within the roots. The
+        // unlink goes through the resolved path's real parent, not the real
+        // path, so a final symlink is removed and its target is kept.
+        let Located { resolved, .. } = self.locate(path).await?;
         let (Some(parent), Some(name)) = (resolved.parent(), resolved.file_name()) else {
             return Err(EnvError::IsADirectory { path: resolved });
         };
@@ -330,7 +353,7 @@ impl Environment for LocalEnvironment {
     }
 
     async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()> {
-        let (resolved, real) = self.locate(path).await?;
+        let Located { resolved, real } = self.locate(path).await?;
         let fail = |operation, err| EnvError::from_io(operation, &resolved, err);
 
         let permissions = match tokio::fs::metadata(&real).await {
@@ -386,7 +409,9 @@ impl Environment for LocalEnvironment {
     }
 
     async fn metadata(&self, path: &Path) -> EnvResult<Metadata> {
-        let (resolved, real) = self.locate(path).await?;
+        // The file's own metadata comes from where links lead; whether the
+        // path itself is a link comes from the entry, without following it.
+        let Located { resolved, real } = self.locate(path).await?;
         let meta = tokio::fs::metadata(&real)
             .await
             .map_err(|err| EnvError::from_io("read metadata of", &resolved, err))?;
@@ -409,7 +434,7 @@ impl Environment for LocalEnvironment {
     }
 
     async fn read_dir_prefix(&self, path: &Path, limit: usize) -> EnvResult<DirectoryPage> {
-        let (resolved, real) = self.locate(path).await?;
+        let Located { resolved, real } = self.locate(path).await?;
         let io_err = |err| EnvError::from_io("list", &resolved, err);
         let mut reader = tokio::fs::read_dir(&real).await.map_err(io_err)?;
         let mut entries = Vec::new();
@@ -471,7 +496,7 @@ impl Environment for LocalEnvironment {
         cancel: CancelSignal<'_>,
     ) -> EnvResult<ProcessOutput> {
         let cwd = spec.cwd.take().unwrap_or_else(|| PathBuf::from("."));
-        let (resolved, real) = self.locate(&cwd).await?;
+        let Located { resolved, real } = self.locate(&cwd).await?;
         let meta = tokio::fs::metadata(&real)
             .await
             .map_err(|err| EnvError::from_io("run in", &resolved, err))?;
@@ -880,6 +905,44 @@ mod tests {
         );
         assert!(
             std::fs::symlink_metadata(tmp.path().join("dangling.txt"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removing_a_symlink_removes_the_link_and_keeps_its_target() {
+        let tmp = TempDir::new();
+        let dir = tmp.child("dir");
+        std::fs::write(dir.join("target.txt"), b"kept").unwrap();
+        std::os::unix::fs::symlink("dir/target.txt", tmp.path().join("link.txt")).unwrap();
+        std::os::unix::fs::symlink("dir", tmp.path().join("dir-link")).unwrap();
+        std::fs::write(dir.join("inner.txt"), b"gone").unwrap();
+        let env = LocalEnvironment::new(tmp.path()).unwrap();
+
+        let meta = env.metadata(Path::new("link.txt")).await.unwrap();
+        assert_eq!(meta.kind, FileKind::File);
+        assert!(meta.is_symlink);
+        assert!(
+            !env.metadata(Path::new("dir/target.txt"))
+                .await
+                .unwrap()
+                .is_symlink
+        );
+
+        env.remove_file(Path::new("link.txt")).await.unwrap();
+        assert!(std::fs::symlink_metadata(tmp.path().join("link.txt")).is_err());
+        assert_eq!(std::fs::read(dir.join("target.txt")).unwrap(), b"kept");
+
+        // A link earlier in the path is followed: the entry it leads to goes.
+        env.remove_file(Path::new("dir-link/inner.txt"))
+            .await
+            .unwrap();
+        assert!(!dir.join("inner.txt").exists());
+        assert!(
+            std::fs::symlink_metadata(tmp.path().join("dir-link"))
                 .unwrap()
                 .file_type()
                 .is_symlink()
