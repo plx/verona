@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep, sleep_until};
-use verona_config::load::Config;
+use verona_config::{load::Config, schema::DECISION};
 use verona_credentials::{
     resolve::{CredentialResolver, EnvSource},
     secret::{ApiKey, ExposeSecret},
@@ -233,7 +233,7 @@ impl SubqBackend {
     ) -> Result<Option<Self>, SubqError> {
         let section = config
             .host_settings()?
-            .section::<DecisionSection<serde::de::IgnoredAny, SubqConfig>>("decision")?;
+            .section::<DecisionSection<serde::de::IgnoredAny, SubqConfig>>(&DECISION)?;
         let Some(settings) = section.and_then(|s| s.subq) else {
             return Ok(None);
         };

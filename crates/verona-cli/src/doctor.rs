@@ -13,10 +13,10 @@ use std::{
     path::Path,
 };
 use verona_config::{
-    layer::KeyPath,
     load::{Config, ConfigError, WarningKind},
     paths::StorageLayout,
     personal::ProjectIdentity,
+    schema::{MCP, SANDBOX},
 };
 use verona_core::roles::RoleProviders;
 use verona_credentials::resolve::{CredentialError, CredentialResolver, CredentialsConfig};
@@ -217,7 +217,7 @@ fn diagnose(args: &DoctorArgs) -> Report {
 
 // Inspect the host configuration only. The live OS probe belongs to startup.
 fn check_sandbox(report: &mut Report, host: &Config, cwd: &Path) {
-    let Ok(settings) = host.section::<verona_sandbox::Settings>("sandbox") else {
+    let Ok(settings) = host.section::<verona_sandbox::Settings>(&SANDBOX) else {
         report.failed(
             "sandbox",
             "Invalid sandbox settings.",
@@ -311,21 +311,18 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
     report.add("config", Status::Ok, "Loaded layered configuration.", None);
     for warning in config.warnings() {
         match &warning.kind {
-            WarningKind::UnknownKey { key } if key != &KeyPath::new(["credentials"]) => {
-                report.add(
-                    "config",
-                    Status::Warning,
-                    format!("Unknown configuration key {key}."),
-                    None,
-                );
-            }
+            WarningKind::UnknownKey { key } => report.add(
+                "config",
+                Status::Warning,
+                format!("Unknown configuration key {key}."),
+                None,
+            ),
             WarningKind::IgnoredEnvVar { var, .. } => report.add(
                 "config",
                 Status::Warning,
                 format!("Ignored environment variable {var}."),
                 None,
             ),
-            WarningKind::UnknownKey { .. } => {}
         }
     }
     if settings::rules(config).is_err()
@@ -349,7 +346,7 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
                             .get("enabled")
                             .is_some_and(|v| v.as_bool() == Some(false)),
                         config.workspace_trusted()
-                            || host.get(&KeyPath::new(["mcp", "servers", name])).is_some(),
+                            || host.get(&MCP.key(["servers", name])).is_some(),
                     );
                 }
             }
@@ -374,7 +371,7 @@ fn check_config(report: &mut Report, config: &Config, host: &Config, layout: &St
             None
         }
     };
-    let Ok(credentials) = host.section::<CredentialsConfig>("credentials") else {
+    let Ok(credentials) = host.get_section::<CredentialsConfig>() else {
         report.failed(
             "credentials",
             "Invalid credential source configuration.",

@@ -7,8 +7,8 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use verona_config::{
     layer::{KeyPath, Origin, Source},
-    load::WarningKind,
     paths::StorageLayout,
+    schema::EDITING,
 };
 use verona_credentials::resolve::CredentialsConfig;
 use verona_permissions::matcher::{Matcher, PathBases};
@@ -112,7 +112,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             settings::providers::chat::Clients::load(&host)?;
             settings::instruction_settings(&config, &host)?;
             settings::hooks(&config, &host, &cwd)?;
-            config.section::<verona_tools_patch::selection::EditPolicy>("editing")?;
+            config.section::<verona_tools_patch::selection::EditPolicy>(&EDITING)?;
             let roles = load_roles(&config)?;
             verona_core::decisions::validate_config(&config)?;
             verona_decision::rules::RulesBackend::from_config(&config)?;
@@ -127,11 +127,9 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             let mut bases = PathBases::new(cwd);
             bases.home = settings::permission_home();
             Matcher::new(&settings::rules(&config)?, bases)?;
-            host.section::<CredentialsConfig>("credentials")?;
+            host.get_section::<CredentialsConfig>()?;
             verona_core::checks::command(execution.values())?;
-            let mut warnings: Vec<_> = config.warnings().iter().filter(|w| !matches!(
-                &w.kind, WarningKind::UnknownKey{key} if key == &KeyPath::new(["credentials"])
-            )).map(ToString::to_string).collect();
+            let mut warnings: Vec<_> = config.warnings().iter().map(ToString::to_string).collect();
             warnings.extend(
                 roles
                     .warnings

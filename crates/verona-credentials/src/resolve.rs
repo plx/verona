@@ -45,6 +45,7 @@ use crate::{
     secret::ApiKey,
 };
 use verona_config::paths::{PathsError, StorageLayout};
+use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
 
 /// Default environment variable names, by provider id.
 ///
@@ -90,6 +91,11 @@ pub fn default_env_vars(provider: &str) -> &'static [&'static str] {
 pub struct CredentialsConfig {
     /// Settings for each provider, keyed by provider id such as `anthropic`.
     pub providers: BTreeMap<String, ProviderCredentials>,
+}
+
+/// The host's `[credentials]` section.
+impl Section for CredentialsConfig {
+    const SPEC: &'static SectionSpec = &CREDENTIALS;
 }
 
 impl CredentialsConfig {

@@ -9,6 +9,7 @@ use std::{path::Path, sync::Arc, time::SystemTime};
 use verona_config::{
     paths::{ProjectDataPaths, ProjectSource, StorageLayout},
     personal::ProjectIdentity,
+    schema::{EDITING, SANDBOX, WEB_SEARCH},
 };
 use verona_core::{
     api::{Engine, EngineBuilder},
@@ -121,7 +122,7 @@ async fn builder(
             instructions,
             &store,
         )?;
-        preamble.editing = Some(config.section("editing")?.unwrap_or_default());
+        preamble.editing = Some(config.section(&EDITING)?.unwrap_or_default());
         preamble
     };
     preamble.web_search = registration;
@@ -172,7 +173,7 @@ async fn shell_environment(
 ) -> Result<(Arc<dyn Environment>, Option<verona_sandbox::Sandbox>)> {
     let local = LocalEnvironment::new(cwd)?.with_secret_environment(secrets);
     let sandbox = host
-        .section::<verona_sandbox::Settings>("sandbox")?
+        .section::<verona_sandbox::Settings>(&SANDBOX)?
         .unwrap_or_default()
         .open(cwd)
         .await
@@ -185,7 +186,8 @@ async fn shell_environment(
     }
     #[cfg(unix)]
     let local = local.with_login_environment(
-        host.section("login_environment")?.unwrap_or_default(),
+        host.section(&verona_config::schema::LOGIN_ENVIRONMENT)?
+            .unwrap_or_default(),
         config.workspace_trusted(),
         paths.dir(),
     );
@@ -235,7 +237,7 @@ fn register_search(
     tools: &mut ToolRegistry,
     host: &verona_config::load::Config,
 ) -> Result<Option<verona_tools_web::search::Registration>> {
-    let settings = host.section("web_search")?.unwrap_or_default();
+    let settings = host.section(&WEB_SEARCH)?.unwrap_or_default();
     let Some(search) = verona_tools_web::search::WebSearch::configured(settings)? else {
         return Ok(None);
     };

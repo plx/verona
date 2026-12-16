@@ -8,7 +8,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
 use verona_catalog::refresh::CatalogCache;
-use verona_config::{layer::KeyPath, load::Config, paths::StorageLayout};
+use verona_config::{
+    layer::KeyPath,
+    load::Config,
+    paths::StorageLayout,
+    schema::{PROVIDERS, ROLES},
+};
 use verona_roles::{
     config::load_roles,
     prefs::{ModelId, PreferenceSource, PrioritySource, ProviderId, Settings},
@@ -160,8 +165,8 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         );
     }
     let mut sources = Sources::new();
-    add_sources(&mut sources, &config, &KeyPath::new(["roles"]));
-    add_sources(&mut sources, &config, &KeyPath::new(["providers"]));
+    add_sources(&mut sources, &config, &ROLES.path());
+    add_sources(&mut sources, &config, &PROVIDERS.path());
     if args.json {
         write_json(out, &json!({"roles":choices,"sources":sources}))?;
     } else {
@@ -336,14 +341,10 @@ fn trace_sources(config: &Config, input: &ResolverInput, trace: &Trace) -> Sourc
         else {
             continue;
         };
-        add_sources(
-            &mut sources,
-            config,
-            &KeyPath::new(["roles", role.as_str()]),
-        );
+        add_sources(&mut sources, config, &ROLES.key([role.as_str()]));
         let priority_key = match priority {
-            PrioritySource::Global => KeyPath::new(["providers", "priority", "global"]),
-            PrioritySource::Role => KeyPath::new(["providers", "priority", "roles", role.as_str()]),
+            PrioritySource::Global => PROVIDERS.key(["priority", "global"]),
+            PrioritySource::Role => PROVIDERS.key(["priority", "roles", role.as_str()]),
         };
         add_sources(&mut sources, config, &priority_key);
         for provider in providers {
@@ -354,7 +355,7 @@ fn trace_sources(config: &Config, input: &ResolverInput, trace: &Trace) -> Sourc
             else {
                 continue;
             };
-            let key = KeyPath::new(["providers", provider.as_str()]);
+            let key = PROVIDERS.key([provider.as_str()]);
             let prefix = match source {
                 PreferenceSource::Role => key.child("roles").child(role.as_str()),
                 PreferenceSource::ProviderDefault => key.child("default"),
