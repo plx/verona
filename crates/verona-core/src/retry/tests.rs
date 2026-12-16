@@ -337,10 +337,14 @@ async fn reports_input_error_once_and_uses_previous_overhead_on_resume() {
     let first = attempts(&reopened, first_id);
     assert!(first[0].input_reconciliation.is_none());
     let sample = first[1].input_reconciliation.as_ref().unwrap();
-    assert_eq!(sample.reported, 200);
-    assert_eq!(sample.margin, 16);
+    assert_eq!(sample.reported.get(), 200);
+    assert_eq!(sample.margin.get(), 16);
     assert!(sample.outside_margin);
-    assert_eq!(sample.prediction.baseline, sample.prediction.estimated);
+    assert_eq!(
+        sample.prediction.baseline.as_uncalibrated_billed(),
+        sample.prediction.estimated,
+        "nothing calibrates the first request"
+    );
     let mut agent = AgentLoop::start_with_providers(reopened, setup, None, providers).unwrap();
     agent.submit(&Item::text(Role::User, "continue")).unwrap();
     let id = agent.run().await.unwrap().invocations[0];
@@ -350,10 +354,10 @@ async fn reports_input_error_once_and_uses_previous_overhead_on_resume() {
         .unwrap();
     assert_eq!(next.prediction.provider, "one");
     assert_eq!(next.prediction.model, "alpha");
-    assert_eq!(next.reported, 260);
+    assert_eq!(next.reported.get(), 260);
     assert_eq!(
-        next.prediction.estimated,
-        next.prediction.baseline + 200 - sample.prediction.baseline
+        next.prediction.estimated.get(),
+        next.prediction.baseline.get() + 200 - sample.prediction.baseline.get()
     );
 }
 
@@ -396,14 +400,14 @@ async fn returning_to_a_model_uses_its_latest_known_observation() {
         );
     }
     let previous = samples[0].as_ref().unwrap();
-    assert_eq!(previous.reported, 310);
+    assert_eq!(previous.reported.get(), 310);
     assert_eq!(samples[1].as_ref().unwrap().prediction.model, "other");
     assert!(samples[2].is_none());
     let actual = &samples[3].as_ref().unwrap().prediction;
     assert_eq!(actual.model, "alpha");
     assert_eq!(
-        actual.estimated,
-        actual.baseline + previous.reported - previous.prediction.baseline
+        actual.estimated.get(),
+        actual.baseline.get() + previous.reported.get() - previous.prediction.baseline.get()
     );
 }
 
@@ -429,7 +433,10 @@ async fn partial_responses_record_known_input_and_preserve_missing_counts() {
             .unwrap();
         let history = attempts(h.agent.session(), record.invocation_id());
         assert_eq!(
-            history[0].input_reconciliation.as_ref().map(|r| r.reported),
+            history[0]
+                .input_reconciliation
+                .as_ref()
+                .map(|r| r.reported.get()),
             input
         );
     }

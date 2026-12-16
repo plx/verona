@@ -205,7 +205,7 @@ impl AgentLoop {
             crate::prepare::DEFAULT_SOFT_PERCENT,
         )
         .expect("valid percentage");
-        if estimate.estimated > limits.budget_tokens() || deadline.elapsed() {
+        if estimate.estimated.get() > limits.budget_tokens() || deadline.elapsed() {
             return Ok(None);
         }
 

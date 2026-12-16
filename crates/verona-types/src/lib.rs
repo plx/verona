@@ -56,5 +56,46 @@
 //! A type that holds a secret never derives `Debug`, and implements neither
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value.
+//!
+//! # Token counts
+//!
+//! A token count is one of two kinds.
+//!
+//! - A [`BaselineTokens`] is what a `verona-tokens` estimator gives for
+//!   Verona's view of a request, offline and before calibration.
+//! - A [`BilledTokens`] is in the provider's own units: what it reports in
+//!   usage, what it bills, and what its limits are stated in.
+//!
+//! Both wrap a `u64` and serialize as a bare number. Neither implements
+//! `Add` or `Sub`, so each sum and difference names its overflow rule:
+//! `saturating_add`, `saturating_sub` and `abs_diff`, and a `Sum` that
+//! saturates. No operation takes one kind and returns the other except the
+//! conversions below.
+//!
+//! ## Calibration
+//!
+//! `verona_tokens::endpoint::InputEstimate` holds one count of each kind for
+//! a request: `baseline`, the offline count, and `estimated`, the
+//! prediction after calibration, in billed units. Calibration is an additive
+//! residual. The private `adjusted` in `verona_tokens::endpoint` adds the
+//! last observed overhead (the reported input less that request's baseline)
+//! to a new baseline, and `InputEstimate::at_baseline` applies the same
+//! overhead to another whole request.
+//!
+//! ## Conversions
+//!
+//! - A whole request: `InputEstimate::at_baseline`, which applies the
+//!   calibrated overhead.
+//! - A whole request with no prior observation:
+//!   [`BaselineTokens::as_uncalibrated_billed`].
+//! - A difference, such as the room left under a budget or the cost of one
+//!   added item: [`BaselineTokens::as_marginal_billed`] and
+//!   [`BilledTokens::as_marginal_baseline`]. Under the additive model a
+//!   token added to or removed from a request moves both of its counts by
+//!   the same amount, so a difference is the same number in either kind. A
+//!   whole request is not a difference: it also carries the overhead.
 
 mod newtype;
+mod tokens;
+
+pub use tokens::{BaselineTokens, BilledTokens};

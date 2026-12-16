@@ -29,6 +29,11 @@ to `verona-types`.
   `$crate`), so they expand in any crate whatever it imports. A calling
   crate needs only a `serde` dependency. Callers use the two public
   macros, not the hidden `__string_newtype_common!`.
+- `BaselineTokens` and `BilledTokens` stay apart: neither gains `Add`,
+  `Sub` or a `From` to the other, and no new operation takes one kind and
+  returns the other. Each sum and difference names its overflow rule. The
+  conversions are the ones the crate docs list. (#773,
+  [GLOSSARY.md](../../GLOSSARY.md#tokens))
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)

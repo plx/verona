@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use verona_types::BaselineTokens;
 
 use crate::heuristic::HeuristicEstimator;
 
@@ -83,17 +84,21 @@ pub enum Precision {
 /// A token count together with how it was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TokenEstimate {
-    /// The number of tokens.
-    pub tokens: u64,
+    /// The number of tokens: a baseline count, even when the provider's
+    /// count endpoint gave it ([`Precision::Exact`]).
+    pub tokens: BaselineTokens,
     /// How the count was obtained.
     pub precision: Precision,
 }
 
 impl TokenEstimate {
-    /// Creates an estimate.
+    /// Creates an estimate of `tokens` baseline tokens.
     #[must_use]
     pub const fn new(tokens: u64, precision: Precision) -> Self {
-        Self { tokens, precision }
+        Self {
+            tokens: BaselineTokens::new(tokens),
+            precision,
+        }
     }
 
     /// Whether this count came from the provider itself.
@@ -189,13 +194,17 @@ pub trait TokenEstimator: fmt::Debug + Send + Sync {
     /// Returns the longest prefix of `text` that fits in `budget` tokens.
     ///
     /// See [`fit_to_budget`] for the guarantees.
-    fn fit_to_budget<'a>(&self, text: &'a str, budget: u64) -> &'a str {
+    fn fit_to_budget<'a>(&self, text: &'a str, budget: BaselineTokens) -> &'a str {
         fit_to_budget(self, text, budget)
     }
 }
 
 /// Returns a prefix of `text`, cut on a `char` boundary, whose count under
 /// `estimator` is at most `budget`.
+///
+/// The budget is a baseline count, as the estimator's counts are. To fit
+/// text into room left under a billed limit, convert that difference with
+/// [`BilledTokens::as_marginal_baseline`](verona_types::BilledTokens::as_marginal_baseline).
 ///
 /// Estimators may return counts without token boundaries, so this searches
 /// on counts: a binary search over prefix lengths that only ever keeps a
@@ -206,7 +215,7 @@ pub trait TokenEstimator: fmt::Debug + Send + Sync {
 ///
 /// The empty prefix is assumed to fit, as every estimator counts the empty
 /// string as zero tokens.
-pub fn fit_to_budget<'a, E>(estimator: &E, text: &'a str, budget: u64) -> &'a str
+pub fn fit_to_budget<'a, E>(estimator: &E, text: &'a str, budget: BaselineTokens) -> &'a str
 where
     E: TokenEstimator + ?Sized,
 {
@@ -415,8 +424,8 @@ mod tests {
     #[test]
     fn fit_returns_whole_text_when_it_fits() {
         let est = PerChar(TokenizerFamily::from_static("c"));
-        assert_eq!(est.fit_to_budget("hello", 5), "hello");
-        assert_eq!(est.fit_to_budget("", 0), "");
+        assert_eq!(est.fit_to_budget("hello", BaselineTokens::new(5)), "hello");
+        assert_eq!(est.fit_to_budget("", BaselineTokens::ZERO), "");
     }
 
     #[test]
@@ -424,7 +433,7 @@ mod tests {
         let est = PerChar(TokenizerFamily::from_static("c"));
         for chars in 0..12 {
             let budget = u64::try_from(chars).expect("small");
-            let cut = est.fit_to_budget("héllo wörld", budget);
+            let cut = est.fit_to_budget("héllo wörld", BaselineTokens::new(budget));
             let expected: String = "héllo wörld".chars().take(chars).collect();
             assert_eq!(cut, expected, "budget {budget}");
         }
@@ -435,7 +444,7 @@ mod tests {
         let est = HeuristicEstimator::new();
         let text = "日本語のテキスト🙂と絵文字🎉";
         for budget in 0..20 {
-            let cut = est.fit_to_budget(text, budget);
+            let cut = est.fit_to_budget(text, BaselineTokens::new(budget));
             assert!(text.is_char_boundary(cut.len()));
         }
     }
@@ -444,6 +453,7 @@ mod tests {
     fn fit_never_exceeds_budget_for_non_monotonic_counts() {
         let text = "abcdefghijklmnopqrstuvwxyz0123456789";
         for budget in 0..40 {
+            let budget = BaselineTokens::new(budget);
             let cut = Bumpy.fit_to_budget(text, budget);
             assert!(Bumpy.count_text(cut).tokens <= budget, "budget {budget}");
         }

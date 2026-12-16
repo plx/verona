@@ -16,6 +16,13 @@
 //! - [`PathAccount`] implements [`TokenCosts`], so it can be handed straight
 //!   to [`verona_model::pressure::measure`].
 //!
+//! Every cost here is a [`BaselineTokens`] count, and the limits are
+//! [`BilledTokens`]. Nothing here calibrates: [`PathAccount::headroom`],
+//! [`PathAccount::measure`] and the [`TokenCosts`] impl take the baseline
+//! counts as billed with [`BaselineTokens::as_uncalibrated_billed`]. A
+//! caller with an `InputEstimate` for the same request converts with its
+//! `at_baseline` instead.
+//!
 //! The accountant does no I/O itself. An [`EntrySource`] says which content
 //! an entry shows the model and loads its text when the cache misses.
 
@@ -32,6 +39,7 @@ use verona_model::pressure::{
 use verona_model::tree::{AttemptStack, Path, StackError};
 use verona_tokens::cache::{ContentDigest, CountCache};
 use verona_tokens::estimator::{Precision, TokenEstimate, TokenEstimator, TokenizerFamily};
+use verona_types::{BaselineTokens, BilledTokens};
 
 /// Says what an entry shows the model, and loads it on a cache miss.
 ///
@@ -93,7 +101,7 @@ pub struct EntryCost {
     /// The entry measured.
     pub entry_id: EntryId,
     /// The tokens the entry adds to a prepared request.
-    pub tokens: u64,
+    pub tokens: BaselineTokens,
     /// How the count was obtained, or `None` when the entry has no
     /// model-visible tokens.
     pub precision: Option<Precision>,
@@ -108,7 +116,7 @@ pub struct Accountant<S> {
     estimator: Arc<dyn TokenEstimator>,
     cache: Arc<CountCache>,
     source: S,
-    fixed_tokens: u64,
+    fixed_tokens: BaselineTokens,
 }
 
 impl<S: fmt::Debug> fmt::Debug for Accountant<S> {
@@ -131,7 +139,7 @@ impl<S: EntrySource> Accountant<S> {
             estimator,
             cache,
             source,
-            fixed_tokens: 0,
+            fixed_tokens: BaselineTokens::ZERO,
         }
     }
 
@@ -139,7 +147,7 @@ impl<S: EntrySource> Accountant<S> {
     /// as the epoch's preamble and the lowering's fixed framing (spec 4.3,
     /// 13.2).
     #[must_use]
-    pub const fn with_fixed_tokens(mut self, fixed_tokens: u64) -> Self {
+    pub const fn with_fixed_tokens(mut self, fixed_tokens: BaselineTokens) -> Self {
         self.fixed_tokens = fixed_tokens;
         self
     }
@@ -152,7 +160,7 @@ impl<S: EntrySource> Accountant<S> {
 
     /// The fixed tokens every request carries.
     #[must_use]
-    pub const fn fixed_tokens(&self) -> u64 {
+    pub const fn fixed_tokens(&self) -> BaselineTokens {
         self.fixed_tokens
     }
 
@@ -173,7 +181,7 @@ impl<S: EntrySource> Accountant<S> {
         let Some(digest) = self.source.digest(entry) else {
             return Ok(EntryCost {
                 entry_id,
-                tokens: 0,
+                tokens: BaselineTokens::ZERO,
                 precision: None,
             });
         };
@@ -227,8 +235,8 @@ impl<S: EntrySource> Accountant<S> {
             index: HashMap::with_capacity(path.len()),
             attempts: BTreeMap::new(),
             scopes: BTreeMap::new(),
-            unscoped_tokens: 0,
-            entry_tokens: 0,
+            unscoped_tokens: BaselineTokens::ZERO,
+            entry_tokens: BaselineTokens::ZERO,
         };
         for entry in path.entries() {
             stack.apply(entry)?;
@@ -243,16 +251,16 @@ impl<S: EntrySource> Accountant<S> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct AttemptTotals {
     /// Tokens of the entries whose innermost open attempt is this one.
-    pub own_tokens: u64,
+    pub own_tokens: BaselineTokens,
     /// Tokens of every entry inside the attempt's region, nested attempts
     /// included.
-    pub inclusive_tokens: u64,
+    pub inclusive_tokens: BaselineTokens,
     /// How many entries the inclusive total covers.
     pub entries: usize,
 }
 
 /// What a path costs, entry by entry, per attempt, per scope, and in total,
-/// for one tokenizer family.
+/// for one tokenizer family, in baseline tokens.
 ///
 /// Every aggregate is a sum of entry costs:
 ///
@@ -266,16 +274,20 @@ pub struct AttemptTotals {
 ///   attempts, each counted once.
 ///
 /// Sums saturate at `u64::MAX` instead of overflowing.
+///
+/// Its measurements are not calibrated: [`headroom`](Self::headroom),
+/// [`measure`](Self::measure) and its [`TokenCosts`] take the baseline
+/// counts as billed ([`BaselineTokens::as_uncalibrated_billed`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathAccount {
     family: TokenizerFamily,
-    fixed_tokens: u64,
+    fixed_tokens: BaselineTokens,
     entries: Vec<EntryCost>,
     index: HashMap<EntryId, usize>,
     attempts: BTreeMap<AttemptId, AttemptTotals>,
-    scopes: BTreeMap<ScopeId, u64>,
-    unscoped_tokens: u64,
-    entry_tokens: u64,
+    scopes: BTreeMap<ScopeId, BaselineTokens>,
+    unscoped_tokens: BaselineTokens,
+    entry_tokens: BaselineTokens,
 }
 
 impl PathAccount {
@@ -343,37 +355,40 @@ impl PathAccount {
     /// The tokens inside any attempt of `scope`, or zero when none are on
     /// the path.
     #[must_use]
-    pub fn scope_tokens(&self, scope_id: ScopeId) -> u64 {
-        self.scopes.get(&scope_id).copied().unwrap_or(0)
+    pub fn scope_tokens(&self, scope_id: ScopeId) -> BaselineTokens {
+        self.scopes
+            .get(&scope_id)
+            .copied()
+            .unwrap_or(BaselineTokens::ZERO)
     }
 
     /// The total of every scope with an entry on the path.
-    pub fn scopes(&self) -> impl Iterator<Item = (ScopeId, u64)> + '_ {
+    pub fn scopes(&self) -> impl Iterator<Item = (ScopeId, BaselineTokens)> + '_ {
         self.scopes.iter().map(|(id, tokens)| (*id, *tokens))
     }
 
     /// Tokens of the entries outside every attempt.
     #[must_use]
-    pub const fn unscoped_tokens(&self) -> u64 {
+    pub const fn unscoped_tokens(&self) -> BaselineTokens {
         self.unscoped_tokens
     }
 
     /// The sum of every entry's cost.
     #[must_use]
-    pub const fn entry_tokens(&self) -> u64 {
+    pub const fn entry_tokens(&self) -> BaselineTokens {
         self.entry_tokens
     }
 
     /// The fixed tokens every request carries.
     #[must_use]
-    pub const fn fixed_tokens(&self) -> u64 {
+    pub const fn fixed_tokens(&self) -> BaselineTokens {
         self.fixed_tokens
     }
 
-    /// The estimated size of a prepared request for the whole path: the
+    /// The baseline size of a prepared request for the whole path: the
     /// fixed tokens plus every entry.
     #[must_use]
-    pub const fn total_tokens(&self) -> u64 {
+    pub const fn total_tokens(&self) -> BaselineTokens {
         self.fixed_tokens.saturating_add(self.entry_tokens)
     }
 
@@ -385,18 +400,23 @@ impl PathAccount {
     }
 
     /// The room left under `budget_tokens`.
+    ///
+    /// Not calibrated: the request's size is the baseline total taken as
+    /// billed ([`BaselineTokens::as_uncalibrated_billed`]).
     #[must_use]
-    pub const fn headroom(&self, budget_tokens: u64) -> Headroom {
-        Headroom::new(self.total_tokens(), budget_tokens)
+    pub const fn headroom(&self, budget_tokens: BilledTokens) -> Headroom {
+        Headroom::new(self.total_tokens().as_uncalibrated_billed(), budget_tokens)
     }
 
     /// Measure the account against thresholds (spec 10.1).
     ///
     /// Equal to [`verona_model::pressure::measure`] over the accounted path
-    /// with this account as its [`TokenCosts`].
+    /// with this account as its [`TokenCosts`]. Not calibrated: the
+    /// estimate is the baseline total taken as billed
+    /// ([`BaselineTokens::as_uncalibrated_billed`]).
     #[must_use]
     pub const fn measure(&self, thresholds: PressureThresholds) -> Measurement {
-        let estimated_tokens = self.total_tokens();
+        let estimated_tokens = self.total_tokens().as_uncalibrated_billed().get();
         Measurement {
             estimated_tokens,
             budget_tokens: thresholds.budget_tokens(),
@@ -408,27 +428,33 @@ impl PathAccount {
 /// Supplies accounted costs to the model crate's pressure measurement.
 ///
 /// An entry that is not on the accounted path costs zero, so measure only
-/// the path that was accounted, or a prefix of it.
+/// the path that was accounted, or a prefix of it. The thresholds are in
+/// billed tokens, so each baseline count is taken as billed, uncalibrated
+/// ([`BaselineTokens::as_uncalibrated_billed`]).
 impl TokenCosts for PathAccount {
     fn entry_tokens(&self, entry: &ContextEntry) -> u64 {
-        self.entry(entry.id()).map_or(0, |cost| cost.tokens)
+        self.entry(entry.id())
+            .map_or(BaselineTokens::ZERO, |cost| cost.tokens)
+            .as_uncalibrated_billed()
+            .get()
     }
 
     fn fixed_tokens(&self) -> u64 {
-        self.fixed_tokens
+        self.fixed_tokens.as_uncalibrated_billed().get()
     }
 }
 
-/// The limits of a resolved model that bound a prepared request.
+/// The limits of a resolved model that bound a prepared request, in the
+/// provider's billed tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ModelLimits {
     /// The context window: input and output together.
-    pub context_window: u64,
+    pub context_window: BilledTokens,
     /// The most input tokens, when the provider caps input below the
     /// context window.
-    pub input_limit: Option<u64>,
+    pub input_limit: Option<BilledTokens>,
     /// The most output tokens in one response.
-    pub output_limit: u64,
+    pub output_limit: BilledTokens,
 }
 
 impl ModelLimits {
@@ -436,9 +462,12 @@ impl ModelLimits {
     #[must_use]
     pub const fn of(model: &Model) -> Self {
         Self {
-            context_window: model.context_window,
-            input_limit: model.input_limit,
-            output_limit: model.output_limit,
+            context_window: BilledTokens::new(model.context_window),
+            input_limit: match model.input_limit {
+                Some(limit) => Some(BilledTokens::new(limit)),
+                None => None,
+            },
+            output_limit: BilledTokens::new(model.output_limit),
         }
     }
 
@@ -449,15 +478,15 @@ impl ModelLimits {
     /// there is one. A reservation above the output limit is reduced to it,
     /// since the response can never use more.
     #[must_use]
-    pub const fn input_budget(&self, reserved_output: u64) -> u64 {
-        let reserved = if reserved_output < self.output_limit {
+    pub const fn input_budget(&self, reserved_output: BilledTokens) -> BilledTokens {
+        let reserved = if reserved_output.get() < self.output_limit.get() {
             reserved_output
         } else {
             self.output_limit
         };
         let window = self.context_window.saturating_sub(reserved);
         match self.input_limit {
-            Some(limit) if limit < window => limit,
+            Some(limit) if limit.get() < window.get() => limit,
             _ => window,
         }
     }
@@ -473,10 +502,10 @@ impl ModelLimits {
     /// [`PressureThresholds::new`].
     pub fn thresholds(
         &self,
-        reserved_output: u64,
+        reserved_output: BilledTokens,
         soft_percent: u8,
     ) -> Result<PressureThresholds, ThresholdError> {
-        let budget = self.input_budget(reserved_output);
+        let budget = self.input_budget(reserved_output).get();
         let percent = u128::from(soft_percent.min(100));
         let soft = u64::try_from(u128::from(budget) * percent / 100).unwrap_or(budget);
         PressureThresholds::new(soft, budget)
@@ -489,47 +518,49 @@ impl From<&Model> for ModelLimits {
     }
 }
 
-/// How much room is left under a budget.
+/// How much room is left under a budget, in billed tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Headroom {
     /// The estimated size of a prepared request.
-    pub estimated_tokens: u64,
+    pub estimated_tokens: BilledTokens,
     /// The most a prepared request may hold.
-    pub budget_tokens: u64,
+    pub budget_tokens: BilledTokens,
 }
 
 impl Headroom {
     /// The headroom of `estimated_tokens` under `budget_tokens`.
     #[must_use]
-    pub const fn new(estimated_tokens: u64, budget_tokens: u64) -> Self {
+    pub const fn new(estimated_tokens: BilledTokens, budget_tokens: BilledTokens) -> Self {
         Self {
             estimated_tokens,
             budget_tokens,
         }
     }
 
-    /// Tokens that can still be added before the budget is exceeded.
+    /// Tokens that can still be added before the budget is exceeded. This
+    /// is a difference, so [`BilledTokens::as_marginal_baseline`] gives the
+    /// baseline tokens of text that still fits.
     #[must_use]
-    pub const fn remaining(&self) -> u64 {
+    pub const fn remaining(&self) -> BilledTokens {
         self.budget_tokens.saturating_sub(self.estimated_tokens)
     }
 
     /// Tokens over the budget, or zero when the request fits.
     #[must_use]
-    pub const fn overflow(&self) -> u64 {
+    pub const fn overflow(&self) -> BilledTokens {
         self.estimated_tokens.saturating_sub(self.budget_tokens)
     }
 
     /// Whether a request of this size can be prepared.
     #[must_use]
     pub const fn fits(&self) -> bool {
-        self.estimated_tokens <= self.budget_tokens
+        self.estimated_tokens.get() <= self.budget_tokens.get()
     }
 
     /// The tier under `thresholds`, which should share this budget.
     #[must_use]
     pub const fn tier(&self, thresholds: PressureThresholds) -> PressureTier {
-        thresholds.tier(self.estimated_tokens)
+        thresholds.tier(self.estimated_tokens.get())
     }
 }
 
@@ -549,6 +580,14 @@ mod tests {
     use verona_tokens::heuristic::HeuristicEstimator;
 
     use super::*;
+
+    fn baseline(count: u64) -> BaselineTokens {
+        BaselineTokens::new(count)
+    }
+
+    fn billed(count: u64) -> BilledTokens {
+        BilledTokens::new(count)
+    }
 
     /// Content texts by digest; counts how often text was loaded.
     #[derive(Debug, Default)]
@@ -699,33 +738,36 @@ mod tests {
             }
         };
         let account = accountant(&texts)
-            .with_fixed_tokens(100)
+            .with_fixed_tokens(baseline(100))
             .account(&path, scope_of)
             .unwrap();
 
         assert_eq!(account.entries().len(), path.len());
-        assert_eq!(account.entry(e_top).unwrap().tokens, 4);
-        assert_eq!(account.entry(e_outer).unwrap().tokens, 10);
-        assert_eq!(account.entry(e_inner).unwrap().tokens, 2);
-        assert_eq!(account.entry(e_inner2).unwrap().tokens, 7);
+        assert_eq!(account.entry(e_top).unwrap().tokens, baseline(4));
+        assert_eq!(account.entry(e_outer).unwrap().tokens, baseline(10));
+        assert_eq!(account.entry(e_inner).unwrap().tokens, baseline(2));
+        assert_eq!(account.entry(e_inner2).unwrap().tokens, baseline(7));
 
-        let sum: u64 = account.entries().iter().map(|c| c.tokens).sum();
+        let sum: BaselineTokens = account.entries().iter().map(|c| c.tokens).sum();
         assert_eq!(account.entry_tokens(), sum);
-        assert_eq!(sum, 23);
-        assert_eq!(account.total_tokens(), 123);
+        assert_eq!(sum, baseline(23));
+        assert_eq!(account.total_tokens(), baseline(123));
 
-        assert_eq!(account.unscoped_tokens(), 4);
+        assert_eq!(account.unscoped_tokens(), baseline(4));
         let outer_totals = account.attempt(outer).unwrap();
         let inner_totals = account.attempt(inner).unwrap();
-        assert_eq!(outer_totals.own_tokens, 10);
-        assert_eq!(outer_totals.inclusive_tokens, 19);
-        assert_eq!(inner_totals.own_tokens, 9);
-        assert_eq!(inner_totals.inclusive_tokens, 9);
-        let own_sum: u64 = account.attempts().map(|(_, t)| t.own_tokens).sum();
-        assert_eq!(account.unscoped_tokens() + own_sum, account.entry_tokens());
+        assert_eq!(outer_totals.own_tokens, baseline(10));
+        assert_eq!(outer_totals.inclusive_tokens, baseline(19));
+        assert_eq!(inner_totals.own_tokens, baseline(9));
+        assert_eq!(inner_totals.inclusive_tokens, baseline(9));
+        let own_sum: BaselineTokens = account.attempts().map(|(_, t)| t.own_tokens).sum();
+        assert_eq!(
+            account.unscoped_tokens().saturating_add(own_sum),
+            account.entry_tokens()
+        );
 
-        assert_eq!(account.scope_tokens(scope_outer), 19);
-        assert_eq!(account.scope_tokens(scope_inner), 9);
+        assert_eq!(account.scope_tokens(scope_outer), baseline(19));
+        assert_eq!(account.scope_tokens(scope_inner), baseline(9));
         assert_eq!(account.scopes().count(), 2);
 
         // Markers have no model-visible tokens.
@@ -784,7 +826,7 @@ mod tests {
         let x = per_byte.account(&path, |_| None).unwrap();
         let y = heuristic.account(&path, |_| None).unwrap();
         assert_eq!(texts.loads.get(), 2);
-        assert_eq!(x.entry_tokens(), 14);
+        assert_eq!(x.entry_tokens(), baseline(14));
         assert_eq!(y.family(), &TokenizerFamily::HEURISTIC);
         assert_eq!(y.precision(), Some(Precision::Heuristic));
     }
@@ -809,7 +851,7 @@ mod tests {
         f.content(a);
         let (_tree, path) = f.path();
         let account = accountant(&texts)
-            .with_fixed_tokens(5)
+            .with_fixed_tokens(baseline(5))
             .account(&path, |_| None)
             .unwrap();
 
@@ -823,39 +865,51 @@ mod tests {
             measure(&path.parent(), &account, thresholds).estimated_tokens,
             15
         );
+        // Uncalibrated: the baseline total is the estimate.
+        let headroom = account.headroom(billed(30));
+        assert_eq!(
+            headroom.estimated_tokens,
+            account.total_tokens().as_uncalibrated_billed()
+        );
+        assert_eq!(headroom.remaining(), billed(5));
+        assert_eq!(headroom.tier(thresholds), via_model.tier);
     }
 
     #[test]
     fn headroom_against_model_limits() {
         let limits = ModelLimits {
-            context_window: 200_000,
+            context_window: billed(200_000),
             input_limit: None,
-            output_limit: 32_000,
+            output_limit: billed(32_000),
         };
-        assert_eq!(limits.input_budget(8_000), 192_000);
-        assert_eq!(limits.input_budget(1_000_000), 168_000, "capped at output");
+        assert_eq!(limits.input_budget(billed(8_000)), billed(192_000));
+        assert_eq!(
+            limits.input_budget(billed(1_000_000)),
+            billed(168_000),
+            "capped at output"
+        );
         let capped = ModelLimits {
-            input_limit: Some(150_000),
+            input_limit: Some(billed(150_000)),
             ..limits
         };
-        assert_eq!(capped.input_budget(8_000), 150_000);
+        assert_eq!(capped.input_budget(billed(8_000)), billed(150_000));
 
-        let t = limits.thresholds(8_000, 80).unwrap();
+        let t = limits.thresholds(billed(8_000), 80).unwrap();
         assert_eq!(t.budget_tokens(), 192_000);
         assert_eq!(t.soft_tokens(), 153_600);
         assert_eq!(
-            limits.thresholds(8_000, 250).unwrap().soft_tokens(),
+            limits.thresholds(billed(8_000), 250).unwrap().soft_tokens(),
             192_000
         );
 
-        let h = Headroom::new(190_000, 192_000);
-        assert_eq!(h.remaining(), 2_000);
-        assert_eq!(h.overflow(), 0);
+        let h = Headroom::new(billed(190_000), billed(192_000));
+        assert_eq!(h.remaining(), billed(2_000));
+        assert_eq!(h.overflow(), BilledTokens::ZERO);
         assert!(h.fits());
         assert_eq!(h.tier(t), PressureTier::Soft);
-        let over = Headroom::new(200_000, 192_000);
-        assert_eq!(over.remaining(), 0);
-        assert_eq!(over.overflow(), 8_000);
+        let over = Headroom::new(billed(200_000), billed(192_000));
+        assert_eq!(over.remaining(), BilledTokens::ZERO);
+        assert_eq!(over.overflow(), billed(8_000));
         assert!(!over.fits());
         assert_eq!(over.tier(t), PressureTier::Hard);
     }
@@ -880,8 +934,8 @@ mod tests {
             status: ModelStatus::Stable,
         };
         let limits = ModelLimits::from(&model);
-        assert_eq!(limits.context_window, 100_000);
-        assert_eq!(limits.input_limit, Some(90_000));
-        assert_eq!(limits.input_budget(8_000), 90_000);
+        assert_eq!(limits.context_window, billed(100_000));
+        assert_eq!(limits.input_limit, Some(billed(90_000)));
+        assert_eq!(limits.input_budget(billed(8_000)), billed(90_000));
     }
 }

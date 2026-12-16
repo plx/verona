@@ -649,9 +649,9 @@ async fn an_unusable_compaction_response_keeps_the_old_epoch_and_can_retry() {
         retried.baseline < first.baseline,
         "reserve the observed overhead before selecting text"
     );
-    assert!(retried.estimated > retried.baseline);
+    assert!(retried.estimated > retried.baseline.as_uncalibrated_billed());
     assert!(
-        retried.estimated <= 12_000,
+        retried.estimated.get() <= 12_000,
         "bounded auxiliary input after restart"
     );
     assert_eq!(

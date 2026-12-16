@@ -4,9 +4,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Owns shared vocabulary that the data-model spec does not name, and the
+- Owns shared vocabulary that the data-model spec does not name, the
   `string_id!` and `validated_string!` macros
-  (`crates/verona-types/src/newtype.rs`).
+  (`crates/verona-types/src/newtype.rs`), and the token count kinds
+  `BaselineTokens` and `BilledTokens` (`crates/verona-types/src/tokens.rs`).
 - The ids of spec section 2 stay in `verona_model::id`. A spec-named type
   that moves here keeps its `verona_model` path, as #762 plans for
   `Timestamp`.
@@ -24,16 +25,20 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `$crate`). Callers never invoke `__string_newtype_common!`.
 - Keep `Eq`, `Ord` and `Hash` exact, as `Borrow<str>` requires. Offer a
   looser comparison as a named method.
-- Each `compile_fail` example in `crates/verona-types/src/newtype.rs`
-  keeps a compiling twin that differs only in its last visible line. Today
-  the fences name no error code (#729).
+- Each `compile_fail` example keeps a compiling twin that differs only in
+  its last visible line. Today the fences in
+  `crates/verona-types/src/newtype.rs` name no error code (#729).
+- Give the token count kinds no `Add`, `Sub` or `From` between them, and no
+  operation from one kind to the other beyond the conversions the crate
+  docs list.
 - Neither macro is for secrets: both derive `Debug` and display the value.
   A secret type here shows its value through neither `Debug` nor
   `Display` (#755).
 
 ## Tests
 
-- Unit tests and doctests: `crates/verona-types/src/newtype.rs`.
+- Unit tests and doctests: `crates/verona-types/src/newtype.rs` and
+  `crates/verona-types/src/tokens.rs`.
 - `cargo test -p verona-types`
 - `cargo clippy -p verona-types --all-targets -- -D warnings`
 - After a macro change, `just protocol-bindings` must leave no diff.

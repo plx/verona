@@ -26,10 +26,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   stay bound to one project and session.
 - `Spiller` and the archive tools block on the object store and SQLite:
   call them from `spawn_blocking`, as `archive_search` does.
-- `Accountant` and `PathAccount` count baseline tokens; a new caller says
-  which kind it needs. Today nothing outside
-  `crates/verona-context/src/accounting.rs` uses them, and `verona-core`
-  counts requests with its own `RequestCosts` (#773).
+- `Accountant` and `PathAccount` count `BaselineTokens`. Their `headroom`,
+  `measure` and `TokenCosts` are uncalibrated; a caller with an
+  `InputEstimate` converts with `at_baseline` instead. `verona-core` counts
+  requests with its own `RequestCosts`, not with these.
 
 ## Types
 

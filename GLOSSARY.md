@@ -238,22 +238,37 @@ The spec defines these. Their ids are in `verona_model::id`.
 
 ### Tokens
 
-- **Baseline tokens**: an offline count from a `TokenEstimator`
-  (`crates/verona-tokens/src/estimator.rs`), such as `InputEstimate.baseline`
-  (`crates/verona-tokens/src/endpoint.rs`).
-- **Estimated tokens**: a baseline adjusted by the overhead observed on a
-  compatible earlier request, `InputEstimate.estimated`. It predicts what the
-  provider will bill, so it is already in billed units.
-  `InputEstimate::at_baseline` applies the same adjustment to another baseline
-  count.
-- **Billed tokens**: what the provider reports, `Usage`
-  (`crates/verona-provider/src/event.rs`). A count the provider did not
-  report is `None`, not zero.
-- A baseline count is in baseline units. An estimate, a usage count and a
-  budget are in billed units. Never compare a baseline count with a billed
-  count without converting it with `at_baseline`. PR #518 fixed two bugs of
-  this kind. All are `u64` today; #773 adds `BaselineTokens` and
-  `BilledTokens`.
+- **Baseline tokens**: `BaselineTokens` (`crates/verona-types/src/tokens.rs`),
+  what a `verona-tokens` estimator gives for Verona's view of a request,
+  offline and before calibration: `TokenEstimate.tokens`
+  (`crates/verona-tokens/src/estimator.rs`), `InputEstimate.baseline`
+  (`crates/verona-tokens/src/endpoint.rs`), the counts of `RequestCosts`
+  (`crates/verona-core/src/prepare.rs`) and `PathAccount`
+  (`crates/verona-context/src/accounting.rs`), and the budget of
+  `fit_to_budget`.
+- **Billed tokens**: `BilledTokens` (`crates/verona-types/src/tokens.rs`), in
+  the provider's own units: what it reports in usage, what it bills, and what
+  its limits are stated in, such as the catalog's `context_window` and
+  `output_limit` and the pressure thresholds built from them. A count the
+  provider did not report is `None`, not zero.
+- **Estimated tokens**: `InputEstimate.estimated`, a billed count. It
+  predicts what the provider will bill: the baseline plus the overhead
+  observed on a compatible earlier request, which is that request's reported
+  input less its baseline. The overhead is additive, and
+  `InputEstimate::at_baseline` applies it to another whole request.
+- Neither kind compares, adds or subtracts with the other. Convert with
+  `InputEstimate::at_baseline` for a whole request,
+  `BaselineTokens::as_uncalibrated_billed` for a whole request with no prior
+  observation, and `BaselineTokens::as_marginal_billed` or
+  `BilledTokens::as_marginal_baseline` for a difference, such as one added
+  item or the room left under a budget. PR #518 fixed two bugs that mixed
+  the kinds; with the types, both fail to compile.
+- Still integers until #773's later slices: the request caps
+  (`OutputLimits.max_output_tokens`, `ReasoningControls.budget_tokens`), the
+  catalog limits, `Usage` and `Quota.tokens`. `verona-model`'s `TokenCosts`,
+  `Measurement`, `PressureThresholds` and `TransitionCost.tokens_billed_again`
+  stay `u64`, because spec 10.1 and 17 give them as numbers and do not say
+  which kind they hold; `verona-core` converts with `get()`.
 
 ### Bytes, characters and lines
 
@@ -747,6 +762,8 @@ by line, so every row keeps this format:
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
 | Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
+| Baseline token count, from an offline estimator before calibration | `BaselineTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |
+| Billed token count, in the provider's units: usage, bills and limits | `BilledTokens` | `crates/verona-types/src/tokens.rs` |  | a decimal number |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
 | Reasoning effort level in a canonical request | `ReasoningEffort` | `crates/verona-provider/src/request.rs` |  | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | #777 |
 | Reasoning effort level in role preferences, a second enum with the same seven levels | `Effort` | `crates/verona-roles/src/prefs.rs` | `crates/verona-protocol/src/command.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | #777 |
