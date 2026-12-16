@@ -29,3 +29,4 @@
 | [Data model specification](spec/data-model.md) | Journal facts, context, scopes, invocations and immutable objects | [Session data model](https://github.com/plx/verona/issues/5) |
 | [Workspace references](workspace-references.md) | Attach file evidence to a checkpoint and report drift during rewind | [Session data model](https://github.com/plx/verona/issues/5) |
 | [Glossary](../GLOSSARY.md) | One name and one type for each concept, and the issues that will change them | [House in order](https://github.com/plx/verona/issues/715) |
+| [Review checklist](../REVIEW.md) | What every reviewer checks on every pull request, and each crate's own risks | [House in order](https://github.com/plx/verona/issues/715) |
