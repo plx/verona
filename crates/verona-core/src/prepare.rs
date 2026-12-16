@@ -737,9 +737,8 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 /// [`MEDIA_TOKENS`]. Provider-bound blocks are counted even on copies, where
 /// the adapter will omit them, so the estimate errs high.
 ///
-/// Unlike `verona_context::accounting::PathAccount`, which counts content
-/// objects, this counts the built request, so scope results and
-/// capabilities are charged as they are materialized.
+/// It counts the built request rather than the stored content objects, so
+/// scope results and capabilities are charged as they are materialized.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestCosts {
     entries: BTreeMap<EntryId, u64>,
