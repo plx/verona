@@ -67,7 +67,7 @@ fn cases() -> Vec<(DecisionState, Vec<DecisionQuestion>)> {
 #[ignore = "requires explicit live Snap authorization, a stop time and a new output directory"]
 #[expect(
     clippy::disallowed_methods,
-    reason = "a live capture must stop before its real stop time"
+    reason = "a live capture reads its stop time and output directory from the environment, and must stop before that real time"
 )]
 async fn capture_snap_contract() {
     use std::time::{SystemTime, UNIX_EPOCH};

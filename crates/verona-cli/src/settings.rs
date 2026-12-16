@@ -127,6 +127,10 @@ pub(crate) fn loader(
 }
 
 /// Home base supplied to the runtime permission matcher and its validator.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#752 returns the home that verona-config resolves"
+)]
 pub(crate) fn permission_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }

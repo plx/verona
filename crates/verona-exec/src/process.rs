@@ -100,6 +100,13 @@ impl Shell {
     /// The platform's standard shell: `/bin/sh -c` on Unix, and on Windows
     /// the program in `COMSPEC` (or `cmd.exe`) with `/C`.
     #[must_use]
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::disallowed_methods,
+            reason = "#752 decides: Windows names its system shell in COMSPEC"
+        )
+    )]
     pub fn system() -> Self {
         #[cfg(windows)]
         {

@@ -1,6 +1,11 @@
 //! Full-engine scripted scenarios (#119). Each runs through the normal
 //! loop, checks its effects, and reopens the journal and objects from disk.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "VERONA_SIM_SEED replays one interleaving seed"
+)]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

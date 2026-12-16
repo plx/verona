@@ -1,4 +1,10 @@
 //! Stdio integration with an independent peer and a real language server (#148).
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests start a Python peer and clangd as language servers"
+)]
+
 use std::time::Duration;
 
 use lsp_types::{

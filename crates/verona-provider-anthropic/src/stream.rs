@@ -1276,6 +1276,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "UPDATE_GOLDEN rewrites the golden files"
+    )]
     fn fixtures_decode_to_golden_events() {
         let update = std::env::var_os("UPDATE_GOLDEN").is_some();
         for name in fixture_names() {

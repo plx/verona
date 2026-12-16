@@ -404,6 +404,10 @@ impl Recorded {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#752 takes the log filter from verona-telemetry, the one reader of the log variables"
+)]
 fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
     let format = match args.log_format {
         args::LogFormat::Text => LogFormat::Human,

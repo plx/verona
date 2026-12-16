@@ -1,5 +1,10 @@
 //! Compare Git summaries with real fixture repositories (#191).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests build fixture repositories with the git command"
+)]
+
 use std::{
     fs,
     path::Path,

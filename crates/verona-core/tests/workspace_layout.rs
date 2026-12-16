@@ -9,6 +9,11 @@
 //! - `verona-cli` is the only binary crate, and its binary is named `verona`.
 //! - Every crate opts into the workspace lints.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run cargo metadata with the CARGO that runs them"
+)]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;

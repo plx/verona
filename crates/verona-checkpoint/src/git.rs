@@ -162,6 +162,10 @@ pub(crate) fn open_for_status(directory: &Path) -> Result<gix::Repository> {
 
 /// Never inherit a caller's `GIT_DIR`, `GIT_OBJECT_DIRECTORY`,
 /// `GIT_INDEX_FILE`, alternate object databases or command-line config.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#751 starts Git through the shared process-tree primitive"
+)]
 pub(crate) fn command(cwd: &Path) -> Command {
     // Clearing and restoring PATH with a bare executable makes Rust fall
     // back to fork. A macOS system callback can abort that child before
@@ -176,6 +180,10 @@ pub(crate) fn command(cwd: &Path) -> Command {
     #[cfg(not(target_os = "macos"))]
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd).env_clear();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "copies named parent variables into Git's cleared environment, which Verona does not interpret"
+    )]
     for key in ["PATH", "HOME", "XDG_CONFIG_HOME", "SystemRoot"] {
         if let Some(value) = env::var_os(key) {
             cmd.env(key, value);

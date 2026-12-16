@@ -25,6 +25,10 @@ pub(crate) const SUPPORTED: [&str; 3] = [
     gemini::PROVIDER,
 ];
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#752 reads the base URLs from verona-config's environment snapshot"
+)]
 pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
     match provider {
         "anthropic" => {

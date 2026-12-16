@@ -641,6 +641,10 @@ impl Mode {
     ///
     /// [`CassetteError::RecordingInCi`] when recording is asked for and
     /// [`CI_ENV`] is set.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test harness's switches: VERONA_RECORD asks to record and CI forbids it"
+    )]
     pub fn from_env() -> Result<Self, CassetteError> {
         Self::resolve(
             std::env::var(RECORD_ENV).ok().as_deref(),
@@ -1288,6 +1292,10 @@ impl CassetteSession {
     /// set, the errors of [`Cassette::load`] when replaying, and
     /// [`CassetteError::Server`] or [`CassetteError::Client`] if the server
     /// or client cannot start.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test harness refuses to record when CI is set"
+    )]
     pub async fn start_with_mode(
         mode: Mode,
         path: impl AsRef<Path>,

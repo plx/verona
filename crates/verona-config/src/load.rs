@@ -296,6 +296,10 @@ impl Loader {
     /// Adds this process's environment. Variables whose name or value is not
     /// Unicode are skipped.
     #[must_use]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "verona-config owns the VERONA_* configuration layer"
+    )]
     pub fn process_env(self) -> Self {
         let vars = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));

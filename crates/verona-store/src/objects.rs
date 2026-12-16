@@ -900,6 +900,10 @@ mod tests {
         clippy::exit,
         reason = "the test reruns itself as a child process that exits to simulate a crash"
     )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself as a child process and passes it the store root and phase in its environment"
+    )]
     fn interrupted_large_write_can_be_reopened_and_retried() {
         use std::process::{Command, exit};
 

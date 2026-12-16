@@ -46,6 +46,10 @@ pub(super) struct Connection {
 }
 
 impl ClientTransport {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#750 spawns stdio servers through verona-exec"
+    )]
     fn new(
         endpoint: &Endpoint,
         child_env: &std::collections::BTreeMap<String, String>,
