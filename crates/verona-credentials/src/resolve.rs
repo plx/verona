@@ -28,13 +28,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::hash::BuildHasher;
-use std::io::{self, Read};
-use std::os::unix::process::CommandExt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use secrecy::ExposeSecret;
 use secrecy::zeroize::Zeroize;
@@ -577,6 +574,10 @@ fn non_blank(mut raw: String) -> Option<ApiKey> {
 }
 
 /// Runs a helper and returns its standard output.
+///
+/// The helper runs in a process tree of its own (see [`verona_process::run`]):
+/// when it exits or `timeout` passes, every process it started that is still
+/// in the tree is killed.
 fn run_helper(
     provider: &str,
     program: &str,
@@ -589,68 +590,40 @@ fn run_helper(
         program: program.to_owned(),
         source,
     };
-    let deadline = Instant::now() + timeout;
 
     let mut cmd = Command::new(program);
     environment.scrub(&mut cmd);
-    let mut child = cmd
-        .args(args)
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        // Its own process group, so a timeout can kill anything it started.
-        .process_group(0)
-        .spawn()
-        .map_err(io_err)?;
+        .stderr(Stdio::null());
 
-    // Read stdout on a thread so a helper that fills the pipe cannot block
-    // the wait, and so the read itself is bounded by the deadline.
-    let (tx, rx) = mpsc::channel();
-    if let Some(mut stdout) = child.stdout.take() {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let result = stdout.read_to_end(&mut buf).map(|_| buf);
-            let _ = tx.send(result);
-        });
-    }
-
-    let timed_out = || CredentialError::HelperTimeout {
-        provider: provider.to_owned(),
-        program: program.to_owned(),
-        timeout,
-    };
-
-    let output = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(result) => result.map_err(io_err)?,
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            kill(&mut child);
-            return Err(timed_out());
+    let output = match verona_process::run(cmd, Some(timeout)) {
+        Ok(output) => output,
+        Err(verona_process::RunError::Spawn(source) | verona_process::RunError::Io(source)) => {
+            return Err(io_err(source));
         }
-        Err(mpsc::RecvTimeoutError::Disconnected) => Vec::new(),
-    };
-
-    let status = loop {
-        match child.try_wait().map_err(io_err)? {
-            Some(status) => break status,
-            None if Instant::now() >= deadline => {
-                kill(&mut child);
-                return Err(timed_out());
-            }
-            None => thread::sleep(Duration::from_millis(5)),
+        Err(verona_process::RunError::TimedOut { mut output, .. }) => {
+            output.stdout.zeroize();
+            return Err(CredentialError::HelperTimeout {
+                provider: provider.to_owned(),
+                program: program.to_owned(),
+                timeout,
+            });
         }
     };
 
-    if !status.success() {
-        let mut output = output;
-        output.zeroize();
+    if !output.status.success() {
+        let mut stdout = output.stdout;
+        stdout.zeroize();
         return Err(CredentialError::HelperFailed {
             provider: provider.to_owned(),
             program: program.to_owned(),
-            status: status.to_string(),
+            status: output.status.to_string(),
         });
     }
 
-    String::from_utf8(output).map_err(|err| {
+    String::from_utf8(output.stdout).map_err(|err| {
         let mut bytes = err.into_bytes();
         bytes.zeroize();
         CredentialError::HelperOutput {
@@ -660,23 +633,12 @@ fn run_helper(
     })
 }
 
-/// Kills the helper's whole process group, then the helper itself in case
-/// the group kill could not run, and reaps it.
-fn kill(child: &mut std::process::Child) {
-    let _ = Command::new("kill")
-        .args(["-s", "KILL", "--", &format!("-{}", child.id())])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::Instant;
 
     type Env = BTreeMap<String, String>;
 
@@ -1045,6 +1007,59 @@ mod tests {
         ));
         thread::sleep(Duration::from_millis(2000));
         assert!(!marker.exists(), "grandchild outlived the timeout");
+    }
+
+    /// Whether `pid` has exited. A zombie counts: it has exited, but whoever
+    /// adopted it has not reaped it yet.
+    fn exited(pid: &str) -> bool {
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .expect("run ps");
+        let state = String::from_utf8_lossy(&state.stdout);
+        state.trim().is_empty() || state.trim_start().starts_with('Z')
+    }
+
+    #[test]
+    fn helper_timeout_leaves_no_grandchild_running() {
+        let dir =
+            std::env::temp_dir().join(format!("verona-credentials-sleeper-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let pid_file = dir.join("grandchild");
+        // The grandchild records its process ID and outlives the timeout by
+        // far, and the helper itself sleeps past the timeout too.
+        let script = format!(
+            r#"sh -c 'echo $$ > "{}.tmp"; mv "{}.tmp" "{}"; exec sleep 30' & sleep 30"#,
+            pid_file.display(),
+            pid_file.display(),
+            pid_file.display(),
+        );
+        let settings = ProviderCredentials {
+            helper: Some(sh(&script)),
+            helper_timeout_secs: Some(1),
+            ..ProviderCredentials::default()
+        };
+        let resolver = CredentialResolver::with_env(config("anthropic", settings), env(&[]));
+        let started = Instant::now();
+        let err = resolver.resolve("anthropic").expect_err("times out");
+        assert!(
+            matches!(err, CredentialError::HelperTimeout { .. }),
+            "{err}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        let pid = std::fs::read_to_string(&pid_file).expect("the grandchild started");
+        let pid = pid.trim();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !exited(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "grandchild {pid} outlived the timeout"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

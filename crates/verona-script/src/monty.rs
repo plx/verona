@@ -16,8 +16,9 @@ use std::{
     collections::VecDeque,
     fmt,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::Arc,
+    time::Duration,
 };
 
 use monty_types::MONTY_VERSION;
@@ -30,6 +31,9 @@ use crate::{
 };
 
 type Result<T> = std::result::Result<T, RuntimeError>;
+
+/// How long [`MontyRuntime::new`] waits for the worker to print its version.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Host binding for the official Monty worker. No worker is started at
 /// application startup or while a script waits for host replies.
@@ -55,9 +59,14 @@ impl MontyRuntime {
     /// requires the same key. The MAC authenticates bytes but does not hide
     /// their contents, grant permission or detect repeated restoration.
     ///
+    /// The check runs the worker with `--version` and an empty environment,
+    /// in a process tree of its own. A worker that has not exited after 10
+    /// seconds is killed, together with anything it started, and the check
+    /// fails.
+    ///
     /// # Errors
-    /// Returns a script configuration error for a missing, relative or
-    /// incompatible worker.
+    /// Returns a script configuration error for a missing, relative,
+    /// incompatible or unresponsive worker.
     pub fn new(executable: impl AsRef<Path>, key: [u8; 32]) -> Result<Self> {
         let path = executable.as_ref();
         if !path.is_absolute() {
@@ -65,16 +74,7 @@ impl MontyRuntime {
                 "provide an absolute Monty worker path".into(),
             ));
         }
-        let version = Command::new(path)
-            .arg("--version")
-            .env_clear()
-            .output()
-            .map_err(|e| RuntimeError::Script(format!("cannot start Monty worker: {e}")))?;
-        let expected = format!("monty-runtime {MONTY_VERSION}");
-        if !version.status.success() || String::from_utf8_lossy(&version.stdout).trim() != expected
-        {
-            return Err(RuntimeError::Script(format!("install {expected}")));
-        }
+        check_version(path, VERSION_PROBE_TIMEOUT)?;
         Ok(Self {
             executable: path.to_owned(),
             key,
@@ -91,6 +91,31 @@ impl MontyRuntime {
         self.stubs = Some(Arc::new(stubs));
         self
     }
+}
+
+/// Check that the worker at `path` reports the pinned version within
+/// `timeout`.
+fn check_version(path: &Path, timeout: Duration) -> Result<()> {
+    let mut command = Command::new(path);
+    command
+        .arg("--version")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let version = verona_process::run(command, Some(timeout)).map_err(|error| match error {
+        verona_process::RunError::Spawn(e) | verona_process::RunError::Io(e) => {
+            RuntimeError::Script(format!("cannot start Monty worker: {e}"))
+        }
+        verona_process::RunError::TimedOut { timeout, .. } => RuntimeError::Script(format!(
+            "Monty worker did not report its version within {timeout:?}"
+        )),
+    })?;
+    let expected = format!("monty-runtime {MONTY_VERSION}");
+    if !version.status.success() || String::from_utf8_lossy(&version.stdout).trim() != expected {
+        return Err(RuntimeError::Script(format!("install {expected}")));
+    }
+    Ok(())
 }
 
 impl Runtime for MontyRuntime {

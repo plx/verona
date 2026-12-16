@@ -114,3 +114,54 @@ fn malformed_or_oversized_data_is_rejected_offline() {
             .is_err()
     );
 }
+
+/// A fake worker at an absolute path that runs `body` as a shell script.
+#[cfg(unix)]
+fn fake_worker(name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir =
+        std::env::temp_dir().join(format!("verona-script-probe-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("monty-worker");
+    // The probe clears the environment, so the script sets its own PATH.
+    std::fs::write(&path, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn the_version_probe_accepts_only_the_pinned_version() {
+    let pinned = fake_worker("pinned", &format!("echo 'monty-runtime {MONTY_VERSION}'"));
+    MontyRuntime::new(&pinned, [0; 32]).unwrap();
+    let other = fake_worker("other", "echo 'monty-runtime 0.0.0'");
+    let Err(RuntimeError::Script(message)) = MontyRuntime::new(&other, [0; 32]) else {
+        panic!("another version should be refused");
+    };
+    assert_eq!(message, format!("install monty-runtime {MONTY_VERSION}"));
+    for path in [pinned, other] {
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_version_probe_stops_a_worker_that_does_not_answer() {
+    let worker = fake_worker("silent", r#"(sleep 1; touch "$0.survived") & sleep 30"#);
+    let started = std::time::Instant::now();
+    let Err(RuntimeError::Script(message)) = check_version(&worker, Duration::from_millis(300))
+    else {
+        panic!("a silent worker should fail the probe");
+    };
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(
+        message,
+        "Monty worker did not report its version within 300ms"
+    );
+    // The worker's background job was killed with it.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!worker.with_extension("survived").exists());
+    let _ = std::fs::remove_dir_all(worker.parent().unwrap());
+}

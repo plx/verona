@@ -16,6 +16,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 verona-model = { workspace = true }
+verona-process = { workspace = true }
 verona-store = { workspace = true }
 
 [dev-dependencies]

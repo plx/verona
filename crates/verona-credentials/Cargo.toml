@@ -13,6 +13,7 @@ test-support = []
 
 [dependencies]
 verona-config = { workspace = true }
+verona-process = { workspace = true }
 blake3 = { workspace = true }
 hex = { workspace = true }
 keyring = { workspace = true }

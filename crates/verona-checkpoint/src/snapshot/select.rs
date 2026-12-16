@@ -86,7 +86,8 @@ impl GitCheckpoints {
                 .env("GIT_DIR", &self.database)
                 .env("GIT_WORK_TREE", &self.root);
         }
-        let bytes = tree::run(command.args(["ls-files", "-z"]).args(flags))?;
+        command.args(["ls-files", "-z"]).args(flags);
+        let bytes = tree::run(command)?;
         bytes
             .split(|&b| b == 0)
             .filter(|p| !p.is_empty() && !p.ends_with(b"/"))

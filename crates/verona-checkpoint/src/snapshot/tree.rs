@@ -26,8 +26,8 @@ fn private_git(database: &Path) -> Command {
     cmd
 }
 
-pub(super) fn run(cmd: &mut Command) -> Result<Vec<u8>> {
-    let output = cmd.output().context("running Git for file checkpoints")?;
+pub(super) fn run(cmd: Command) -> Result<Vec<u8>> {
+    let output = crate::git::output(cmd).context("running Git for file checkpoints")?;
     crate::git::checked_output(output, "checkpoint")
 }
 
@@ -36,7 +36,9 @@ pub(super) fn initialize(database: &Path) -> Result<()> {
         // Publish a complete bare database, even when two captures race to
         // open a project for the first time. No commit or branch is needed.
         let temp = tempfile::tempdir_in(database.parent().context("checkpoint parent")?)?;
-        run(private_git(temp.path()).args(["init", "--bare", "--template=", "--quiet"]))?;
+        let mut init = private_git(temp.path());
+        init.args(["init", "--bare", "--template=", "--quiet"]);
+        run(init)?;
         if let Err(error) = fs::rename(temp.path(), database)
             && metadata(database)?.is_none()
         {
@@ -124,13 +126,15 @@ impl GitCheckpoints {
             input.write_all(&[0])?;
         }
         input.rewind()?;
-        run(private_git(&self.database)
+        let mut update = private_git(&self.database);
+        update
             .env("GIT_INDEX_FILE", &index)
             .args(["update-index", "-z", "--index-info"])
-            .stdin(input))?;
-        let output = run(private_git(&self.database)
-            .env("GIT_INDEX_FILE", index)
-            .arg("write-tree"))?;
+            .stdin(input);
+        run(update)?;
+        let mut write = private_git(&self.database);
+        write.env("GIT_INDEX_FILE", index).arg("write-tree");
+        let output = run(write)?;
         Ok(std::str::from_utf8(&output)?
             .trim()
             .parse::<ObjectId>()?
@@ -140,7 +144,9 @@ impl GitCheckpoints {
     pub(super) fn read_tree(&self, snapshot: &Snapshot) -> Result<Files> {
         let id = ObjectId::from_hex(snapshot.tree.as_bytes())?;
         open(&self.database)?.find_tree(id)?;
-        let output = run(private_git(&self.database).args(["ls-tree", "-rz", &id.to_string()]))?;
+        let mut list = private_git(&self.database);
+        list.args(["ls-tree", "-rz", &id.to_string()]);
+        let output = run(list)?;
         let mut files = Files::new();
         for line in output.split(|&b| b == 0).filter(|s| !s.is_empty()) {
             let mut fields = line.splitn(2, |&b| b == b'\t');

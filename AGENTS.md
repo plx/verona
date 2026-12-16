@@ -76,6 +76,7 @@ tracks the build, and each task issue names the crate and files it owns.
 | `verona-tools-patch` | Patch tool. |
 | `verona-tools-web` | Web fetch and search. |
 | `verona-tools-session` | Plan, ask-user, wait. |
+| `verona-process` | Process trees: spawn, kill the tree, run to a deadline. |
 | `verona-exec` | Execution environment, process manager, shell tools. |
 | `verona-permissions` | Rules, modes, approvals, path protection, trust. |
 | `verona-sandbox` | OS sandbox and network proxy. |
