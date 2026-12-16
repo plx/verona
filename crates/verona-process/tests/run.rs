@@ -139,6 +139,80 @@ fn a_pipe_held_outside_the_tree_stops_capture_after_a_grace_period() {
 }
 
 #[test]
+fn a_process_outside_the_tree_cannot_keep_filling_the_capture() {
+    if Command::new("perl").arg("-v").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let closed = dir.path().join("closed");
+    // The escaped process writes to stdout, about 500 bytes a millisecond,
+    // until a write fails. Then it records how many bytes got through. It
+    // gives up after 10 seconds without recording anything.
+    let mut command = sh(r#"
+        perl -e '
+            use POSIX;
+            setsid();
+            $SIG{PIPE} = "IGNORE";
+            open(my $f, ">", $ENV{READY}); close($f);
+            my ($written, $end) = (0, time + 10);
+            while (time < $end) {
+                my $n = syswrite(STDOUT, "x" x 512);
+                if (!defined $n) {
+                    open(my $g, ">", "$ENV{CLOSED}.tmp"); print $g $written; close($g);
+                    rename("$ENV{CLOSED}.tmp", $ENV{CLOSED});
+                    exit 0;
+                }
+                $written += $n;
+                select(undef, undef, undef, 0.001);
+            }
+        ' &
+        while [ ! -e "$READY" ]; do sleep 0.01; done
+        echo started
+    "#);
+    command
+        .env("READY", dir.path().join("ready"))
+        .env("CLOSED", &closed);
+    let started = Instant::now();
+    let output = run(command, None).expect("run");
+    let elapsed = started.elapsed();
+    assert!(output.status.success());
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+    // The shell's line and the escaped process's bytes, in some order.
+    let mut stdout = output.stdout;
+    let at = stdout
+        .windows(8)
+        .position(|line| line == b"started\n")
+        .expect("the shell's line");
+    stdout.drain(at..at + 8);
+    assert!(stdout.iter().all(|&byte| byte == b'x'));
+    let captured = stdout.len();
+
+    // Once the grace period is over, capture closes the pipe instead of
+    // reading it into a buffer that no one returns, so the writes fail.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let written = loop {
+        if let Ok(text) = std::fs::read_to_string(&closed) {
+            break text.trim().parse::<usize>().expect("byte count");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "capture kept reading a pipe held outside the tree"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    // What got through but was not returned is at most what the pipe holds
+    // and one more read, not what the process could write in 10 seconds.
+    assert!(
+        written >= captured,
+        "{written} written, {captured} captured"
+    );
+    assert!(
+        written - captured < 1 << 20,
+        "{written} written, {captured} captured"
+    );
+}
+
+#[test]
 fn the_command_leads_a_process_group_in_the_harness_session() {
     use rustix::process::{Pid, getpgid, getsid};
 

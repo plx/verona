@@ -96,7 +96,9 @@ impl std::error::Error for RunError {
 /// left in the tree is killed, so a background job does not outlive the
 /// command, and the main process is reaped. Output is then read until the
 /// pipes close, or for at most 500 ms more if a process that left the tree
-/// still holds them. With a timeout the main process is checked every few
+/// still holds them. After that, capture stops: what such a process writes
+/// next is dropped and the read end of the pipe is closed, so its later
+/// writes fail. With a timeout the main process is checked every few
 /// milliseconds; without one this waits for it without polling.
 ///
 /// # Errors
@@ -187,18 +189,24 @@ fn main_process(mut child: &mut dyn ChildWrapper) -> &mut dyn ChildWrapper {
     }
 }
 
-/// One output pipe, read to its end on a thread of its own.
+/// One output pipe, read on a thread of its own until it closes or the
+/// capture ends.
 ///
 /// The bytes go into a shared buffer, so that what has been read can still
-/// be returned if the pipe stays open after the tree has ended.
+/// be returned if the pipe stays open after the tree has ended. Taking the
+/// buffer, or dropping the capture, ends it: the thread appends nothing more
+/// and returns at its next read, which closes its end of the pipe. A process
+/// that left the tree and keeps writing therefore cannot grow the buffer,
+/// and its later writes fail.
 struct Capture {
-    buffer: Arc<Mutex<Vec<u8>>>,
+    /// What the pipe has delivered so far, or `None` once the capture ended.
+    buffer: Arc<Mutex<Option<Vec<u8>>>>,
     done: mpsc::Receiver<io::Result<()>>,
 }
 
 impl Capture {
     fn start(mut pipe: impl Read + Send + 'static) -> io::Result<Self> {
-        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let buffer = Arc::new(Mutex::new(Some(Vec::new())));
         let (sender, done) = mpsc::channel();
         let shared = Arc::clone(&buffer);
         thread::Builder::new()
@@ -215,33 +223,53 @@ impl Capture {
         let Some(capture) = capture else {
             return Ok(Vec::new());
         };
-        // A timeout leaves the thread reading until the last holder of the
-        // pipe closes it. A disconnect means the thread ended without
-        // reporting, which `read_into` does not do.
+        // A timeout means that a process outside the tree still holds the
+        // pipe. Taking the buffer ends the capture, so the thread stops
+        // appending and lets go of the pipe at its next read. A disconnect
+        // means the thread ended without reporting, which `read_into` does
+        // not do.
         if let Ok(Err(error)) = capture
             .done
             .recv_timeout(until.saturating_duration_since(Instant::now()))
         {
             return Err(error);
         }
-        let mut buffer = capture
-            .buffer
+        Ok(capture.take())
+    }
+
+    /// End the capture and return what it read.
+    fn take(&self) -> Vec<u8> {
+        self.buffer
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Ok(std::mem::take(&mut *buffer))
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .unwrap_or_default()
     }
 }
 
-/// Append everything `pipe` delivers to `buffer`, until it closes.
-fn read_into(pipe: &mut impl Read, buffer: &Mutex<Vec<u8>>) -> io::Result<()> {
+impl Drop for Capture {
+    // Ends a capture that `finish` did not, for example when waiting for the
+    // command failed, so the thread does not keep filling a buffer that no
+    // one will read.
+    fn drop(&mut self) {
+        drop(self.take());
+    }
+}
+
+/// Append what `pipe` delivers to `buffer` until the pipe closes or the
+/// capture ends, when `buffer` holds `None`.
+fn read_into(pipe: &mut impl Read, buffer: &Mutex<Option<Vec<u8>>>) -> io::Result<()> {
     let mut chunk = [0; 8192];
     loop {
         match pipe.read(&mut chunk) {
             Ok(0) => return Ok(()),
-            Ok(read) => buffer
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend_from_slice(&chunk[..read]),
+            Ok(read) => {
+                let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(buffer) = buffer.as_mut() else {
+                    return Ok(());
+                };
+                buffer.extend_from_slice(&chunk[..read]);
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
