@@ -24,7 +24,7 @@ to `verona-types`.
 - `Borrow<str>` is sound only while `Eq`, `Ord` and `Hash` compare the inner
   string exactly, as the derives do. A type that compares text loosely, such as
   without case, keeps exact `Eq` and `Hash` and offers the loose comparison as
-  a named method, as #772 plans for `MediaType`. ([crate docs](src/lib.rs))
+  a named method, as `MediaType::is` does. ([crate docs](src/lib.rs))
 - Macro bodies name every path absolutely (`::core`, `::std`, `::serde`,
   `$crate`), so they expand in any crate whatever it imports. A calling
   crate needs only a `serde` dependency. Callers use the two public

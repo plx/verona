@@ -23,6 +23,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::MediaType;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BODY: usize = 1024 * 1024;
@@ -125,14 +126,16 @@ impl WebFetch {
         {
             return Err(too_large());
         }
+        // Compare the type and subtype ignoring case and parameters. A
+        // missing or invalid Content-Type matches none of them.
         let media = headers
             .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(';').next())
-            .unwrap_or_default()
-            .trim()
+            .and_then(|v| MediaType::new(v.to_str().ok()?).ok());
+        let essence = media
+            .as_ref()
+            .map_or("", MediaType::essence)
             .to_ascii_lowercase();
-        let html = match media.as_str() {
+        let html = match essence.as_str() {
             "text/html" | "application/xhtml+xml" => true,
             "text/plain" | "text/markdown" => false,
             _ => {

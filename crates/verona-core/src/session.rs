@@ -54,8 +54,9 @@ use verona_model::state::SessionState;
 use verona_model::transition::{Append, NewEntry, TransitionError, append};
 use verona_protocol::command::CommandId as ClientCommandId;
 use verona_store::journal::{Journal, JournalError, UnixMillis};
-use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
+use verona_store::objects::{Digest, ObjectError, ObjectStore};
 use verona_telemetry::export::{Batch, Writer};
+use verona_types::MediaType;
 
 use crate::prepare::RequestPreamble;
 

@@ -21,7 +21,8 @@ use verona_model::{
     scope::{ClosureDisposition, Declaration},
     transition::{Append, ContextTransition, NewEntry, append},
 };
-use verona_store::{catalog::ModelIndexer, layout::ProjectStore, objects::MediaType};
+use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
+use verona_types::MediaType;
 
 use super::{Fixture, NoProtocolGroups, accepted, enter, finish, outcome, scope};
 

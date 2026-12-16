@@ -324,10 +324,10 @@ mod tests {
     use super::*;
     use crate::{
         catalog::ModelIndexer,
-        objects::MediaType,
         projections::{Projections, open_read_only},
         schema::StoreOptions,
     };
+    use verona_types::MediaType;
 
     struct Projects(PathBuf);
 

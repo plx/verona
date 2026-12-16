@@ -3,8 +3,9 @@
 use super::{Session, SessionError};
 use serde::Deserialize;
 use verona_model::operation::OperationSettled;
-use verona_store::objects::{Digest, MediaType};
+use verona_store::objects::Digest;
 use verona_tools_session::plan::Plan;
+use verona_types::MediaType;
 
 #[derive(Deserialize)]
 struct RecordedPlan {

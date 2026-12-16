@@ -56,9 +56,10 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use verona_store::objects::{Digest, MediaType, ObjectError, ObjectStore};
+use verona_store::objects::{Digest, ObjectError, ObjectStore};
 use verona_tokens::estimator::{TokenEstimator, fit_to_budget};
 use verona_tools::result::{ToolContent, ToolResult};
+use verona_types::MediaType;
 
 /// When a tool's text output is truncated, and how the kept part is split.
 ///

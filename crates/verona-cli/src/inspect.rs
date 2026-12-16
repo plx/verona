@@ -32,11 +32,12 @@ use verona_provider::adapter::SourceMap;
 use verona_store::{
     catalog::Catalog,
     layout::{CATALOG_FILE, OBJECTS_DIR, session_file},
-    objects::{Digest, FsObjectStore, MediaType, Object},
+    objects::{Digest, FsObjectStore, Object},
     projections::{ProjectionError, Projections, open_read_only, session_events},
     schema::StoreOptions,
 };
 use verona_tokens::estimator::{EstimatorRegistry, TokenEstimator};
+use verona_types::MediaType;
 
 /// Arguments shared by the inspector's views.
 #[derive(Debug, Args)]

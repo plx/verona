@@ -7,6 +7,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns shared vocabulary that the data-model spec does not name, and the
   `string_id!` and `validated_string!` macros
   (`crates/verona-types/src/newtype.rs`).
+- Owns `MediaType` (`crates/verona-types/src/media_type.rs`).
 - The ids of spec section 2 stay in `verona_model::id`. A spec-named type
   that moves here keeps its `verona_model` path, as #762 plans for
   `Timestamp`.
@@ -24,6 +25,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `$crate`). Callers never invoke `__string_newtype_common!`.
 - Keep `Eq`, `Ord` and `Hash` exact, as `Borrow<str>` requires. Offer a
   looser comparison as a named method.
+- Never tighten `MediaType::new`: the object store validates stored
+  headers and bundle imports with it, so stored data must keep passing.
 - Each `compile_fail` example in `crates/verona-types/src/newtype.rs`
   keeps a compiling twin that differs only in its last visible line. Today
   the fences name no error code (#729).
@@ -33,7 +36,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Tests
 
-- Unit tests and doctests: `crates/verona-types/src/newtype.rs`.
+- Unit tests and doctests: `crates/verona-types/src/newtype.rs` and
+  `crates/verona-types/src/media_type.rs`.
 - `cargo test -p verona-types`
 - `cargo clippy -p verona-types --all-targets -- -D warnings`
 - After a macro change, `just protocol-bindings` must leave no diff.

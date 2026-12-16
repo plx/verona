@@ -56,5 +56,14 @@
 //! A type that holds a secret never derives `Debug`, and implements neither
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value.
+//!
+//! # Types
+//!
+//! - [`MediaType`], the media type of some bytes, such as `image/png`. It
+//!   keeps its text as given and compares exactly, and [`MediaType::is`]
+//!   compares the type and subtype ignoring case and parameters.
 
+mod media_type;
 mod newtype;
+
+pub use media_type::{InvalidMediaType, MediaType};

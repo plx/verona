@@ -441,7 +441,8 @@ mod tests {
     use super::*;
     use crate::catalog::{CatalogFact, IndexError, LinkKind, SessionLink};
     use crate::journal::UnixMillis;
-    use crate::objects::{MediaType, ObjectStore};
+    use crate::objects::ObjectStore;
+    use verona_types::MediaType;
 
     /// A directory under the system temp dir, removed on drop.
     struct TempDir(PathBuf);

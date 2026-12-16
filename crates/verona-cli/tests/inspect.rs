@@ -32,11 +32,10 @@ use verona_model::{
     transition::{self, Enter, Finish, LifecycleDecision},
 };
 use verona_provider::adapter::Credentials;
-use verona_store::{
-    catalog::ModelIndexer, journal::Journal, layout::ProjectStore, objects::MediaType,
-};
+use verona_store::{catalog::ModelIndexer, journal::Journal, layout::ProjectStore};
 use verona_testkit::scripted::{Script, ScriptedProvider, Turn};
 use verona_tools::registry::ToolRegistry;
+use verona_types::MediaType;
 
 struct Fixture(PathBuf);
 

@@ -371,7 +371,7 @@ impl Evidence<'_> {
             goal_authority: ActorRef::Harness,
             declared: Declaration::Upfront,
             revises: None,
-            template_ref: Some(s.put(&verona_store::objects::MediaType::JSON, CHECK_TEMPLATE)?),
+            template_ref: Some(s.put(&verona_types::MediaType::JSON, CHECK_TEMPLATE)?),
             defined_by: self.at,
         });
         let attempt = s.next_id();

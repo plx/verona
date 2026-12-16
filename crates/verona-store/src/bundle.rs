@@ -10,7 +10,7 @@ mod tests;
 use crate::{
     journal::{Journal, JournalError},
     layout::ProjectStore,
-    objects::{Digest, FsObjectStore, MediaType, Object, ObjectError, ObjectStore},
+    objects::{Digest, FsObjectStore, Object, ObjectError, ObjectStore},
     projections::{ProjectionError, Projector},
     sessions::SessionError,
 };
@@ -25,6 +25,7 @@ use verona_model::{
     id::{EventId, ObjectRef, Seq, SessionId},
     state::SessionState,
 };
+use verona_types::MediaType;
 
 const VERSION: u32 = 1;
 

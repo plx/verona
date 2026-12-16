@@ -20,7 +20,7 @@ use verona_model::{
     transition::TransitionError,
     workspace::{Tracker, WorkspaceCheckpoint, WorkspaceRef, WorkspaceRefRecorded},
 };
-use verona_store::objects::MediaType;
+use verona_types::MediaType;
 
 use crate::{
     scope_tools::materialize::StoreMaterializer,

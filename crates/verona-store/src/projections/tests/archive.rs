@@ -18,12 +18,14 @@ use verona_model::{
     session::{ProjectBasis, SessionProjectAssigned},
 };
 
+use verona_types::MediaType;
+
 use super::{Builder, TempDir};
 use crate::{
     catalog::ModelIndexer,
     journal::Journal,
     layout::ProjectStore,
-    objects::{MediaType, ObjectStore},
+    objects::ObjectStore,
     projections::{Projector, open_read_only},
     schema::StoreOptions,
     search::{ArchiveQuery, ArchiveResults},
@@ -198,6 +200,36 @@ fn project_and_session_filters_use_identity_and_preserve_global_limit() {
             .unwrap()
             .hits,
         Vec::new()
+    );
+}
+
+#[test]
+fn note_text_is_found_whatever_the_case_or_parameters_of_its_media_type() {
+    let dir = TempDir::new();
+    let store = open(&dir);
+    let mut b = Builder::new();
+    for (media_type, text) in [
+        ("Text/Markdown; charset=UTF-8", "Markdown pumice"),
+        ("Application/JSON ; v=1", r#""Plain json granite""#),
+        ("application/LD+JSON", r#""Suffixed json basalt""#),
+        ("image/png", "Binary obsidian"),
+    ] {
+        let media_type = MediaType::new(media_type).unwrap();
+        note(&mut b, put(&store, &media_type, text.as_bytes()), None);
+    }
+    Projector::new()
+        .append_events(&store, &b.session, Seq::ZERO, &b.events)
+        .unwrap();
+    for word in ["pumice", "granite", "basalt"] {
+        assert_eq!(
+            kinds(&store.search(&ArchiveQuery::new(word)).unwrap()),
+            ["note"],
+            "{word}"
+        );
+    }
+    assert_eq!(
+        kinds(&store.search(&ArchiveQuery::new("obsidian")).unwrap()),
+        Vec::<&str>::new()
     );
 }
 

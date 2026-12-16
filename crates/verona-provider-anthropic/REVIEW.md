@@ -21,9 +21,10 @@ Messages lowerer and stream decoder, which Bedrock and Vertex also use.
   `crates/verona-catalog/src/anthropic.rs` does. Today `ModelRules::for_model`
   (`src/lower.rs`), the default effort in `src/cache.rs` and the effort cap in
   `src/lower/reasoning.rs` match model ids and cover different models (#778).
-- Media types are compared without regard to case or parameters. Today
-  `src/lower/media.rs` compares exact strings, so a tool image typed
-  `image/PNG` makes every later request fail to lower (#772).
+- Media types are compared through `verona_types::MediaType`, without regard
+  to case or parameters, and lowering sends the API's lowercase spelling: a
+  tool image typed `image/PNG` lowers as `image/png`. A recorded type that
+  does not validate matches nothing.
 - Unknown events, blocks, deltas and fields pass through as
   `ProviderEvent::Passthrough` ("Nothing is lost" in `src/stream.rs`). The
   goldens in `tests/fixtures/stream/` change only through `UPDATE_GOLDEN=1`,

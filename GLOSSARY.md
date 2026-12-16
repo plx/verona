@@ -18,11 +18,11 @@ session model; this file points to it instead of repeating it.
 - An entry says what the code does today. Where that is not the intended
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
-- Shared vocabulary types belong in `verona-types`. It defines no vocabulary
-  types yet, only two macros: `string_id!` for a tagging name and
-  `validated_string!` for a validated string. Its crate documentation
+- Shared vocabulary types belong in `verona-types`. It defines `MediaType`
+  and two macros: `string_id!` for a tagging name and `validated_string!`
+  for a validated string. Its crate documentation
   (`crates/verona-types/src/lib.rs`) defines both shapes. The issues in the
-  Planned change column move types there.
+  Planned change column move more types there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
   `verona_model::id` and stay there.
 - When a concept is missing, and it crosses crates or shares a word with
@@ -535,9 +535,9 @@ forms, and keeps stored forms byte-identical.
 
 A crate with words of its own defines them in `crates/<crate>/GLOSSARY.md`.
 Each one links back here and does not redefine a term from this file.
-`verona-types` and `verona-syntax` have none: the first defines only the
-two macros above, and the second's few terms are defined once, in its
-module docs.
+`verona-types` and `verona-syntax` have none: the first defines the two
+macros above and types whose rows are below, and the second's few terms are
+defined once, in its module docs.
 
 - [`verona-model`](crates/verona-model/GLOSSARY.md): event forms, reducer,
   path, copy, retention and carry, scope markers, legal cut, transition
@@ -745,7 +745,7 @@ by line, so every row keeps this format:
 | Injectable clock | `Clock` | `crates/verona-core/src/session.rs` |  |  | #762 |
 | Credential secret in verona-credentials | `ApiKey` | `crates/verona-credentials/src/secret.rs` |  | never the value; `Display` prints `[REDACTED]` | #755 |
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
-| Media type | `MediaType` | `crates/verona-store/src/objects.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
+| Media type | `MediaType` | `crates/verona-types/src/media_type.rs` | `crates/verona-store/src/objects.rs` (deprecated alias, removed by #772) | `type/subtype` with optional parameters, kept as given | #772 |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
 | Reasoning effort level in a canonical request | `ReasoningEffort` | `crates/verona-provider/src/request.rs` |  | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` | #777 |

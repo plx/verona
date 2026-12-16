@@ -28,8 +28,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - Still `String`: the `provider` fields (#759), tool call ids (#764 adds
-  `ToolCallId` and `ServerToolCallId`) and `media_type` (#772 adds a
-  `MediaType` that compares case-insensitively).
+  `ToolCallId` and `ServerToolCallId`) and `media_type` (#772 makes it a
+  `verona_types::MediaType`). Compare a `media_type` by parsing it with
+  `MediaType::new` and calling `MediaType::is`.
 
 ## Tests
 

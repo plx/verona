@@ -130,6 +130,45 @@ async fn rejects_unapproved_redirects_credentials_and_unsupported_inputs() {
 }
 
 #[tokio::test]
+async fn content_types_match_ignoring_case_and_parameters() {
+    let server = MockServer::start().await;
+    let tool = web(TIMEOUT);
+    for (name, content_type, accepted) in [
+        ("plain", "Text/Plain ; charset=UTF-8", true),
+        ("xhtml", "APPLICATION/XHTML+XML", true),
+        ("bare", "plain", false),
+        ("image", "Image/PNG", false),
+    ] {
+        Mock::given(path(format!("/{name}")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw("<p>Hello reader.</p>", content_type),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = tool
+            .call(
+                &ToolContext::new(name),
+                json!({"url":format!("{}/{name}", server.uri())}),
+            )
+            .await;
+        match result {
+            Ok(page) => {
+                assert!(accepted, "{content_type} was accepted");
+                assert!(
+                    page.joined_text().contains("Hello reader."),
+                    "{content_type}"
+                );
+            }
+            Err(error) => {
+                assert!(!accepted, "{content_type} was rejected: {error}");
+                assert!(error.to_string().contains("HTML"), "{error}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn invalid_bodies_and_failed_responses_do_not_echo_page_bytes() {
     let server = MockServer::start().await;
     let tool = web(TIMEOUT);

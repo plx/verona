@@ -37,8 +37,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Adapter ids are `&str` until #785, and `WebFetch` parses `Content-Type` by
-  hand until #772. `WEB_SEARCH` is here but `WEB_FETCH` is in
+- Adapter ids are `&str` until #785. `WebFetch` reads `Content-Type` as a
+  `verona_types::MediaType`. `WEB_SEARCH` is here but `WEB_FETCH` is in
   `crates/verona-permissions/src/domain.rs` until #765.
 
 ## Tests

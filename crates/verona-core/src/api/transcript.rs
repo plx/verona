@@ -320,7 +320,7 @@ fn unknown_tool(
         let object = store.get(&Digest::from_bytes(*reference.digest()))?;
         if let Ok(result) = serde_json::from_slice::<ToolResult>(&object.bytes) {
             output(result)?
-        } else if object.meta.media_type == verona_store::objects::MediaType::TEXT_UTF8 {
+        } else if object.meta.media_type == verona_types::MediaType::TEXT_UTF8 {
             ToolOutput::text(String::from_utf8(object.bytes)?)
         } else {
             ToolOutput::text(format!(
@@ -380,7 +380,7 @@ fn scope_change(
             return Ok(None);
         };
         let object = store.get(&Digest::from_bytes(*scope.shown_goal_ref().digest()))?;
-        let goal = if object.meta.media_type == verona_store::objects::MediaType::JSON {
+        let goal = if object.meta.media_type == verona_types::MediaType::JSON {
             serde_json::from_slice(&object.bytes)?
         } else if super::model_scope_goal(state, scope)
             && let Ok(text) = serde_json::from_slice::<String>(&object.bytes)

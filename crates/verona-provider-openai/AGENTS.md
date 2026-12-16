@@ -24,8 +24,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   and `stream::MALFORMED_STREAM` are this crate's own (#748).
 - The decoder assigns block indices; never use `output_index` or
   `content_index` as one.
-- Compare media types ignoring case. Today
-  `crates/verona-provider-openai/src/lower.rs` does not (#772).
+- Compare media types through `verona_types::MediaType`, ignoring case and
+  parameters, and send the recorded text.
 - Adapter id and binding namespace are separate values. Today
   `lower::PROVIDER` is both, and `stream` keeps a private copy (#785).
 

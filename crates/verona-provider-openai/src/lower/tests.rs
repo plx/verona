@@ -348,6 +348,55 @@ fn provider_native_items_and_multimodal_tool_failures_preserve_payloads() {
 }
 
 #[test]
+fn inline_media_types_match_ignoring_case_and_parameters_and_keep_their_text() {
+    let inline = |media_type: &str| MediaSource::Base64 {
+        media_type: media_type.into(),
+        data: "AA==".into(),
+    };
+    let image = |media_type: &str| {
+        ContentBlock::Image(ImageBlock {
+            source: inline(media_type),
+        })
+    };
+    let document = |media_type: &str| {
+        ContentBlock::Document(DocumentBlock {
+            source: inline(media_type),
+            title: None,
+            context: None,
+            enable_citations: false,
+        })
+    };
+    let mut r = base();
+    r.items.push(RequestItem::new(
+        "media",
+        Item::user(vec![
+            image("Image/PNG; x=y"),
+            document("application/PDF"),
+            document("Text/Plain; charset=utf-8"),
+        ]),
+    ));
+    let (_, body) = checked(&r);
+    let content = &body["input"][0]["content"];
+    assert_eq!(content[0]["image_url"], "data:Image/PNG; x=y;base64,AA==");
+    assert_eq!(content[1]["file_data"], "data:application/PDF;base64,AA==");
+    assert_eq!(content[1]["filename"], "document.pdf");
+    assert_eq!(content[2]["filename"], "document.txt");
+
+    for block in [
+        image("png"),
+        image("text/plain"),
+        document("application/x-pdf"),
+    ] {
+        let mut r = base();
+        r.items
+            .push(RequestItem::new("media", Item::user(vec![block])));
+        assert!(
+            matches!(lower(&r), Err(Rejection::Element { at, block: Some(0), .. }) if at.as_str() == "media")
+        );
+    }
+}
+
+#[test]
 fn validation_rejects_orphan_results_control_conflicts_and_unrepresentable_content() {
     let mut r = plain();
     r.items.push(RequestItem::new(

@@ -12,9 +12,10 @@ use verona_provider::adapter::SourceMap;
 use verona_store::{
     catalog::ModelIndexer,
     layout::{OBJECTS_DIR, ProjectStore},
-    objects::{FsObjectStore, MediaType, ObjectError, ObjectStore},
+    objects::{FsObjectStore, ObjectError, ObjectStore},
     schema::StoreOptions,
 };
+use verona_types::MediaType;
 
 #[tokio::test]
 async fn prepared_input_and_dispatch_evidence_stay_separate_across_restart() {

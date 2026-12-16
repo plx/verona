@@ -34,9 +34,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `SessionId`, `EventId` and `Timestamp` from `verona-model`. Today
   `Journal` takes `session: &str` (#763), and `NewEvent` and `StoredEvent`
   carry `UnixMillis` (#762).
-- #760 replaces `Digest` with one digest type, and #772 moves `MediaType`,
-  both to `verona-types`. `SessionRecord.status` and `ArchiveHit.kind`
-  are `String` until #782.
+- Use `verona_types::MediaType`; `objects::MediaType` is a deprecated
+  alias that #772 deletes. #760 replaces `Digest` with one digest type in
+  `verona-types`. `SessionRecord.status` and `ArchiveHit.kind` are
+  `String` until #782.
 
 ## Tests
 

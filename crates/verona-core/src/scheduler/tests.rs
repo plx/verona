@@ -744,7 +744,7 @@ async fn the_model_can_page_its_spill_and_cannot_read_an_unissued_handle() {
     agent
         .session
         .put(
-            &verona_store::objects::MediaType::TEXT_UTF8,
+            &verona_types::MediaType::TEXT_UTF8,
             b"unrelated stored object",
         )
         .unwrap();
@@ -1179,7 +1179,7 @@ async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions(
     agent
         .session()
         .put(
-            &verona_store::objects::MediaType::TEXT_UTF8,
+            &verona_types::MediaType::TEXT_UTF8,
             &serde_json::to_vec(&verona_content::item::Item::text(Role::User, line)).unwrap(),
         )
         .unwrap();
