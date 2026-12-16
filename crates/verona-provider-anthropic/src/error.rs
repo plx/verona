@@ -381,8 +381,6 @@ fn raw_message(response: &HttpStatusError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use http::{HeaderMap, StatusCode};
     use serde_json::json;
 
