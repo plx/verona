@@ -153,7 +153,7 @@ pub(super) fn project(
     let command = client_id(&row);
     let at = row.event_ref();
     let seq = row.seq;
-    let time = row.recorded_at.as_millis();
+    let time = row.recorded_at;
     let attribution = row.attribution.clone().unwrap_or_default();
     let event = AnyEvent::from_raw(row)?;
     state.apply(&event)?;

@@ -60,6 +60,23 @@ async fn portable_backend_is_label_blind_and_failures_are_not_decisions() {
 }
 
 #[test]
+fn observation_times_keep_their_stored_numbers() {
+    let mut observation = Observation::empty("trial".into(), Status::Answered);
+    observation.started_ms = Timestamp::from_millis(1_797_072_356_308);
+    observation.ended_ms = Timestamp::from_millis(1_797_072_357_001);
+    let text = serde_json::to_string(&observation).unwrap();
+    assert!(text.contains(r#""started_ms":1797072356308,"ended_ms":1797072357001,"#));
+    let read: Observation = serde_json::from_str(&text).unwrap();
+    assert_eq!(read, observation);
+    assert_eq!(serde_json::to_string(&read).unwrap(), text);
+    let empty = serde_json::to_value(Observation::empty("trial".into(), Status::Skipped)).unwrap();
+    assert_eq!(
+        (&empty["started_ms"], &empty["ended_ms"]),
+        (&json!(0), &json!(0))
+    );
+}
+
+#[test]
 fn revised_questions_change_only_the_decomposed_jobs_and_stay_in_development() {
     let corpus = corpus();
     let mut plan = plan();

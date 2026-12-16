@@ -339,17 +339,14 @@ forms, and keeps stored forms byte-identical.
   helpers convert from `SystemTime` and to and from whole Unix seconds,
   add a `Duration` and measure the `Duration` between two instants, each
   with a stated rule at the ends of its range. Use them instead of
-  arithmetic on milliseconds. Today some instants are still raw integers
-  (#762):
-  - in milliseconds, such as `started_ms: u64`
-    (`crates/verona-decision/src/eval/run.rs`) and
-    `DurableEvent.recorded_at_ms: i64`
-    (`crates/verona-protocol/src/event.rs`);
-  - in seconds, such as the OAuth record's `expires_at`
-    (`crates/verona-credentials/src/oauth.rs`). Two private
-    `fn now() -> u64` helpers return seconds
-    (`crates/verona-credentials/src/oauth.rs`) and milliseconds
-    (`crates/verona-cli/src/decision_eval/mod.rs`).
+  arithmetic on milliseconds. A field named for its unit, such as
+  `DurableEvent.recorded_at_ms` (`crates/verona-protocol/src/event.rs`)
+  and the decision observation's `started_ms`
+  (`crates/verona-decision/src/eval/run.rs`), holds a `Timestamp` and
+  keeps its name and its number. A value stored in whole seconds, such as
+  the OAuth record's `expires_at` (`crates/verona-credentials/src/oauth.rs`)
+  and `--stop-unix` (`crates/verona-cli/src/decision_eval/mod.rs`), stays
+  seconds where it is stored and becomes a `Timestamp` where it is read.
 - **Clock**: the `Clock` trait (`crates/verona-types/src/time.rs`). Code
   that records or compares instants takes a `&dyn Clock` or
   `Arc<dyn Clock>` from its caller. `SystemClock` reads the system's wall
@@ -358,10 +355,11 @@ forms, and keeps stored forms byte-identical.
   never name it. `ManualClock`, beside it, returns what it was set to, for
   tests in any crate; `TestClock` (`crates/verona-testkit/src/golden.rs`)
   is the fixture clock. A `SessionEnv` and a `ProjectStore` each hold one,
-  and `SessionEnv::for_project` shares the store's. Today some leaf crates
-  still read the wall clock directly, such as `parse_retry_after`
-  (`crates/verona-provider/src/http.rs`) and OAuth freshness
-  (`crates/verona-credentials/src/oauth.rs`) (#762).
+  and `SessionEnv::for_project` shares the store's. So do the leaf types
+  that read the time, each defaulting to `SystemClock`: `HttpClient` for
+  `retry-after` dates and rate-limit resets, `OAuthAccount` and the MCP
+  `TokenStore` for token freshness, and `CatalogCache` for the cached
+  catalog's age.
 - Until #762's final slice, the paths from before it still compile:
   `verona_store::journal::UnixMillis` and `verona_core::session::SystemClock`
   are deprecated aliases, and `verona_core::session::Clock` is a plain
@@ -373,9 +371,10 @@ forms, and keeps stored forms byte-identical.
   the Claude hook setting `timeout` holds seconds as an `f64`
   (`crates/verona-hooks/src/config/claude.rs`).
 - Timestamps never decide order; `Seq` does (spec 2).
-- #762 also moves the remaining raw instants to `Timestamp` and the leaf
-  crates' clock reads to an injected `Clock`. #774 reads durations at
-  configuration and tool boundaries into bounded `Duration` values.
+- #762 also moves monotonic reads to `tokio::time::Instant` where they
+  run on a runtime, so they follow a paused test clock. #774 reads
+  durations at configuration and tool boundaries into bounded `Duration`
+  values.
 
 ### Secrets
 

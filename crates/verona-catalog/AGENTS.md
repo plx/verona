@@ -24,7 +24,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A change to `crates/verona-catalog/data/models-dev.json` updates
   `SNAPSHOT_DATE`.
 - `CatalogCache::refresh` publishes only a validated document, atomically
-  under `refresh.lock`. Today it does the file work inline in its
+  under `refresh.lock`, and measures the cache's age by its `Clock`
+  (`CatalogCache::with_clock`). Today it does the file work inline in its
   `async fn` (#793) and caps the body with its own loop (#749).
 - A cost is `None` when a count or price is missing, never zero. Today money
   is a bare `f64` (#787).

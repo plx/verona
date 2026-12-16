@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, thread};
 use serde_json::json;
 use tempfile::TempDir;
 use verona_config::paths::StorageLayout;
+use verona_types::time::{ManualClock, Timestamp};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
     matchers::{method, path},
@@ -148,7 +149,8 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
             })
             .unwrap();
         assert_eq!(browser.unwrap().join().unwrap(), 200);
-        let reopened = TokenStore::new(&native);
+        let clock = Arc::new(ManualClock::default());
+        let reopened = TokenStore::new(&native).with_clock(clock.clone());
         assert_eq!(
             reopened
                 .access_token(&alias)
@@ -169,10 +171,8 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
                 .unwrap();
             assert_eq!(response.status(), 200);
         }
-        let account = reopened.account(&alias);
-        let mut record = account.read().unwrap().unwrap();
-        record.refresh_at = Some(0);
-        account.save(&record).unwrap();
+        // The grant is due by the store's clock, though not by the system's.
+        clock.set(Timestamp::MAX);
         assert_eq!(
             reopened
                 .access_token(&original)
