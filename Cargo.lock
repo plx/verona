@@ -8070,6 +8070,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "verona-config",
  "verona-content",
  "verona-model",
 ]

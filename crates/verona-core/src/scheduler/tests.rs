@@ -599,7 +599,7 @@ async fn persistent_grants_authorize_new_sessions_according_to_their_scope_and_c
         }
         assert!(result.get("approval").is_none());
         let config = Loader::new()
-            .user_file(home.config_dir().join("config.toml"))
+            .user_file(home.user_file())
             .personal_file(home.personal_file(&project))
             .project_root(&root)
             .load()
@@ -630,7 +630,7 @@ async fn a_failed_config_write_keeps_the_recorded_decision_and_does_not_execute(
     let temp = tempfile::tempdir().unwrap();
     let home = StorageLayout::under_home(temp.path().join("home"));
     let project = ProjectIdentity::resolve(temp.path()).unwrap();
-    let file = home.config_dir().join("config.toml");
+    let file = home.user_file();
     std::fs::create_dir_all(home.config_dir()).unwrap();
     std::fs::write(&file, "[unfinished").unwrap();
     let trace = Arc::new(Timeline::default());
