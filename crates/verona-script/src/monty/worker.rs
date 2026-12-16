@@ -117,7 +117,7 @@ pub(super) fn check_time(runtime: &MontyRuntime, state: &State, bytes: Vec<u8>) 
             ..pb::ClientRequest::default()
         };
         let mut discard =
-            |_: &pb::WorkerEvent| Box::pin(std::future::ready(())) as monty_pool::PrintFuture;
+            |_: &pb::WorkerEvent| -> monty_pool::PrintFuture { Box::pin(std::future::ready(())) };
         let event = session.turn_raw(&request, &mut discard).await;
         session.terminate().await;
         pool.close().await;

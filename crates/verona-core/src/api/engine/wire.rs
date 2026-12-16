@@ -1,10 +1,7 @@
 //! Exposes the same project engine and session handles on the wire (#286).
 
 use async_trait::async_trait;
-use futures::{
-    StreamExt,
-    stream::{self},
-};
+use futures::{StreamExt, stream};
 use verona_model::id::SessionId;
 use verona_protocol::{
     command::ClientCommand,
@@ -93,7 +90,7 @@ impl Engine {
 fn event_feed(
     reader: &super::SessionReader,
     request: Subscribe,
-) -> Result<futures::stream::BoxStream<'static, Result<FeedItem, ErrorInfo>>, ErrorInfo> {
+) -> Result<stream::BoxStream<'static, Result<FeedItem, ErrorInfo>>, ErrorInfo> {
     Ok(reader
         .subscribe_frames(request.after)
         .map_err(super::storage)?
@@ -113,9 +110,7 @@ impl WireSession for SessionHandle {
         self.id()
     }
 
-    fn questions(
-        &self,
-    ) -> Option<futures::stream::BoxStream<'static, verona_protocol::wire::Questions>> {
+    fn questions(&self) -> Option<stream::BoxStream<'static, verona_protocol::wire::Questions>> {
         let session = self.id();
         let receiver = SessionHandle::questions(self);
         Some(

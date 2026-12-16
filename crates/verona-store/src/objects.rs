@@ -616,7 +616,10 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 
 /// Directories cannot be opened for syncing on this platform.
 #[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "keeps the signature of the Unix version"
+)]
 fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
@@ -673,7 +676,7 @@ impl ObjectStore for FsObjectStore {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, reason = "a test fails on an unexpected error")]
 
     use super::*;
 
@@ -885,6 +888,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::exit,
+        reason = "the test reruns itself as a child process that exits to simulate a crash"
+    )]
     fn interrupted_large_write_can_be_reopened_and_retried() {
         use std::process::{Command, exit};
 

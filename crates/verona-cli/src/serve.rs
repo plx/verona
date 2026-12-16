@@ -162,6 +162,10 @@ fn stop_signal() -> std::io::Result<impl Future<Output = std::io::Result<Exit>>>
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::print_stderr,
+    reason = "socket clients never see stderr, so client failures are reported there"
+)]
 async fn listen(
     host: &Arc<Host>,
     path: &std::path::Path,

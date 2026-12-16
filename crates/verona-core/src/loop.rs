@@ -1094,7 +1094,7 @@ impl AgentLoop {
                 })?;
             let selection =
                 pending.selection(self, &input, &provider.adapter.info(), catalog_model)?;
-            let prepared = crate::prepare::freeze_selection(
+            let prepared = freeze_selection(
                 &input,
                 selection,
                 &crate::prepare::NoHooks,
@@ -1535,7 +1535,6 @@ mod tests {
     use verona_model::id::{Seq, SequentialIdGen, SessionId};
     use verona_model::operation::OperationState;
     use verona_model::session::SessionRenamed;
-    use verona_model::state::SessionState;
     use verona_provider::error::ErrorDetail;
     use verona_provider::request::{Preamble, SystemBlock, ToolDefinition};
     use verona_store::journal::SqliteJournal;
@@ -2155,7 +2154,7 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter_map(|event| match event {
-                verona_protocol::event::ClientEvent::Durable(e) => match e.event {
+                ClientEvent::Durable(e) => match e.event {
                     verona_protocol::event::Durable::Notice(n) => Some(n.text),
                     _ => None,
                 },

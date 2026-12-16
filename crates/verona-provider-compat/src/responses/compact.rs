@@ -34,14 +34,10 @@ pub struct CompactRequest<'a> {
 /// The provider's attribution and opaque output. The compaction ID does
 /// not identify a response that can be continued.
 pub struct Compaction {
-    /// Identifier of this compaction operation.
-    pub id: String,
-    /// Request identifier from the HTTP response.
-    pub request_id: Option<String>,
-    /// Unix timestamp returned by the provider.
-    pub created_at: i64,
-    /// Original provider accounting, including any cache breakdown.
-    pub usage: Value,
+    id: String,
+    request_id: Option<String>,
+    created_at: i64,
+    usage: Value,
     output: Arc<[Value]>,
 }
 
@@ -54,6 +50,30 @@ impl fmt::Debug for Compaction {
 }
 
 impl Compaction {
+    /// Identifier of this compaction operation.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Request identifier from the HTTP response.
+    #[must_use]
+    pub fn request_id(&self) -> Option<&str> {
+        self.request_id.as_deref()
+    }
+
+    /// Unix timestamp returned by the provider.
+    #[must_use]
+    pub fn created_at(&self) -> i64 {
+        self.created_at
+    }
+
+    /// Original provider accounting, including any cache breakdown.
+    #[must_use]
+    pub fn usage(&self) -> &Value {
+        &self.usage
+    }
+
     /// The returned window in provider order. This may include sensitive
     /// opaque content. Keep canonical history for recovery and use the same
     /// conversation to apply it only to the original prefix.

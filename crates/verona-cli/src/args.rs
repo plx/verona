@@ -418,7 +418,6 @@ pub(crate) struct DoctorArgs {
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
-    use clap::error::ErrorKind;
 
     use super::*;
 
