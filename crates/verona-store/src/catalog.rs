@@ -1267,7 +1267,7 @@ mod tests {
                         id: ids.next_id::<EventId>().to_string(),
                         kind: "session.created".to_owned(),
                         schema_version: 1,
-                        recorded_at: crate::journal::UnixMillis(1),
+                        recorded_at: UnixMillis(1),
                         payload: b"{}".to_vec(),
                     }],
                 )

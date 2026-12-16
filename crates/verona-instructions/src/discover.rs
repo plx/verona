@@ -105,9 +105,23 @@ pub struct Discovery {
     /// Directory whose instruction layouts matched a closest-directory search.
     pub(crate) matched_dir: Option<PathBuf>,
     /// Files to load, in load order.
-    pub files: Vec<Candidate>,
+    pub(crate) files: Vec<Candidate>,
     /// Instruction file names that exist but cannot be loaded.
-    pub skipped: Vec<SkippedFile>,
+    pub(crate) skipped: Vec<SkippedFile>,
+}
+
+impl Discovery {
+    /// Files to load, in load order.
+    #[must_use]
+    pub fn files(&self) -> &[Candidate] {
+        &self.files
+    }
+
+    /// Instruction file names that exist but cannot be loaded.
+    #[must_use]
+    pub fn skipped(&self) -> &[SkippedFile] {
+        &self.skipped
+    }
 }
 
 /// An error that stops discovery as a whole.
