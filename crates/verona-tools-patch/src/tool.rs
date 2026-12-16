@@ -1,4 +1,6 @@
 //! Model-callable patch tool backed by the scheduler's per-call authorizations (#202).
+//!
+//! The tool honors the agent ignore file like the other file tools (#745).
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
@@ -11,7 +13,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_tools_fs::state::FileStateTracker;
+use verona_tools_fs::{ignore::IgnoreOptions, state::FileStateTracker};
 
 use crate::{Change, Patch};
 
@@ -36,15 +38,38 @@ impl PatchAccess {
     }
 }
 
+const DESCRIPTION: &str = "Apply a contextual patch to workspace files. Wrap the patch in *** Begin Patch and *** End Patch. Use *** Add File: path with +lines, *** Delete File: path, or *** Update File: path with optional *** Move to: destination and @@ chunks. Prefix context lines with a space, removals with -, and additions with +. Read existing files before changing them.";
+
 /// The built-in Codex-format patch tool, sharing read records with the other file tools.
 #[derive(Debug)]
-pub struct PatchTool(Arc<FileStateTracker>);
+pub struct PatchTool {
+    files: Arc<FileStateTracker>,
+    ignore: IgnoreOptions,
+    description: String,
+}
 
 impl PatchTool {
     /// Use the session's existing file read tracker.
     #[must_use]
     pub fn new(files: Arc<FileStateTracker>) -> Self {
-        Self(files)
+        Self {
+            files,
+            ignore: IgnoreOptions::default(),
+            description: String::new(),
+        }
+        .with_ignore(IgnoreOptions::default())
+    }
+
+    /// Take the agent ignore file from these options, the ones the search
+    /// tools walk with.
+    #[must_use]
+    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
+        self.description = match ignore.agent_ignore_note("added, changed, moved or deleted") {
+            Some(note) => format!("{DESCRIPTION} {note}"),
+            None => DESCRIPTION.to_owned(),
+        };
+        self.ignore = ignore;
+        self
     }
 }
 
@@ -53,8 +78,8 @@ impl Tool for PatchTool {
     fn name(&self) -> &'static str {
         "apply_patch"
     }
-    fn description(&self) -> &'static str {
-        "Apply a contextual patch to workspace files. Wrap the patch in *** Begin Patch and *** End Patch. Use *** Add File: path with +lines, *** Delete File: path, or *** Update File: path with optional *** Move to: destination and @@ chunks. Prefix context lines with a space, removals with -, and additions with +. Read existing files before changing them."
+    fn description(&self) -> &str {
+        &self.description
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"patch":{"type":"string","description":"The complete Codex-format patch."}},"required":["patch"],"additionalProperties":false})
@@ -71,10 +96,15 @@ impl Tool for PatchTool {
         let operations =
             Patch::parse(text).map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
         let applied = operations
-            .apply(access.env.as_ref(), &self.0, |given, real| {
-                !ctx.cancellation().is_cancelled()
-                    && access.paths.get(given).is_some_and(|p| p == real)
-            })
+            .apply_with_ignore(
+                access.env.as_ref(),
+                &self.files,
+                &self.ignore,
+                |given, real| {
+                    !ctx.cancellation().is_cancelled()
+                        && access.paths.get(given).is_some_and(|p| p == real)
+                },
+            )
             .await;
         let (changes, error) = match applied {
             Ok(changes) => (changes, None),

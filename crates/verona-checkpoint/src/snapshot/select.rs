@@ -1,4 +1,16 @@
 //! Working-tree selection, exclusion priority and recorded omissions (#190).
+//!
+//! The agent ignore file excludes paths from a checkpoint. Selection reads
+//! only the one at the checkout root, named [`DEFAULT_AGENT_IGNORE_FILE`],
+//! together with `.worktreeinclude` beside it. That differs on purpose from
+//! the file tools, which honor agent ignore files in every directory and
+//! above the root, under a name the host can configure
+//! (`verona_tools_fs::ignore::IgnoreOptions`). What a snapshot excludes
+//! decides what a later restore leaves alone, so it comes from the checkout
+//! alone, the same way at capture and at restore, whatever a session's tool
+//! settings are or whatever lies above the checkout. A file excluded only by
+//! a nested agent ignore file is still captured; the tools keep the agent
+//! away from it either way (#745).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,6 +20,7 @@ use std::{
 
 use anyhow::{Result, ensure};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use verona_tools_fs::ignore::DEFAULT_AGENT_IGNORE_FILE;
 
 use super::{GitCheckpoints, metadata, tree};
 
@@ -19,7 +32,7 @@ pub(super) struct Selection {
 
 impl GitCheckpoints {
     pub(super) fn select(&self, record_exclusions: bool) -> Result<Selection> {
-        let exclude = patterns(&self.root, ".veronaignore")?;
+        let exclude = patterns(&self.root, DEFAULT_AGENT_IGNORE_FILE)?;
         let include = patterns(&self.root, ".worktreeinclude")?;
         let git = metadata(&self.root.join(".git"))?.is_some();
         let tracked = if git {

@@ -19,6 +19,12 @@
 //! Raster images return a bounded native image preview (#201). PDFs can be
 //! read by page and Jupyter notebooks by cell (#227).
 //!
+//! A path that the agent ignore file excludes is refused as soon as it is
+//! resolved, through [`IgnoreOptions::refuse_agent_ignored`], so the refusal
+//! does not reveal whether the file exists. The same check covers a symbolic
+//! link that leads to an excluded file. A missing file's suggestions leave
+//! excluded files out (#745).
+//!
 //! The tool expects the call's environment to be an
 //! `Arc<dyn verona_exec::env::Environment>`, wrapped in an
 //! [`EnvironmentHandle`](verona_tools::context::EnvironmentHandle).
@@ -38,6 +44,7 @@ use verona_tools::result::{ClientRendering, ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::detect::{BinaryCategory, FileLimits};
+use crate::ignore::{AgentAccess, IgnoreOptions};
 use crate::state::{FileSnapshot, FileStateTracker, ReadRange};
 use crate::text::{self, DecodeError, Decoded};
 use crate::{documents, image};
@@ -108,6 +115,7 @@ impl Default for ReadLimits {
 pub struct ReadTool {
     tracker: Arc<FileStateTracker>,
     limits: ReadLimits,
+    ignore: IgnoreOptions,
     description: String,
 }
 
@@ -116,10 +124,12 @@ impl ReadTool {
     #[must_use]
     pub fn new(tracker: Arc<FileStateTracker>) -> Self {
         let limits = ReadLimits::default();
+        let ignore = IgnoreOptions::default();
         Self {
             tracker,
             limits,
-            description: describe(&limits),
+            description: describe(&limits, &ignore),
+            ignore,
         }
     }
 
@@ -132,7 +142,17 @@ impl ReadTool {
             max_line_chars: limits.max_line_chars.max(1),
             file: limits.file,
         };
-        self.description = describe(&self.limits);
+        self.description = describe(&self.limits, &self.ignore);
+        self
+    }
+
+    /// Takes the agent ignore file from these options, the ones the search
+    /// tools walk with. The other rules in them do not apply to a file read
+    /// by name.
+    #[must_use]
+    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
+        self.description = describe(&self.limits, &ignore);
+        self.ignore = ignore;
         self
     }
 
@@ -150,8 +170,8 @@ impl ReadTool {
 }
 
 /// Writes the tool description for the model, with the limits filled in.
-fn describe(limits: &ReadLimits) -> String {
-    format!(
+fn describe(limits: &ReadLimits, ignore: &IgnoreOptions) -> String {
+    let mut description = format!(
         "Reads a text file and returns its lines. Each line starts with its line number and a \
          tab. That prefix is not part of the file: leave it out when you quote the file, for \
          example in an edit.\n\
@@ -173,7 +193,11 @@ fn describe(limits: &ReadLimits) -> String {
         max_lines = limits.max_lines,
         max_bytes = Bytes(limits.max_bytes),
         max_line_chars = limits.max_line_chars,
-    )
+    );
+    if let Some(note) = ignore.agent_ignore_note("read") {
+        write!(description, "\n- {note}").ok();
+    }
+    description
 }
 
 /// The arguments the model sends.
@@ -472,14 +496,25 @@ impl ReadTool {
             Ok(path) => path,
             Err(error) => return refuse(env_error_result(env, shown, &error)),
         };
+        self.ignore
+            .refuse_agent_ignored(env, &path, false, shown, AgentAccess::Read)
+            .await?;
         let metadata = match env.metadata(&path).await {
             Ok(metadata) => metadata,
-            Err(EnvError::NotFound { .. }) => return refuse(not_found(env, shown, &path).await),
+            Err(EnvError::NotFound { .. }) => {
+                return refuse(not_found(env, &self.ignore, shown, &path).await);
+            }
             Err(error) => return refuse(env_error_result(env, shown, &error)),
         };
         match metadata.kind {
             FileKind::File | FileKind::Symlink => {}
-            FileKind::Dir => return refuse(is_a_directory(shown)),
+            FileKind::Dir => {
+                // A rule that ends in `/` matches directories only.
+                self.ignore
+                    .refuse_agent_ignored(env, &path, true, shown, AgentAccess::Read)
+                    .await?;
+                return refuse(is_a_directory(shown));
+            }
             FileKind::Other => {
                 return refuse(ToolResult::error(format!(
                     "{shown} is not a regular file (it may be a socket, pipe or device), so it \
@@ -520,7 +555,9 @@ impl ReadTool {
         ctx.check_cancelled()?;
         let bytes = match env.read(&path).await {
             Ok(bytes) => bytes,
-            Err(EnvError::NotFound { .. }) => return refuse(not_found(env, shown, &path).await),
+            Err(EnvError::NotFound { .. }) => {
+                return refuse(not_found(env, &self.ignore, shown, &path).await);
+            }
             Err(error) => return refuse(env_error_result(env, shown, &error)),
         };
         ctx.check_cancelled()?;
@@ -768,10 +805,23 @@ fn is_a_directory(shown: &str) -> ToolResult {
 }
 
 /// The result for a missing file, with a suggestion when a sibling has a
-/// similar name.
-async fn not_found(env: &dyn Environment, shown: &str, path: &Path) -> ToolResult {
+/// similar name. Siblings the agent ignore file excludes are not suggested.
+async fn not_found(
+    env: &dyn Environment,
+    ignore: &IgnoreOptions,
+    shown: &str,
+    path: &Path,
+) -> ToolResult {
     let mut message = format!("{shown} does not exist.");
-    let suggestions = similar_siblings(env, path).await;
+    let mut suggestions = Vec::new();
+    for sibling in similar_siblings(env, path).await {
+        if suggestions.len() == MAX_SUGGESTIONS {
+            break;
+        }
+        if ignore.agent_exclusion(env, &sibling, false).await.is_none() {
+            suggestions.push(sibling);
+        }
+    }
     if !suggestions.is_empty() {
         let names: Vec<String> = suggestions
             .iter()
@@ -809,7 +859,6 @@ async fn similar_siblings(env: &dyn Environment, path: &Path) -> Vec<PathBuf> {
             candidate == name || (stem.is_some() && candidate_stem == stem)
         })
         .map(|entry| entry.path)
-        .take(MAX_SUGGESTIONS)
         .collect()
 }
 
@@ -1413,6 +1462,134 @@ mod tests {
         );
     }
 
+    /// A fixture whose workspace has agent-ignored, gitignored and plain
+    /// files.
+    fn with_ignore_files() -> Fixture {
+        let fx = Fixture::new();
+        std::fs::create_dir_all(fx.dir.0.join(".git")).expect("creates .git");
+        fx.dir.write(".gitignore", "*.log\n");
+        fx.dir.write(".veronaignore", "secrets/\n*.pem\n");
+        fx.dir.write("secrets/key.txt", "hunter2\n");
+        fx.dir.write("server.pem", "-----BEGIN-----\n");
+        fx.dir.write("debug.log", "started\n");
+        fx.dir.write("src/lib.rs", "fn main() {}\n");
+        fx
+    }
+
+    #[tokio::test]
+    async fn agent_ignored_files_are_refused() {
+        let fx = with_ignore_files();
+        let result = fx.read(json!({"path": "secrets/key.txt"})).await;
+        assert!(result.is_error);
+        assert_eq!(
+            result.joined_text(),
+            "Permission denied: `secrets/key.txt` is excluded by a .veronaignore file, so the \
+             agent may not read it. That file asks to keep the agent away from the path, and no \
+             permission rule or approval overrides it. Ask the user to change .veronaignore if \
+             you need this path."
+        );
+        // Other spellings of an excluded path, and a missing one, get the same
+        // answer.
+        for path in [
+            "src/../secrets/key.txt",
+            "server.pem",
+            "secrets/missing.txt",
+        ] {
+            let result = fx.read(json!({"path": path})).await;
+            assert!(
+                result.joined_text().starts_with(&format!(
+                    "Permission denied: `{path}` is excluded by a .veronaignore file"
+                )),
+                "{path}: {}",
+                result.joined_text()
+            );
+        }
+        // An excluded directory is refused before it is called a directory.
+        let result = fx.read(json!({"path": "secrets"})).await;
+        assert!(
+            result.joined_text().contains("may not look inside it"),
+            "{}",
+            result.joined_text()
+        );
+        assert!(fx.tool.tracker().is_empty());
+
+        // A missing file's suggestions leave excluded files out.
+        let result = fx.read(json!({"path": "server.txt"})).await;
+        assert_eq!(result.joined_text(), "server.txt does not exist.");
+
+        // View image takes the same path.
+        fx.dir.write("secrets/shot.png", b"\x89PNG\r\n\x1a\n");
+        let view = crate::image::ViewImageTool::new(Arc::clone(fx.tool.tracker()));
+        let error = view
+            .call(&fx.ctx, json!({"path": "secrets/shot.png"}))
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(error, ToolError::PermissionDenied { .. }),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn gitignored_files_can_still_be_read() {
+        let fx = with_ignore_files();
+        let result = fx.read(json!({"path": "debug.log"})).await;
+        assert!(!result.is_error, "{}", result.joined_text());
+        assert_eq!(result.joined_text(), "1\tstarted");
+        assert!(fx.record("debug.log").is_some());
+    }
+
+    #[tokio::test]
+    async fn agent_ignore_file_can_be_configured_or_turned_off() {
+        let fx = with_ignore_files();
+        fx.dir.write(".agentignore", "src/\n");
+        let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_ignore(IgnoreOptions {
+            agent_ignore_file: Some(".agentignore".to_owned()),
+            ..IgnoreOptions::default()
+        });
+        assert!(tool.description().contains("a .agentignore file excludes"));
+        let src = tool.call(&fx.ctx, json!({"path": "src/lib.rs"})).await;
+        assert!(
+            matches!(src, Err(ToolError::PermissionDenied { .. })),
+            "{src:?}"
+        );
+        let key = tool.call(&fx.ctx, json!({"path": "secrets/key.txt"})).await;
+        assert!(key.is_ok_and(|result| !result.is_error));
+
+        let tool = ReadTool::new(Arc::new(FileStateTracker::new())).with_ignore(IgnoreOptions {
+            agent_ignore_file: None,
+            ..IgnoreOptions::default()
+        });
+        assert!(!tool.description().contains("ignore"));
+        let key = tool.call(&fx.ctx, json!({"path": "secrets/key.txt"})).await;
+        assert!(key.is_ok_and(|result| !result.is_error));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn links_into_agent_ignored_paths_are_refused() {
+        use std::os::unix::fs::symlink;
+
+        let fx = with_ignore_files();
+        symlink("secrets/key.txt", fx.dir.0.join("alias")).expect("links");
+        symlink("secrets", fx.dir.0.join("door")).expect("links");
+        symlink("debug.log", fx.dir.0.join("log-link")).expect("links");
+        for path in ["alias", "door/key.txt"] {
+            let result = fx.read(json!({"path": path})).await;
+            assert!(
+                result.joined_text().starts_with(&format!(
+                    "Permission denied: `{path}` leads, through a symbolic link, to a path a \
+                     .veronaignore file excludes"
+                )),
+                "{path}: {}",
+                result.joined_text()
+            );
+        }
+        assert!(fx.tool.tracker().is_empty());
+        let result = fx.read(json!({"path": "log-link"})).await;
+        assert_eq!(result.joined_text(), "1\tstarted");
+    }
+
     #[tokio::test]
     async fn missing_environment_is_a_wiring_error() {
         let tool = ReadTool::new(Arc::new(FileStateTracker::new()));
@@ -1442,6 +1619,11 @@ mod tests {
         assert_eq!(definition.meta, ToolMeta::read_only());
         assert!(definition.description.contains("2000 lines"));
         assert!(definition.description.contains("100 KiB"));
+        assert!(definition.description.ends_with(
+            "- Paths that a .veronaignore file excludes cannot be read, whatever the permission \
+             rules or approvals say. Do not reach them another way, such as with a shell \
+             command; ask the user to change .veronaignore if you need one."
+        ));
         assert_eq!(definition.input_schema["required"], json!(["path"]));
         assert!(definition.output_schema.is_some());
     }

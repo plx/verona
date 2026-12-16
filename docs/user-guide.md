@@ -584,6 +584,50 @@ Startup counts toward the command timeout. Verona finishes any pending guest cre
 
 The [end-to-end tests](../crates/verona-tools-fs/tests/mounted.rs) use Docker CLI 29.8.2 or [microsandbox 0.9.0-rc.2](https://github.com/superradcompany/microsandbox/releases/tag/v0.9.0-rc.2) and a local `alpine:3.20` image in each runtime. For Docker, set `VERONA_TEST_DOCKER` and `VERONA_TEST_DOCKER_SOCKET`. To use a preloaded Alpine digest like the one in Linux CI, also set `VERONA_TEST_DOCKER_IMAGE` to the image reference. For microsandbox, set `VERONA_TEST_MSB` and `VERONA_TEST_MSB_HOME`. Run both with `cargo test --locked -p verona-tools-fs --test mounted -- --ignored --test-threads=1`. Append the test name `docker` or `microsandbox` to exercise one runtime.
 
+## Keep the agent away from files
+
+List the paths the agent must not touch in a `.veronaignore` file. It uses
+`.gitignore` syntax and applies to its own directory and everything below
+it, so you can put one at the workspace root or in any subdirectory. A
+deeper file overrides a shallower one, and files in the directories above the
+workspace apply too.
+
+```gitignore
+.env
+secrets/
+*.pem
+```
+
+The built-in file tools treat a matching path as off limits:
+
+- `read`, `view_image`, `edit`, `multi_edit`, `write` and `apply_patch`
+  refuse it with a `Permission denied` tool error, whether or not the file
+  exists. A patch that names an excluded path changes none of its files.
+- `glob`, `list` and `grep` leave excluded files out of their results, even
+  with `include_ignored` or a `glob` filter that names them, and refuse to
+  search an excluded directory.
+
+The tools check the path as written, after resolving `.` and `..`, and the
+file it leads to once symbolic links are followed. A link into an excluded
+directory is refused, and so is a path through one, wherever it leads.
+
+Nothing in a session lifts the refusal: no permission rule, permission mode
+or approval, and no instruction in the conversation. To give the agent a
+file back, change the rule in `.veronaignore`. For the agent, changing that
+file is an ordinary write under the usual permission rules. List
+`.veronaignore` in itself to keep the agent from changing it.
+
+`.gitignore` and `.ignore` rules only keep files out of `glob`, `list` and
+`grep` results. The agent can still read or edit such a file by name.
+
+The agent ignore file is a request that Verona's file tools honor, not a
+sandbox. The shell tool and the commands it runs can still reach excluded
+files, even [inside the sandbox](#confine-the-local-shell), so keep secrets
+outside the workspace when the agent must not reach them at all. An
+embedding application can rename the file or turn it off by passing
+`IgnoreOptions` to each file tool's `with_ignore`. File checkpoints read only
+the `.veronaignore` at the workspace root. [What gets captured](../crates/verona-checkpoint/README.md#what-gets-captured)
+
 ## Changes to files you have read
 
 During a local run, Verona watches files returned by `read` and `view_image`. If another program modifies, removes or recreates one, Verona records a file-change notice for the next model turn. The model must read the file again before writing over stale contents. The watcher checks current read permissions before inspecting a path and coalesces repeated notifications. Writes performed by the same session update its recorded view of the file.
