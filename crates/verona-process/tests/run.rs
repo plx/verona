@@ -213,6 +213,64 @@ fn a_process_outside_the_tree_cannot_keep_filling_the_capture() {
 }
 
 #[test]
+fn capture_lets_go_of_a_silent_pipe_held_outside_the_tree() {
+    if Command::new("perl").arg("-v").output().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("scratch dir");
+    let (go, outcome) = (dir.path().join("go"), dir.path().join("outcome"));
+    // The escaped process holds stdout without writing until the test tells
+    // it to. Then it writes once and records whether the write went through.
+    // It gives up after 10 seconds without recording anything.
+    let mut command = sh(r#"
+        perl -e '
+            use POSIX;
+            setsid();
+            $SIG{PIPE} = "IGNORE";
+            open(my $f, ">", $ENV{READY}); close($f);
+            my $end = time + 10;
+            until (-e $ENV{GO}) {
+                exit 1 if time > $end;
+                select(undef, undef, undef, 0.01);
+            }
+            my $outcome = defined(syswrite(STDOUT, "x")) ? "written"
+                : $! == EPIPE ? "EPIPE" : "failed: $!";
+            open(my $g, ">", "$ENV{OUTCOME}.tmp"); print $g $outcome; close($g);
+            rename("$ENV{OUTCOME}.tmp", $ENV{OUTCOME});
+        ' &
+        while [ ! -e "$READY" ]; do sleep 0.01; done
+        echo started
+    "#);
+    command
+        .env("READY", dir.path().join("ready"))
+        .env("GO", &go)
+        .env("OUTCOME", &outcome);
+    let output = run(command, None).expect("run");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"started\n");
+
+    // When capture stopped, the thread reading stdout was woken, so it can
+    // close the read end without waiting for the escaped process to write.
+    // Give it a moment to run, then have the process write for the first
+    // time since the command exited. A reader still blocked in `read` would
+    // take that write, so it would go through.
+    thread::sleep(Duration::from_millis(250));
+    std::fs::write(&go, "").expect("tell the process to write");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let outcome = loop {
+        if let Ok(text) = std::fs::read_to_string(&outcome) {
+            break text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the escaped process should record its write"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(outcome, "EPIPE", "capture kept the pipe's read end open");
+}
+
+#[test]
 fn the_command_leads_a_process_group_in_the_harness_session() {
     use rustix::process::{Pid, getpgid, getsid};
 

@@ -96,10 +96,16 @@ impl std::error::Error for RunError {
 /// left in the tree is killed, so a background job does not outlive the
 /// command, and the main process is reaped. Output is then read until the
 /// pipes close, or for at most 500 ms more if a process that left the tree
-/// still holds them. After that, capture stops: what such a process writes
-/// next is dropped and the read end of the pipe is closed, so its later
-/// writes fail. With a timeout the main process is checked every few
-/// milliseconds; without one this waits for it without polling.
+/// still holds them. After that, capture stops, and nothing such a process
+/// writes is returned. On Unix, the thread that reads the pipe is woken when
+/// capture stops: it closes the read end and ends at once, without waiting
+/// for the process, so every later write of the process fails. On other
+/// platforms the thread stays blocked reading the pipe, and keeps the read
+/// end open, until the process writes to it again or closes it, for example
+/// by exiting. Only then does the thread close the read end and end, so the
+/// process's first write after capture stops succeeds and later ones fail.
+/// With a timeout the main process is checked every few milliseconds;
+/// without one this waits for it without polling.
 ///
 /// # Errors
 ///
@@ -194,27 +200,63 @@ fn main_process(mut child: &mut dyn ChildWrapper) -> &mut dyn ChildWrapper {
 ///
 /// The bytes go into a shared buffer, so that what has been read can still
 /// be returned if the pipe stays open after the tree has ended. Taking the
-/// buffer, or dropping the capture, ends it: the thread appends nothing more
-/// and returns at its next read, which closes its end of the pipe. A process
-/// that left the tree and keeps writing therefore cannot grow the buffer,
-/// and its later writes fail.
+/// buffer, or dropping the capture, ends it: the thread appends nothing
+/// more, so a process that left the tree and keeps writing cannot grow the
+/// buffer.
+///
+/// When the thread returns, it closes its end of the pipe, and a process
+/// that still holds the other end gets `EPIPE` (or `SIGPIPE`) on its next
+/// write. When that happens depends on the platform:
+///
+/// - On Unix the thread waits on the output pipe and on a wake-up pipe
+///   together, and reads only once the output pipe has something to
+///   deliver. The capture holds the write end of the wake-up pipe and never
+///   writes to it. Dropping the capture, which [`finish`](Self::finish) does
+///   once it has taken the buffer, closes that end, and the thread wakes and
+///   returns at once, even if the output pipe stays silent. As it returns it
+///   closes its end of the output pipe and the read end of the wake-up pipe,
+///   so nothing of the capture is left in use.
+/// - On other platforms the thread blocks in `read`, so it notices that the
+///   capture ended only when that read returns: when a process that holds
+///   the pipe writes to it again, or every one of them has closed it, for
+///   example by exiting. Until then the thread and its end of the pipe stay
+///   in use.
 struct Capture {
     /// What the pipe has delivered so far, or `None` once the capture ended.
     buffer: Arc<Mutex<Option<Vec<u8>>>>,
     done: mpsc::Receiver<io::Result<()>>,
+    /// The write end of the wake-up pipe, which closes when the capture is
+    /// dropped. It is never written to.
+    #[cfg(unix)]
+    _wake: io::PipeWriter,
 }
 
 impl Capture {
-    fn start(mut pipe: impl Read + Send + 'static) -> io::Result<Self> {
+    fn start(pipe: impl Read + Pollable + Send + 'static) -> io::Result<Self> {
         let buffer = Arc::new(Mutex::new(Some(Vec::new())));
         let (sender, done) = mpsc::channel();
         let shared = Arc::clone(&buffer);
+        // The standard library makes both ends close-on-exec, so a command
+        // started later, on any thread, does not inherit the write end and
+        // keep the thread from waking.
+        #[cfg(unix)]
+        let (woken, wake) = io::pipe()?;
+        let mut source = Source {
+            pipe,
+            #[cfg(unix)]
+            woken,
+        };
         thread::Builder::new()
             .name("verona-process-output".to_owned())
             .spawn(move || {
-                let _ = sender.send(read_into(&mut pipe, &shared));
+                let _ = sender.send(read_into(&mut source, &shared));
             })?;
-        Ok(Self { buffer, done })
+        Ok(Self {
+            buffer,
+            done,
+            #[cfg(unix)]
+            _wake: wake,
+        })
     }
 
     /// What the pipe delivered, once it closes or at `until`, whichever is
@@ -225,9 +267,10 @@ impl Capture {
         };
         // A timeout means that a process outside the tree still holds the
         // pipe. Taking the buffer ends the capture, so the thread stops
-        // appending and lets go of the pipe at its next read. A disconnect
-        // means the thread ended without reporting, which `read_into` does
-        // not do.
+        // appending, and on Unix dropping the capture as this returns wakes
+        // the thread, which lets go of the pipe (see `Capture`). A
+        // disconnect means the thread ended without reporting, which
+        // `read_into` does not do.
         if let Ok(Err(error)) = capture
             .done
             .recv_timeout(until.saturating_duration_since(Instant::now()))
@@ -250,20 +293,77 @@ impl Capture {
 impl Drop for Capture {
     // Ends a capture that `finish` did not, for example when waiting for the
     // command failed, so the thread does not keep filling a buffer that no
-    // one will read.
+    // one will read. On Unix the wake-up pipe's write end closes right
+    // after this, which wakes the thread.
     fn drop(&mut self) {
         drop(self.take());
     }
 }
 
-/// Append what `pipe` delivers to `buffer` until the pipe closes or the
-/// capture ends, when `buffer` holds `None`.
-fn read_into(pipe: &mut impl Read, buffer: &Mutex<Option<Vec<u8>>>) -> io::Result<()> {
+/// What a [`Capture`] needs of an output pipe besides reading it. On Unix,
+/// where it polls the pipe, that is a file descriptor.
+#[cfg(unix)]
+use std::os::fd::AsFd as Pollable;
+
+/// What a [`Capture`] needs of an output pipe besides reading it. Only Unix
+/// polls the pipe, so elsewhere that is nothing.
+#[cfg(not(unix))]
+trait Pollable {}
+
+#[cfg(not(unix))]
+impl<T> Pollable for T {}
+
+/// The reading side of a [`Capture`]: the output pipe and, on Unix, the read
+/// end of the wake-up pipe.
+struct Source<P> {
+    pipe: P,
+    /// Reaches its end of file once the capture has been dropped.
+    #[cfg(unix)]
+    woken: io::PipeReader,
+}
+
+impl<P: Read + Pollable> Source<P> {
+    /// Read what the pipe delivers next, or return `None` if the capture
+    /// ended first.
+    ///
+    /// On Unix this waits for either pipe and reads only if the capture is
+    /// still going, so the read does not block. Elsewhere it reads at once,
+    /// and the caller notices the end of the capture when the read returns.
+    fn read(&mut self, chunk: &mut [u8]) -> io::Result<Option<usize>> {
+        #[cfg(unix)]
+        {
+            use rustix::event::{PollFd, PollFlags, poll};
+
+            let mut fds = [
+                PollFd::new(&self.pipe, PollFlags::IN),
+                PollFd::new(&self.woken, PollFlags::IN),
+            ];
+            // An interruption is retried by the caller, like one of `read`.
+            poll(&mut fds, None)?;
+            // Any event on the wake-up pipe, an end of file or a hang-up,
+            // means that the capture was dropped. Otherwise the output pipe
+            // has data, an end of file or an error, and reading it returns
+            // at once.
+            if !fds[1].revents().is_empty() {
+                return Ok(None);
+            }
+        }
+        self.pipe.read(chunk).map(Some)
+    }
+}
+
+/// Append what `source` delivers to `buffer` until the pipe closes or the
+/// capture ends, when `buffer` holds `None` or, on Unix, the wake-up pipe
+/// reports it.
+fn read_into(
+    source: &mut Source<impl Read + Pollable>,
+    buffer: &Mutex<Option<Vec<u8>>>,
+) -> io::Result<()> {
     let mut chunk = [0; 8192];
     loop {
-        match pipe.read(&mut chunk) {
-            Ok(0) => return Ok(()),
-            Ok(read) => {
+        match source.read(&mut chunk) {
+            Ok(None | Some(0)) => return Ok(()),
+            Ok(Some(read)) => {
                 let mut buffer = buffer.lock().unwrap_or_else(PoisonError::into_inner);
                 let Some(buffer) = buffer.as_mut() else {
                     return Ok(());
