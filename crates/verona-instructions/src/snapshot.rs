@@ -378,7 +378,7 @@ impl InstructionLoader {
         let mut searched_dirs = HashSet::new();
         loop {
             let mut discovery =
-                plan.closest_ordered(path, &HashSet::new(), &self.import_settings, &searched_dirs)?;
+                plan.closest_ordered(path, &self.import_settings, &searched_dirs)?;
             discovery.skipped.retain(|s| !loaded.skipped.contains(s));
             let next_dir = discovery.matched_dir.take();
             if loaded.skipped.is_empty() {
