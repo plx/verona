@@ -65,15 +65,17 @@ dependencies for `verona-types` and for the two pure crates.
   carries two meanings.
 - Convert a wire mirror of a type with one `From` impl, not field by field.
 - A secret never sits in a `String` field of a type that derives `Debug`.
-- Migrations use the deprecation ledger. Keep the old path working as a
-  deprecated alias, such as
-  `#[deprecated(note = "... #N")] pub type Old = new_home::Type;`, or a
-  deprecated wrapper for a function. rustc ignores `#[deprecated]` on a
-  `pub use`, so a plain re-export does not warn. Move the uses in the same
-  PR, and mark any use that cannot move yet with
-  `#[expect(deprecated, reason = "#N")]`. A deprecated use is a hard error
-  under `-D warnings`, and an `expect` fails once its use is gone, so the
-  ledger cleans up after itself.
+- Migrations use the deprecation ledger. The old path keeps working as an
+  item marked `#[deprecated(note = "... #N")]`: a `pub type` alias for a
+  type, such as `pub type Old = new_home::Type;`, a wrapper fn for a
+  function, or a `pub const` for a constant. Not a `pub use`: rustc 1.100.1
+  ignores `#[deprecated]` on a re-export, so uses through it neither warn
+  nor fulfil an `#[expect(deprecated)]`. A trait cannot be aliased, so a
+  moved trait has no deprecated path and its uses move in the same PR
+  (see #762). Move the other uses in the same PR too, and mark any use that
+  cannot move yet with `#[expect(deprecated, reason = "#N")]`. A deprecated
+  use is a hard error under `-D warnings`, and an `expect` fails once its
+  use is gone, so the ledger cleans up after itself.
 - A dependency rule that forces duplication or type erasure is raised on
   the issue and revised. Do not work around it.
 
