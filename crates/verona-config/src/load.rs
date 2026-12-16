@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
-use crate::layer::{KeyPath, Layer, LayerData, Origin, Source, key_at_offset};
+use crate::layer::{KeyPath, Layer, LayerData, Origin, Override, Source, key_at_offset};
 use crate::schema::{Schema, Section, TopLevel};
 
 /// Selects the named profile when neither the loader nor a flag selected one.
@@ -215,7 +215,16 @@ pub struct Loader {
     project_root: Option<PathBuf>,
     personal_file: Option<PathBuf>,
     env: Vec<(String, String)>,
-    flags: Vec<String>,
+    flags: Vec<Flag>,
+}
+
+/// A command-line override given to a [`Loader`], kept in the order given.
+#[derive(Debug, Clone)]
+enum Flag {
+    /// Text that the loader parses when it loads.
+    Text(String),
+    /// An override that was parsed already.
+    Parsed(Override),
 }
 
 impl Loader {
@@ -302,21 +311,39 @@ impl Loader {
         self.env(vars)
     }
 
-    /// Adds one command-line override, `key.path=value`.
+    /// Adds one command-line override, `key.path=value`. The loader parses
+    /// it with [`parse_override`] when it loads.
+    ///
+    /// [`parse_override`]: crate::layer::parse_override
     #[must_use]
     pub fn flag(mut self, text: impl Into<String>) -> Self {
-        self.flags.push(text.into());
+        self.flags.push(Flag::Text(text.into()));
         self
     }
 
-    /// Adds command-line overrides, applied in order.
+    /// Adds command-line overrides, applied in order. The loader parses them
+    /// as [`Self::flag`] does.
     #[must_use]
     pub fn flags<I, S>(mut self, texts: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        self.flags.extend(texts.into_iter().map(Into::into));
+        self.flags
+            .extend(texts.into_iter().map(|text| Flag::Text(text.into())));
+        self
+    }
+
+    /// Adds command-line overrides that were parsed already, such as the
+    /// CLI's `-c` arguments, applied in order. The loader does not parse
+    /// them again. It records each one's display (the key as written, `=`,
+    /// then the value) as the origin of the values it sets.
+    #[must_use]
+    pub fn overrides<I>(mut self, overrides: I) -> Self
+    where
+        I: IntoIterator<Item = Override>,
+    {
+        self.flags.extend(overrides.into_iter().map(Flag::Parsed));
         self
     }
 
@@ -358,7 +385,13 @@ impl Loader {
         let mut layers = vec![LayerData::defaults(self.defaults.clone())];
         layers.extend(files);
         layers.push(LayerData::from_env(self.env.iter().cloned()));
-        let mut flags = LayerData::from_flags(&self.flags)?;
+        let mut flags = LayerData::empty_flags();
+        for flag in &self.flags {
+            match flag {
+                Flag::Text(text) => flags.push_flag(text)?,
+                Flag::Parsed(parsed) => flags.push_override(parsed),
+            }
+        }
         let flag_profile = flags.take_profile_selector()?;
         let selected = flag_profile
             .as_deref()
