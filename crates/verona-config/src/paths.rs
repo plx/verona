@@ -733,15 +733,15 @@ mod tests {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir()
                 .join(format!("verona-paths-{label}-{}-{n}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("create temp dir");
             Self(dir)
         }
     }
 
     impl Drop for TempDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -964,7 +964,7 @@ mod tests {
     fn project_canonicalizes_its_root() {
         let tmp = TempDir::new("canon");
         let root = tmp.0.join("repo");
-        std::fs::create_dir_all(root.join("sub")).expect("mkdir");
+        fs::create_dir_all(root.join("sub")).expect("mkdir");
         let layout = StorageLayout::under_home(tmp.0.join("vh"));
 
         let direct = layout.project(&root).expect("direct");
@@ -999,7 +999,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(layout.data_dir())
+            let mode = fs::metadata(layout.data_dir())
                 .expect("metadata")
                 .permissions()
                 .mode();
@@ -1011,7 +1011,7 @@ mod tests {
     fn ensure_reports_the_failing_path() {
         let tmp = TempDir::new("blocked");
         let file = tmp.0.join("file");
-        std::fs::write(&file, b"").expect("write");
+        fs::write(&file, b"").expect("write");
         let layout = StorageLayout::under_home(&file);
         let err = layout.ensure().expect_err("cannot create under a file");
         assert!(
@@ -1068,14 +1068,14 @@ mod tests {
     }
 
     fn git_repo(root: &Path, origin: Option<&str>) {
-        std::fs::create_dir_all(root.join(".git")).expect("mkdir .git");
+        fs::create_dir_all(root.join(".git")).expect("mkdir .git");
         let mut config = String::from("[core]\n\tbare = false\n");
         if let Some(url) = origin {
             config.push_str("[remote \"origin\"]\n\turl = ");
             config.push_str(url);
             config.push('\n');
         }
-        std::fs::write(root.join(".git/config"), config).expect("write config");
+        fs::write(root.join(".git/config"), config).expect("write config");
     }
 
     #[test]
@@ -1088,8 +1088,8 @@ mod tests {
         git_repo(&clone_a, Some("https://github.com/plx/verona.git"));
         git_repo(&clone_b, Some("git@github.com:plx/verona"));
         git_repo(&local, None);
-        std::fs::create_dir_all(local.join("sub/dir")).expect("mkdir sub");
-        std::fs::create_dir_all(&plain).expect("mkdir plain");
+        fs::create_dir_all(local.join("sub/dir")).expect("mkdir sub");
+        fs::create_dir_all(&plain).expect("mkdir plain");
 
         let identity = |dir: &Path| ProjectIdentity::resolve(dir).expect("identity");
         let source_a = ProjectSource::infer(&identity(&clone_a));

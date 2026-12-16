@@ -100,11 +100,11 @@ impl Tool for Probe {
 
 fn probes(timeline: &Arc<Timeline>) -> Vec<Arc<dyn Tool>> {
     ["probe", "change"]
-        .map(|name| {
+        .map(|name| -> Arc<dyn Tool> {
             Arc::new(Probe {
                 name,
                 timeline: timeline.clone(),
-            }) as Arc<dyn Tool>
+            })
         })
         .into()
 }
@@ -1180,7 +1180,7 @@ async fn redacted_numeric_tokens_preserve_check_failure_and_success_transitions(
         .session()
         .put(
             &verona_store::objects::MediaType::TEXT_UTF8,
-            &serde_json::to_vec(&verona_content::item::Item::text(Role::User, line)).unwrap(),
+            &serde_json::to_vec(&Item::text(Role::User, line)).unwrap(),
         )
         .unwrap();
     let outcome = agent.run().await.unwrap();

@@ -234,7 +234,10 @@ mod tests {
         assert_eq!(search.matches("tool").unwrap(), ["tool_1", "tool_3"]);
         assert!(search.matches("tool_large").is_err());
         assert!(search.matches(&"é".repeat(129)).is_err());
-        assert_eq!(search.matches(&"é".repeat(128)).unwrap(), [] as [&str; 0]);
+        assert_eq!(
+            search.matches(&"é".repeat(128)).unwrap(),
+            Vec::<&str>::new()
+        );
         assert!(search.matches(" \n ").is_err());
     }
 

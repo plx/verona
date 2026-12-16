@@ -38,6 +38,17 @@ unnameable_types = "warn"
 unused_import_braces = "warn"
 unused_lifetimes = "warn"
 unused_macro_rules = "warn"
+# Ratchet batch 2, measured with rustc 1.100.1 on 2026-12-16 as hits in all
+# targets / in library and binary targets: redundant_imports 47 / 8,
+# trivial_casts 16 / 3, unused_qualifications 55 / 14. All were fixed, with
+# no exceptions. unused_qualifications is checked per configuration: when an
+# import exists only under a cfg (a #[cfg(test)] glob, say), make the import
+# unconditional or write the path with Self:: so every configuration agrees.
+# clippy's assert_is_empty suggests `assert_eq!(v, [] as [T; 0])`, which
+# trivial_casts rejects; compare with `Vec::<T>::new()` or `b""` instead.
+redundant_imports = "warn"
+trivial_casts = "warn"
+unused_qualifications = "warn"
 
 # Lint ratchet. Lints are only ever switched on, a batch at a time, and each
 # batch is one pull request. Every level in these tables is "warn" (except
@@ -88,6 +99,36 @@ type_repetition_in_bounds = "warn"
 unimplemented = "warn"
 unneeded_field_pattern = "warn"
 verbose_file_reads = "warn"
+# Ratchet batch 2: restriction lints with a few hits each, measured with
+# clippy 0.1.100 (toolchain 1.100.1) on 2026-12-16 as hits in all targets /
+# in library and binary targets: allow_attributes_without_reason 10 / 3 (and
+# two more compiled only off Unix), exit 2 / 0, if_then_some_else_none 1 / 1,
+# mod_module_files 3 / 3, partial_pub_fields 9 / 9, precedence_bits 1 / 1,
+# print_stderr 7 / 6, print_stdout 2 / 1, unnecessary_self_imports 1 / 1,
+# unused_result_ok 8 / 7. The print counts assume allow-print-in-tests in
+# clippy.toml. `verona serve --stdio` speaks its protocol on stdout, where a
+# stray print would corrupt the stream, so each deliberate print or exit
+# carries its own #[expect] and no crate is exempt as a whole.
+allow_attributes_without_reason = "warn"
+exit = "warn"
+if_then_some_else_none = "warn"
+mod_module_files = "warn"
+partial_pub_fields = "warn"
+precedence_bits = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+unnecessary_self_imports = "warn"
+unused_result_ok = "warn"
+# Measured in batch 2 and left off, because every hit is deliberate and would
+# need a permanent exception:
+# - filetype_is_file (4 / 4): each site wants regular files only, and the two
+#   file_kind functions test symlinks and directories first.
+# - empty_structs_with_brackets (4 / 2) and empty_enum_variants_with_brackets
+#   (5 / 4): every hit is a serde or JSON Schema shape where `{}` differs from
+#   the unit form. A journal payload such as SessionCreated {} serializes as
+#   `{}` where a unit struct serializes as `null`, and a unit variant of an
+#   internally tagged enum silently drops extra fields. Changing them would
+#   change the journal, wire and TypeScript binding shapes.
 
 # The scaffold (#49) declares each crate's dependencies before the code that
 # uses them, so later pull requests rarely touch a manifest or Cargo.lock.

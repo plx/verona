@@ -522,7 +522,7 @@ fn percent_decode(input: &str) -> String {
             _ => None,
         };
         if let Some((high, low)) = escaped {
-            output.push(high << 4 | low);
+            output.push((high << 4) | low);
             index += 3;
         } else {
             output.push(if byte == b'+' { b' ' } else { byte });
