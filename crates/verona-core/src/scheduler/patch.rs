@@ -10,12 +10,12 @@ use verona_permissions::{
 };
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
-use super::{AgentLoop, Mode, stricter};
+use super::{AgentLoop, Mode, Refusal, stricter};
 
 pub(super) struct Arguments {
     pub args: Value,
     pub decision: Decision,
-    pub denied: Option<String>,
+    pub denied: Option<Refusal>,
     pub access: Option<PatchAccess>,
 }
 
@@ -27,26 +27,31 @@ fn evaluate(
     env: Option<&SharedEnvironment>,
     mode: Mode,
 ) -> Arguments {
-    let checked = || -> Result<_, String> {
-        let env = env.ok_or("patch requires a configured execution environment")?;
-        let paths = paths.ok_or("patch requires a workspace path policy")?;
+    let checked = || -> Result<_, Refusal> {
+        let env =
+            env.ok_or_else(|| Refusal::other("patch requires a configured execution environment"))?;
+        let paths =
+            paths.ok_or_else(|| Refusal::other("patch requires a workspace path policy"))?;
         let patch = Patch::parse(
             call.arguments["patch"]
                 .as_str()
-                .ok_or("patch must be a string")?,
+                .ok_or_else(|| Refusal::other("patch must be a string"))?,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Refusal::other(e.to_string()))?;
         let mut allowed = BTreeMap::new();
         let mut lexical = Vec::new();
         let mut absolute = Vec::new();
         let mut canonical = Vec::new();
-        for planned in patch.plan_paths(env.as_ref()).map_err(|e| e.to_string())? {
+        for planned in patch
+            .plan_paths(env.as_ref())
+            .map_err(|e| Refusal::environment(&e))?
+        {
             let target = &planned.absolute;
             let checked = match planned.removed_ancestor.as_deref() {
                 Some(removed) => paths.check_after_unlink(target, removed, Access::Write),
                 None => paths.check(target, Access::Write),
             };
-            let actual = checked.map_err(|e| e.to_string())?.canonical;
+            let actual = checked.map_err(|e| Refusal::path(&e))?.canonical;
             lexical.push(planned.given.to_owned());
             absolute.push(planned.absolute);
             canonical.push(actual.clone());
