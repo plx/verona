@@ -45,17 +45,7 @@ pub(crate) fn adapter(
             }
             Ok(Arc::new(client))
         }
-        "openai" => {
-            let mut client = OpenAiClient::new()?;
-            if let Some(catalog) = catalog {
-                client = client.with_catalog(Arc::clone(catalog));
-            }
-            if let Some(base) = std::env::var_os("OPENAI_BASE_URL") {
-                client = client
-                    .with_base_url(base.to_str().context("OPENAI_BASE_URL must be UTF-8")?)?;
-            }
-            Ok(Arc::new(client))
-        }
+        "openai" => Ok(Arc::new(openai(catalog)?)),
         gemini::PROVIDER => {
             let mut client = GeminiClient::new()?;
             if let Some(base) = std::env::var_os("GEMINI_BASE_URL") {
@@ -66,6 +56,17 @@ pub(crate) fn adapter(
         }
         _ => bail!("no headless transport registered for this provider"),
     }
+}
+
+fn openai(catalog: Option<&Arc<Catalog>>) -> Result<OpenAiClient> {
+    let mut client = OpenAiClient::new()?;
+    if let Some(catalog) = catalog {
+        client = client.with_catalog(Arc::clone(catalog));
+    }
+    if let Some(base) = std::env::var_os("OPENAI_BASE_URL") {
+        client = client.with_base_url(base.to_str().context("OPENAI_BASE_URL must be UTF-8")?)?;
+    }
+    Ok(client)
 }
 
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
@@ -88,9 +89,15 @@ impl HeadlessProviders {
         let shared = Arc::new(catalog.clone());
         let mut registry = RoleProviders::new(catalog);
         let mut unavailable = BTreeMap::new();
+        let mut bound = None;
         for provider in SUPPORTED.into_iter().chain(chat.names()) {
             let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
                 client
+            } else if provider == verona_provider_openai::lower::PROVIDER
+                && let Ok(client) = openai(Some(&shared))
+            {
+                bound = Some(client.clone());
+                Arc::new(client)
             } else if let Ok(adapter) = adapter(provider, Some(&shared)) {
                 adapter
             } else {
@@ -116,6 +123,14 @@ impl HeadlessProviders {
                 }
             };
             registry.register_resolved(provider, transport, key);
+        }
+        // A server builds these transports once. A session it resumes swaps
+        // in the catalog it recorded, and the OpenAI client follows. Clones
+        // share one connection pool.
+        if let Some(client) = bound {
+            registry.bind_catalog(verona_provider_openai::lower::PROVIDER, move |catalog| {
+                Arc::new(client.clone().with_catalog(catalog))
+            });
         }
         Ok(Self {
             registry,
