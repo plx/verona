@@ -22,8 +22,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `version_for_kind`, and unknown data is written back unchanged.
 - A value whose constructor proves a check (`LegalCut::validate`, `Scope`)
   gains no other way to be built, and `Id` stays sealed.
-- A new id prefix also goes in `VERONA_ID_PREFIXES`
-  (`crates/verona-testkit/src/golden.rs`). Today it lacks six (#743).
 
 ## Types
 
