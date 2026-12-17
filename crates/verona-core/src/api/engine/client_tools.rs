@@ -81,8 +81,7 @@ impl Engine {
         if has_client_sources {
             setup.preamble.defer_client_tools(tools, deferred);
         }
-        self.open_inner(&command, Some(setup))
-            .map_err(|error| Rejection::new(command.id, command.command.session(), error))
+        self.open_with(command, Some(setup)).await
     }
 }
 

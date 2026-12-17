@@ -256,37 +256,23 @@ impl SearchPlan {
     }
 
     /// Finds the instruction files in the directory closest to `path`,
-    /// searching from `path` (or its parent, for a file) up to the root.
+    /// searching from `path` (or its parent, for a file) up to the root and
+    /// passing over the directories in `searched_dirs`.
     ///
     /// `path` may name a file that does not exist yet. Relative paths are
     /// taken from the working directory. A path outside the root finds
     /// nothing. Only the closest directory with at least one instruction
-    /// file is returned; files in `exclude` (resolved paths) are left out.
-    /// Files skipped in the directories searched on the way are reported,
-    /// except paths in `exclude`, so a broken instruction file is not
-    /// silently ignored.
+    /// file is returned, and it is recorded as `matched_dir`. Files skipped
+    /// in the directories searched on the way are reported, so a broken
+    /// instruction file is not silently ignored.
     ///
     /// # Errors
     ///
     /// Returns [`DiscoverError::Resolve`] if no ancestor of `path` can be
     /// resolved.
-    pub fn discover_closest(
-        &self,
-        path: &Path,
-        exclude: &HashSet<PathBuf>,
-    ) -> Result<Discovery, DiscoverError> {
-        self.closest_ordered(
-            path,
-            exclude,
-            &InstructionSettings::default(),
-            &HashSet::new(),
-        )
-    }
-
     pub(crate) fn closest_ordered(
         &self,
         path: &Path,
-        exclude: &HashSet<PathBuf>,
         settings: &InstructionSettings,
         searched_dirs: &HashSet<PathBuf>,
     ) -> Result<Discovery, DiscoverError> {
@@ -304,7 +290,7 @@ impl SearchPlan {
         } else {
             resolved.parent().unwrap_or(&resolved)
         };
-        let mut seen = exclude.clone();
+        let mut seen = HashSet::new();
         let mut found = Discovery::default();
         for dir in start.ancestors() {
             if !dir.starts_with(&self.root) {
@@ -324,12 +310,6 @@ impl SearchPlan {
                 break;
             }
         }
-        found
-            .roots
-            .retain(|c| !c.path.canonicalize().is_ok_and(|p| exclude.contains(&p)));
-        found
-            .skipped
-            .retain(|skipped| !exclude.contains(&skipped.path));
         Ok(found)
     }
 }

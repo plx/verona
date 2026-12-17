@@ -23,7 +23,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
-use verona_types::ReasoningEffort;
+use verona_types::{ByteSize, ReasoningEffort};
 
 /// The shared name for native and harness web search.
 pub const WEB_SEARCH: &str = "web_search";
@@ -246,7 +246,10 @@ impl WebSearch {
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| ToolError::failed("Search response was interrupted."))?;
             if chunk.len() > MAX_BODY - body.len() {
-                return Err(ToolError::failed("Search response exceeds 1 MiB."));
+                return Err(ToolError::failed(format!(
+                    "Search response exceeds {}.",
+                    ByteSize::from_len(MAX_BODY)
+                )));
             }
             body.extend_from_slice(&chunk);
         }
@@ -320,9 +323,9 @@ impl Tool for WebSearch {
             args.as_object().is_some_and(|a| a.len() == 1)
                 && !q.trim().is_empty() && q.chars().count() <= MAX_QUERY
                 && !q.chars().any(char::is_control)
-        }).ok_or_else(|| ToolError::invalid_arguments(
-            "Expected only a nonempty query of up to 512 characters without control characters.",
-        ))?;
+        }).ok_or_else(|| ToolError::invalid_arguments(format!(
+            "Expected only a nonempty query of up to {MAX_QUERY} characters without control characters.",
+        )))?;
         tokio::select! {
             biased;
             () = ctx.cancellation().cancelled() => Err(ToolError::Cancelled),

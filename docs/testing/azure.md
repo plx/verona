@@ -38,11 +38,12 @@ Use the ID returned by `client.info()` for provider-specific options and
 the provider field on uploaded file handles. The adapter reports the
 Responses wire dialect, so the engine puts role parameters such as
 `temperature` under that ID and builds each request with the Responses
-conversation rules. Scope tools and compaction work from recorded
-invocations, and the journal does not yet record a dialect, so they still
-apply the Messages rules to an Azure invocation. Handles from another
-resource or deployment are rejected during preparation. The transport
-also supports
+conversation rules. Each invocation records that dialect, so scope tools
+and compaction apply the same rules when they work from an Azure
+invocation, including after the session is reopened. An invocation
+recorded before invocations carried a dialect still gets the Messages
+rules. Handles from another resource or deployment are rejected during
+preparation. The transport also supports
 [remote images and PDF documents](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses)
 for models that accept those inputs.
 

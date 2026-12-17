@@ -61,10 +61,12 @@ conversions to the client protocol.
   locked across `Engine::open`'s start lock, session scan and replay, and
   `Active.writer` across journal commits (`src/api/engine.rs`) (#793).
 - Adapter behavior is chosen from what the adapter declares, such as
-  `ProviderAdapter::dialect`, not by comparing its id with a string. Today
-  `recorded_dialect` (`src/scope_tools/materialize.rs`) compares a recorded
-  adapter id with OpenAI's, because the journal does not record the dialect
-  (#839).
+  `ProviderAdapter::dialect`, not by comparing its id with a string. Replay,
+  compaction and scope cost take a recorded invocation's dialect from
+  `recorded_dialect` (`src/scope_tools/materialize.rs`), which reads the
+  recorded `wire_dialect` and falls back to the adapter id only for an input
+  recorded without one.
+  ([spec 13.1](../../docs/spec/data-model.md))
 - A tool is recognized by its registered instance or its metadata, as
   `scope_tools::command` does (the advertised name, then `Arc::ptr_eq` against
   `TOOLS`), never by its name alone. Today `tool_info` (`src/scheduler.rs`),

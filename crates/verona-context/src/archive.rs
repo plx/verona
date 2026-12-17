@@ -177,11 +177,7 @@ impl Tool for Load {
         "Load a page of archived text as a fresh tool result linked to its source. Supply a handle from archive_search. Start at offset zero and pass back next_offset to continue."
     }
     fn input_schema(&self) -> Value {
-        let id = json!({"type":"string"});
-        json!({"type":"object","properties":{"handle":{"type":"object","properties":{
-            "event":{"type":"object","properties":{"session_id":id,"event_id":id},"required":["session_id","event_id"]},
-            "kind":{"type":"string"},"record_id":id},"required":["event","kind","record_id"],"additionalProperties":false},
-            "offset":{"type":"integer","minimum":0}},"required":["handle"],"additionalProperties":false})
+        load_schema()
     }
     fn meta(&self) -> ToolMeta {
         ToolMeta::read_only()
@@ -189,9 +185,8 @@ impl Tool for Load {
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
-        let args: LoadArgs = serde_json::from_value(args)
-            .map_err(|e| ToolError::invalid_arguments(e.to_string()))?;
         let archive = self.0.clone();
+        let args = load_args(args)?;
         tokio::task::spawn_blocking(move || {
             let page = archive
                 .store
@@ -204,5 +199,69 @@ impl Tool for Load {
         })
         .await
         .map_err(|e| ToolError::failed(e.to_string()))?
+    }
+}
+
+/// The input schema of `archive_load`. Tool definitions are frozen into
+/// session preambles, so it must not change. It leaves `kind` a plain
+/// string: [`load_args`] checks it.
+fn load_schema() -> Value {
+    let id = json!({"type":"string"});
+    json!({"type":"object","properties":{"handle":{"type":"object","properties":{
+        "event":{"type":"object","properties":{"session_id":id,"event_id":id},"required":["session_id","event_id"]},
+        "kind":{"type":"string"},"record_id":id},"required":["event","kind","record_id"],"additionalProperties":false},
+        "offset":{"type":"integer","minimum":0}},"required":["handle"],"additionalProperties":false})
+}
+
+/// Reads the model's `archive_load` arguments. A handle whose kind is not an
+/// [`ArchiveRecordKind`](verona_store::search::ArchiveRecordKind) fails here,
+/// and the message lists the kinds.
+fn load_args(args: Value) -> Result<LoadArgs, ToolError> {
+    serde_json::from_value(args).map_err(|e| ToolError::invalid_arguments(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use verona_store::search::ArchiveRecordKind;
+
+    use super::*;
+
+    fn handle(kind: &str) -> Value {
+        json!({
+            "event": {
+                "session_id": "ses_0000000000000000000000000000000a",
+                "event_id": "evt_0000000000000000000000000000000b",
+            },
+            "kind": kind,
+            "record_id": "note_1",
+        })
+    }
+
+    #[test]
+    fn a_handle_names_one_of_the_archive_record_kinds() {
+        for kind in ArchiveRecordKind::ALL {
+            let args = load_args(json!({"handle": handle(kind.as_str())})).expect("known kind");
+            assert_eq!(args.handle.kind, kind);
+            assert_eq!(args.offset, 0);
+        }
+
+        let err = load_args(json!({"handle": handle("notes"), "offset": 3}))
+            .err()
+            .expect("unknown kind");
+        let ToolError::InvalidArguments { message } = err else {
+            panic!("expected invalid arguments, got {err:?}");
+        };
+        assert!(message.contains("`notes`"), "{message}");
+        for kind in ArchiveRecordKind::ALL {
+            assert!(message.contains(&format!("`{kind}`")), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_load_schema_is_frozen() {
+        assert_eq!(
+            load_schema().to_string(),
+            r#"{"additionalProperties":false,"properties":{"handle":{"additionalProperties":false,"properties":{"event":{"properties":{"event_id":{"type":"string"},"session_id":{"type":"string"}},"required":["session_id","event_id"],"type":"object"},"kind":{"type":"string"},"record_id":{"type":"string"}},"required":["event","kind","record_id"],"type":"object"},"offset":{"minimum":0,"type":"integer"}},"required":["handle"],"type":"object"}"#
+        );
     }
 }

@@ -14,13 +14,13 @@ use verona_permissions::{
 };
 use verona_tools_patch::{Patch, tool::PatchAccess};
 
-use super::{AgentLoop, stricter};
+use super::{AgentLoop, Refusal, stricter};
 use verona_types::PermissionMode;
 
 pub(super) struct Arguments {
     pub args: Value,
     pub decision: Decision,
-    pub denied: Option<String>,
+    pub denied: Option<Refusal>,
     pub access: Option<PatchAccess>,
     /// The path policy's answer for the tool's path argument, when it has one
     /// and the policy allowed it.
@@ -46,24 +46,29 @@ fn evaluate(
     env: Option<&SharedEnvironment>,
     mode: PermissionMode,
 ) -> Arguments {
-    let checked = || -> Result<_, String> {
-        let env = env.ok_or("patch requires a configured execution environment")?;
-        let paths = paths.ok_or("patch requires a workspace path policy")?;
+    let checked = || -> Result<_, Refusal> {
+        let env =
+            env.ok_or_else(|| Refusal::other("patch requires a configured execution environment"))?;
+        let paths =
+            paths.ok_or_else(|| Refusal::other("patch requires a workspace path policy"))?;
         let patch = Patch::parse(
             call.arguments["patch"]
                 .as_str()
-                .ok_or("patch must be a string")?,
+                .ok_or_else(|| Refusal::other("patch must be a string"))?,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Refusal::other(e.to_string()))?;
         let mut targets = Vec::new();
-        for planned in patch.plan_paths(env.as_ref()).map_err(|e| e.to_string())? {
+        for planned in patch
+            .plan_paths(env.as_ref())
+            .map_err(|e| Refusal::environment(&e))?
+        {
             let target = &planned.absolute;
             let checked = match planned.removed_ancestor.as_deref() {
                 Some(removed) => paths.check_after_unlink(target, removed, Access::Write),
                 None => paths.check(target, Access::Write),
             };
             let canonical = checked
-                .map_err(|e| e.to_string())?
+                .map_err(|e| Refusal::path(&e))?
                 .canonical()
                 .to_path_buf();
             targets.push(CheckedTarget {

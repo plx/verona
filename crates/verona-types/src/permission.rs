@@ -1,9 +1,11 @@
-//! The permission mode, shared by the permission matcher, the client
-//! protocol and the CLI.
+//! [`PermissionMode`], the baseline for tool calls that no permission rule
+//! settles, shared by the permission matcher, the client protocol and the
+//! CLI; and [`ParsePermissionModeError`], the error for a name that is not a
+//! mode.
 //!
-//! Owned by #777. The definition moved here from
-//! `verona_permissions::mode::Mode`, and `limited_by` from
-//! `verona_protocol::command::PermissionMode`.
+//! Owned by #777: Define each duplicated closed vocabulary once. The
+//! definition moved here from `verona_permissions::mode::Mode`, and
+//! `limited_by` from `verona_protocol::command::PermissionMode`.
 
 use std::fmt;
 use std::str::FromStr;

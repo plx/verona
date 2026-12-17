@@ -72,13 +72,8 @@ impl InvocationEvents {
 
     pub(crate) fn durable(&self, row: &RawEvent, build: impl FnOnce() -> Durable) {
         if self.0.receiver_count() != 0 {
-            let event = DurableEvent::new(
-                row.session_id,
-                row.seq,
-                row.id,
-                row.recorded_at.as_millis(),
-                build(),
-            );
+            let event =
+                DurableEvent::new(row.session_id, row.seq, row.id, row.recorded_at, build());
             let _ = self.0.send(event.into());
         }
     }
