@@ -632,10 +632,6 @@ fn round(s: &mut Session, name: &str) -> [EntryId; 2] {
     ids
 }
 
-#[expect(
-    clippy::unwrap_in_result,
-    reason = "setup failures panic, so they are not mistaken for the error under test"
-)]
 fn fold_trace(
     s: &mut Session,
     after: EntryId,
@@ -648,6 +644,10 @@ fn fold_trace(
 }
 
 /// The fold `fold_trace` records, judged by the Messages rules.
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "setup failures panic, so they are not mistaken for the error under test"
+)]
 fn fold_transition(
     s: &Session,
     after: EntryId,
