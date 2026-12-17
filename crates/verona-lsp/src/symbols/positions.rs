@@ -14,7 +14,7 @@ pub(super) struct Symbol {
     pub name: String,
     pub kind: SymbolKind,
     pub range: Range,
-    selection: bool,
+    pub selection: bool,
 }
 
 pub(super) fn span(range: Range) -> Value {

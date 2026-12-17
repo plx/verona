@@ -160,7 +160,7 @@ mod tests {
 
     fn round_trip<T>(value: &T) -> serde_json::Value
     where
-        T: Serialize + for<'de> Deserialize<'de> + PartialEq + std::fmt::Debug,
+        T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
     {
         let json = serde_json::to_value(value).unwrap();
         let back: T = serde_json::from_value(json.clone()).unwrap();

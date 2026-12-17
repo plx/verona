@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     error::EventSequenceError,
-    event::{ProviderEvent, StopReason},
+    event::StopReason,
     http::{ProxyConfig, USER_AGENT},
 };
 use futures::TryStreamExt;
