@@ -394,6 +394,10 @@ fn projects_and_locations_keep_the_documented_lengths_and_characters() {
         // A valid project ID that is also a location name: only the types
         // keep the two arguments of `Vertex::new` apart.
         "global".into(),
+        // A project ID goes into the URL path, not the host, so the reserved
+        // hyphens a location refuses are fine here.
+        "ab--cd".into(),
+        "xn--project".into(),
     ] {
         assert_eq!(
             GcpProject::new(good.as_str()).expect("project").as_str(),
@@ -434,6 +438,9 @@ fn projects_and_locations_keep_the_documented_lengths_and_characters() {
         "us_central1".into(),
         "us-central1-".into(),
         "us central1".into(),
+        "xn--0".into(),
+        "xn--us-central1".into(),
+        "ab--c".into(),
     ] {
         assert!(
             matches!(Location::new(bad.as_str()), Err(ClientError::Location)),
@@ -463,6 +470,8 @@ proptest! {
 
     #[test]
     fn every_checked_location_names_a_google_host(name in "[a-z]([a-z0-9-]{0,50}[a-z0-9])?") {
+        // Reserved labels such as `xn--0` are refused; see the unit test above.
+        prop_assume!(name.get(2..4) != Some("--"));
         let location = Location::new(name.as_str()).expect("checked location");
         let root = endpoint::root(&project(), &location).expect("root");
         prop_assert_eq!(root.scheme(), "https");
