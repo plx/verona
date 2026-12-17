@@ -52,10 +52,11 @@ use verona_provider::{
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig},
     ratelimit::TokenBudget,
-    request::{CanonicalRequest, ModelId},
+    request::CanonicalRequest,
 };
 use verona_provider_anthropic::{client::AnthropicClient, lower, stream::StreamDecoder};
 use verona_provider_compat::gemini;
+use verona_types::ModelId;
 
 /// Configuration errors never include credential material or input URLs.
 #[derive(Clone, Copy, Debug, thiserror::Error)]

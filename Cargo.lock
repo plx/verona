@@ -7544,6 +7544,7 @@ dependencies = [
  "verona-prompt",
  "verona-roles",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7583,6 +7584,7 @@ dependencies = [
  "verona-store",
  "verona-tokens",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7966,6 +7968,7 @@ dependencies = [
  "verona-provider-anthropic",
  "verona-provider-compat",
  "verona-provider-openai",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7985,6 +7988,7 @@ dependencies = [
  "verona-content",
  "verona-provider",
  "verona-provider-openai",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8005,6 +8009,7 @@ dependencies = [
  "verona-content",
  "verona-model",
  "verona-provider",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8176,6 +8181,7 @@ dependencies = [
  "verona-catalog",
  "verona-provider",
  "verona-provider-anthropic",
+ "verona-types",
  "wiremock",
 ]
 
