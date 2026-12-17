@@ -1,17 +1,11 @@
 # Known convention debt, which may only shrink. The rules and how to update
 # this file are in the docs of crates/verona-core/tests/conventions/main.rs.
 # Columns, separated by tabs: rule, subject, key, count.
-R5.const	CATALOG_FILE	verona-config	1
-R5.const	CATALOG_FILE	verona-store	1
 R5.const	MALFORMED_STREAM	verona-provider-anthropic	1
 R5.const	MALFORMED_STREAM	verona-provider-openai	1
-R5.const	OBJECTS_DIR	verona-config	1
-R5.const	OBJECTS_DIR	verona-store	1
 R5.const	REDACTED	verona-credentials	1
 R5.const	REDACTED	verona-telemetry	1
 R5.const	REDACTED	verona-testkit	1
-R5.const	SESSIONS_DIR	verona-config	1
-R5.const	SESSIONS_DIR	verona-store	1
 R5.id	ApprovalId	verona-permissions	1
 R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1
@@ -47,9 +41,5 @@ R7.file	.git	verona-tools-fs	1
 R7.file	.mcp.json	verona-cli	2
 R7.file	.mcp.json	verona-instructions	1
 R7.file	.mcp.json	verona-mcp	1
-R7.file	catalog.db	verona-config	1
-R7.file	catalog.db	verona-store	1
-R7.file	config.toml	verona-cli	1
-R7.file	config.toml	verona-config	2
+R7.file	config.toml	verona-config	3
 R7.file	config.toml	verona-instructions	1
-R7.file	config.toml	verona-permissions	1
