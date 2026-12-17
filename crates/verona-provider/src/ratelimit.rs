@@ -397,6 +397,10 @@ impl fmt::Debug for Reservation {
 impl Reservation {
     /// Applies provider headers before releasing this request from the
     /// outstanding set. A stale reply cannot replace a newer budget.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 takes the rate limiter's wall-clock time from an injected clock"
+    )]
     pub fn observe(self, status: StatusCode, headers: &HeaderMap) {
         let now = Instant::now();
         let wall = SystemTime::now();

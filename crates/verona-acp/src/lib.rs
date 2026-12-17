@@ -226,6 +226,7 @@ impl<H: SessionHost> Project<H> {
         } else {
             self.host
                 .open(command(action))
+                .await
                 .map_err(|r| engine_error(r.error))?
         };
         let id = handle.id();

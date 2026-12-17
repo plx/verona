@@ -58,15 +58,26 @@
 //! for secrets: both derive `Debug`, and both display the value. The
 //! workspace's secret type arrives with #755.
 //!
-//! # Types
+//! # Indices
 //!
 //! - [`BlockIndex`], the index of a content block in a model's streamed
 //!   output, and [`SummaryPartIndex`], the index of a summary part in a
 //!   reasoning block. Both count from 0, are 32 bits wide and serialize as
 //!   plain integers. A provider's own index on the wire is not a block index
 //!   and stays an integer.
+//!
+//! # Money
+//!
+//! [`Usd`] is an amount of US dollars and [`UsdPerMTok`] a price in US
+//! dollars per million tokens. Each holds an `f64` that is finite and not
+//! negative, checked wherever one is built or read, and serializes as the
+//! bare number. [`MicroUsd`] is a whole number of millionths of a US dollar,
+//! the unit budgets count in. [`UsdPerMTok::cost`] prices a token count and
+//! [`Usd::floor_micro_usd`] rounds an amount down to [`MicroUsd`].
 
 mod index;
+mod money;
 mod newtype;
 
 pub use index::{BlockIndex, SummaryPartIndex};
+pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};

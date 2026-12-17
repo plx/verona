@@ -20,6 +20,8 @@ use std::str::FromStr;
 use clap::builder::TypedValueParser;
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use verona_config::layer::{KeyPath, parse_override};
+use verona_config::load::ConfigError;
 use verona_telemetry::export::OtlpEndpoint;
 
 /// Top-level arguments for the `verona` binary.
@@ -345,59 +347,46 @@ pub(crate) enum PermissionMode {
 
 /// A `-c key=value` configuration override.
 ///
-/// The value is kept as written. The configuration layer decides how to
-/// interpret it for the key.
+/// The argument is read with the configuration layer's own grammar,
+/// [`parse_override`]: the key is a TOML dotted key, so a quoted segment
+/// such as `roles."my role".model` names a key with a space in it. The value
+/// is kept as written. The configuration layer decides how to interpret it
+/// for the key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ConfigOverride {
     /// The dotted configuration key, such as `model.default`.
-    pub(crate) key: String,
+    pub(crate) key: KeyPath,
     /// The value, as written after the first `=`.
     pub(crate) value: String,
+    /// The key as written, without surrounding whitespace. [`KeyPath`]'s
+    /// own display can quote a segment differently.
+    written_key: String,
+}
+
+impl ConfigOverride {
+    /// The override as [`verona_config::load::Loader::flags`] takes it: the
+    /// key as written, `=`, then the value. The loader records this text as
+    /// the origin of the values it sets.
+    pub(crate) fn flag(&self) -> String {
+        format!("{}={}", self.written_key, self.value)
+    }
 }
 
 impl FromStr for ConfigOverride {
-    type Err = ConfigOverrideError;
+    type Err = ConfigError;
 
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (key, value) = s
-            .split_once('=')
-            .ok_or(ConfigOverrideError::MissingEquals)?;
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(ConfigOverrideError::EmptyKey);
-        }
-        if key.chars().any(char::is_whitespace) {
-            return Err(ConfigOverrideError::WhitespaceInKey);
-        }
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (key, value) = parse_override(text)?;
+        // The value is the text after the first `=`, so the key as written
+        // is everything before that `=`.
+        let written_key = text[..text.len() - value.len() - 1].trim();
         Ok(Self {
-            key: key.to_owned(),
+            key,
             value: value.to_owned(),
+            written_key: written_key.to_owned(),
         })
     }
 }
-
-/// Why a `-c` argument is not a valid `key=value` override.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConfigOverrideError {
-    /// There is no `=` between the key and the value.
-    MissingEquals,
-    /// The key before the `=` is empty.
-    EmptyKey,
-    /// The key contains whitespace.
-    WhitespaceInKey,
-}
-
-impl fmt::Display for ConfigOverrideError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::MissingEquals => "expected KEY=VALUE",
-            Self::EmptyKey => "the key before `=` is empty",
-            Self::WhitespaceInKey => "the key contains whitespace",
-        })
-    }
-}
-
-impl std::error::Error for ConfigOverrideError {}
 
 /// Arguments for `verona doctor`.
 #[derive(Debug, Clone, Args)]
@@ -549,16 +538,13 @@ mod tests {
         assert_eq!(run.cwd, Some(PathBuf::from("/tmp/work")));
         assert_eq!(run.permission_mode, Some(PermissionMode::AcceptEdits));
         assert_eq!(
-            run.config,
-            vec![
-                ConfigOverride {
-                    key: "model.default".into(),
-                    value: "x".into()
-                },
-                ConfigOverride {
-                    key: "limits.turns".into(),
-                    value: "3".into()
-                },
+            run.config
+                .iter()
+                .map(|o| (o.key.clone(), o.value.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (KeyPath::new(["model", "default"]), "x"),
+                (KeyPath::new(["limits", "turns"]), "3"),
             ]
         );
     }
@@ -601,26 +587,43 @@ mod tests {
     #[test]
     fn config_override_parsing() {
         let parsed: ConfigOverride = "a.b = c=d ".parse().expect("valid override");
-        assert_eq!(parsed.key, "a.b");
+        assert_eq!(parsed.key, KeyPath::new(["a", "b"]));
         assert_eq!(parsed.value, " c=d ");
+        assert_eq!(parsed.flag(), "a.b= c=d ");
         let empty_value: ConfigOverride = "key=".parse().expect("empty value is allowed");
         assert_eq!(empty_value.value, "");
 
-        assert_eq!(
-            "novalue".parse::<ConfigOverride>(),
-            Err(ConfigOverrideError::MissingEquals)
-        );
-        assert_eq!(
-            " =x".parse::<ConfigOverride>(),
-            Err(ConfigOverrideError::EmptyKey)
-        );
-        assert_eq!(
-            "a b=x".parse::<ConfigOverride>(),
-            Err(ConfigOverrideError::WhitespaceInKey)
-        );
-        assert_eq!(
-            error_kind(&["run", "-c", "novalue"]),
-            ErrorKind::ValueValidation
+        let quoted = parse_run(&["-c", r#"roles."my role".model=x"#]).config;
+        let [quoted] = quoted.as_slice() else {
+            panic!("expected one override, got {quoted:?}");
+        };
+        assert_eq!(quoted.key, KeyPath::new(["roles", "my role", "model"]));
+        assert_eq!(quoted.value, "x");
+        // The loader gets the key as written, not as `KeyPath` displays it.
+        let single: ConfigOverride = " roles.'my role'.model =x".parse().expect("valid");
+        assert_eq!(single.key, quoted.key);
+        assert_eq!(single.flag(), "roles.'my role'.model=x");
+
+        for text in ["novalue", " =x", "a b=x"] {
+            assert!(
+                matches!(
+                    text.parse::<ConfigOverride>(),
+                    Err(ConfigError::InvalidOverride { text: t, .. }) if t == text
+                ),
+                "{text}"
+            );
+            let Err(err) = parse(&["run", "-c", text]) else {
+                panic!("{text} should be rejected");
+            };
+            assert_eq!(err.kind(), ErrorKind::ValueValidation, "{text}");
+            assert_eq!(err.exit_code(), 2, "{text}");
+        }
+        let Err(err) = parse(&["run", "-c", "a b=x"]) else {
+            panic!("a key with a bare space should be rejected");
+        };
+        assert!(
+            err.to_string().contains("invalid key `a b`"),
+            "the TOML key error: {err}"
         );
     }
 
