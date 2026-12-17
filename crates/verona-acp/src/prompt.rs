@@ -404,7 +404,7 @@ mod tests {
 
     #[async_trait]
     impl SessionHost for Host {
-        fn position(&self, _: &Session) -> std::result::Result<Position, ErrorInfo> {
+        async fn position(&self, _: &Session) -> std::result::Result<Position, ErrorInfo> {
             Ok(Position {
                 after: Seq::ZERO,
                 revision: None,
