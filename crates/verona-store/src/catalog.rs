@@ -438,6 +438,10 @@ impl Catalog {
     /// write lock without waiting instead, and the pause between attempts
     /// releases the instance's lock. The attempts stop at the busy timeout
     /// the connection was configured with.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the deadline bounds a real wait, on a blocking thread, for another connection's SQLite lock, as the busy timeout it replaces does"
+    )]
     fn update<T>(
         &self,
         write: impl FnOnce(&Transaction<'_>) -> Result<T, CatalogError>,

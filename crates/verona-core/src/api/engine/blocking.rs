@@ -14,7 +14,6 @@
 //! work in progress for both.
 
 use std::{
-    future::Future,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -105,7 +104,7 @@ struct Woken {
 }
 
 impl Woken {
-    fn ready(&self, cx: &mut Context<'_>) -> Poll<()> {
+    fn ready(&self, cx: &Context<'_>) -> Poll<()> {
         // Register first, so a wake between the two steps is not lost.
         self.task.register(cx.waker());
         if self.set.swap(false, Ordering::AcqRel) {

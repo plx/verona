@@ -879,6 +879,10 @@ mod tests {
         use std::time::{Duration, Instant};
 
         /// Waits until `done` holds, for at most ten seconds.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test waits in real time for threads blocked on SQLite's file lock"
+        )]
         fn wait_until(what: &str, done: impl Fn() -> bool) {
             let deadline = Instant::now() + Duration::from_secs(10);
             while !done() {
