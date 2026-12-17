@@ -78,7 +78,9 @@ impl Location {
     /// not repeat the input.
     pub fn new(location: impl Into<String>) -> Result<Self, ClientError> {
         let location = location.into();
-        if location.len() <= 52 && label(&location) {
+        // RFC 5891 reserves labels with "--" in the third and fourth places,
+        // and the location starts the regional host's first DNS label.
+        if location.len() <= 52 && label(&location) && location.get(2..4) != Some("--") {
             Ok(Self(location))
         } else {
             Err(ClientError::Location)
@@ -158,8 +160,6 @@ impl Publisher {
 fn label(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_lowercase())
         && !s.ends_with('-')
-        // RFC 5891 reserves labels with "--" in the third and fourth places.
-        && s.get(2..4) != Some("--")
         && s.bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }

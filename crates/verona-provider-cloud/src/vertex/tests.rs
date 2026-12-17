@@ -394,6 +394,10 @@ fn projects_and_locations_keep_the_documented_lengths_and_characters() {
         // A valid project ID that is also a location name: only the types
         // keep the two arguments of `Vertex::new` apart.
         "global".into(),
+        // A project ID goes into the URL path, not the host, so the reserved
+        // hyphens a location refuses are fine here.
+        "ab--cd".into(),
+        "xn--project".into(),
     ] {
         assert_eq!(
             GcpProject::new(good.as_str()).expect("project").as_str(),
