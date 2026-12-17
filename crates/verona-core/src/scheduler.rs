@@ -4,6 +4,7 @@
 //! the authorization before execution. Only allowed calls get a started event.
 //! Results are appended in model call order even if reads finish out of order.
 
+mod arguments;
 mod egress;
 mod escalation;
 mod file_changes;
@@ -68,6 +69,7 @@ use verona_tools_web::search::WEB_SEARCH;
 use crate::r#loop::{AgentLoop, LoopError, result_blocks};
 use crate::scope_tools::{self, ScopeCall};
 use crate::session::{EventDraft, SessionError};
+use arguments::{ArgumentCheck, Presented, RecordedRepair};
 
 /// How a loop schedules calls. The default uses normal permission rules and
 /// a headless approver that denies requests requiring a person.
@@ -240,6 +242,7 @@ struct Pending<'a> {
     context: ToolContext,
     diagnostic_paths: Vec<DiagnosticTarget>,
     retry: Option<escalation::Retry>,
+    arguments: Option<ArgumentCheck>,
 }
 
 impl Pending<'_> {
@@ -266,6 +269,14 @@ struct Authorization<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     denial: Option<&'a str>,
     control_revision: Option<EventRef>,
+    /// Where and how the model's arguments were repaired before this
+    /// authorization (#796). The request's call holds the repaired arguments.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    argument_repairs: &'a [RecordedRepair],
+    /// Why the arguments were not checked: the tool's input schema did not
+    /// compile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    argument_validation_skipped: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -331,7 +342,7 @@ impl Authorizer {
         call: &'a ToolCallBlock,
         invocation: InvocationId,
         cause: EventRef,
-        refusal: Option<&str>,
+        resolution: Resolution<'_>,
         spiller: &Spiller,
     ) -> Result<Pending<'a>, LoopError> {
         let mut op = agent
@@ -341,7 +352,7 @@ impl Authorizer {
                 cause,
                 &self.matcher,
                 self.paths.as_ref(),
-                RequestSource::Tool(&self.rules, refusal),
+                RequestSource::Tool(&self.rules, resolution),
             )
             .await?;
         if let Some(rule) = op.granted_rule() {
@@ -357,6 +368,32 @@ impl Authorizer {
 pub(crate) struct TurnPolicy {
     observations: Observations,
     local_search: bool,
+    presented: Presented,
+}
+
+/// What resolving a response's calls decided before authorization, by call
+/// index.
+struct Resolved {
+    refusals: std::collections::BTreeMap<usize, String>,
+    arguments: std::collections::BTreeMap<usize, ArgumentCheck>,
+}
+
+impl Resolved {
+    fn get(&self, index: usize) -> Resolution<'_> {
+        Resolution {
+            refusal: self.refusals.get(&index).map(String::as_str),
+            arguments: self.arguments.get(&index),
+        }
+    }
+}
+
+/// What resolving one call decided before its authorization.
+#[derive(Clone, Copy)]
+struct Resolution<'a> {
+    /// Why the call may not run.
+    refusal: Option<&'a str>,
+    /// What checking its arguments repaired or skipped.
+    arguments: Option<&'a ArgumentCheck>,
 }
 
 impl TurnPolicy {
@@ -380,6 +417,7 @@ impl TurnPolicy {
         Self {
             observations,
             local_search,
+            presented: Presented::of(request),
         }
     }
 
@@ -389,11 +427,13 @@ impl TurnPolicy {
         calls: &mut std::borrow::Cow<'_, [ToolCallBlock]>,
         invocation: InvocationId,
         cause: EventRef,
-    ) -> Result<std::collections::BTreeMap<usize, String>, LoopError> {
+    ) -> Result<Resolved, LoopError> {
         let mut refusals = agent.resolve_dispatch(calls)?;
-        agent
+        let checks = agent.check_arguments(&self.presented, calls, &mut refusals);
+        let edited = agent
             .before_tool_hooks(calls, invocation, cause, &mut refusals)
             .await?;
+        checks.recheck(calls, &edited, &mut refusals);
         refusals.extend(agent.resolve_skill_reads(calls));
         // No sibling proposed under read-only authority may run using
         // the new mode. Context transitions can reorder the final call.
@@ -416,7 +456,10 @@ impl TurnPolicy {
                 }
             }
         }
-        Ok(refusals)
+        Ok(Resolved {
+            refusals,
+            arguments: checks.recorded,
+        })
     }
 }
 
@@ -478,7 +521,7 @@ impl AgentLoop {
         let mut auth = Authorizer::new(self, policy.observations)?;
         let spiller = self.result_spiller();
         let mut resolved = std::borrow::Cow::Borrowed(calls);
-        let refusals = policy
+        let decided = policy
             .resolve(self, &mut resolved, invocation, cause)
             .await?;
         let calls = resolved.as_ref();
@@ -493,12 +536,13 @@ impl AgentLoop {
             remaining = rest;
             let mut pending = Vec::with_capacity(batch.len());
             for &(index, call) in batch {
-                let refusal = refusals.get(&index).map(String::as_str).or_else(|| {
+                let mut resolution = decided.get(index);
+                resolution.refusal = resolution.refusal.or_else(|| {
                     (!activation_first && self.activation(call))
                         .then_some("Load the capability after the scope transition completes.")
                 });
                 let op = auth
-                    .prepare(self, call, invocation, cause, refusal, &spiller)
+                    .prepare(self, call, invocation, cause, resolution, &spiller)
                     .await?;
                 operations[index].push(op.id);
                 pending.push(op);
@@ -611,11 +655,8 @@ impl AgentLoop {
         for report in reports {
             let notice =
                 crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
-                    report: verona_telemetry::init::Redact::redact(
-                        self.scheduler.secrets.as_ref(),
-                        &report.text(),
-                    )
-                    .into_owned(),
+                    report: Redact::redact(self.scheduler.secrets.as_ref(), &report.text())
+                        .into_owned(),
                 })
                 .map_err(ScheduleError::DiagnosticNotice)?;
             self.session.queue_input(&notice)?;
@@ -1008,10 +1049,7 @@ impl AgentLoop {
     ) -> Result<Pending<'a>, LoopError> {
         let id = self.session.next_id();
         let mut attribution = self.attribution(invocation, Some(id))?;
-        if matches!(source, RequestSource::Check) {
-            attribution.invocation_id = None;
-            attribution.policy_id = Some(crate::checks::policy_id());
-        }
+        source.attribute(&mut attribution);
         let env = self.shared_environment();
         let mut info = tool_info(&self.setup.tools, &call.name, env);
         info.mcp_description = self.mcp_description(&info.name);
@@ -1061,6 +1099,8 @@ impl AgentLoop {
                 approval: approval.as_ref(),
                 denial: denied.as_deref(),
                 control_revision,
+                argument_repairs: source.arguments().map_or(&[], ArgumentCheck::repairs),
+                argument_validation_skipped: source.arguments().and_then(ArgumentCheck::skipped),
             },
         )?;
         let target = diagnostic_paths.first();
@@ -1103,6 +1143,7 @@ impl AgentLoop {
             context,
             diagnostic_paths,
             retry: None,
+            arguments: source.arguments().cloned(),
         })
     }
 
@@ -1615,6 +1656,19 @@ impl AgentLoop {
                 )),
             );
         }
+        // Tell the model which of its arguments were repaired, ahead of the
+        // result of the call that used them. The receipt keeps the tool's
+        // own result; the authorization records the repairs (#796).
+        if op.denied.is_none()
+            && let Some(note) = op.arguments.as_ref().and_then(ArgumentCheck::note)
+        {
+            block.content.insert(
+                0,
+                verona_content::block::ContentBlock::text(
+                    self.scheduler.secrets.redact(note).into_owned(),
+                ),
+            );
+        }
         block.is_error = result.is_error;
         let content_ref = self.session.put_json(&Item::user(vec![block.into()]))?;
         Ok(NewEntry::new(
@@ -1706,13 +1760,29 @@ impl AgentLoop {
 #[derive(Clone, Copy)]
 enum RequestSource<'a> {
     Check,
-    Tool(&'a RuleSet, Option<&'a str>),
+    Tool(&'a RuleSet, Resolution<'a>),
 }
 
 impl<'a> RequestSource<'a> {
+    /// A check belongs to its policy, not to the invocation whose edits
+    /// started it.
+    fn attribute(self, attribution: &mut Attribution) {
+        if matches!(self, Self::Check) {
+            attribution.invocation_id = None;
+            attribution.policy_id = Some(crate::checks::policy_id());
+        }
+    }
+
     fn refusal(self) -> Option<&'a str> {
         match self {
-            Self::Tool(_, reason) => reason,
+            Self::Tool(_, resolution) => resolution.refusal,
+            Self::Check => None,
+        }
+    }
+
+    fn arguments(self) -> Option<&'a ArgumentCheck> {
+        match self {
+            Self::Tool(_, resolution) => resolution.arguments,
             Self::Check => None,
         }
     }
@@ -1907,7 +1977,7 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
             let mut info = info.path_arg("cwd").command_arg("command");
             info.opaque_shell = !env.is_some_and(|env| {
                 let shell = env.shell();
-                let executable = std::path::Path::new(&shell.program)
+                let executable = Path::new(&shell.program)
                     .file_name()
                     .and_then(|n| n.to_str());
                 matches!(executable, Some("bash" | "sh" | "dash"))
