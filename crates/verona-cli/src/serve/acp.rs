@@ -1,15 +1,19 @@
-//! Project-specific journal reads and terminal outcomes for the ACP launcher (#287, #701).
+//! Project-specific journal reads and terminal outcomes for the ACP launcher (#287, #701, #793).
 use super::{Engine, ErrorInfo, ErrorKind, Host, SessionHandle, Subscribe, Subscription};
 use async_trait::async_trait;
 use std::{path::Path, time::Duration};
 use verona_acp::{McpServers, Position, SessionHost, StopReason};
 use verona_config::schema::MCP;
-use verona_core::r#loop::LoopStop;
+use verona_core::{
+    api::{ApiError, SessionReader},
+    r#loop::LoopStop,
+};
 use verona_credentials::{environment::SecretEnvironment, resolve::CredentialsConfig};
 use verona_model::{
     id::{InvocationId, Seq},
     pressure::PressureTier,
     refs::SourceRef,
+    state::SessionState,
 };
 use verona_provider::event::StopReason as ProviderStop;
 
@@ -74,11 +78,8 @@ impl SessionHost for Host {
         .map_err(|_| ErrorInfo::new(ErrorKind::Internal, "client MCP startup timed out"))?
     }
 
-    fn position(&self, session: &SessionHandle) -> Result<Position, ErrorInfo> {
-        let state = session
-            .reader()
-            .state()
-            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, err.to_string()))?;
+    async fn position(&self, session: &SessionHandle) -> Result<Position, ErrorInfo> {
+        let state = read_state(session, SessionReader::state).await?;
         Ok(Position {
             after: state.applied_through_seq.unwrap_or_default(),
             revision: state.head_revision_id,
@@ -88,7 +89,7 @@ impl SessionHost for Host {
         Engine::replay(&self.project, request)
     }
 
-    fn internal_output(
+    async fn internal_output(
         &self,
         session: &SessionHandle,
         through: Seq,
@@ -101,10 +102,7 @@ impl SessionHost for Host {
         // A user can select this role for ordinary conversation too. Only
         // the handoff request cites the hard measurement for its revision.
         // Use the start frontier even if the writer has since rebuilt it.
-        let state = session
-            .reader()
-            .state_at(through)
-            .map_err(|err| ErrorInfo::new(ErrorKind::Storage, err.to_string()))?;
+        let state = read_state(session, move |reader| reader.state_at(through)).await?;
         let record = state
             .invocations
             .get(invocation)
@@ -149,5 +147,21 @@ impl SessionHost for Host {
                 ));
             }
         })
+    }
+}
+
+/// Reduces the session's journal on a blocking thread. A long session takes
+/// a while, and the ACP connection's tasks share the runtime's workers.
+async fn read_state(
+    session: &SessionHandle,
+    read: impl FnOnce(&SessionReader) -> Result<SessionState, ApiError> + Send + 'static,
+) -> Result<SessionState, ErrorInfo> {
+    let reader = session.reader();
+    match tokio::task::spawn_blocking(move || read(&reader)).await {
+        Ok(state) => state.map_err(|err| ErrorInfo::new(ErrorKind::Storage, err.to_string())),
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            Err(error) => Err(ErrorInfo::new(ErrorKind::Internal, error.to_string())),
+        },
     }
 }

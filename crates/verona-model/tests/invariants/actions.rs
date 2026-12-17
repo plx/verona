@@ -411,6 +411,7 @@ fn prepare(s: &mut Session, present: bool) {
         control_revision_ref: s.state.controls.revision.unwrap_or(s.events[0].event_ref()),
         adapter_id: "scripted".into(),
         adapter_version: "1".into(),
+        wire_dialect: None,
         model_config_ref: obj("model config"),
         request_ref: obj(&format!("request for {revision}")),
         source_map_ref: None,

@@ -125,6 +125,7 @@ fn prepared_input(bytes: &[u8], map: Option<&[u8]>) -> (SessionEnv, Session, Inv
         control_revision_ref: epoch.defined_by,
         adapter_id: "fixture".into(),
         adapter_version: "1".into(),
+        wire_dialect: None,
         model_config_ref: writer
             .put_json(&json!({"model":"fixture"}))
             .expect("store fixture config"),

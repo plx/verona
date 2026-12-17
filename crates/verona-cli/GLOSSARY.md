@@ -51,6 +51,6 @@ Shared terms, including the config root, and the Types table are in the
   `--log-level`, else `error` for `-q`, else `warn` raised one step per `-v`.
   `install_logging` (`crates/verona-cli/src/run/setup.rs`) passes it as the
   filter when a flag is given or neither `VERONA_LOG` nor `RUST_LOG` is set.
-  So `-v` means `info` here, while telemetry's `Verbosity`, which the CLI does
-  not use, maps one `-v` to `debug`; #800 leaves one mapping.
+  This is the only mapping from `-v` and `-q` to a level: one `-v` means
+  `info`.
   `--log-format text` is telemetry's `LogFormat::Human`.

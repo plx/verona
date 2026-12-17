@@ -4,6 +4,7 @@ mod arguments;
 mod assessments;
 mod handoff;
 mod progress;
+mod refusals;
 mod scripts;
 mod search;
 mod shadow_capture;
