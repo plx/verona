@@ -65,15 +65,17 @@ own.
   a wire format: `bedrock` lowers requests through the Anthropic lowerer, and
   `azure.<namespace>.<deployment>`
   (`crates/verona-provider-cloud/src/azure.rs`) through the OpenAI one.
+  Code asks `ProviderAdapter::dialect` for the format instead.
   `model_config` (`crates/verona-core/src/roles.rs`) writes role params into
   `CanonicalRequest.extras` (`crates/verona-provider/src/request.rs`) under
-  it, but the Messages lowerer reads `anthropic` whatever the adapter id
-  ("Extras key" in the
+  `WireDialect::extras_key`: `anthropic` for every Messages adapter and the
+  adapter id otherwise ("Extras key" in the
   [verona-provider glossary](crates/verona-provider/GLOSSARY.md)). For the
   adapters the CLI registers, the adapter id and the registration key are the
   same text (`SUPPORTED` in `crates/verona-cli/src/settings/providers.rs`).
-  #731 stops code from reading the wire format off this id, and #785 gives it
-  a type.
+  Replay still reads a recorded invocation's format off this id
+  (`recorded_dialect` in `crates/verona-core/src/scope_tools/materialize.rs`)
+  until #839 records it, and #785 gives the id a type.
 - **Binding namespace**: who may read provider-bound content (spec 4.5),
   `ProviderBinding.provider: String` (`crates/verona-content/src/block.rs`).
   A stream decoder fills it with its own provider name, as the OpenAI one
@@ -456,8 +458,8 @@ forms, and keeps stored forms byte-identical.
   approval mode is set on its own (`DecisionKind`,
   `crates/verona-model/src/control.rs`, spec 7); or a decision model's
   answer at a decision point (`crates/verona-decision/src/mode.rs`).
-- **Dialect**: the wire format an adapter speaks, which no type carries yet
-  (#731 adds `WireDialect`); the structured-output grammar (`Dialect`,
+- **Dialect**: the wire format an adapter speaks for a model (`WireDialect`,
+  `crates/verona-provider/src/adapter.rs`); the structured-output grammar (`Dialect`,
   `crates/verona-provider/src/output_schema.rs`); the kind of local server
   (`LocalServer`, `crates/verona-provider-compat/src/chat/local.rs`); or the
   language of a structural search (`Dialect`,
@@ -727,7 +729,7 @@ by line, so every row keeps this format:
 | Model id, the provider's name for a model | `ModelId` | `crates/verona-catalog/src/model.rs` | `crates/verona-provider/src/request.rs` (duplicate, removed by #759); `crates/verona-roles/src/prefs.rs` (duplicate, removed by #759) | any string, such as `claude-opus-5-5` | #759 |
 | Role name | `RoleId` | `crates/verona-roles/src/role.rs` |  | any string, such as `main` | #759 |
 | Model family for prompt and tool variants | `ModelFamily` | `crates/verona-catalog/src/family.rs` |  | lowercase ASCII letters, digits, `-` and `_`, such as `claude` |  |
-| Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #731, #785 |
+| Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #785 |
 | Binding namespace of provider-bound content | `String` | `crates/verona-content/src/block.rs` |  | such as `openai` | #785 |
 | Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` | #759 |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |
