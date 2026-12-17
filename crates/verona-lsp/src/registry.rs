@@ -54,11 +54,8 @@ pub enum RegistryError {
 pub struct Registry {
     pub(crate) secret_env: verona_credentials::environment::SecretEnvironment,
     pub(crate) definitions: BTreeMap<String, Definition>,
-    /// Host policy for diagnostic feedback after an edit.
-    pub diagnostics: crate::diagnostics::Settings,
-    /// Explicit host opt-in for the symbol query tool. Project server
-    /// definitions cannot turn this on, even in a trusted checkout.
-    pub tools: bool,
+    pub(crate) diagnostics: crate::diagnostics::Settings,
+    pub(crate) tools: bool,
     extensions: BTreeMap<String, (String, String)>,
 }
 
@@ -160,6 +157,26 @@ impl Registry {
             tools: false,
             extensions,
         })
+    }
+
+    /// Host policy for diagnostic feedback after an edit.
+    #[must_use]
+    pub fn diagnostics(&self) -> crate::diagnostics::Settings {
+        self.diagnostics
+    }
+
+    /// Replace the host policy for diagnostic feedback after an edit.
+    #[must_use]
+    pub fn with_diagnostics(mut self, diagnostics: crate::diagnostics::Settings) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    /// Explicit host opt-in for the symbol query tool. Project server
+    /// definitions cannot turn this on, even in a trusted checkout.
+    #[must_use]
+    pub fn tools(&self) -> bool {
+        self.tools
     }
 
     /// Detect the server name and LSP language ID for a file.

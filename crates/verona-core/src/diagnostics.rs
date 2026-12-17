@@ -40,12 +40,12 @@ impl DiagnosticFeedback {
     /// # Errors
     /// Reports an unavailable workspace directory.
     pub fn configured(registry: Registry, cwd: &Path) -> Result<Option<Arc<Self>>, Error> {
-        let mode = registry.diagnostics.mode;
+        let mode = registry.diagnostics().mode;
         if mode == Mode::Off {
             return Ok(None);
         }
         let root = cwd.canonicalize()?;
-        let timeout = registry.diagnostics.deadline();
+        let timeout = registry.diagnostics().deadline();
         let monitor = EditDiagnostics::new(registry, [root.clone()])?;
         Ok(Some(Arc::new(Self {
             mode,
@@ -174,6 +174,7 @@ impl Tool for DiagnosticsTool {
 mod tests {
     use super::*;
     use std::{num::NonZeroUsize, time::Duration};
+    use verona_lsp::diagnostics::Settings;
     use verona_model::id::{IdGen, SequentialIdGen};
 
     #[tokio::test]
@@ -182,9 +183,13 @@ mod tests {
             json!({"test":{"command":"unused","languages":{"fixture":["diag"]}}}),
         )
         .expect("server definition");
-        let mut registry = Registry::new(definitions).expect("valid registry");
-        registry.diagnostics.mode = Mode::OnRequest;
-        registry.diagnostics.timeout_ms = NonZeroUsize::new(30).expect("nonzero");
+        let registry = Registry::new(definitions)
+            .expect("valid registry")
+            .with_diagnostics(Settings {
+                mode: Mode::OnRequest,
+                timeout_ms: NonZeroUsize::new(30).expect("nonzero"),
+                ..Settings::default()
+            });
         let cwd = std::env::current_dir().expect("workspace");
         let feedback = DiagnosticFeedback::configured(registry, &cwd)
             .expect("configured")
