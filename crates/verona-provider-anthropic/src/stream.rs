@@ -277,6 +277,10 @@ impl StreamDecoder {
 
     /// Whether `message_stop` has been decoded, so the response is complete.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn is_finished(&self) -> bool {
         self.phase == Phase::Finished
     }
@@ -292,6 +296,10 @@ impl StreamDecoder {
     /// [Failures](self#failures) describes. For an event that breaks the
     /// Messages protocol, or any event after `message_stop` or an earlier
     /// error, [`ProviderError::Server`] with the code [`MALFORMED_STREAM`].
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
         let decoded = self.decode_event(event);
         if decoded.is_err() {
@@ -306,6 +314,10 @@ impl StreamDecoder {
     ///
     /// [`ProviderError::Network`] unless `message_stop` was decoded, because
     /// the response was cut short.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn finish(&mut self) -> Result<(), ProviderError> {
         let message = match self.phase {
             Phase::Finished => return Ok(()),

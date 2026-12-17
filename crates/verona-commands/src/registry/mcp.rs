@@ -27,7 +27,7 @@ pub struct Argument {
 }
 
 /// A user or assistant message in the server's original order.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     /// MCP prompt role.
     pub role: Role,

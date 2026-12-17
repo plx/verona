@@ -158,7 +158,7 @@ impl fmt::Debug for SessionEnv {
 /// such as an epoch or a transition, name the event that defines them
 /// ([`Session::event_ref`]). The session adds the session id, the sequence
 /// number, the time, the kind, and the schema version.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventDraft {
     /// The event's id.
     pub id: EventId,

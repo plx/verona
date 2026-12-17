@@ -40,6 +40,11 @@
 //! assert!(serde_json::from_str::<ActorRef>(r#"{"type":"command"}"#).is_err());
 //! ```
 
+#![expect(
+    clippy::same_name_method,
+    reason = "serde's remote = \"Self\" derive gives ActorRef and SourceRef inherent serialize and deserialize methods, which their trait impls wrap to keep unknown variants; the derive emits them outside any item an attribute here could mark"
+)]
+
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
