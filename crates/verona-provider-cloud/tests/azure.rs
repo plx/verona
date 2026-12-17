@@ -402,7 +402,7 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
 
 #[test]
 fn azure_speaks_responses_and_reads_request_settings_under_its_own_id() {
-    let client = Azure::new("https://first.openai.azure.com", DEPLOYMENT).expect("Azure");
+    let client = azure("https://first.openai.azure.com", DEPLOYMENT);
     let id = client.info().id;
     assert!(id.starts_with("azure."), "{id}");
     let dialect = client.dialect(&DEPLOYMENT.into());
