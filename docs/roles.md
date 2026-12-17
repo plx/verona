@@ -352,7 +352,7 @@ Engine clients can call `SessionReader::usage()` to read the provider’s record
 
 Use `InvocationUsage::cost_usd`, `SessionUsage::total`, or `SessionUsage::by_role` with the catalog snapshot and price overrides for the run. Pass `RunOutcome::invocations` to `SessionUsage::for_invocations` to price one run within a session. These estimates use the catalog’s USD base prices per million tokens for uncached input, cache reads, cache writes, and output. Output includes reasoning. The catalog covers token charges only.
 
-A missing model, a missing price for a used category, or a missing input or output count leaves the cost unknown. A group that contains an unknown invocation also has an unknown cost. Its reported token counts remain available. An explicitly free price produces a known zero.
+A missing model, a missing price for a used category, or a missing input or output count leaves the cost unknown. A group that contains an unknown invocation also has an unknown cost. Its reported token counts remain available. An explicitly free price produces a known zero. Every catalog price must be a finite number that is not negative: a catalog, an override file or a stored session catalog that holds any other price fails to load, instead of leaving that model's cost unknown.
 
 ## Refresh the model catalog
 
@@ -360,6 +360,6 @@ A missing model, a missing price for a used category, or a missing input or outp
 
 To schedule refreshes, invoke `verona models refresh --if-older-than 86400` from a periodic job. A fresh, valid cache avoids the download. Failed downloads and invalid feeds leave the previous catalog in place. Model listing, role resolution, diagnostics and headless runs read the cache offline, falling back to the bundled catalog if the cache is missing or damaged.
 
-The refresh skips upstream placeholder models with unusable token limits and rejects an empty replacement.
+The refresh skips upstream placeholder models with unusable token limits and rejects an empty replacement. It also rejects a feed in which any model, including one it would skip, has a negative price.
 
 Each new session stores its effective catalog as an immutable project object and records that object’s reference in its starting loop configuration. Resuming restores the original catalog. Usage reports price each session from its recorded version, even after a refresh. Older sessions that predate versioning use bundled pricing.

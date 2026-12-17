@@ -22,6 +22,7 @@ verona-tokens = { workspace = true }
 regex = { workspace = true }
 verona-config = { workspace = true }
 verona-credentials = { workspace = true }
+verona-types = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 serde = { workspace = true }

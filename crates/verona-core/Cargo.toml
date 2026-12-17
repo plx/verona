@@ -40,6 +40,7 @@ verona-sandbox = { workspace = true }
 verona-config = { workspace = true }
 verona-protocol = { workspace = true }
 verona-telemetry = { workspace = true }
+verona-types = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
