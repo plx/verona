@@ -47,9 +47,10 @@ also supports
 for models that accept those inputs.
 
 ```rust
+use tokio_util::sync::CancellationToken;
 use verona_content::item::{Item, Role};
 use verona_provider::{
-    adapter::{CancelToken, Credentials, ProviderAdapter},
+    adapter::{Credentials, ProviderAdapter},
     request::{CanonicalRequest, RequestItem},
 };
 use verona_provider_cloud::azure::{Azure, DeploymentName, ResourceOrigin};
@@ -60,7 +61,7 @@ let client = Azure::new(origin, DeploymentName::new("team-chat")?)?
 let mut request = CanonicalRequest::new("team-chat");
 request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
 let prepared = client.lower(&request)?;
-let events = client.stream(prepared, Credentials::None, CancelToken::new());
+let events = client.stream(prepared, Credentials::None, CancellationToken::new());
 ```
 
 Enable `with_reasoning(true)` when the deployment supports reasoning
