@@ -264,7 +264,6 @@ R8.source	crates/verona-commands/src/command.rs	enum Error::Contract	1
 R8.source	crates/verona-commands/src/command.rs	enum Error::Yaml	1
 R8.source	crates/verona-config/src/load.rs	enum ConfigError::Io	1
 R8.source	crates/verona-config/src/paths.rs	enum PathsError::Io	1
-R8.source	crates/verona-context/src/accounting.rs	enum AccountingError::Stack	1
 R8.source	crates/verona-core/src/controls.rs	enum SettingsError::Decode	1
 R8.source	crates/verona-core/src/decisions.rs	enum Error::Data	1
 R8.source	crates/verona-core/src/loop.rs	enum LoopError::BudgetHistory	1

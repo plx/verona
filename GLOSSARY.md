@@ -421,7 +421,7 @@ forms, and keeps stored forms byte-identical.
   `: `. anyhow's `{:#}` prints the chain of an `anyhow::Error`, and
   `ErrorChain` (`crates/verona-types/src/error.rs`) prints the chain of any
   other error.
-- Today 85 thiserror messages also interpolate their source, so a printed
+- Today 84 thiserror messages also interpolate their source, so a printed
   chain shows the cause twice, and many sites print only the message, so
   the cause shows only because of that interpolation. #739 fixes both.
 
