@@ -483,7 +483,7 @@ mod tests {
             id::{IdGen, SequentialIdGen},
             message::MessageReceived,
         };
-        use verona_store::objects::{MediaType, MemoryObjectStore};
+        use verona_store::objects::MemoryObjectStore;
 
         let store = MemoryObjectStore::new();
         let ids = SequentialIdGen::new();
@@ -514,7 +514,7 @@ mod tests {
                 "submitted_parts": parts,
             });
             let bytes = serde_json::to_vec(&record).unwrap();
-            store.put(&MediaType::JSON, &bytes).unwrap();
+            store.put(&verona_types::MediaType::JSON, &bytes).unwrap();
             let recv = MessageReceived {
                 message_id: ids.next_id(),
                 from: ActorRef::User,
