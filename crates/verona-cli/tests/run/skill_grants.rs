@@ -88,7 +88,8 @@ fn load() -> (&'static str, &'static str, Value) {
 
 fn grants_in(f: &Fixture) -> Vec<(Grant, bool)> {
     let data = StorageLayout::under_home(f.0.join("home"))
-        .project_data(&ProjectIdentity::resolve(&f.0).expect("project identity"));
+        .project_data(&ProjectIdentity::resolve(&f.0).expect("project identity"))
+        .expect("project data");
     let store = ProjectStore::open(data.dir(), Arc::new(ModelIndexer)).expect("open project");
     let rows = store
         .read_events(&store.session_ids().expect("list sessions")[0], Seq::ZERO)

@@ -100,9 +100,21 @@ pub struct EnvironmentFacts {
     /// The date the session started, as the caller formats it, such as
     /// `2026-12-10`.
     pub date: String,
-    /// The git state of the working directory, or `None` when it is not in a
-    /// git repository.
-    pub git: Option<GitState>,
+    /// What is known about the working directory's git repository.
+    pub git: GitFacts,
+}
+
+/// What is known about the git repository of the working directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitFacts {
+    /// The working directory is in a git working tree with this state.
+    Repository(GitState),
+    /// The working directory is not in a git repository.
+    NoRepository,
+    /// The git state could not be read, so whether the working directory is
+    /// in a repository is unknown. The prompt says only that the state could
+    /// not be read.
+    Unavailable,
 }
 
 /// The git state of the working directory.
@@ -256,14 +268,22 @@ pub fn assemble(
     }
 
     let env = &input.environment;
-    let git = env.git.as_ref().map(|git| {
-        context! {
-            branch => &git.branch,
-            commit => &git.commit,
-            uncommitted_changes => git.uncommitted_changes,
-            diff_summary => &git.diff_summary,
-        }
-    });
+    // `git` is set only for a repository, and `git_unavailable` only when the
+    // state could not be read, so a template that predates the second
+    // variable still renders the first two cases as before.
+    let (git, git_unavailable) = match &env.git {
+        GitFacts::Repository(git) => (
+            Some(context! {
+                branch => &git.branch,
+                commit => &git.commit,
+                uncommitted_changes => git.uncommitted_changes,
+                diff_summary => &git.diff_summary,
+            }),
+            false,
+        ),
+        GitFacts::NoRepository => (None, false),
+        GitFacts::Unavailable => (None, true),
+    };
     let rendered = registry.render(
         &section_template(registry, family, ENVIRONMENT_SECTION),
         &context! {
@@ -272,6 +292,7 @@ pub fn assemble(
             platform => &env.platform,
             date => &env.date,
             git,
+            git_unavailable,
         },
     )?;
     blocks.push(block(SystemBlockKind::Environment, rendered));
@@ -334,7 +355,7 @@ mod tests {
                 working_directory: PathBuf::from("/work/project"),
                 platform: "linux".to_owned(),
                 date: "2026-12-10".to_owned(),
-                git: Some(GitState {
+                git: GitFacts::Repository(GitState {
                     branch: Some("main".to_owned()),
                     commit: Some("abc1234".to_owned()),
                     uncommitted_changes: true,
@@ -520,7 +541,7 @@ mod tests {
     #[test]
     fn environment_without_git() {
         let mut no_git = input("gpt");
-        no_git.environment.git = None;
+        no_git.environment.git = GitFacts::NoRepository;
         let prompt = assemble(&registry(), &no_git).expect("assemble");
         let env = &prompt
             .block(SystemBlockKind::Environment)
@@ -530,7 +551,7 @@ mod tests {
         assert!(!env.contains("Git branch"));
 
         let mut detached = input("gpt");
-        detached.environment.git = Some(GitState::default());
+        detached.environment.git = GitFacts::Repository(GitState::default());
         let prompt = assemble(&registry(), &detached).expect("assemble");
         let env = &prompt
             .block(SystemBlockKind::Environment)
@@ -539,6 +560,38 @@ mod tests {
         assert!(env.contains("- Git branch: none (detached HEAD)\n"));
         assert!(!env.contains("Git commit"));
         assert!(env.contains("- Uncommitted changes: no\n"));
+    }
+
+    #[test]
+    fn unreadable_git_state_is_not_reported_as_a_missing_repository() {
+        for (family, line) in [
+            (
+                "gpt",
+                "- Git: the git state of the working directory could not be read\n",
+            ),
+            ("claude", "<git>git state could not be read</git>\n"),
+        ] {
+            let mut unavailable = input(family);
+            unavailable.environment.git = GitFacts::Unavailable;
+            let prompt = assemble(&registry(), &unavailable).expect("assemble");
+            let env = &prompt
+                .block(SystemBlockKind::Environment)
+                .expect("env")
+                .text;
+            assert!(env.contains(line), "{env}");
+            assert!(!env.contains("not in a git repository"), "{env}");
+            assert!(!env.contains("not a git repository"), "{env}");
+            assert!(!env.to_lowercase().contains("branch"), "{env}");
+
+            let mut none = input(family);
+            none.environment.git = GitFacts::NoRepository;
+            let prompt = assemble(&registry(), &none).expect("assemble");
+            let env = &prompt
+                .block(SystemBlockKind::Environment)
+                .expect("env")
+                .text;
+            assert!(!env.contains("could not be read"), "{env}");
+        }
     }
 
     #[test]
