@@ -269,7 +269,7 @@ A more specific family such as `claude-opus` overrides `claude`. The longest mat
 
 ## Anthropic prompt cache
 
-Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
+Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. This includes Claude on Amazon Bedrock and Vertex AI. Vertex AI rejects the one-hour lifetime for some Claude 3 models. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
 
 ```toml
 [prompt_cache]
