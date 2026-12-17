@@ -6,20 +6,20 @@ use std::{collections::BTreeSet, path::Path};
 use thiserror::Error;
 use verona_prompt::template::{TemplateDigest, TemplateRef};
 use verona_roles::{
-    prefs::{ModelId, ProviderId, SessionOverride},
+    prefs::SessionOverride,
     resolve::{
         ModelCatalog, ProviderAvailability, Resolution, ResolveError, Resolver, ResolverInput,
     },
-    role::RoleId,
 };
+use verona_types::{ModelId, ProviderId, RoleId};
 
 /// A provider-specific model selected by a named agent definition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelPin {
-    /// Registered adapter name.
+    /// The registration key of the provider that serves the model.
     pub provider: ProviderId,
-    /// Model identifier on that adapter.
+    /// The model id on that provider.
     pub model: ModelId,
 }
 

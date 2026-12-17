@@ -13,12 +13,12 @@ use verona_decision::{
 };
 use verona_roles::{
     config::load_roles,
-    prefs::{ModelId, ProviderId},
     resolve::{
         Availability, ModelCatalog, ModelInfo, ProviderAvailability, Resolver, ResolverInput, Trace,
     },
-    role::{RoleId, RoleKind},
+    role::RoleKind,
 };
+use verona_types::{ModelId, ProviderId, RoleId};
 
 use super::{Backend, ConsultationError, Context, Point, Purpose, Registry, Subject};
 use crate::{roles::RoleProviders, session::Session};

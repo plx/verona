@@ -7,11 +7,9 @@
 
 use verona_decision::question::{DecisionOption, DecisionQuestion};
 use verona_model::id::InvocationId;
-use verona_roles::{
-    config::load_roles,
-    role::{RoleId, RoleKind},
-};
+use verona_roles::{config::load_roles, role::RoleKind};
 use verona_telemetry::init::SecretList;
+use verona_types::RoleId;
 
 use super::{Backend, ConsultationError, Registry, Session, Subject, roles, shadow::Workers};
 use crate::{r#loop::AgentLoop, roles::RoleProviders};

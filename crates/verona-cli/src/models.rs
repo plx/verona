@@ -16,10 +16,10 @@ use verona_config::{
 };
 use verona_roles::{
     config::load_roles,
-    prefs::{ModelId, PreferenceSource, PrioritySource, ProviderId, Settings},
+    prefs::{PreferenceSource, PrioritySource, Settings},
     resolve::{Resolution, ResolveError, Resolver, ResolverInput, Trace, TraceStep},
-    role::RoleId,
 };
+use verona_types::{ModelId, ProviderId, RoleId};
 
 /// Options for catalog and role inspection.
 #[derive(Debug, Args)]
@@ -67,7 +67,7 @@ enum View {
     /// Resolve one role using the headless runtime's provider availability.
     Resolve {
         /// Name of the role.
-        role: String,
+        role: RoleId,
         /// Show resolver steps and the layer supplying each preference.
         #[arg(long)]
         explain: bool,
@@ -118,8 +118,7 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
     };
     let resolver = Resolver::new(&roles, &providers, &providers.registry);
     if let View::Resolve { role, explain } = &args.view {
-        let role = RoleId::from(role.as_str());
-        let (selection, trace) = evaluate(resolver.resolve(&role));
+        let (selection, trace) = evaluate(resolver.resolve(role));
         let prefs = if *explain {
             trace_sources(&config, &roles, &trace)
         } else {
@@ -139,7 +138,7 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
             }
             write_json(out, &value)?;
         } else {
-            selection.write(out, &role)?;
+            selection.write(out, role)?;
             if *explain {
                 for step in trace.steps() {
                     writeln!(out, "{step}")?;

@@ -8,7 +8,10 @@
 //! - the `macro_rules!` macros that define a type from an argument, such as
 //!   `define_id!` and `string_id!`, and every call to a macro in item
 //!   position, so that [`Facts::resolve`] can count the types they generate;
-//! - the string literals that R7 looks at.
+//! - the string literals that R7 looks at;
+//! - every field, and every function parameter bound to a plain name, with
+//!   the shape of its type and the traits that a field's type derives, which
+//!   R1, R2 and R6 look at (#727).
 //!
 //! A `#[deprecated]` item is not a definition: it is the deprecation
 //! ledger's alias at a type's old path (`AGENTS.md`, "Types and shared
@@ -16,11 +19,17 @@
 //! renames and error messages, are not collected, and neither are literals
 //! inside `env!`, `option_env!`, `concat!` and `include_*`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::ToTokens as _;
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, Item, Lit, Meta, Token, Visibility};
+use syn::{
+    Attribute, Expr, FnArg, GenericArgument, Item, Lit, Meta, Pat, PathArguments, Token, Type,
+    TypeParamBound, Visibility,
+};
 
 use crate::rules::r7;
 
@@ -159,6 +168,89 @@ pub(crate) struct Literal {
     pub(crate) value: String,
 }
 
+/// A type as the rules see it, as plain data. A path keeps only its last
+/// segment and that segment's type arguments; lifetimes and const
+/// arguments are dropped, and parentheses are looked through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ty {
+    /// A path such as `Option<String>`: its last segment and the segment's
+    /// type arguments.
+    Path(String, Vec<Ty>),
+    /// `&T` or `&mut T`.
+    Ref(Box<Ty>),
+    /// `[T]` or `[T; N]`.
+    Slice(Box<Ty>),
+    /// `impl A + B`: each trait bound, as a path.
+    Impl(Vec<Ty>),
+    /// Anything else, such as a tuple, a trait object or a function pointer.
+    Other,
+}
+
+impl Ty {
+    /// The type inside an `Option`, or the type itself.
+    pub(crate) fn unwrap_option(&self) -> &Self {
+        match self {
+            Self::Path(name, args) if name == "Option" && args.len() == 1 => &args[0],
+            _ => self,
+        }
+    }
+
+    /// Whether it is the path `name` with no type arguments, such as `u64`.
+    pub(crate) fn is(&self, name: &str) -> bool {
+        matches!(self, Self::Path(n, args) if n == name && args.is_empty())
+    }
+}
+
+/// What a [`Binding`] binds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Binds {
+    /// A named field of a struct, an enum variant or a union.
+    Field,
+    /// A field of a tuple struct or a tuple variant, named by its index.
+    TupleField,
+    /// A function parameter bound to a plain name, such as `model: &str`.
+    Parameter,
+}
+
+/// A field, or a function parameter bound to a plain name.
+#[derive(Debug, Clone)]
+pub(crate) struct Binding {
+    pub(crate) krate: String,
+    pub(crate) path: String,
+    pub(crate) line: usize,
+    /// The items around it, such as `impl Catalog::fn get`. A variant's
+    /// field is in its variant, such as `enum Event::Run`.
+    pub(crate) scope: String,
+    pub(crate) binds: Binds,
+    /// The name, or a tuple field's index.
+    pub(crate) name: String,
+    pub(crate) ty: Ty,
+    /// The type as written, without the spaces that tokens add.
+    pub(crate) text: String,
+    /// Whether a field is plain `pub`.
+    pub(crate) public: bool,
+    /// The last path segment of each trait that a field's type derives;
+    /// empty for a parameter.
+    pub(crate) derives: Vec<String>,
+    pub(crate) test: bool,
+}
+
+impl Binding {
+    /// Its item-scoped name, such as `impl Catalog::fn get.model`. It has no
+    /// line number, so moving code does not change it.
+    pub(crate) fn key(&self) -> String {
+        format!("{}.{}", self.scope, self.name)
+    }
+
+    /// `field` or `parameter`, for messages.
+    pub(crate) fn what(&self) -> &'static str {
+        match self.binds {
+            Binds::Field | Binds::TupleField => "field",
+            Binds::Parameter => "parameter",
+        }
+    }
+}
+
 /// What the scanned files contribute to the rules.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
@@ -166,6 +258,12 @@ pub(crate) struct Facts {
     pub(crate) type_macros: Vec<TypeMacro>,
     pub(crate) macro_calls: Vec<MacroCall>,
     pub(crate) literals: Vec<Literal>,
+    pub(crate) bindings: Vec<Binding>,
+    /// Each crate's workspace dependencies, from its manifest rather than
+    /// its files: normal and build dependencies, target-specific ones
+    /// included. Cargo allows a dev-dependency cycle, so dev-dependencies
+    /// are left out.
+    pub(crate) deps: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Facts {
@@ -186,6 +284,11 @@ impl Facts {
             .extend(other.literals.into_iter().map(|mut l| {
                 l.test |= file_is_test;
                 l
+            }));
+        self.bindings
+            .extend(other.bindings.into_iter().map(|mut b| {
+                b.test |= file_is_test;
+                b
             }));
     }
 
@@ -350,6 +453,7 @@ pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
         src,
         test: 0,
         scope: Vec::new(),
+        enclosing_derives: Vec::new(),
         facts: Facts::default(),
     };
     scan.visit_file(ast);
@@ -361,6 +465,8 @@ struct FileScan<'a> {
     /// How many enclosing items are test code; above zero means test code.
     test: usize,
     scope: Vec<String>,
+    /// What each enclosing struct, enum or union derives, innermost last.
+    enclosing_derives: Vec<Vec<String>>,
     facts: Facts,
 }
 
@@ -413,6 +519,36 @@ impl FileScan<'_> {
             value,
             derives: derives(attrs),
             generated_by: None,
+        });
+    }
+
+    fn binding(
+        &mut self,
+        binds: Binds,
+        name: String,
+        span: Span,
+        ty: &Type,
+        vis: &Visibility,
+        attrs: &[Attribute],
+    ) {
+        let derives = match binds {
+            Binds::Parameter => Vec::new(),
+            Binds::Field | Binds::TupleField => {
+                self.enclosing_derives.last().cloned().unwrap_or_default()
+            }
+        };
+        self.facts.bindings.push(Binding {
+            krate: self.src.krate.to_owned(),
+            path: self.src.path.to_owned(),
+            line: line(span),
+            scope: self.scope(),
+            binds,
+            name,
+            ty: shape(ty),
+            text: compact(ty),
+            public: matches!(vis, Visibility::Public(_)),
+            derives,
+            test: self.in_test() || is_test_code(attrs),
         });
     }
 
@@ -525,7 +661,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
 
     fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
         let name = match &*i.self_ty {
-            syn::Type::Path(p) => p
+            Type::Path(p) => p
                 .path
                 .segments
                 .last()
@@ -547,22 +683,81 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     fn visit_item_struct(&mut self, i: &'ast syn::ItemStruct) {
         self.def(Kind::Struct, &i.ident, &i.vis, &i.attrs, None);
         let test = self.enter(&i.attrs, format!("struct {}", i.ident));
+        self.enclosing_derives.push(derives(&i.attrs));
         visit::visit_item_struct(self, i);
+        self.enclosing_derives.pop();
         self.leave(test);
     }
 
     fn visit_item_enum(&mut self, i: &'ast syn::ItemEnum) {
         self.def(Kind::Enum, &i.ident, &i.vis, &i.attrs, None);
         let test = self.enter(&i.attrs, format!("enum {}", i.ident));
+        self.enclosing_derives.push(derives(&i.attrs));
         visit::visit_item_enum(self, i);
+        self.enclosing_derives.pop();
         self.leave(test);
     }
 
     fn visit_item_union(&mut self, i: &'ast syn::ItemUnion) {
         self.def(Kind::Union, &i.ident, &i.vis, &i.attrs, None);
         let test = self.enter(&i.attrs, format!("union {}", i.ident));
+        self.enclosing_derives.push(derives(&i.attrs));
         visit::visit_item_union(self, i);
+        self.enclosing_derives.pop();
         self.leave(test);
+    }
+
+    fn visit_variant(&mut self, i: &'ast syn::Variant) {
+        let test = self.enter(&i.attrs, i.ident.to_string());
+        visit::visit_variant(self, i);
+        self.leave(test);
+    }
+
+    fn visit_fields_named(&mut self, i: &'ast syn::FieldsNamed) {
+        for field in &i.named {
+            if let Some(ident) = &field.ident {
+                let name = ident.to_string();
+                self.binding(
+                    Binds::Field,
+                    name,
+                    ident.span(),
+                    &field.ty,
+                    &field.vis,
+                    &field.attrs,
+                );
+            }
+            self.visit_field(field);
+        }
+    }
+
+    fn visit_fields_unnamed(&mut self, i: &'ast syn::FieldsUnnamed) {
+        for (index, field) in i.unnamed.iter().enumerate() {
+            self.binding(
+                Binds::TupleField,
+                index.to_string(),
+                field.span(),
+                &field.ty,
+                &field.vis,
+                &field.attrs,
+            );
+            self.visit_field(field);
+        }
+    }
+
+    fn visit_fn_arg(&mut self, i: &'ast FnArg) {
+        if let FnArg::Typed(typed) = i
+            && let Pat::Ident(pat) = &*typed.pat
+        {
+            self.binding(
+                Binds::Parameter,
+                pat.ident.to_string(),
+                pat.ident.span(),
+                &typed.ty,
+                &Visibility::Inherited,
+                &typed.attrs,
+            );
+        }
+        visit::visit_fn_arg(self, i);
     }
 
     fn visit_item_type(&mut self, i: &'ast syn::ItemType) {
@@ -650,6 +845,67 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     }
 }
 
+/// The shape of a type, for the rules. See [`Ty`].
+fn shape(ty: &Type) -> Ty {
+    match ty {
+        Type::Path(p) if p.qself.is_none() => path_shape(&p.path),
+        Type::Reference(r) => Ty::Ref(Box::new(shape(&r.elem))),
+        Type::Slice(s) => Ty::Slice(Box::new(shape(&s.elem))),
+        Type::Array(a) => Ty::Slice(Box::new(shape(&a.elem))),
+        Type::Paren(p) => shape(&p.elem),
+        Type::Group(g) => shape(&g.elem),
+        Type::ImplTrait(i) => Ty::Impl(
+            i.bounds
+                .iter()
+                .filter_map(|bound| match bound {
+                    TypeParamBound::Trait(t) => Some(path_shape(&t.path)),
+                    _ => None,
+                })
+                .collect(),
+        ),
+        _ => Ty::Other,
+    }
+}
+
+fn path_shape(path: &syn::Path) -> Ty {
+    let Some(last) = path.segments.last() else {
+        return Ty::Other;
+    };
+    let args = match &last.arguments {
+        PathArguments::AngleBracketed(args) => args
+            .args
+            .iter()
+            .filter_map(|arg| match arg {
+                GenericArgument::Type(ty) => Some(shape(ty)),
+                _ => None,
+            })
+            .collect(),
+        PathArguments::None | PathArguments::Parenthesized(_) => Vec::new(),
+    };
+    Ty::Path(last.ident.to_string(), args)
+}
+
+/// Tokens as text, without the spaces that printing tokens adds around
+/// `<`, `>`, `&`, `:` and the like.
+fn compact(node: &impl quote::ToTokens) -> String {
+    let text = node.to_token_stream().to_string();
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == ' ' {
+            let next = chars.peek().copied().unwrap_or(' ');
+            let previous = out.chars().last().unwrap_or(' ');
+            if matches!(next, '<' | '>' | ',' | ':' | ')' | ']' | ';')
+                || matches!(previous, '<' | '&' | ':' | '(' | '[')
+            {
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// A `mod name;` declaration, which the module walk resolves to a file.
 #[derive(Debug, Clone)]
 pub(crate) struct ModDecl {
@@ -701,4 +957,25 @@ fn path_attr(attrs: &[Attribute]) -> Option<String> {
         },
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Facts;
+
+    #[test]
+    fn the_fields_of_a_test_variant_are_test_code() {
+        let code = "pub enum Event {\n    Run { model: String },\n    #[cfg(test)]\n    Probe { model: String },\n    #[cfg(test)]\n    Pair(String, u64),\n}\n";
+        let facts = Facts::from_sources(&[("verona-roles", "crates/verona-roles/src/a.rs", code)]);
+        let shown: Vec<(String, bool)> = facts.bindings.iter().map(|b| (b.key(), b.test)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("enum Event::Run.model".to_owned(), false),
+                ("enum Event::Probe.model".to_owned(), true),
+                ("enum Event::Pair.0".to_owned(), true),
+                ("enum Event::Pair.1".to_owned(), true),
+            ]
+        );
+    }
 }
