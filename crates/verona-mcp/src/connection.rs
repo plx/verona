@@ -18,7 +18,7 @@ use verona_provider::http::{HttpClient, HttpConfig};
 use verona_tools::result::ToolError;
 
 pub(super) use transport::request_failed;
-use transport::{ClientTransport, startup_failed};
+use transport::{ClientTransport, Kind, startup_failed};
 
 use crate::{
     Endpoint, Lifecycle, failed,
@@ -46,7 +46,7 @@ pub(super) struct Connection {
     monitor: JoinHandle<()>,
 }
 
-impl ClientTransport {
+impl Kind {
     fn new(
         endpoint: &Endpoint,
         child_env: &std::collections::BTreeMap<String, String>,
@@ -58,13 +58,15 @@ impl ClientTransport {
                 cwd,
                 secrets,
             } => {
-                let mut command = tokio::process::Command::new(program);
-                command
-                    .current_dir(cwd)
-                    .args(args)
-                    .envs(child_env)
-                    .kill_on_drop(true);
-                secrets.scrub(command.as_std_mut());
+                // The server gets its own process tree, which is killed when
+                // the transport drops the child, even after a graceful exit.
+                let command = verona_exec::process::long_lived_command(
+                    program,
+                    |command| {
+                        command.current_dir(cwd).args(args).envs(child_env);
+                    },
+                    secrets,
+                );
                 let (transport, _) = TokioChildProcess::builder(command)
                     .stderr(Stdio::null())
                     .spawn()
@@ -107,8 +109,8 @@ impl Connection {
         legacy: Arc<LegacyOptions>,
         timeout: Duration,
     ) -> Result<Self, ToolError> {
-        let handler = Handler::new(changes.clone(), legacy, timeout);
-        let transport = ClientTransport::new(endpoint, child_env)?;
+        let handler = Handler::new(legacy, timeout);
+        let transport = ClientTransport::new(Kind::new(endpoint, child_env)?, changes.clone());
         let service = handler
             .serve_with_lifecycle(transport, mode.into())
             .await
@@ -147,9 +149,9 @@ impl Connection {
         let monitor = tokio::spawn(async move {
             let notifications = async {
                 if let Some(mut subscription) = subscription {
-                    while let Ok(Some(_)) = subscription.next().await {
-                        changes.send_replace(());
-                    }
+                    // The transport recorded each change as it read it.
+                    // Drain the stream so its buffer never fills.
+                    while let Ok(Some(_)) = subscription.next().await {}
                 } else {
                     std::future::pending::<()>().await;
                 }

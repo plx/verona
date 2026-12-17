@@ -1,0 +1,65 @@
+# Glossary: verona-tools
+
+Shared terms, including [tool names](../../GLOSSARY.md#tool-names), and the
+Types table are in the [root glossary](../../GLOSSARY.md).
+
+## Terms
+
+- **Origin**: where a registered tool came from, `ToolOrigin`
+  (`crates/verona-tools/src/registry.rs`): `Builtin`, `Extension` with a
+  namespace, or `Mcp` with a server name. It sets the qualified-name prefix
+  and the registry order: built-in tools, then extensions, then MCP servers.
+- **Namespace**: an extension's namespace or an MCP server's name.
+  `validate_namespace` allows ASCII letters, digits, `_` and `-`, but no `__`
+  and no `_` at either end. `ToolOrigin::extension` and `ToolOrigin::mcp`
+  accept any string; the check runs in `register` and `attach_source`. #767
+  adds `ToolNamespace`.
+- **Local name**: the registry's word for a
+  [tool name](../../GLOSSARY.md#tool-names), `RegisteredTool::local_name`.
+  A `ToolSource` is called by local name; `ToolRegistry::get` and
+  `ToolRegistry::call` take the qualified name.
+- **Source and source trust**: a `ToolSource`
+  (`crates/verona-tools/src/source.rs`) lists definitions, runs calls and
+  may announce catalogue changes; `attach_source` mounts it. `SourceTrust`
+  decides whether its `ToolMeta` is kept. An `Untrusted` source gets
+  `ToolMeta::conservative()` and needs a namespace.
+- **Definition**: `ToolDefinition` (`crates/verona-tools/src/tool.rs`), the
+  snapshot the registry takes once, at registration, under the qualified
+  name. `verona_provider::request::ToolDefinition` is a different type: one
+  tool declared in a canonical request.
+- **Hints and concurrency class**: `ToolMeta`
+  (`crates/verona-tools/src/meta.rs`), the four MCP annotation hints plus a
+  `ConcurrencyClass`: `Read` calls may run together, a `Write` call runs
+  alone. The default assumes the worst: destructive, open world, alone.
+  Whether a tool edits files or takes a path is still matched by name in
+  `verona-core`; #766 moves it into `ToolMeta`.
+- **Variant**: `ToolVariant`, a description and input schema for one
+  [model family](../../GLOSSARY.md#model-id-and-model-family).
+- **Result and error**: a `ToolResult` (`crates/verona-tools/src/result.rs`)
+  means the call ran; `is_error` marks one that failed on its own terms. A
+  `ToolError` means it could not run. The model sees both as a tool result,
+  and reads an error's `Display` text.
+- **Tool content and client rendering**: `ToolResult.content` holds
+  `ToolContent`, this crate's own text, image and document blocks, not
+  `verona-content` blocks. `ClientRendering` goes to the client only.
+- **Environment handle**: `EnvironmentHandle`
+  (`crates/verona-tools/src/context.rs`), a type-erased per-call value read
+  with `ToolContext::environment_as`. It is often not an
+  [environment](../../GLOSSARY.md#other-words-with-more-than-one-meaning):
+  the file tools take an `Arc<dyn Environment>`, but `apply_patch` takes a
+  `PatchAccess`, a sandboxed `shell` a `ConfinedShell`, a prompted
+  `web_fetch` a `SummaryInput`, `ask_user` an `Arc<dyn QuestionHost>`, the
+  plan tools a `Plan`, and `run_script` the channel
+  `verona_script::tools::connect` installs.
+- **Tool timeouts**: `ToolTimeouts`
+  (`crates/verona-tools/src/context/progress.rs`), a tool's default and
+  maximum run time, not counting time spent waiting for approval.
+- **Validation and repair**: `CompiledSchema::validate_or_repair`
+  (`crates/verona-tools/src/validate.rs`) checks arguments against the input
+  schema and fixes common model mistakes. Its module doc says arguments are
+  checked before a tool runs; only tests call it. #796 wires it in or corrects
+  the doc.
+- **Inline limit**: `MCP_INLINE_LIMIT` (`crates/verona-tools/src/source.rs`),
+  the 64 tools per MCP server declared inline. `verona-mcp` and
+  `verona-core` defer the rest (`DeferredTools`,
+  `crates/verona-context/src/tool_catalog.rs`).
