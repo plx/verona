@@ -1,4 +1,4 @@
-//! Claude command/agent compatibility tests (#238).
+//! Claude command/agent compatibility tests (#238, #744).
 
 use proptest::prelude::*;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -47,7 +47,7 @@ fn fixture_runs_as_a_versioned_verona_command() {
     assert!(rendered.goal.contains("Describe store for new users."));
     assert!(rendered.goal.contains("{{ crate.name }}"));
     assert!(rendered.goal.contains("Invocation: store   \"new users\""));
-    assert_eq!(rendered.tool_grants, ["grep", "read"]);
+    assert_eq!(rendered.tool_grants, ["grep", "read", "view_image"]);
     assert_eq!(
         rendered.template.digest,
         verona_prompt::template::TemplateDigest::of(FIXTURE)
@@ -117,7 +117,13 @@ fn imports_agent_model_prompt_and_exact_tool_ceiling() {
     let imported = agent(Path::new("agent.md"), &limited, &sources).unwrap();
     assert_eq!(
         imported.value.metadata.tools,
-        Some(tools(&["read", "edit"]))
+        Some(tools(&[
+            "read",
+            "view_image",
+            "edit",
+            "multi_edit",
+            "apply_patch"
+        ]))
     );
     assert!(
         imported
@@ -142,6 +148,64 @@ fn imports_agent_model_prompt_and_exact_tool_ceiling() {
             &sources
         )
         .is_err()
+    );
+}
+
+#[test]
+fn disallowed_edit_and_read_remove_every_verona_interface_for_them() {
+    let sources = Sources {
+        tools: tools(&[
+            "apply_patch",
+            "edit",
+            "grep",
+            "list",
+            "multi_edit",
+            "read",
+            "shell",
+            "view_image",
+            "write",
+        ]),
+        ..Sources::default()
+    };
+    let allowed = |denied: &str| {
+        let source = format!(
+            "---\nname: limited\ndescription: Limited.\ndisallowedTools: {denied}\n---\nWork."
+        );
+        agent(Path::new("limited.md"), &source, &sources)
+            .unwrap()
+            .value
+            .metadata
+            .tools
+            .unwrap()
+    };
+    assert_eq!(
+        allowed("Edit"),
+        tools(&["grep", "list", "read", "shell", "view_image", "write"])
+    );
+    assert_eq!(
+        allowed("Read"),
+        tools(&[
+            "apply_patch",
+            "edit",
+            "grep",
+            "list",
+            "multi_edit",
+            "shell",
+            "write"
+        ])
+    );
+    assert_eq!(allowed("Edit, Write"), allowed("Edit(src/**), Write"));
+    assert!(!allowed("Edit, Write").contains("write"));
+    // A command's allowed-tools holds permission rules, and an Edit rule also covers Write.
+    let cmd = command(
+        Path::new("fix.md"),
+        "---\nallowed-tools: Edit\n---\nFix it.",
+        &sources,
+    )
+    .unwrap();
+    assert_eq!(
+        cmd.value.metadata().tool_grants,
+        ["apply_patch", "edit", "multi_edit", "write"]
     );
 }
 

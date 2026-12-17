@@ -215,11 +215,11 @@ impl Transport {
         }
         if let Some(cost) = obs.response.as_ref().and_then(|r| r.usage.cost_usd) {
             self.observed_costs += 1;
-            self.observed_usd += cost;
+            self.observed_usd += cost.get();
         }
         if let Some(cost) = obs.estimated_usd {
             self.reference_estimates += 1;
-            self.reference_usd += cost;
+            self.reference_usd += cost.get();
         }
     }
 }

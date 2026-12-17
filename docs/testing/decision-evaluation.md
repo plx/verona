@@ -203,7 +203,7 @@ fact alone does not force an unadjudicated label.
    and `expiry` only for the relevant authority history. The validator checks
    source and event order. An annotator must check the terms and applicability.
 3. Freeze the [input](../../crates/verona-decision/src/eval/input.rs) and
-   reserve its partition before tuning. In the [manifest](../../crates/verona-decision/src/eval/mod.rs)
+   reserve its partition before tuning. In the [manifest](../../crates/verona-decision/src/eval.rs)
    use schema `1`, rubric `approval-v1`, default builder `compact-v1` and a
    version for this corpus. Each entry in case order binds a case ID, family,
    sample, split and `Input::fingerprint()`. The fingerprint is lowercase
@@ -713,7 +713,7 @@ provider submission.
 
 ## Candidate questions and hypothetical routes
 
-The [policy module](../../crates/verona-decision/src/eval/policy/mod.rs)
+The [policy module](../../crates/verona-decision/src/eval/policy.rs)
 scores a frozen packet. Its output is a prediction for comparison. It never
 dispatches the proposal, changes controls or creates a grant.
 

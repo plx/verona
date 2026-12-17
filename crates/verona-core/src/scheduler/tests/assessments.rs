@@ -8,7 +8,7 @@ use verona_decision::{
     eval::run::Status,
     question::DecisionQuestion,
 };
-use verona_provider::{adapter::CancelToken, request::CanonicalRequest};
+use verona_provider::adapter::CancelToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Case {

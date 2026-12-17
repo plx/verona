@@ -150,6 +150,10 @@ impl Args {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 replaces this milliseconds helper with the injected clock"
+)]
 fn now() -> u64 {
     u64::try_from(
         SystemTime::now()
@@ -257,10 +261,7 @@ pub(crate) fn run(args: &Args, out: &mut impl Write) -> Result<Exit> {
         if !pending.is_empty() {
             let worker = Worker::new(limits, &pending, &log)?;
             log.start(&plan, &freeze, &limits)?;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?;
-            exit = runtime.block_on(drive(worker, pending, &mut log, &freeze, limits))?;
+            exit = crate::runtime::one_shot(drive(worker, pending, &mut log, &freeze, limits))??;
         }
     }
     let result = report(&corpus, &plan, &log.records, args.confirm.as_deref(), sweep)?;
@@ -269,6 +270,10 @@ pub(crate) fn run(args: &Args, out: &mut impl Write) -> Result<Exit> {
     Ok(exit)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 decides: the run's start, against which each job is timed"
+)]
 async fn drive(
     worker: Worker,
     mut queue: VecDeque<Job>,

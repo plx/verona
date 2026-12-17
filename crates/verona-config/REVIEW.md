@@ -6,9 +6,7 @@ to `verona-config`.
 - Every section that a crate reads is in `BUILTIN_SECTIONS`, or registered with
   `Schema::register`, with its owner and summary, and is read through its
   `SectionSpec`. `just config-reference` regenerates the table in
-  `docs/configuration.md`. Today `sandbox` and `credentials` are read but not
-  registered, and owners name sections with string literals (#732).
-  ([GLOSSARY.md](GLOSSARY.md))
+  `docs/configuration.md`. ([GLOSSARY.md](GLOSSARY.md))
 - Callers keep the `ConfigError::Invalid` that `Config::section` returns, which
   names the key, the file and the line. Today six callers replace it with fixed
   text (#791).

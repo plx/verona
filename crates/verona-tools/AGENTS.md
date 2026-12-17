@@ -29,8 +29,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - What `verona-core` must know about a tool goes in `ToolMeta`. Today
   `tool_info` (`crates/verona-core/src/scheduler.rs`) matches tool names
   to find file edits and path arguments (#766).
-- Remove a source with `detach_source`. Only tests call `remove_origin`
-  (#798).
+- Remove a source with `detach_source`, which keeps the host's own
+  registrations.
 
 ## Types
 
