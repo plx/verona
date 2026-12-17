@@ -41,6 +41,7 @@ verona-sandbox = { workspace = true }
 verona-config = { workspace = true }
 verona-protocol = { workspace = true }
 verona-telemetry = { workspace = true }
+verona-types = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 async-trait = { workspace = true }
@@ -51,7 +52,7 @@ tracing = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
-verona-decision = { workspace = true, features = ["replay"] }
+verona-decision = { workspace = true, features = ["replay", "test-support"] }
 verona-script = { workspace = true, features = ["monty"] }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }

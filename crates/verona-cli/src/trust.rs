@@ -31,6 +31,10 @@ pub(crate) struct TrustArgs {
     revoke: bool,
 }
 
+#[expect(
+    clippy::print_stdout,
+    reason = "`verona trust` reports the resulting status on stdout"
+)]
 pub(crate) fn run(args: &TrustArgs) -> Result<()> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
     let workspace = settings::workspace_trust(&cwd, &StorageLayout::from_env()?)?;
