@@ -105,7 +105,7 @@ use verona_content::block::{ContentBlock, ReasoningBlock, TextBlock, ToolCallBlo
 use verona_content::item::Role;
 use verona_provider::adapter::{
     AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-    ProviderStream, SourceMap,
+    ProviderStream, SourceMap, WireDialect,
 };
 use verona_provider::error::{ErrorDetail, LowerError, ProviderError};
 use verona_provider::event::{
@@ -817,6 +817,7 @@ pub struct Script {
     chunking: Chunking,
     info: AdapterInfo,
     capabilities: Capabilities,
+    dialect: WireDialect,
 }
 
 impl Default for Script {
@@ -827,7 +828,8 @@ impl Default for Script {
 
 impl Script {
     /// An empty script with [`Chunking::default`], adapter id
-    /// [`ADAPTER_ID`], and every capability on.
+    /// [`ADAPTER_ID`], every capability on, and the
+    /// [`WireDialect::Messages`] dialect.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -843,6 +845,7 @@ impl Script {
                 documents: true,
                 parallel_tool_calls: true,
             },
+            dialect: WireDialect::Messages,
         }
     }
 
@@ -878,6 +881,15 @@ impl Script {
     #[must_use]
     pub fn capabilities(mut self, capabilities: Capabilities) -> Self {
         self.capabilities = capabilities;
+        self
+    }
+
+    /// The wire dialect to report, for every model. It selects the request
+    /// extras key and the conversation rules the engine applies, not how
+    /// the scripted provider encodes requests.
+    #[must_use]
+    pub fn dialect(mut self, dialect: WireDialect) -> Self {
+        self.dialect = dialect;
         self
     }
 }
@@ -937,6 +949,7 @@ pub struct ScriptedProvider {
     chunking: Chunking,
     info: AdapterInfo,
     capabilities: Capabilities,
+    dialect: WireDialect,
 }
 
 impl ScriptedProvider {
@@ -953,6 +966,7 @@ impl ScriptedProvider {
             chunking: script.chunking,
             info: script.info,
             capabilities: script.capabilities,
+            dialect: script.dialect,
         }
     }
 
@@ -1092,6 +1106,10 @@ impl ProviderAdapter for ScriptedProvider {
 
     fn capabilities(&self, _model: &ModelId) -> Capabilities {
         self.capabilities
+    }
+
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        self.dialect
     }
 
     /// Validate `request` and encode it as JSON, mapping each system block,
@@ -1823,12 +1841,17 @@ mod tests {
         let provider = ScriptedProvider::new(
             Script::new()
                 .adapter_info(AdapterInfo::new("fake", "9"))
-                .capabilities(Capabilities::default()),
+                .capabilities(Capabilities::default())
+                .dialect(WireDialect::Responses),
         );
         assert_eq!(provider.info(), AdapterInfo::new("fake", "9"));
         assert_eq!(
             provider.capabilities(&ModelId::new("any")),
             Capabilities::default()
+        );
+        assert_eq!(
+            provider.dialect(&ModelId::new("any")),
+            WireDialect::Responses
         );
         let default = ScriptedProvider::new(Script::new());
         assert!(
@@ -1836,5 +1859,6 @@ mod tests {
                 .capabilities(&ModelId::new("any"))
                 .parallel_tool_calls
         );
+        assert_eq!(default.dialect(&ModelId::new("any")), WireDialect::Messages);
     }
 }
