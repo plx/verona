@@ -44,6 +44,7 @@ use verona_provider::{
     event::{Delta, ProviderEvent, RawEvent, StopReason, Usage},
     sse::{SseDecoder, SseEvent, decoded_stream},
 };
+use verona_types::{BlockIndex, SummaryPartIndex};
 
 const PROVIDER: &str = "openai";
 /// Error code used when a known Responses event violates the wire protocol.
@@ -67,12 +68,14 @@ pub struct StreamDecoder {
     terminal_failure: Option<ProviderError>,
     phase: Phase,
     items: BTreeMap<u32, Item>,
-    blocks: BTreeMap<Key, Block>,
+    blocks: BTreeMap<WireIndex, Block>,
     tool_call: bool,
     refusal: bool,
 }
 
-type Key = (u32, Option<u32>);
+/// A block's wire index: its output item's `output_index` and, for a content
+/// part of a message, the part's `content_index`. It is never a block index.
+type WireIndex = (u32, Option<u32>);
 
 #[derive(Debug)]
 struct Item {
@@ -96,14 +99,14 @@ enum Field {
     Text,
     Arguments,
     Reasoning(u32),
-    Summary(u32),
+    Summary(SummaryPartIndex),
     Encrypted,
 }
 
 #[derive(Debug)]
 struct Block {
     provider: String,
-    index: usize,
+    index: BlockIndex,
     kind: BlockKind,
     fields: BTreeMap<Field, String>,
     annotations: Vec<Value>,
@@ -398,7 +401,7 @@ impl StreamDecoder {
                 out,
             );
         }
-        let (key, field, text) = if kind.starts_with("response.function_call_arguments.") {
+        let (wire_index, field, text) = if kind.starts_with("response.function_call_arguments.") {
             (
                 (i, None),
                 Field::Arguments,
@@ -411,7 +414,7 @@ impl StreamDecoder {
                 string(data, if snapshot { "text" } else { "delta" })?
             };
             return self.block((i, None))?.update(
-                Field::Summary(number(data, "summary_index")?),
+                Field::Summary(SummaryPartIndex::new(number(data, "summary_index")?)),
                 text,
                 snapshot || kind.contains("_part."),
                 out,
@@ -441,24 +444,25 @@ impl StreamDecoder {
             };
             ((i, Some(p)), Field::Text, string(data, key)?)
         };
-        self.block(key)?.update(field, text, snapshot, out)
+        self.block(wire_index)?.update(field, text, snapshot, out)
     }
 
     fn start(
         &mut self,
-        key: Key,
+        wire_index: WireIndex,
         kind: BlockKind,
         block: ContentBlock,
         out: &mut Vec<ProviderEvent>,
     ) -> WireResult<()> {
-        let index = self.blocks.len();
-        if let Some(prior) = self.blocks.get(&key) {
+        if let Some(prior) = self.blocks.get(&wire_index) {
             if prior.kind != kind {
                 return Err("content type changed during response".into());
             }
         } else {
+            let index =
+                BlockIndex::try_from(self.blocks.len()).map_err(|_| "too many content blocks")?;
             self.blocks.insert(
-                key,
+                wire_index,
                 Block {
                     provider: self.provider().to_owned(),
                     index,
@@ -474,10 +478,10 @@ impl StreamDecoder {
         Ok(())
     }
 
-    fn block(&mut self, key: Key) -> WireResult<&mut Block> {
+    fn block(&mut self, wire_index: WireIndex) -> WireResult<&mut Block> {
         self.blocks
-            .get_mut(&key)
-            .ok_or_else(|| format!("unknown content block {key:?}"))
+            .get_mut(&wire_index)
+            .ok_or_else(|| format!("unknown content block {wire_index:?}"))
     }
 
     fn item_snapshot(
@@ -521,7 +525,7 @@ impl StreamDecoder {
                 },
             );
         }
-        let key = (i, None);
+        let wire_index = (i, None);
         match kind {
             "message" => {
                 if let Some(parts) = value["content"].as_array() {
@@ -538,7 +542,7 @@ impl StreamDecoder {
             }
             _ if function.is_some() => {
                 self.start(
-                    key,
+                    wire_index,
                     BlockKind::Arguments,
                     function.expect("constructed tool call block").into(),
                     out,
@@ -556,14 +560,14 @@ impl StreamDecoder {
                     } else {
                         string(value, "arguments")?
                     };
-                    self.block(key)?
+                    self.block(wire_index)?
                         .update(Field::Arguments, arguments, true, out)?;
                     self.tool_call = true;
                 }
             }
             "reasoning" => {
                 self.start(
-                    key,
+                    wire_index,
                     BlockKind::Reasoning,
                     ReasoningBlock {
                         provider_id: id.map(str::to_owned),
@@ -573,9 +577,12 @@ impl StreamDecoder {
                     .into(),
                     out,
                 )?;
-                self.block(key)?.reasoning(value, done, out)?;
+                self.block(wire_index)?.reasoning(value, done, out)?;
             }
-            _ if done => self.start(key, BlockKind::Opaque, opaque(value, self.provider()), out)?,
+            _ if done => {
+                let block = opaque(value, self.provider());
+                self.start(wire_index, BlockKind::Opaque, block, out)?;
+            }
             _ => {}
         }
         if done {
@@ -612,13 +619,13 @@ impl StreamDecoder {
         if self.items.get(&i).is_none_or(|item| item.kind != "message") {
             return Err("content part belongs to a non-message item".into());
         }
-        let key = (i, Some(p));
+        let wire_index = (i, Some(p));
         match kind {
             "output_text" | "refusal" => {
                 let refusal = kind == "refusal";
                 self.refusal |= refusal;
                 self.start(
-                    key,
+                    wire_index,
                     if refusal {
                         BlockKind::Refusal
                     } else {
@@ -627,7 +634,7 @@ impl StreamDecoder {
                     ContentBlock::text(""),
                     out,
                 )?;
-                let block = self.block(key)?;
+                let block = self.block(wire_index)?;
                 block.update(
                     Field::Text,
                     string(value, if refusal { "refusal" } else { "text" })?,
@@ -644,11 +651,14 @@ impl StreamDecoder {
                     }
                 }
             }
-            _ if done => self.start(key, BlockKind::Opaque, opaque(value, self.provider()), out)?,
+            _ if done => {
+                let block = opaque(value, self.provider());
+                self.start(wire_index, BlockKind::Opaque, block, out)?;
+            }
             _ => return Ok(()),
         }
         if done {
-            self.block(key)?.stop(out);
+            self.block(wire_index)?.stop(out);
         }
         Ok(())
     }
@@ -771,7 +781,7 @@ impl Block {
                     let n = u32::try_from(n).map_err(|_| "too many reasoning parts")?;
                     self.update(
                         if is_summary {
-                            Field::Summary(n)
+                            Field::Summary(SummaryPartIndex::new(n))
                         } else {
                             Field::Reasoning(n)
                         },
@@ -846,7 +856,7 @@ impl Block {
                 text: suffix.into(),
             },
             Field::Summary(part) => Delta::ReasoningSummary {
-                part: part as usize,
+                part,
                 text: suffix.into(),
             },
             Field::Encrypted => Delta::Encrypted {

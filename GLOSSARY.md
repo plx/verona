@@ -18,11 +18,11 @@ session model; this file points to it instead of repeating it.
 - An entry says what the code does today. Where that is not the intended
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
-- Shared vocabulary types belong in `verona-types`. It defines no vocabulary
-  types yet, only two macros: `string_id!` for a tagging name and
+- Shared vocabulary types belong in `verona-types`. It defines `BlockIndex`
+  and `SummaryPartIndex`, and two macros: `string_id!` for a tagging name and
   `validated_string!` for a validated string. Its crate documentation
   (`crates/verona-types/src/lib.rs`) defines both shapes. The issues in the
-  Planned change column move types there.
+  Planned change column move more types there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
   `verona_model::id` and stay there.
 - When a concept is missing, and it crosses crates or shares a word with
@@ -756,3 +756,5 @@ by line, so every row keeps this format:
 | Source of one element of a canonical request | `SourceRef` | `crates/verona-provider/src/request.rs` |  | any string, such as `preamble:system:0` | #777 |
 | Why a model stopped one response | `StopReason` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) | snake_case variant names, such as `end_turn` or `stop_sequence` |  |
 | How an ACP prompt turn ended, a different concept with the same type name | `StopReason` | `crates/verona-acp/src/lib.rs` |  | `end_turn`, `cancelled`, `max_turn_requests`, `max_tokens` or `refusal` |  |
+| Index of a content block in one streamed response, and its position in the finished output, in provider events and client events alike | `BlockIndex` | `crates/verona-types/src/index.rs` |  | a plain integer from 0, at most `u32::MAX` |  |
+| Index of a summary part in a reasoning block | `SummaryPartIndex` | `crates/verona-types/src/index.rs` |  | a plain integer from 0, at most `u32::MAX` |  |

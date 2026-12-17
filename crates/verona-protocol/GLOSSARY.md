@@ -31,11 +31,13 @@ Shared terms, including the two command ids, and the Types table are in the
   `role`, `provider` and `model`, like those of `Durable::InvocationStarted`,
   are `String`; #759 types them without changing the schema.
 - **Output part and index**: `OutputPart` is one block of a finished model
-  output. The `index: u32` of `BlockStarted` and the deltas is the part's
-  position in `InvocationFinished.output`, copied from the provider's block
-  index; `verona-core` drops an event whose index does not fit in `u32`
-  (`crates/verona-core/src/stream.rs`). `OutputPart::Other` holds the place
-  of a block the protocol does not describe, such as a server tool call.
+  output. The `index` of `BlockStarted` and the deltas is a `BlockIndex`
+  (`crates/verona-types/src/index.rs`), the provider's block index copied
+  unchanged, and the part's position in `InvocationFinished.output`. The
+  `part` of `ReasoningSummaryDelta` is a `SummaryPartIndex`. Both keep their
+  schema formats (`uint32` and `uint`) through `#[schemars(with = ...)]`.
+  `OutputPart::Other` holds the place of a block the protocol does not
+  describe, such as a server tool call.
 - **Wire mirror**: a protocol type that repeats a domain type for clients.
   Of the workspace crates, this one depends only on `verona-model`,
   `verona-content` and `verona-types`, and `verona-core` converts each

@@ -43,10 +43,16 @@ are in the [root glossary](../../GLOSSARY.md).
   Completions or Gemini. No type carries it, so code compares adapter ids.
   `Dialect` (`crates/verona-provider/src/output_schema.rs`) covers only the
   structured-output grammar. #731 adds `WireDialect`.
-- **Block index**: the `index: usize` of `ProviderEvent::BlockStart`,
-  `BlockDelta` and `BlockStop` (`crates/verona-provider/src/event.rs`),
-  counted from zero in the order blocks start. It is not a wire index, such as
-  the Responses `output_index`. #788 adds `BlockIndex`.
+- **Block index**: `BlockIndex` (`crates/verona-types/src/index.rs`), the
+  `index` of `ProviderEvent::BlockStart`, `BlockDelta`, `BlockStop` and
+  `ReasoningMetadata` and of `DecodedResponse.incomplete`
+  (`crates/verona-provider/src/event.rs`), counted from zero in the order
+  blocks start. The client protocol carries the same value. A decoder mints
+  it with `BlockIndex::checked_next` and fails the stream when none is left.
+  It is not a wire index: a provider's own index, such as the Messages
+  `index` or the Responses `output_index`, stays an integer named
+  `wire_index` (`WireIndex` in the Responses decoder). A summary part's
+  index is a `SummaryPartIndex`.
 - **Response id and request id**: the response id is the provider's id for one
   response, `ProviderEvent::ResponseStart.response_id`. The request id comes
   from a header in `DEFAULT_REQUEST_ID_HEADERS`

@@ -30,10 +30,14 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Neither macro is for secrets: both derive `Debug` and display the value.
   A secret type here shows its value through neither `Debug` nor
   `Display` (#755).
+- Keep `BlockIndex` and `SummaryPartIndex` 32 bits wide: the client
+  protocol's schema gives them `uint32` and `uint`, and TypeScript reads
+  them as `number`.
 
 ## Tests
 
-- Unit tests and doctests: `crates/verona-types/src/newtype.rs`.
+- Unit tests and doctests: `crates/verona-types/src/newtype.rs` and
+  `crates/verona-types/src/index.rs`.
 - `cargo test -p verona-types`
 - `cargo clippy -p verona-types --all-targets -- -D warnings`
 - After a macro change, `just protocol-bindings` must leave no diff.

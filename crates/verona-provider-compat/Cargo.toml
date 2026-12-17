@@ -18,6 +18,7 @@ thiserror = { workspace = true }
 verona-content = { workspace = true }
 verona-provider = { workspace = true }
 verona-provider-openai = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

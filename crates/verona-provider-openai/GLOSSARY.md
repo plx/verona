@@ -23,9 +23,10 @@ Words common to all adapters, such as lowering and extras key, are in the
   passes the adapter id as the quota scope and to
   `StreamDecoder::with_provider`.
 - **Wire index**: the Responses `output_index` and `content_index` of a stream
-  event (`crates/verona-provider-openai/src/stream.rs`). The decoder assigns
-  its own block index when each block first appears. Never use a wire index as
-  a block index.
+  event, which key the decoder's blocks as a `WireIndex`
+  (`crates/verona-provider-openai/src/stream.rs`). The decoder assigns its own
+  block index when each block first appears. Never use a wire index as a
+  block index.
 - **Stateless reasoning replay**: `lower_for` sends `store: false` and, when
   the model reasons, asks for `reasoning.encrypted_content`. The completed
   reasoning item carries the encrypted payload, which `lower_for` replays only

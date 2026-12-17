@@ -31,6 +31,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use `ModelId` (this crate keeps a copy until #759), `Usage`,
   `ReasoningEffort` (#777) and `Secret` (a plain `String` until #755).
   Adapter ids stay `String` until #785.
+- Number stream blocks with `BlockIndex` and summary parts with
+  `SummaryPartIndex` (`verona-types`). A provider's own index is a wire
+  index: an integer named `wire_index`, never a `BlockIndex`.
 
 ## Tests
 

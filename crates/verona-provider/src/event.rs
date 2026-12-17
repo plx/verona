@@ -29,6 +29,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_content::block::{Citation, ContentBlock, NativePayload};
+use verona_types::{BlockIndex, SummaryPartIndex};
 
 use crate::error::EventSequenceError;
 
@@ -48,7 +49,7 @@ pub enum ProviderEvent {
     /// A content block began.
     BlockStart {
         /// The block's index: zero for the first block to start, and so on.
-        index: usize,
+        index: BlockIndex,
         /// The block's initial state. Text starts empty and a tool call starts
         /// with its id and name; a block that arrives whole, such as a
         /// server-tool result, starts complete.
@@ -57,21 +58,21 @@ pub enum ProviderEvent {
     /// More of a block arrived.
     BlockDelta {
         /// The block's index.
-        index: usize,
+        index: BlockIndex,
         /// What arrived.
         delta: Delta,
     },
     /// A block is complete.
     BlockStop {
         /// The block's index.
-        index: usize,
+        index: BlockIndex,
     },
     /// A finalized provider snapshot for stateless replay. It may enrich a
     /// completed reasoning block before the response stops. It never reopens
     /// the block or changes the canonical text, ciphertext or completion state.
     ReasoningMetadata {
         /// Index of the reasoning block.
-        index: usize,
+        index: BlockIndex,
         /// Complete provider-tagged native item.
         payload: NativePayload,
     },
@@ -126,7 +127,7 @@ pub enum Delta {
     /// numbered from zero and start in order.
     ReasoningSummary {
         /// The part.
-        part: usize,
+        part: SummaryPartIndex,
         /// The text.
         text: String,
     },
@@ -354,7 +355,7 @@ pub struct DecodedResponse {
     pub blocks: Vec<ContentBlock>,
     /// Indices of blocks that never stopped. Their content is what arrived.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub incomplete: Vec<usize>,
+    pub incomplete: Vec<BlockIndex>,
     /// The latest token counts.
     #[serde(default)]
     pub usage: Usage,
@@ -384,13 +385,15 @@ impl DecodedResponse {
 /// ```
 /// use verona_content::block::ContentBlock;
 /// use verona_provider::event::{Delta, ProviderEvent, ResponseAccumulator, StopReason};
+/// use verona_types::BlockIndex;
 ///
+/// let first = BlockIndex::FIRST;
 /// let mut accumulator = ResponseAccumulator::new();
 /// for event in [
 ///     ProviderEvent::ResponseStart { response_id: None, model: None },
-///     ProviderEvent::BlockStart { index: 0, block: ContentBlock::text("") },
-///     ProviderEvent::BlockDelta { index: 0, delta: Delta::Text { text: "Hi".into() } },
-///     ProviderEvent::BlockStop { index: 0 },
+///     ProviderEvent::BlockStart { index: first, block: ContentBlock::text("") },
+///     ProviderEvent::BlockDelta { index: first, delta: Delta::Text { text: "Hi".into() } },
+///     ProviderEvent::BlockStop { index: first },
 ///     ProviderEvent::Stop { reason: StopReason::EndTurn },
 /// ] {
 ///     accumulator.apply(&event)?;
@@ -409,6 +412,8 @@ pub struct ResponseAccumulator {
 /// Per-block state the accumulator keeps beside the block itself.
 #[derive(Debug, Clone, Default)]
 struct Slot {
+    /// The block's index, which is also its position in the response.
+    index: BlockIndex,
     stopped: bool,
     /// Joined argument fragments, for tool and server-tool calls.
     arguments: Option<String>,
@@ -449,14 +454,17 @@ impl ResponseAccumulator {
             }
             ProviderEvent::BlockStart { index, block } => {
                 let expected = self.response.blocks.len();
-                if *index != expected {
+                if index.position() != expected {
                     return Err(EventSequenceError::UnexpectedIndex {
                         expected,
                         found: *index,
                     });
                 }
                 self.response.blocks.push(block.clone());
-                self.slots.push(Slot::default());
+                self.slots.push(Slot {
+                    index: *index,
+                    ..Slot::default()
+                });
             }
             ProviderEvent::BlockDelta { index, delta } => {
                 let (block, slot) = self.open_block(*index)?;
@@ -471,7 +479,7 @@ impl ResponseAccumulator {
                 let block = self
                     .response
                     .blocks
-                    .get_mut(*index)
+                    .get_mut(index.position())
                     .ok_or(EventSequenceError::UnknownBlock { index: *index })?;
                 let ContentBlock::Reasoning(reasoning) = block else {
                     return Err(EventSequenceError::DeltaMismatch {
@@ -487,11 +495,11 @@ impl ResponseAccumulator {
                 if !self.response.started {
                     return Err(EventSequenceError::StopBeforeStart);
                 }
-                let open: Vec<usize> = self
+                let open: Vec<BlockIndex> = self
                     .slots
                     .iter()
-                    .enumerate()
-                    .filter_map(|(index, slot)| (!slot.stopped).then_some(index))
+                    .filter(|slot| !slot.stopped)
+                    .map(|slot| slot.index)
                     .collect();
                 if !open.is_empty() {
                     return Err(EventSequenceError::StopWithOpenBlocks { open });
@@ -520,16 +528,10 @@ impl ResponseAccumulator {
     /// possible and listed as incomplete.
     #[must_use]
     pub fn finish(mut self) -> DecodedResponse {
-        for (index, (block, slot)) in self
-            .response
-            .blocks
-            .iter_mut()
-            .zip(&mut self.slots)
-            .enumerate()
-        {
+        for (block, slot) in self.response.blocks.iter_mut().zip(&mut self.slots) {
             if !slot.stopped {
                 finish_block(block, slot);
-                self.response.incomplete.push(index);
+                self.response.incomplete.push(slot.index);
             }
         }
         self.response
@@ -537,11 +539,11 @@ impl ResponseAccumulator {
 
     fn open_block(
         &mut self,
-        index: usize,
+        index: BlockIndex,
     ) -> Result<(&mut ContentBlock, &mut Slot), EventSequenceError> {
         let (Some(block), Some(slot)) = (
-            self.response.blocks.get_mut(index),
-            self.slots.get_mut(index),
+            self.response.blocks.get_mut(index.position()),
+            self.slots.get_mut(index.position()),
         ) else {
             return Err(EventSequenceError::UnknownBlock { index });
         };
@@ -553,7 +555,7 @@ impl ResponseAccumulator {
 }
 
 fn apply_delta(
-    index: usize,
+    index: BlockIndex,
     block: &mut ContentBlock,
     slot: &mut Slot,
     delta: &Delta,
@@ -568,16 +570,17 @@ fn apply_delta(
         }
         (ContentBlock::Reasoning(reasoning), Delta::ReasoningSummary { part, text }) => {
             let parts = reasoning.summary.len();
-            if *part == parts {
+            let position = part.position();
+            if position == parts {
                 reasoning.summary.push(String::new());
-            } else if *part > parts {
+            } else if position > parts {
                 return Err(EventSequenceError::SummaryPartOutOfOrder {
                     index,
                     expected: parts,
                     found: *part,
                 });
             }
-            reasoning.summary[*part].push_str(text);
+            reasoning.summary[position].push_str(text);
         }
         (ContentBlock::Reasoning(reasoning), Delta::Signature { signature }) => {
             reasoning
@@ -636,19 +639,30 @@ mod tests {
         ToolCallBlock,
     };
 
-    fn start(index: usize, block: impl Into<ContentBlock>) -> ProviderEvent {
+    fn at(index: u32) -> BlockIndex {
+        BlockIndex::new(index)
+    }
+
+    fn part(part: u32) -> SummaryPartIndex {
+        SummaryPartIndex::new(part)
+    }
+
+    fn start(index: u32, block: impl Into<ContentBlock>) -> ProviderEvent {
         ProviderEvent::BlockStart {
-            index,
+            index: at(index),
             block: block.into(),
         }
     }
 
-    fn delta(index: usize, delta: Delta) -> ProviderEvent {
-        ProviderEvent::BlockDelta { index, delta }
+    fn delta(index: u32, delta: Delta) -> ProviderEvent {
+        ProviderEvent::BlockDelta {
+            index: at(index),
+            delta,
+        }
     }
 
-    fn stop(index: usize) -> ProviderEvent {
-        ProviderEvent::BlockStop { index }
+    fn stop(index: u32) -> ProviderEvent {
+        ProviderEvent::BlockStop { index: at(index) }
     }
 
     fn args(json: &str) -> Delta {
@@ -933,7 +947,7 @@ mod tests {
         }
         let decoded = accumulator.snapshot();
         assert!(!decoded.is_complete());
-        assert_eq!(decoded.incomplete, [1, 2]);
+        assert_eq!(decoded.incomplete, [at(1), at(2)]);
         assert_eq!(
             decoded.blocks[1],
             TextBlock {
@@ -970,21 +984,21 @@ mod tests {
             delta(
                 0,
                 Delta::ReasoningSummary {
-                    part: 0,
+                    part: part(0),
                     text: "One".into(),
                 },
             ),
             delta(
                 0,
                 Delta::ReasoningSummary {
-                    part: 1,
+                    part: part(1),
                     text: "Two".into(),
                 },
             ),
             delta(
                 0,
                 Delta::ReasoningSummary {
-                    part: 1,
+                    part: part(1),
                     text: "!".into(),
                 },
             ),
@@ -1014,12 +1028,12 @@ mod tests {
             accumulator.apply(&start(1, ContentBlock::text(""))),
             Err(EventSequenceError::UnexpectedIndex {
                 expected: 0,
-                found: 1
+                found: at(1)
             })
         );
         assert_eq!(
             accumulator.apply(&stop(0)),
-            Err(EventSequenceError::UnknownBlock { index: 0 })
+            Err(EventSequenceError::UnknownBlock { index: at(0) })
         );
         accumulator
             .apply(&start(0, ContentBlock::text("")))
@@ -1027,7 +1041,7 @@ mod tests {
         assert_eq!(
             accumulator.apply(&delta(0, args("{}"))),
             Err(EventSequenceError::DeltaMismatch {
-                index: 0,
+                index: at(0),
                 delta: "tool_arguments",
                 block: "text",
             })
@@ -1035,7 +1049,7 @@ mod tests {
         accumulator.apply(&stop(0)).expect("valid stop");
         assert_eq!(
             accumulator.apply(&delta(0, Delta::Text { text: "x".into() })),
-            Err(EventSequenceError::BlockStopped { index: 0 })
+            Err(EventSequenceError::BlockStopped { index: at(0) })
         );
         accumulator
             .apply(&start(1, ReasoningBlock::default()))
@@ -1044,14 +1058,14 @@ mod tests {
             accumulator.apply(&delta(
                 1,
                 Delta::ReasoningSummary {
-                    part: 3,
+                    part: part(3),
                     text: "x".into()
                 }
             )),
             Err(EventSequenceError::SummaryPartOutOfOrder {
-                index: 1,
+                index: at(1),
                 expected: 0,
-                found: 3
+                found: part(3)
             })
         );
         // The failed events left nothing behind.
@@ -1119,13 +1133,15 @@ mod tests {
         rejects(
             &mut accumulator,
             &end_turn(),
-            &EventSequenceError::StopWithOpenBlocks { open: vec![0, 2] },
+            &EventSequenceError::StopWithOpenBlocks {
+                open: vec![at(0), at(2)],
+            },
         );
         accumulator.apply(&stop(2)).expect("valid stop");
         rejects(
             &mut accumulator,
             &end_turn(),
-            &EventSequenceError::StopWithOpenBlocks { open: vec![0] },
+            &EventSequenceError::StopWithOpenBlocks { open: vec![at(0)] },
         );
         accumulator.apply(&stop(0)).expect("valid stop");
         accumulator.apply(&end_turn()).expect("valid stop");

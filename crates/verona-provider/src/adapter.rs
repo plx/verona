@@ -33,6 +33,7 @@
 //! use verona_provider::error::LowerError;
 //! use verona_provider::event::{Delta, ProviderEvent, ResponseAccumulator, StopReason};
 //! use verona_provider::request::{CanonicalRequest, ModelId, RequestItem, SystemBlock};
+//! use verona_types::BlockIndex;
 //!
 //! #[derive(Debug)]
 //! struct Echo;
@@ -77,11 +78,12 @@
 //!     ) -> ProviderStream {
 //!         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
 //!         let text = body["messages"][0]["text"].as_str().unwrap_or_default().to_owned();
+//!         let first = BlockIndex::FIRST;
 //!         let events = [
 //!             ProviderEvent::ResponseStart { response_id: Some("r1".into()), model: None },
-//!             ProviderEvent::BlockStart { index: 0, block: ContentBlock::text("") },
-//!             ProviderEvent::BlockDelta { index: 0, delta: Delta::Text { text } },
-//!             ProviderEvent::BlockStop { index: 0 },
+//!             ProviderEvent::BlockStart { index: first, block: ContentBlock::text("") },
+//!             ProviderEvent::BlockDelta { index: first, delta: Delta::Text { text } },
+//!             ProviderEvent::BlockStop { index: first },
 //!             ProviderEvent::Stop { reason: StopReason::EndTurn },
 //!         ];
 //!         stream::iter(events.map(Ok)).boxed()

@@ -15,6 +15,7 @@ verona-commands = { workspace = true }
 verona-lsp = { workspace = true }
 verona-model = { workspace = true }
 verona-content = { workspace = true }
+verona-types = { workspace = true }
 verona-store = { workspace = true }
 verona-provider = { workspace = true }
 verona-provider-anthropic = { workspace = true }

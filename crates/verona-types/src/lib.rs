@@ -57,5 +57,16 @@
 //! `Debug` nor `Display` in a way that shows the value. Neither macro here is
 //! for secrets: both derive `Debug`, and both display the value. The
 //! workspace's secret type arrives with #755.
+//!
+//! # Types
+//!
+//! - [`BlockIndex`], the index of a content block in a model's streamed
+//!   output, and [`SummaryPartIndex`], the index of a summary part in a
+//!   reasoning block. Both count from 0, are 32 bits wide and serialize as
+//!   plain integers. A provider's own index on the wire is not a block index
+//!   and stays an integer.
 
+mod index;
 mod newtype;
+
+pub use index::{BlockIndex, SummaryPartIndex};

@@ -7442,6 +7442,7 @@ dependencies = [
  "verona-model",
  "verona-protocol",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -7638,6 +7639,7 @@ dependencies = [
  "verona-tools-patch",
  "verona-tools-session",
  "verona-tools-web",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7892,6 +7894,7 @@ dependencies = [
  "tracing",
  "verona-content",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7921,6 +7924,7 @@ dependencies = [
  "verona-model",
  "verona-provider",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7952,6 +7956,7 @@ dependencies = [
  "verona-provider-anthropic",
  "verona-provider-compat",
  "verona-provider-openai",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7971,6 +7976,7 @@ dependencies = [
  "verona-content",
  "verona-provider",
  "verona-provider-openai",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7991,6 +7997,7 @@ dependencies = [
  "verona-content",
  "verona-model",
  "verona-provider",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8140,6 +8147,7 @@ dependencies = [
  "verona-skills",
  "verona-syntax",
  "verona-tools-patch",
+ "verona-types",
  "wiremock",
 ]
 

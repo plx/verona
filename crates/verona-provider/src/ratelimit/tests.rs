@@ -349,3 +349,19 @@ async fn idle_keys_expire_without_discarding_active_cooldowns() {
         Err(RateLimitError::WaitExpired(_))
     ));
 }
+
+#[test]
+fn a_budget_charges_each_dimension_by_name() {
+    let charges = TokenBudget {
+        input: 3,
+        output: 4,
+    }
+    .charges();
+    assert_eq!(charges[Dimension::Requests], 1);
+    assert_eq!(charges[Dimension::Tokens], 7);
+    assert_eq!(charges[Dimension::Input], 3);
+    assert_eq!(charges[Dimension::Output], 4);
+    assert_eq!(charges[Dimension::Project], 7);
+    let values: Vec<u64> = charges.values().copied().collect();
+    assert_eq!(values, [1, 7, 3, 4, 7], "values follow Dimension::ALL");
+}

@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroU32;
+use std::ops::{Index, IndexMut};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -21,6 +22,51 @@ use crate::http::parse_retry_after;
 
 mod headers;
 use headers::{DIMENSIONS, Dimension, Hint};
+
+/// One value for each [`Dimension`], read and written by dimension rather
+/// than by position.
+#[derive(Clone, Copy)]
+struct PerDimension<T>([T; DIMENSIONS]);
+
+// `Index` finds a dimension's value at its discriminant, and `from_fn` stores
+// the values in the order of `Dimension::ALL`. The two agree only while `ALL`
+// lists the variants in declaration order.
+const _: () = {
+    let mut position = 0;
+    while position < DIMENSIONS {
+        assert!(
+            Dimension::ALL[position] as usize == position,
+            "Dimension::ALL must list the variants in declaration order"
+        );
+        position += 1;
+    }
+};
+
+impl<T> PerDimension<T> {
+    /// The value `value` gives each dimension.
+    fn from_fn(value: impl FnMut(Dimension) -> T) -> Self {
+        Self(Dimension::ALL.map(value))
+    }
+
+    /// The values, in the order of `Dimension::ALL`.
+    fn values(&self) -> impl Iterator<Item = &T> {
+        self.0.iter()
+    }
+}
+
+impl<T> Index<Dimension> for PerDimension<T> {
+    type Output = T;
+
+    fn index(&self, dimension: Dimension) -> &T {
+        &self.0[dimension as usize]
+    }
+}
+
+impl<T> IndexMut<Dimension> for PerDimension<T> {
+    fn index_mut(&mut self, dimension: Dimension) -> &mut T {
+        &mut self.0[dimension as usize]
+    }
+}
 
 /// Local per-minute ceilings. An absent ceiling lets response headers
 /// establish the limit. Server reports can tighten configured ceilings.
@@ -66,9 +112,14 @@ impl TokenBudget {
         }
     }
 
-    fn charges(self) -> [u64; DIMENSIONS] {
+    fn charges(self) -> PerDimension<u64> {
         let total = self.input.saturating_add(self.output);
-        [1, total, self.input, self.output, total]
+        PerDimension::from_fn(|dimension| match dimension {
+            Dimension::Requests => 1,
+            Dimension::Tokens | Dimension::Project => total,
+            Dimension::Input => self.input,
+            Dimension::Output => self.output,
+        })
     }
 }
 
@@ -153,7 +204,7 @@ impl Registry {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 state.cooldown.is_some_and(|d| !d.remaining(now).is_zero())
-                    || state.buckets.iter().any(|b| {
+                    || state.buckets.values().any(|b| {
                         now.saturating_duration_since(b.updated) < IDLE
                             || b.window.is_some_and(|(_, d)| !d.remaining(now).is_zero())
                     })
@@ -246,19 +297,21 @@ impl RateLimits {
                 let mut wait = state
                     .cooldown
                     .map_or(Duration::ZERO, |delay| delay.remaining(now));
-                if !state.discovered && state.buckets[0].inflight > 0 {
+                if !state.discovered && state.buckets[Dimension::Requests].inflight > 0 {
                     // The first response may establish a low quota. Send a
                     // single probe before releasing a concurrent cold start.
                     wait = Duration::MAX;
                 }
-                for (bucket, cost) in state.buckets.iter_mut().zip(charges) {
-                    wait = wait.max(bucket.wait(cost, now)?);
+                for dimension in Dimension::ALL {
+                    wait = wait.max(state.buckets[dimension].wait(charges[dimension], now)?);
                 }
                 let confirmed = if wait.is_zero() {
                     state.sequence += 1;
-                    std::array::from_fn(|index| state.buckets[index].reserve(charges[index]))
+                    PerDimension::from_fn(|dimension| {
+                        state.buckets[dimension].reserve(charges[dimension])
+                    })
                 } else {
-                    [0; DIMENSIONS]
+                    PerDimension::from_fn(|_| 0)
                 };
                 (wait, state.sequence, confirmed)
             };
@@ -302,13 +355,13 @@ impl Entry {
                 sequence: 0,
                 cooldown: None,
                 discovered: limits != Limits::default(),
-                buckets: Dimension::ALL.map(|d| {
+                buckets: PerDimension::from_fn(|d| {
                     Bucket::new(
                         d,
                         match d {
                             Dimension::Requests => limits.requests,
                             Dimension::Tokens => limits.tokens,
-                            _ => None,
+                            Dimension::Input | Dimension::Output | Dimension::Project => None,
                         },
                         now,
                     )
@@ -322,14 +375,14 @@ struct State {
     sequence: u64,
     cooldown: Option<Delay>,
     discovered: bool,
-    buckets: [Bucket; DIMENSIONS],
+    buckets: PerDimension<Bucket>,
 }
 
 /// A granted request, with the ordering information needed to reconcile concurrent responses.
 pub struct Reservation {
     entry: Arc<Entry>,
-    charges: [u64; DIMENSIONS],
-    confirmed: [u128; DIMENSIONS],
+    charges: PerDimension<u64>,
+    confirmed: PerDimension<u128>,
     sequence: u64,
 }
 
@@ -364,10 +417,11 @@ impl Reservation {
                 duration: prior.max(delay),
             });
         }
-        for (index, bucket) in state.buckets.iter_mut().enumerate() {
-            if let Some(hint) = headers::hint(bucket.dimension, headers, wall) {
-                let others = bucket.issued - self.confirmed[index];
-                bucket.observe(&hint, others, self.charges[index], self.sequence, now);
+        for dimension in Dimension::ALL {
+            if let Some(hint) = headers::hint(dimension, headers, wall) {
+                let bucket = &mut state.buckets[dimension];
+                let others = bucket.issued - self.confirmed[dimension];
+                bucket.observe(&hint, others, self.charges[dimension], self.sequence, now);
             }
         }
         drop(state);
@@ -382,8 +436,8 @@ impl Drop for Reservation {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (bucket, cost) in state.buckets.iter_mut().zip(self.charges) {
-            bucket.inflight -= u128::from(cost);
+        for dimension in Dimension::ALL {
+            state.buckets[dimension].inflight -= u128::from(self.charges[dimension]);
         }
         if !state.discovered {
             self.entry.changed.send_replace(());

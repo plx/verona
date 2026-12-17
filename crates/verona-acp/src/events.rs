@@ -14,12 +14,13 @@ use verona_protocol::{
         ToolContent, ToolOutput,
     },
 };
+use verona_types::BlockIndex;
 
 /// Maintains the last durable cursor and the text already displayed for a live invocation.
 #[derive(Default)]
 pub(crate) struct Events {
     pub(crate) after: Seq,
-    preview: BTreeMap<(InvocationId, u32), String>,
+    preview: BTreeMap<(InvocationId, BlockIndex), String>,
     tools: BTreeSet<String>,
     // Internal invocations and completed live replies emit no further text.
     silent: BTreeSet<InvocationId>,
@@ -91,7 +92,7 @@ impl Events {
 
     fn finish_output(&mut self, invocation: InvocationId, output: &[OutputPart]) -> Vec<Value> {
         let mut chunks = vec![];
-        for (idx, part) in (0_u32..).zip(output) {
+        for (idx, part) in BlockIndex::all().zip(output) {
             if let OutputPart::Text { text } = part {
                 let sent = self.preview.remove(&(invocation, idx)).unwrap_or_default();
                 let suffix = text.strip_prefix(&sent).unwrap_or(text);
@@ -372,10 +373,12 @@ mod tests {
             let previews: Vec<_> = parts.iter().enumerate().map(|(index, part)| {
                 let event = if index == 0 {
                     Ephemeral::BlockStarted {
-                        invocation, index: 0, part: OutputPart::Text { text: part.clone() },
+                        invocation,
+                        index: BlockIndex::FIRST,
+                        part: OutputPart::Text { text: part.clone() },
                     }
                 } else {
-                    Ephemeral::TextDelta { invocation, index: 0, text: part.clone() }
+                    Ephemeral::TextDelta { invocation, index: BlockIndex::FIRST, text: part.clone() }
                 };
                 ClientEvent::Ephemeral(EphemeralEvent::new(session, event))
             }).collect();

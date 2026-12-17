@@ -488,7 +488,7 @@ mod preview_tests {
                     session,
                     Ephemeral::TextDelta {
                         invocation,
-                        index: 0,
+                        index: verona_types::BlockIndex::FIRST,
                         text: text.into(),
                     },
                 ))),
