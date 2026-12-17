@@ -18,6 +18,7 @@ use verona_model::outcome::{Outcome, Rung};
 use verona_model::proposal::ProposalSurface;
 use verona_model::scope::ClosureDisposition;
 use verona_model::state::SessionState;
+use verona_provider::adapter::WireDialect;
 use verona_provider_anthropic::cuts as messages;
 use verona_provider_openai::cuts as responses;
 use verona_store::objects::ObjectStore;
@@ -44,6 +45,23 @@ impl std::fmt::Debug for StoreMaterializer<'_> {
     }
 }
 
+/// The dialect assumed for an invocation that is already in the journal.
+///
+/// The journal records only the adapter id and version (spec 13.1), and an
+/// id names an adapter instance, not its wire format. Until invocations
+/// record their dialect, replay keeps the rule it has always used: the
+/// built-in OpenAI adapter speaks Responses and every other adapter is
+/// treated as Messages. Azure and Open Responses invocations therefore
+/// replay under the Messages rules. A live invocation asks its adapter
+/// instead.
+pub(crate) fn recorded_dialect(adapter_id: &str) -> WireDialect {
+    if adapter_id == verona_provider_openai::lower::PROVIDER {
+        WireDialect::Responses
+    } else {
+        WireDialect::Messages
+    }
+}
+
 impl<'a> StoreMaterializer<'a> {
     /// The materializer for ordinary content, which requires only the object store.
     #[must_use]
@@ -63,11 +81,19 @@ impl<'a> StoreMaterializer<'a> {
         self
     }
 
-    /// Select the native trace and cut rules of the adapter that will lower
-    /// this sequence. Provider configuration aliases can name any adapter.
+    /// Select the native trace and cut rules of the wire dialect that will
+    /// lower this sequence. Responses has rules of its own. Every other
+    /// dialect follows the Messages rules. Ask the adapter for its dialect
+    /// ([`ProviderAdapter::dialect`]): provider configuration aliases can
+    /// name any adapter, and an adapter's id does not name its format.
+    ///
+    /// [`ProviderAdapter::dialect`]: verona_provider::adapter::ProviderAdapter::dialect
     #[must_use]
-    pub fn with_adapter(mut self, adapter_id: &str) -> Self {
-        self.responses = adapter_id == verona_provider_openai::lower::PROVIDER;
+    pub const fn with_dialect(mut self, dialect: WireDialect) -> Self {
+        self.responses = match dialect {
+            WireDialect::Responses => true,
+            WireDialect::Messages | WireDialect::ChatCompletions | WireDialect::Gemini => false,
+        };
         self
     }
 
@@ -78,7 +104,7 @@ impl<'a> StoreMaterializer<'a> {
     ) -> Self {
         let materializer = Self::new(store).with_state(state);
         match invocation.and_then(|id| state.invocations.get(id)) {
-            Some(record) => materializer.with_adapter(&record.input.adapter_id),
+            Some(record) => materializer.with_dialect(recorded_dialect(&record.input.adapter_id)),
             None => materializer,
         }
     }

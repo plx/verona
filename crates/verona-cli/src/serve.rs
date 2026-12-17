@@ -10,8 +10,14 @@ use crate::{
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use clap::Args;
-use std::{path::PathBuf, sync::Arc};
-use tokio::sync::OnceCell;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+use tokio::sync::Mutex;
 use verona_config::{paths::StorageLayout, personal::ProjectIdentity};
 use verona_core::api::{Engine, SessionHandle};
 use verona_protocol::{
@@ -45,7 +51,7 @@ pub(crate) struct ServeArgs {
 
 pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
     let cwd = settings::working_directory(args.cwd.as_deref())?;
-    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?);
+    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
     let host = Arc::new(Host {
         project: project.dir().to_owned(),
         args: RunArgs {
@@ -54,7 +60,7 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
             ..RunArgs::default()
         },
         logging: logging.clone(),
-        engine: OnceCell::new(),
+        engine: BuildCell::new(),
     });
     crate::runtime::serve(async {
         let stop = stop_signal()?;
@@ -76,7 +82,7 @@ pub(crate) fn run(args: &ServeArgs, logging: &LoggingArgs) -> Result<Exit> {
                 result = stop => result,
             }
         };
-        if let Some(Ok(engine)) = host.engine.get() {
+        if let Some(engine) = host.engine.get() {
             engine
                 .suspend()
                 .await
@@ -92,25 +98,106 @@ struct Host {
     project: PathBuf,
     args: RunArgs,
     logging: LoggingArgs,
-    /// Built by the first request that opens a writer. A failed build is kept,
-    /// so later opens report the same error.
-    engine: OnceCell<Result<Engine, String>>,
+    /// Built by the first request that opens a writer. A successful build is
+    /// kept until the server stops. A failed build is not, so the user can
+    /// fix configuration, checkout trust, credentials or an MCP server and
+    /// open again without restarting the server.
+    engine: BuildCell<Engine, String>,
 }
 
 impl Host {
-    /// Builds the engine on first use. Concurrent first opens wait for one
-    /// build. If the open running the build is cancelled, for example because
-    /// its client disconnected, the next waiting open builds it again.
+    /// Builds the engine if no build has succeeded yet. Concurrent opens wait
+    /// for one build and share its result. If the open running the build is
+    /// cancelled, for example because its client disconnected, the next
+    /// waiting open builds it again.
+    ///
+    /// A failed build is reported as [`ErrorKind::Internal`] with its error
+    /// chain. Most failures come from the host's setup rather than from the
+    /// command, so `InvalidCommand` would blame the client, and the protocol
+    /// has no kind for configuration.
     async fn engine(&self) -> Result<&Engine, ErrorInfo> {
         self.engine
-            .get_or_init(|| async {
+            .get_or_build(|| async {
                 crate::run::server_engine(&self.args, &self.logging)
                     .await
                     .map_err(|err| format!("{err:#}"))
             })
             .await
-            .as_ref()
-            .map_err(|message| ErrorInfo::new(ErrorKind::Internal, message.clone()))
+            .map_err(|message| ErrorInfo::new(ErrorKind::Internal, message))
+    }
+}
+
+/// A value built on first use that keeps a successful build but not a failed
+/// one.
+///
+/// Callers that arrive while a build runs wait for it and share its result,
+/// error included, and the first caller after a failure builds again.
+/// `tokio::sync::OnceCell::get_or_try_init` also drops a failed build, but
+/// each caller that waited for it would then run a build of its own in turn,
+/// so the last of several opens behind an MCP server that times out would
+/// wait for every timeout.
+struct BuildCell<T, E> {
+    value: OnceLock<T>,
+    /// Locked while a build runs. Records the latest failed build.
+    build: Mutex<Option<Failure<E>>>,
+    /// How many builds have failed. A caller reads it before waiting for
+    /// `build`, so it can tell a failure that happened while it waited from
+    /// one that happened before it arrived.
+    failures: AtomicU64,
+}
+
+/// A failed build.
+struct Failure<E> {
+    /// The value of [`BuildCell::failures`] after this failure.
+    number: u64,
+    error: E,
+}
+
+impl<T, E: Clone> BuildCell<T, E> {
+    fn new() -> Self {
+        Self {
+            value: OnceLock::new(),
+            build: Mutex::new(None),
+            failures: AtomicU64::new(0),
+        }
+    }
+
+    /// The value, if a build has succeeded.
+    fn get(&self) -> Option<&T> {
+        self.value.get()
+    }
+
+    /// Returns the value, running `build` if no build has succeeded. A caller
+    /// that finds another build running waits for it and returns its value or
+    /// its error. If the caller running a build is cancelled, the next waiting
+    /// caller runs `build` itself.
+    async fn get_or_build<F, Fut>(&self, build: F) -> Result<&T, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        if let Some(value) = self.value.get() {
+            return Ok(value);
+        }
+        let seen = self.failures.load(Ordering::Acquire);
+        let mut latest = self.build.lock().await;
+        if let Some(value) = self.value.get() {
+            return Ok(value);
+        }
+        if let Some(failure) = latest.as_ref().filter(|failure| failure.number > seen) {
+            return Err(failure.error.clone());
+        }
+        match build().await {
+            Ok(value) => Ok(self.value.get_or_init(|| value)),
+            Err(error) => {
+                let number = self.failures.fetch_add(1, Ordering::AcqRel) + 1;
+                *latest = Some(Failure {
+                    number,
+                    error: error.clone(),
+                });
+                Err(error)
+            }
+        }
     }
 }
 
@@ -139,8 +226,8 @@ impl WireEngine for Host {
         approvals: bool,
     ) -> Result<Subscription<Self::Session>, ErrorInfo> {
         match self.engine.get() {
-            Some(Ok(engine)) => engine.subscribe(request, approvals),
-            _ => Engine::replay(&self.project, request),
+            Some(engine) => engine.subscribe(request, approvals),
+            None => Engine::replay(&self.project, request),
         }
     }
 }
@@ -211,4 +298,77 @@ async fn listen(
         std::io::ErrorKind::Unsupported,
         "local sockets require Unix",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BuildCell;
+    use futures::poll;
+    use std::{
+        pin::pin,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::sync::watch;
+
+    /// Counts a run, then finishes with `outcome` once `gate` opens.
+    async fn build(
+        runs: &AtomicUsize,
+        mut gate: watch::Receiver<bool>,
+        outcome: Result<u32, &'static str>,
+    ) -> Result<u32, &'static str> {
+        runs.fetch_add(1, Ordering::SeqCst);
+        let _ = gate.wait_for(|open| *open).await;
+        outcome
+    }
+
+    #[tokio::test]
+    async fn a_failed_build_is_not_kept_and_a_successful_one_is() {
+        let cell = BuildCell::new();
+        let runs = AtomicUsize::new(0);
+        let (_open, gate) = watch::channel(true);
+        let failed = cell.get_or_build(|| build(&runs, gate.clone(), Err("broken")));
+        assert_eq!(failed.await, Err("broken"));
+        assert_eq!(cell.get(), None);
+        let built = cell.get_or_build(|| build(&runs, gate.clone(), Ok(1)));
+        assert_eq!(built.await, Ok(&1));
+        let kept = cell.get_or_build(|| build(&runs, gate.clone(), Ok(2)));
+        assert_eq!(kept.await, Ok(&1));
+        assert_eq!(cell.get(), Some(&1));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn callers_that_wait_for_a_build_share_its_result() {
+        for outcome in [Err("broken"), Ok(1)] {
+            let cell = BuildCell::new();
+            let runs = AtomicUsize::new(0);
+            let (open, gate) = watch::channel(false);
+            let mut first = pin!(cell.get_or_build(|| build(&runs, gate.clone(), outcome)));
+            let mut second = pin!(cell.get_or_build(|| build(&runs, gate.clone(), Ok(2))));
+            assert!(poll!(first.as_mut()).is_pending());
+            assert!(poll!(second.as_mut()).is_pending());
+            open.send_replace(true);
+            assert_eq!(first.await.copied(), outcome);
+            assert_eq!(second.await.copied(), outcome);
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+            // A caller that arrives later builds again only after a failure.
+            let later = cell.get_or_build(|| build(&runs, gate.clone(), Ok(3)));
+            assert_eq!(later.await.copied(), Ok(outcome.unwrap_or(3)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_waiting_caller_builds_if_the_running_build_is_cancelled() {
+        let cell = BuildCell::new();
+        let runs = AtomicUsize::new(0);
+        let (open, gate) = watch::channel(false);
+        let mut first = Box::pin(cell.get_or_build(|| build(&runs, gate.clone(), Ok(1))));
+        let mut second = pin!(cell.get_or_build(|| build(&runs, gate.clone(), Ok(2))));
+        assert!(poll!(first.as_mut()).is_pending());
+        assert!(poll!(second.as_mut()).is_pending());
+        drop(first);
+        open.send_replace(true);
+        assert_eq!(second.await, Ok(&2));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
 }

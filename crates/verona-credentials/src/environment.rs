@@ -78,6 +78,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test scrubs a Command that it never spawns"
+    )]
     fn defaults_and_aliases_are_removed_even_when_overridden_or_unused() {
         let settings = ProviderCredentials {
             env: Some(vec!["WORK_TOKEN".into(), "WORK_TOKEN".into()]),

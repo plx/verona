@@ -61,11 +61,11 @@ conversions to the client protocol.
   appends inline (`Session::commit_recorded`), `Engine`'s `sessions` map stays
   locked across `Engine::open`'s start lock, session scan and replay, and
   `Active.writer` across journal commits (`src/api/engine.rs`) (#793).
-- Adapter behavior is chosen from what the adapter declares, not by comparing
-  its id with a string. Today `with_adapter` (`src/scope_tools/materialize.rs`)
-  compares the adapter id with OpenAI's, and `model_config` (`src/roles.rs`)
-  writes role params under the adapter id, which Bedrock and Vertex reject
-  (#731).
+- Adapter behavior is chosen from what the adapter declares, such as
+  `ProviderAdapter::dialect`, not by comparing its id with a string. Today
+  `recorded_dialect` (`src/scope_tools/materialize.rs`) compares a recorded
+  adapter id with OpenAI's, because the journal does not record the dialect
+  (#839).
 - A tool is recognized by its registered instance or its metadata, as
   `scope_tools::command` does (the advertised name, then `Arc::ptr_eq` against
   `TOOLS`), never by its name alone. Today `tool_info` (`src/scheduler.rs`),
