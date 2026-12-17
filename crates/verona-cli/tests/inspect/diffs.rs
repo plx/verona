@@ -292,7 +292,7 @@ fn prepared(s: &mut Session, bytes: &[u8], source_map: Option<ObjectRef>) -> Str
         request_ref: s.put(&MediaType::JSON, bytes).expect("store exact request"),
         source_map_ref: source_map,
         omitted_bound_content: vec![],
-        cache_marks: Some(vec![verona_model::refs::EntryRef {
+        cache_marks: Some(vec![EntryRef {
             session_id: s.id(),
             entry_id: entry,
         }]),

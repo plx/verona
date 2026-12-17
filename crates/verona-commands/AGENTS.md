@@ -1,0 +1,49 @@
+# Agent notes: verona-commands
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns slash command and agent definitions, their discovery, the
+  `Registry`, MCP prompt registration and the Claude Code import of both.
+- Rendering is `verona-prompt`'s (`TemplateRef`, its strict environment);
+  granting `tool_grants` is `verona-core`'s (`CommandGrant`).
+- Which Verona tools a Claude tool name covers is defined once, in
+  `verona_permissions::claude`. Today
+  `crates/verona-commands/src/claude/tools.rs` keeps its own list, and a
+  disallowed `Edit` leaves `apply_patch` (#744).
+- Qualified tool names and their grammar are `verona-tools`'. Today
+  `crates/verona-commands/src/registry.rs` and `claude/tools.rs` spell
+  `mcp__` by hand, and `valid_part` accepts server names that
+  `validate_namespace` refuses (#767).
+- Front matter splitting has one home, shared with `verona-skills`. Today
+  `frontmatter` (`crates/verona-commands/src/command.rs`) is copied in
+  `Skill::parse` (#757).
+
+## Rules
+
+- Claude import fails closed: an entry it cannot honor is a problem and the
+  file does not load. Only an unmappable allowance is a warning.
+- Requested tools stay requests; an agent's `tools` only narrows what the
+  host offers (omitted is all, `[]` is none).
+- Precedence is fixed: a built-in beats a file, the first file wins, and
+  the rest stay in `shadowed`. A rejected file stays in the report.
+- The boundary check in `crates/verona-commands/src/discover.rs` copies
+  `verona-skills`': fix both.
+
+## Types
+
+- Template digests are `TemplateDigest`, inside `verona-prompt`'s
+  `TemplateRef`. Command and agent names are `String` until #775.
+  `ModelPin.provider` is a registration key, though its doc says adapter
+  name (#759).
+
+## Tests
+
+- `crates/verona-commands/tests/` (agents, Claude import, commands,
+  registry); unit tests sit in `src/`.
+- `cargo test -p verona-commands`
+- `cargo clippy -p verona-commands --all-targets -- -D warnings`
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
+[README.md](README.md).

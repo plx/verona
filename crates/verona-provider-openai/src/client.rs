@@ -10,6 +10,7 @@ use futures::{
 };
 use reqwest::Url;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
+// jscpd:ignore-start compat's chat.rs imports the same items, and imports cannot be shared, #731
 use thiserror::Error;
 use verona_provider::{
     adapter::{
@@ -20,6 +21,7 @@ use verona_provider::{
     http::{HttpClient, HttpConfig, HttpError},
     request::{CanonicalRequest, ModelId},
 };
+// jscpd:ignore-end
 
 use crate::{error::map_http_error, lower, stream::StreamDecoder};
 

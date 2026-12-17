@@ -1,4 +1,4 @@
-//! Azure Responses v1 replay through the public adapter and SDK chain (#224).
+//! Azure Responses v1 replay through the public adapter and SDK chain (#224, #789).
 
 use std::{
     ffi::OsStr,
@@ -27,9 +27,9 @@ use verona_provider::{
     error::ProviderError,
     event::{DecodedResponse, ResponseAccumulator, StopReason},
     http::{HttpClient, HttpConfig, ProxyConfig},
-    request::{CanonicalRequest, Provenance, RequestItem},
+    request::{CanonicalRequest, ModelId, Provenance, RequestItem},
 };
-use verona_provider_cloud::azure::Azure;
+use verona_provider_cloud::azure::{Azure, DeploymentName, Error, ResourceOrigin};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},
@@ -52,13 +52,25 @@ fn api_key() -> Credentials {
     Credentials::ApiKey(Secret::new(KEY))
 }
 
-fn local(server: &MockServer, deployment: &str) -> Azure {
+fn origin(origin: &str) -> ResourceOrigin {
+    ResourceOrigin::new(origin).expect("resource origin")
+}
+
+fn deployment(name: &str) -> DeploymentName {
+    DeploymentName::new(name).expect("deployment name")
+}
+
+fn azure(resource: &str, name: &str) -> Azure {
+    Azure::new(origin(resource), deployment(name)).expect("Azure")
+}
+
+fn local(server: &MockServer, name: &str) -> Azure {
     let http = HttpClient::new(HttpConfig {
         proxy: ProxyConfig::Disabled,
         ..HttpConfig::default()
     })
     .expect("HTTP pool");
-    Azure::with_http(&server.uri(), deployment, http)
+    Azure::with_http(origin(&server.uri()), deployment(name), http)
         .expect("loopback deployment")
         .with_reasoning(true)
 }
@@ -352,7 +364,7 @@ async fn map_azure_response_headers_and_do_not_retry_or_hide_partial_output() {
 
 #[test]
 fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resource() {
-    let client = Azure::new("https://first.openai.azure.com", DEPLOYMENT).expect("Azure");
+    let client = azure("https://first.openai.azure.com", DEPLOYMENT);
     let document = |source| {
         ContentBlock::Document(DocumentBlock {
             source,
@@ -384,13 +396,13 @@ fn azure_media_keeps_remote_urls_but_file_handles_stay_with_the_original_resourc
     assert_eq!(parts[0]["image_url"], image);
     assert_eq!(parts[1]["file_url"], pdf);
     assert_eq!(parts[2]["file_id"], "file-fixture");
-    let other = Azure::new("https://second.openai.azure.com", DEPLOYMENT).expect("Azure");
+    let other = azure("https://second.openai.azure.com", DEPLOYMENT);
     assert!(other.lower(&request).is_err());
 }
 
 #[test]
 fn azure_speaks_responses_and_reads_request_settings_under_its_own_id() {
-    let client = Azure::new("https://first.openai.azure.com", DEPLOYMENT).expect("Azure");
+    let client = azure("https://first.openai.azure.com", DEPLOYMENT);
     let id = client.info().id;
     assert!(id.starts_with("azure."), "{id}");
     let dialect = client.dialect(&DEPLOYMENT.into());
@@ -411,8 +423,8 @@ fn azure_speaks_responses_and_reads_request_settings_under_its_own_id() {
 
 #[test]
 fn reject_invalid_targets_and_separate_resources_without_network_access() {
-    let first = Azure::new("https://first.openai.azure.com/", DEPLOYMENT).expect("Azure");
-    let second = Azure::new("https://second.services.ai.azure.com", DEPLOYMENT).expect("Foundry");
+    let first = azure("https://first.openai.azure.com/", DEPLOYMENT);
+    let second = azure("https://second.services.ai.azure.com", DEPLOYMENT);
     assert_ne!(first.info(), second.info());
     assert!(first.with_developer_identity().is_ok());
     for endpoint in [
@@ -424,18 +436,78 @@ fn reject_invalid_targets_and_separate_resources_without_network_access() {
         "https://user:pass@example.openai.azure.com",
         "https://example.openai.azure.com/?key=secret",
         "https://example.openai.azure.com/#fragment",
+        "https://openai.azure.com",
+        "https://a.b.openai.azure.com",
+        "https://a_b.openai.azure.com",
+        "https://127.0.0.1",
+        "http://localhost:8080",
+        "http://192.0.2.1:8080",
+        "example.openai.azure.com",
+        "",
     ] {
-        assert!(Azure::new(endpoint, DEPLOYMENT).is_err());
+        assert!(
+            matches!(ResourceOrigin::new(endpoint), Err(Error::Endpoint)),
+            "{endpoint}"
+        );
+        assert!(endpoint.parse::<ResourceOrigin>().is_err());
     }
-    for name in ["", "team chat", "a/other", "a?b"] {
-        assert!(Azure::new("https://first.openai.azure.com", name).is_err());
+    for name in ["", "team chat", "a/other", "a?b", "a:b", "a@b", "tëam"] {
+        assert!(
+            matches!(DeploymentName::new(name), Err(Error::Deployment)),
+            "{name}"
+        );
+        assert!(name.parse::<DeploymentName>().is_err());
     }
+}
+
+#[test]
+fn the_adapter_id_names_the_resource_and_deployment() {
+    for (resource, id) in [
+        (
+            "https://first.openai.azure.com",
+            "azure.resource.first.openai.azure.com.team-chat",
+        ),
+        (
+            "https://First.openai.azure.com/",
+            "azure.resource.first.openai.azure.com.team-chat",
+        ),
+        (
+            "https://second.services.ai.azure.com",
+            "azure.resource.second.services.ai.azure.com.team-chat",
+        ),
+        ("http://127.0.0.1", "azure.loopback-127.0.0.1-80.team-chat"),
+        (
+            "http://127.0.0.2:8080/",
+            "azure.loopback-127.0.0.2-8080.team-chat",
+        ),
+        ("http://[::1]:8080", "azure.loopback-ipv6-8080.team-chat"),
+    ] {
+        assert_eq!(azure(resource, DEPLOYMENT).info().id, id, "{resource}");
+    }
+    let origin = origin("https://first.openai.azure.com");
+    assert_eq!(origin.as_str(), "https://first.openai.azure.com/");
+    assert_eq!(origin.to_string(), origin.as_str());
+    let name: DeploymentName = "gpt-4.1_mini".parse().expect("deployment name");
+    assert_eq!(name.as_str(), "gpt-4.1_mini");
+    assert_eq!(ModelId::from(name), ModelId::new("gpt-4.1_mini"));
 }
 
 proptest! {
     #[test]
+    fn deployment_names_cannot_carry_other_characters(
+        prefix in "[a-zA-Z0-9._-]{0,16}",
+        other in any::<char>().prop_filter("outside the name alphabet", |c| {
+            !c.is_ascii_alphanumeric() && !"._-".contains(*c)
+        }),
+        suffix in "[a-zA-Z0-9._-]{0,16}",
+    ) {
+        let name = format!("{prefix}{other}{suffix}");
+        prop_assert!(DeploymentName::new(name).is_err());
+    }
+
+    #[test]
     fn lowering_never_rewrites_a_deployment(deployment in "[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}") {
-        let client = Azure::new("https://example.openai.azure.com",&deployment).expect("Azure");
+        let client = azure("https://example.openai.azure.com", &deployment);
         let mut request=question();
         request.model=deployment.clone().into();
         let prepared=client.lower(&request).expect("lower");

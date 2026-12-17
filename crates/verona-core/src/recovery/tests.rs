@@ -49,7 +49,7 @@ fn invocation(s: &mut Session, last: usize) -> InvocationId {
         model_config_ref: s
             .put_json(&FrozenModelConfig {
                 config: ModelConfig::new("fixture"),
-                tool_variants: std::collections::BTreeMap::new(),
+                tool_variants: BTreeMap::new(),
                 edit_style: None,
                 role_resolution_ref: None,
                 headers: vec![],

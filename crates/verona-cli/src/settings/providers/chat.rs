@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 use verona_catalog::model::{Catalog, Features, Modalities, Model, ModelKind, ModelStatus};
-use verona_config::load::Config;
+use verona_config::{load::Config, schema::CHAT_COMPLETIONS};
 use verona_provider_compat::chat::{
     ChatClient,
     local::{LocalServer, suggested_output_limit},
@@ -52,7 +52,7 @@ pub(crate) struct Clients {
 impl Clients {
     pub(crate) fn load(host: &Config) -> Result<Self> {
         let entries = host
-            .section::<BTreeMap<String, Deployment>>("chat_completions")
+            .section::<BTreeMap<String, Deployment>>(&CHAT_COMPLETIONS)
             .map_err(|_| anyhow!("invalid chat_completions host settings"))?
             .unwrap_or_default();
         let mut clients = Self {

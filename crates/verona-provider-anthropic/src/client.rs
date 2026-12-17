@@ -497,6 +497,6 @@ mod tests {
         assert_eq!(client.info(), lower::adapter_info());
         let dialect = client.dialect(&"claude-opus-5-5".into());
         assert_eq!(dialect, WireDialect::Messages);
-        assert_eq!(dialect.extras_key(&client.info().id), lower::PROVIDER);
+        assert_eq!(dialect.extras_key(&client.info().id), PROVIDER);
     }
 }

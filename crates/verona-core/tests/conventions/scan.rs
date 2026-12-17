@@ -1,0 +1,692 @@
+//! The per-file pass (#726): what one parsed file contributes to the rules.
+//!
+//! [`file`] visits one syntax tree and records plain data, so that worker
+//! threads can scan files in parallel (`syn` trees cannot cross threads):
+//!
+//! - every definition of a type, constant, static or `macro_rules!` macro,
+//!   with the items around it, its visibility and whether it is test code;
+//! - the `macro_rules!` macros that define a type from an argument, such as
+//!   `define_id!` and `string_id!`, and every call to a macro in item
+//!   position, so that [`Facts::resolve`] can count the types they generate;
+//! - the string literals that R7 looks at.
+//!
+//! A `#[deprecated]` item is not a definition: it is the deprecation
+//! ledger's alias at a type's old path (`AGENTS.md`, "Types and shared
+//! definitions"). Literals in attributes, such as doc comments, serde
+//! renames and error messages, are not collected, and neither are literals
+//! inside `env!`, `option_env!`, `concat!` and `include_*`.
+
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use quote::ToTokens as _;
+use syn::punctuated::Punctuated;
+use syn::visit::{self, Visit};
+use syn::{Attribute, Expr, Item, Lit, Meta, Token, Visibility};
+
+use crate::rules::r7;
+
+/// A file as the rules see it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Source<'a> {
+    /// The crate whose directory holds the file.
+    pub(crate) krate: &'a str,
+    /// The file's path from the workspace root, with `/` separators.
+    pub(crate) path: &'a str,
+}
+
+/// What kind of item a definition is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    Struct,
+    Enum,
+    Union,
+    Trait,
+    TypeAlias,
+    Const,
+    Static,
+    Macro,
+}
+
+impl Kind {
+    /// Whether the definition names a type.
+    pub(crate) fn is_type(self) -> bool {
+        matches!(
+            self,
+            Self::Struct | Self::Enum | Self::Union | Self::Trait | Self::TypeAlias
+        )
+    }
+
+    /// Whether the definition is a constant or a static.
+    pub(crate) fn is_const(self) -> bool {
+        matches!(self, Self::Const | Self::Static)
+    }
+
+    fn keyword(self) -> &'static str {
+        match self {
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+            Self::Union => "union",
+            Self::Trait => "trait",
+            Self::TypeAlias => "type",
+            Self::Const => "const",
+            Self::Static => "static",
+            Self::Macro => "macro_rules!",
+        }
+    }
+}
+
+/// The value of a constant or static.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Value {
+    /// A string literal's text.
+    Str(String),
+    /// Any other expression, as tokens.
+    Tokens(String),
+}
+
+/// One definition of a type, a constant or static, or a `macro_rules!`
+/// macro.
+#[derive(Debug, Clone)]
+pub(crate) struct Def {
+    pub(crate) krate: String,
+    pub(crate) path: String,
+    pub(crate) line: usize,
+    /// The items around it, such as `mod tests::fn helper`; empty at the
+    /// top of the file.
+    pub(crate) scope: String,
+    pub(crate) kind: Kind,
+    pub(crate) name: String,
+    /// Whether it is plain `pub`. `pub(crate)` and narrower are not.
+    pub(crate) public: bool,
+    pub(crate) test: bool,
+    /// The value of a constant or static.
+    pub(crate) value: Option<Value>,
+    /// The last path segment of each derived trait.
+    pub(crate) derives: Vec<String>,
+    /// The macro that generates the type, for a type that a call to a
+    /// workspace macro defines.
+    pub(crate) generated_by: Option<String>,
+}
+
+impl Def {
+    /// The definition's item-scoped name, such as `mod tests::struct
+    /// TempDir`. It has no line number, so moving code does not change it.
+    pub(crate) fn key(&self) -> String {
+        let item = format!("{} {}", self.kind.keyword(), self.name);
+        if self.scope.is_empty() {
+            item
+        } else {
+            format!("{}::{item}", self.scope)
+        }
+    }
+}
+
+/// A `macro_rules!` macro that defines a type named by one of its
+/// arguments: its body has `struct $` or `enum $`.
+#[derive(Debug, Clone)]
+pub(crate) struct TypeMacro {
+    pub(crate) name: String,
+    /// Whether the body writes `pub struct $` or `pub enum $`, so that the
+    /// type is public whatever the call says.
+    pub(crate) always_public: bool,
+}
+
+/// A call to a macro in item position.
+#[derive(Debug, Clone)]
+pub(crate) struct MacroCall {
+    pub(crate) krate: String,
+    pub(crate) path: String,
+    pub(crate) line: usize,
+    pub(crate) scope: String,
+    pub(crate) test: bool,
+    /// The last segment of the macro's path, such as `string_id`.
+    pub(crate) macro_name: String,
+    /// The first identifier outside any group that starts with an uppercase
+    /// letter: the type that a type-defining macro defines.
+    pub(crate) type_name: String,
+    /// `Some(true)` after a plain `pub`, `Some(false)` after `pub(..)`, and
+    /// `None` when the call names no visibility.
+    pub(crate) public: Option<bool>,
+}
+
+/// A string literal that R7 looks at.
+#[derive(Debug, Clone)]
+pub(crate) struct Literal {
+    pub(crate) krate: String,
+    pub(crate) path: String,
+    pub(crate) line: usize,
+    pub(crate) test: bool,
+    pub(crate) value: String,
+}
+
+/// What the scanned files contribute to the rules.
+#[derive(Debug, Default)]
+pub(crate) struct Facts {
+    pub(crate) defs: Vec<Def>,
+    pub(crate) type_macros: Vec<TypeMacro>,
+    pub(crate) macro_calls: Vec<MacroCall>,
+    pub(crate) literals: Vec<Literal>,
+}
+
+impl Facts {
+    /// Adds one file's facts. When the whole file is test code, so is
+    /// everything in it.
+    pub(crate) fn extend(&mut self, other: Self, file_is_test: bool) {
+        self.defs.extend(other.defs.into_iter().map(|mut d| {
+            d.test |= file_is_test;
+            d
+        }));
+        self.type_macros.extend(other.type_macros);
+        self.macro_calls
+            .extend(other.macro_calls.into_iter().map(|mut c| {
+                c.test |= file_is_test;
+                c
+            }));
+        self.literals
+            .extend(other.literals.into_iter().map(|mut l| {
+                l.test |= file_is_test;
+                l
+            }));
+    }
+
+    /// Turns each call to a type-defining workspace macro into the
+    /// definition it generates, once every file has been added.
+    pub(crate) fn resolve(&mut self) {
+        for call in std::mem::take(&mut self.macro_calls) {
+            let mut macros = self
+                .type_macros
+                .iter()
+                .filter(|m| m.name == call.macro_name)
+                .peekable();
+            if macros.peek().is_none() || call.type_name.is_empty() {
+                continue;
+            }
+            let always_public = macros.any(|m| m.always_public);
+            self.defs.push(Def {
+                krate: call.krate,
+                path: call.path,
+                line: call.line,
+                scope: call.scope,
+                kind: Kind::Struct,
+                name: call.type_name,
+                public: call.public.unwrap_or(always_public),
+                test: call.test,
+                value: None,
+                derives: Vec::new(),
+                generated_by: Some(call.macro_name),
+            });
+        }
+    }
+
+    /// Scans in-memory sources of `(crate, path, code)`, for the rules'
+    /// tests. No file counts as test code as a whole.
+    pub(crate) fn from_sources(sources: &[(&str, &str, &str)]) -> Self {
+        let mut facts = Self::default();
+        for (krate, path, code) in sources {
+            let ast = syn::parse_file(code).expect("test source parses");
+            facts.extend(file(Source { krate, path }, &ast), false);
+        }
+        facts.resolve();
+        facts
+    }
+}
+
+/// The line a span starts on, counting from 1.
+pub(crate) fn line(span: Span) -> usize {
+    span.start().line
+}
+
+/// Whether attributes make an item test code: `#[cfg(test)]`, a `cfg` that
+/// requires `test`, or an attribute named `test`, such as `#[test]` or
+/// `#[tokio::test]`.
+pub(crate) fn is_test_code(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if attr.path().is_ident("cfg") {
+            attr.parse_args::<Meta>()
+                .is_ok_and(|meta| cfg_requires_test(&meta))
+        } else {
+            attr.path()
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "test")
+        }
+    })
+}
+
+fn cfg_requires_test(meta: &Meta) -> bool {
+    match meta {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) => {
+            let Ok(nested) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            else {
+                return false;
+            };
+            if list.path.is_ident("all") {
+                nested.iter().any(cfg_requires_test)
+            } else if list.path.is_ident("any") {
+                !nested.is_empty() && nested.iter().all(cfg_requires_test)
+            } else {
+                false
+            }
+        }
+        Meta::NameValue(_) => false,
+    }
+}
+
+fn is_deprecated(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| a.path().is_ident("deprecated"))
+}
+
+/// The last path segment of each trait in `#[derive(..)]`.
+fn derives(attrs: &[Attribute]) -> Vec<String> {
+    let mut out = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("derive")) {
+        if let Ok(paths) =
+            attr.parse_args_with(Punctuated::<syn::Path, Token![,]>::parse_terminated)
+        {
+            out.extend(
+                paths
+                    .iter()
+                    .filter_map(|p| p.segments.last().map(|s| s.ident.to_string())),
+            );
+        }
+    }
+    out
+}
+
+fn value(expr: &Expr) -> Value {
+    match expr {
+        Expr::Lit(lit) => match &lit.lit {
+            Lit::Str(s) => Value::Str(s.value()),
+            other => Value::Tokens(other.to_token_stream().to_string()),
+        },
+        other => Value::Tokens(other.to_token_stream().to_string()),
+    }
+}
+
+/// Whether a macro's string arguments are fixed at compile time, so that
+/// R7 skips them.
+fn is_compile_time_macro(name: &str) -> bool {
+    r7::COMPILE_TIME_MACROS.contains(&name) || name.starts_with("include")
+}
+
+/// The first identifier outside any group that starts with an uppercase
+/// letter, and the visibility written before it.
+fn macro_type_name(tokens: &TokenStream) -> Option<(String, usize, Option<bool>)> {
+    let mut public = None;
+    let mut trees = tokens.clone().into_iter().peekable();
+    while let Some(tree) = trees.next() {
+        let TokenTree::Ident(ident) = tree else {
+            continue;
+        };
+        let text = ident.to_string();
+        if text == "pub" {
+            let restricted = matches!(
+                trees.peek(),
+                Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis
+            );
+            public = Some(!restricted);
+        } else if text.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Some((text, line(ident.span()), public));
+        }
+    }
+    None
+}
+
+/// Visits one file. See the module docs.
+pub(crate) fn file(src: Source<'_>, ast: &syn::File) -> Facts {
+    let mut scan = FileScan {
+        src,
+        test: 0,
+        scope: Vec::new(),
+        facts: Facts::default(),
+    };
+    scan.visit_file(ast);
+    scan.facts
+}
+
+struct FileScan<'a> {
+    src: Source<'a>,
+    /// How many enclosing items are test code; above zero means test code.
+    test: usize,
+    scope: Vec<String>,
+    facts: Facts,
+}
+
+impl FileScan<'_> {
+    fn in_test(&self) -> bool {
+        self.test > 0
+    }
+
+    fn scope(&self) -> String {
+        self.scope.join("::")
+    }
+
+    /// Enters an item: pushes its scope and notes whether it is test code.
+    fn enter(&mut self, attrs: &[Attribute], scope: String) -> bool {
+        let test = is_test_code(attrs);
+        if test {
+            self.test += 1;
+        }
+        self.scope.push(scope);
+        test
+    }
+
+    fn leave(&mut self, test: bool) {
+        self.scope.pop();
+        if test {
+            self.test -= 1;
+        }
+    }
+
+    fn def(
+        &mut self,
+        kind: Kind,
+        ident: &syn::Ident,
+        vis: &Visibility,
+        attrs: &[Attribute],
+        value: Option<Value>,
+    ) {
+        if is_deprecated(attrs) {
+            return;
+        }
+        self.facts.defs.push(Def {
+            krate: self.src.krate.to_owned(),
+            path: self.src.path.to_owned(),
+            line: line(ident.span()),
+            scope: self.scope(),
+            kind,
+            name: ident.to_string(),
+            public: matches!(vis, Visibility::Public(_)),
+            test: self.in_test() || is_test_code(attrs),
+            value,
+            derives: derives(attrs),
+            generated_by: None,
+        });
+    }
+
+    fn literal(&mut self, value: String, span: Span) {
+        if r7::is_candidate(&value) {
+            self.facts.literals.push(Literal {
+                krate: self.src.krate.to_owned(),
+                path: self.src.path.to_owned(),
+                line: line(span),
+                test: self.in_test(),
+                value,
+            });
+        }
+    }
+
+    /// Collects string literals from tokens that do not parse as
+    /// expressions, skipping compile-time macros such as `concat!(..)`.
+    fn scan_tokens(&mut self, tokens: TokenStream) {
+        let mut skip_next_group = false;
+        let mut previous_ident: Option<String> = None;
+        for tree in tokens {
+            match tree {
+                TokenTree::Group(group) => {
+                    if !std::mem::take(&mut skip_next_group) {
+                        self.scan_tokens(group.stream());
+                    }
+                    previous_ident = None;
+                }
+                TokenTree::Literal(lit) => {
+                    if let Lit::Str(s) = Lit::new(lit) {
+                        self.literal(s.value(), s.span());
+                    }
+                    previous_ident = None;
+                }
+                TokenTree::Punct(punct) => {
+                    skip_next_group = punct.as_char() == '!'
+                        && previous_ident.as_deref().is_some_and(is_compile_time_macro);
+                    previous_ident = None;
+                }
+                TokenTree::Ident(ident) => previous_ident = Some(ident.to_string()),
+            }
+        }
+    }
+
+    /// Records the types a `macro_rules!` body names literally, such as
+    /// `pub enum EventKind`, as definitions in this file.
+    fn literal_types_in(&mut self, macro_name: &str, tokens: TokenStream) {
+        let mut after_pub = false;
+        let mut trees = tokens.into_iter().peekable();
+        while let Some(tree) = trees.next() {
+            if let TokenTree::Group(group) = &tree {
+                self.literal_types_in(macro_name, group.stream());
+            }
+            let kind = match &tree {
+                TokenTree::Ident(i) if i == "struct" => Some(Kind::Struct),
+                TokenTree::Ident(i) if i == "enum" => Some(Kind::Enum),
+                TokenTree::Ident(i) if i == "union" => Some(Kind::Union),
+                TokenTree::Ident(i) if i == "trait" => Some(Kind::Trait),
+                _ => None,
+            };
+            if let (Some(kind), Some(TokenTree::Ident(name))) = (kind, trees.peek()) {
+                self.facts.defs.push(Def {
+                    krate: self.src.krate.to_owned(),
+                    path: self.src.path.to_owned(),
+                    line: line(name.span()),
+                    scope: format!("macro_rules! {macro_name}"),
+                    kind,
+                    name: name.to_string(),
+                    public: after_pub,
+                    test: self.in_test(),
+                    value: None,
+                    derives: Vec::new(),
+                    generated_by: None,
+                });
+            }
+            after_pub = matches!(&tree, TokenTree::Ident(i) if i == "pub");
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for FileScan<'_> {
+    fn visit_attribute(&mut self, _: &'ast Attribute) {
+        // Attributes are not code: skip doc comments, serde renames and
+        // error messages. `enter` reads the attributes that mark test code.
+    }
+
+    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+        let test = self.enter(&node.attrs, format!("mod {}", node.ident));
+        visit::visit_item_mod(self, node);
+        self.leave(test);
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast syn::ItemFn) {
+        let test = self.enter(&node.attrs, format!("fn {}", node.sig.ident));
+        visit::visit_item_fn(self, node);
+        self.leave(test);
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        let test = self.enter(&node.attrs, format!("fn {}", node.sig.ident));
+        visit::visit_impl_item_fn(self, node);
+        self.leave(test);
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast syn::TraitItemFn) {
+        let test = self.enter(&node.attrs, format!("fn {}", node.sig.ident));
+        visit::visit_trait_item_fn(self, node);
+        self.leave(test);
+    }
+
+    fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
+        let name = match &*node.self_ty {
+            syn::Type::Path(p) => p
+                .path
+                .segments
+                .last()
+                .map_or_else(String::new, |s| s.ident.to_string()),
+            other => other.to_token_stream().to_string(),
+        };
+        let test = self.enter(&node.attrs, format!("impl {name}"));
+        visit::visit_item_impl(self, node);
+        self.leave(test);
+    }
+
+    fn visit_item_trait(&mut self, node: &'ast syn::ItemTrait) {
+        self.def(Kind::Trait, &node.ident, &node.vis, &node.attrs, None);
+        let test = self.enter(&node.attrs, format!("trait {}", node.ident));
+        visit::visit_item_trait(self, node);
+        self.leave(test);
+    }
+
+    fn visit_item_struct(&mut self, node: &'ast syn::ItemStruct) {
+        self.def(Kind::Struct, &node.ident, &node.vis, &node.attrs, None);
+        let test = self.enter(&node.attrs, format!("struct {}", node.ident));
+        visit::visit_item_struct(self, node);
+        self.leave(test);
+    }
+
+    fn visit_item_enum(&mut self, node: &'ast syn::ItemEnum) {
+        self.def(Kind::Enum, &node.ident, &node.vis, &node.attrs, None);
+        let test = self.enter(&node.attrs, format!("enum {}", node.ident));
+        visit::visit_item_enum(self, node);
+        self.leave(test);
+    }
+
+    fn visit_item_union(&mut self, node: &'ast syn::ItemUnion) {
+        self.def(Kind::Union, &node.ident, &node.vis, &node.attrs, None);
+        let test = self.enter(&node.attrs, format!("union {}", node.ident));
+        visit::visit_item_union(self, node);
+        self.leave(test);
+    }
+
+    fn visit_item_type(&mut self, node: &'ast syn::ItemType) {
+        self.def(Kind::TypeAlias, &node.ident, &node.vis, &node.attrs, None);
+        visit::visit_item_type(self, node);
+    }
+
+    fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
+        let value = Some(value(&node.expr));
+        self.def(Kind::Const, &node.ident, &node.vis, &node.attrs, value);
+        let test = self.enter(&node.attrs, format!("const {}", node.ident));
+        visit::visit_item_const(self, node);
+        self.leave(test);
+    }
+
+    fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
+        let value = Some(value(&node.expr));
+        self.def(Kind::Static, &node.ident, &node.vis, &node.attrs, value);
+        let test = self.enter(&node.attrs, format!("static {}", node.ident));
+        visit::visit_item_static(self, node);
+        self.leave(test);
+    }
+
+    fn visit_item_macro(&mut self, node: &'ast syn::ItemMacro) {
+        let test = is_test_code(&node.attrs);
+        if test {
+            self.test += 1;
+        }
+        if node.mac.path.is_ident("macro_rules") {
+            if let Some(ident) = &node.ident {
+                let body = node.mac.tokens.to_string();
+                if body.contains("struct $") || body.contains("enum $") {
+                    self.facts.type_macros.push(TypeMacro {
+                        name: ident.to_string(),
+                        always_public: body.contains("pub struct $") || body.contains("pub enum $"),
+                    });
+                }
+                let public = Visibility::Public(<Token![pub]>::default());
+                self.def(Kind::Macro, ident, &public, &node.attrs, None);
+                self.literal_types_in(&ident.to_string(), node.mac.tokens.clone());
+            }
+        } else if let Some(segment) = node.mac.path.segments.last() {
+            let (type_name, line, public) = macro_type_name(&node.mac.tokens)
+                .unwrap_or_else(|| (String::new(), line(segment.ident.span()), None));
+            self.facts.macro_calls.push(MacroCall {
+                krate: self.src.krate.to_owned(),
+                path: self.src.path.to_owned(),
+                line,
+                scope: self.scope(),
+                test: self.in_test(),
+                macro_name: segment.ident.to_string(),
+                type_name,
+                public,
+            });
+        }
+        visit::visit_item_macro(self, node);
+        if test {
+            self.test -= 1;
+        }
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        let name = node
+            .path
+            .segments
+            .last()
+            .map_or_else(String::new, |s| s.ident.to_string());
+        if is_compile_time_macro(&name) {
+            return;
+        }
+        // Most macros take expressions: visit them like code. Otherwise
+        // look at the tokens for string literals.
+        match node.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
+            Ok(exprs) => {
+                for expr in &exprs {
+                    self.visit_expr(expr);
+                }
+            }
+            Err(_) => self.scan_tokens(node.tokens.clone()),
+        }
+    }
+
+    fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
+        self.literal(node.value(), node.span());
+    }
+}
+
+/// A `mod name;` declaration, which the module walk resolves to a file.
+#[derive(Debug, Clone)]
+pub(crate) struct ModDecl {
+    /// The inline modules around it, outermost first.
+    pub(crate) inline: Vec<String>,
+    pub(crate) name: String,
+    /// The `#[path]` attribute's value.
+    pub(crate) path: Option<String>,
+    pub(crate) test: bool,
+    pub(crate) line: usize,
+}
+
+/// The `mod name;` declarations in `items`, inline modules included.
+pub(crate) fn mod_decls(items: &[Item]) -> Vec<ModDecl> {
+    let mut out = Vec::new();
+    collect_mods(items, &mut Vec::new(), false, &mut out);
+    out
+}
+
+fn collect_mods(items: &[Item], inline: &mut Vec<String>, test: bool, out: &mut Vec<ModDecl>) {
+    for item in items {
+        let Item::Mod(module) = item else { continue };
+        let test = test || is_test_code(&module.attrs);
+        let name = module.ident.to_string();
+        let name = name.strip_prefix("r#").unwrap_or(&name).to_owned();
+        if let Some((_, inner)) = &module.content {
+            inline.push(name);
+            collect_mods(inner, inline, test, out);
+            inline.pop();
+        } else {
+            out.push(ModDecl {
+                inline: inline.clone(),
+                name,
+                path: path_attr(&module.attrs),
+                test,
+                line: line(module.ident.span()),
+            });
+        }
+    }
+}
+
+fn path_attr(attrs: &[Attribute]) -> Option<String> {
+    attrs.iter().find_map(|attr| match &attr.meta {
+        Meta::NameValue(nv) if nv.path.is_ident("path") => match &nv.value {
+            Expr::Lit(syn::ExprLit {
+                lit: Lit::Str(s), ..
+            }) => Some(s.value()),
+            _ => None,
+        },
+        _ => None,
+    })
+}

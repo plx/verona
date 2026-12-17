@@ -297,7 +297,7 @@ fn stopped() -> ToolError {
     ToolError::failed("MCP source has been shut down")
 }
 
-fn failed(error: impl std::fmt::Display) -> ToolError {
+fn failed(error: impl fmt::Display) -> ToolError {
     ToolError::failed(format!("MCP server: {error}"))
 }
 
