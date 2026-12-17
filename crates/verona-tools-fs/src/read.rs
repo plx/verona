@@ -787,7 +787,7 @@ async fn not_found(env: &dyn Environment, shown: &str, path: &Path) -> ToolResul
     if !suggestions.is_empty() {
         let names: Vec<String> = suggestions
             .iter()
-            .map(|path| display_path(env, path))
+            .map(|path| env.roots().display(path))
             .collect();
         let _ = write!(message, " Did you mean {}?", names.join(" or "));
     }
@@ -823,15 +823,6 @@ async fn similar_siblings(env: &dyn Environment, path: &Path) -> Vec<PathBuf> {
         .map(|entry| entry.path)
         .take(MAX_SUGGESTIONS)
         .collect()
-}
-
-/// A path as the model should see it: relative to the primary root when it
-/// lies under it, absolute otherwise.
-fn display_path(env: &dyn Environment, path: &Path) -> String {
-    match path.strip_prefix(env.roots().primary()) {
-        Ok(relative) if !relative.as_os_str().is_empty() => relative.display().to_string(),
-        _ => path.display().to_string(),
-    }
 }
 
 /// The result for an environment error, written for the model.

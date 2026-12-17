@@ -1,4 +1,10 @@
 //! A scripted engine is a separate OS process, speaking Verona on its pipes (#286).
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the test reruns this binary as the engine's server process"
+)]
+
 use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
