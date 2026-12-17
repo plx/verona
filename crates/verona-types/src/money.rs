@@ -60,7 +60,8 @@ pub struct MoneyError {
 
 /// Defines a money type named `$name` over a finite, non-negative `f64`
 /// counted in `$unit`. The type-specific documentation and operations are
-/// written at the call.
+/// written at the call. The body names every path absolutely, so it expands
+/// the same whatever the calling module imports.
 macro_rules! checked_f64 {
     (
         $(#[$meta:meta])*
@@ -68,7 +69,16 @@ macro_rules! checked_f64 {
         unit = $unit:literal;
     ) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
+        #[derive(
+            ::core::clone::Clone,
+            ::core::marker::Copy,
+            ::core::fmt::Debug,
+            ::core::default::Default,
+            ::core::cmp::PartialEq,
+            ::core::cmp::PartialOrd,
+            ::serde::Serialize,
+            ::serde::Deserialize,
+        )]
         #[serde(try_from = "f64", into = "f64")]
         pub struct $name(f64);
 
@@ -76,22 +86,23 @@ macro_rules! checked_f64 {
             /// Zero, which is also the default.
             pub const ZERO: Self = Self(0.0);
 
-            #[doc = concat!("`value` ", $unit, ", or `None` when `value` is negative,")]
-            /// infinite or NaN. `TryFrom<f64>` gives a [`MoneyError`] instead.
+            #[doc = ::core::concat!("`value` ", $unit, ", or `None` when `value` is negative,")]
+            /// infinite or NaN. `TryFrom<f64>` gives a
+            /// [`MoneyError`](crate::MoneyError) instead.
             ///
             /// Negative zero is accepted and kept, so it serializes as it was
             /// read. It is a `const fn`, so a constant is checked when the
             /// program is compiled: `const { Self::new(0.04).expect("valid") }`.
             #[must_use]
-            pub const fn new(value: f64) -> Option<Self> {
+            pub const fn new(value: f64) -> ::core::option::Option<Self> {
                 if value.is_finite() && value >= 0.0 {
-                    Some(Self(value))
+                    ::core::option::Option::Some(Self(value))
                 } else {
-                    None
+                    ::core::option::Option::None
                 }
             }
 
-            #[doc = concat!("The number of ", $unit, ", for a boundary that has no typed")]
+            #[doc = ::core::concat!("The number of ", $unit, ", for a boundary that has no typed")]
             /// form, such as a report's total or a wire field.
             #[must_use]
             pub const fn get(self) -> f64 {
@@ -99,25 +110,25 @@ macro_rules! checked_f64 {
             }
         }
 
-        impl TryFrom<f64> for $name {
-            type Error = MoneyError;
+        impl ::core::convert::TryFrom<f64> for $name {
+            type Error = $crate::MoneyError;
 
-            fn try_from(value: f64) -> Result<Self, MoneyError> {
-                Self::new(value).ok_or(MoneyError { value, unit: $unit })
+            fn try_from(value: f64) -> ::core::result::Result<Self, $crate::MoneyError> {
+                Self::new(value).ok_or($crate::MoneyError { value, unit: $unit })
             }
         }
 
-        impl From<$name> for f64 {
+        impl ::core::convert::From<$name> for f64 {
             fn from(value: $name) -> Self {
                 value.0
             }
         }
 
-        impl fmt::Display for $name {
+        impl ::core::fmt::Display for $name {
             /// Writes the number alone, without a unit. A precision, such as
             /// `{:.6}`, applies to the number.
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                fmt::Display::fmt(&self.0, f)
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(&self.0, f)
             }
         }
     };
@@ -360,5 +371,37 @@ mod tests {
     fn constants_are_checked_when_compiled() {
         const RATE: UsdPerMTok = UsdPerMTok::new(0.04).expect("a valid rate");
         assert_eq!(RATE.get(), 0.04);
+    }
+
+    /// Imports nothing, so `checked_f64!` compiles here only because its body
+    /// names every path absolutely.
+    mod no_imports {
+        checked_f64! {
+            /// A money type defined where nothing is imported.
+            #[expect(
+                unnameable_types,
+                reason = "the macro makes every type `pub`, and only these tests name this one"
+            )]
+            pub struct Bare(f64);
+            unit = "bare units";
+        }
+    }
+
+    #[test]
+    fn the_macro_expands_in_a_module_that_imports_nothing() {
+        use no_imports::Bare;
+
+        assert_eq!(Bare::new(0.0), Some(Bare::ZERO));
+        assert_eq!(Bare::new(1.5).map(Bare::get), Some(1.5));
+        assert_eq!(
+            Bare::try_from(-1.0).unwrap_err().to_string(),
+            "expected a finite, non-negative number of bare units, not -1"
+        );
+        assert_eq!(
+            serde_json::to_string(&Bare::new(2.0).unwrap()).unwrap(),
+            "2.0"
+        );
+        assert_eq!(f64::from(serde_json::from_str::<Bare>("3").unwrap()), 3.0);
+        assert_eq!(Bare::new(0.25).unwrap().to_string(), "0.25");
     }
 }
