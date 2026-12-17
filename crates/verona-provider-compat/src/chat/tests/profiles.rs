@@ -8,7 +8,6 @@ use super::local::{
 };
 use super::*;
 use std::fmt::Write as _;
-use verona_types::BilledTokens;
 
 mod discovery;
 
