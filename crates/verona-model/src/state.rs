@@ -63,7 +63,7 @@ use crate::unwind::SignalIndex;
 /// to, so that an event from another journal is refused, and the
 /// invocations, which the messages projection reads to know where a message
 /// was presented (spec 12.3).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SessionState {
     /// The session whose journal this state was built from. Set by the first
     /// event applied.
@@ -635,7 +635,6 @@ impl ScopeIndex {
     }
 
     /// Records a scope. For the scope lifecycle reducer.
-    #[allow(dead_code, reason = "extension point for the transitions work")]
     pub(crate) fn insert(&mut self, scope: Scope) {
         self.scopes.insert(scope.id(), scope);
     }
@@ -661,7 +660,6 @@ impl AttemptIndex {
     }
 
     /// Records an attempt. For the scope lifecycle reducer.
-    #[allow(dead_code, reason = "extension point for the transitions work")]
     pub(crate) fn insert(&mut self, attempt: ScopeAttempt) {
         self.attempts.insert(attempt.id, attempt);
     }

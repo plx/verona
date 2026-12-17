@@ -70,7 +70,7 @@ use verona_model::scope::{AttemptClosure, Scope, ScopeAttempt};
 use verona_model::state::{SessionState, SessionStatus, UnknownSessionStatus};
 
 use crate::journal::{
-    Appended, Journal, JournalError, NegativeSeq, NewEvent, Seq, SqlText, StoredEvent, UnixMillis,
+    Appended, Journal, JournalError, NegativeSeq, NewEvent, Seq, SqlText, StoredEvent,
     UnstorableSeq, seq_bound, seq_from_sql, seq_to_sql,
 };
 use crate::schema::StoreOptions;
@@ -684,7 +684,7 @@ pub(crate) fn read_events(
             kind,
             schema_version: u32::try_from(schema_version)
                 .map_err(|_| ProjectionError::OutOfRange("stored schema version"))?,
-            recorded_at: UnixMillis(recorded_at),
+            recorded_at: Timestamp::from_millis(recorded_at),
             payload,
         };
         events.push(decode(&stored)?);
@@ -1506,6 +1506,7 @@ mod tests {
     use verona_model::scope::{ClosureDisposition, Declaration, ScopeDraft};
     use verona_model::session::{SessionCreated, SessionRenamed};
     use verona_model::transition::{self, Append, Enter, Finish, LifecycleDecision, NewEntry};
+    use verona_types::time::{Clock as _, SystemClock};
 
     use super::*;
     use crate::journal::SqliteJournal;
@@ -1521,7 +1522,7 @@ mod tests {
                 "verona-store-projections-{}-{}-{}",
                 std::process::id(),
                 COUNTER.fetch_add(1, Ordering::Relaxed),
-                UnixMillis::now().0,
+                SystemClock.now().as_millis(),
             );
             let path = std::env::temp_dir().join(unique);
             std::fs::create_dir_all(&path).expect("create temp dir");
