@@ -137,7 +137,7 @@ verona doctor -C ./example --json
 
 Each check names the setting or component it examined. A failed credential check suggests the environment variable or credential source to fix. The command resolves keys locally, including configured host-side helpers, and checks each role against the active offline model catalog and the transports present in this build. It makes no model requests and prints credential sources without key values. Storage checks cover the project’s sessions, objects and catalog paths, including the object store’s temporary directory. They test existing catalog file access and create and remove a temporary file in each storage directory or its nearest existing parent.
 
-The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider and unavailable OS sandbox enforcement are reported as warnings. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning. Session startup connects enabled servers.
+The command exits with code 1 if a check fails and 0 when every check passes or has only a warning. An unused provider, unavailable OS sandbox enforcement and `session_end` hooks that the CLI cannot run yet are reported as warnings. The command inspects server declarations under `mcp.servers` and in a project-root `.mcp.json` file. A project server awaiting checkout trust produces a warning. Session startup connects enabled servers.
 
 ## Run a prompt
 
@@ -335,7 +335,7 @@ The journal records the pressure measurement, policy version, estimated rebill a
 
 ### Find and load deferred tools
 
-In a new session with a deferred catalogue, the model can call `tool_search` with `{"query":"calendar meeting"}`. Verona matches every word against the qualified name and description, ignoring case. An exact qualified name selects only that tool. A query can be up to 256 bytes. Each search loads at most three complete definitions in catalogue order, with a combined limit of 64 KiB of serialized definitions. Narrow the query to find a specific tool.
+In a new session with a deferred catalogue, the model can call `tool_search` with `{"query":"calendar meeting"}`. Verona matches every word against the qualified name and description, ignoring case. An exact qualified name selects only that tool. A query can be up to 256 characters. Each search loads at most three complete definitions in catalogue order, with a combined limit of 64 KiB of serialized definitions. Narrow the query to find a specific tool.
 
 Wait for the search result before using a match. Supported Claude models receive an [inline tool definition](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages) at a legal system turn. OpenAI Responses uses [client-executed tool search](https://developers.openai.com/api/docs/guides/tools-tool-search) on GPT-5.4 and later GPT models. When a native definition cannot be placed, Verona supplies a manual. Follow it with `call_tool`, for example `{"name":"mcp__notes__archive","arguments":{"id":"meeting-7"}}`.
 
@@ -856,7 +856,7 @@ A Zed custom agent entry for one checkout can look like this. Replace both examp
 }
 ```
 
-The adapter accepts ACP v1 text, images and resource links. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes and context revision IDs appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
+The adapter accepts ACP v1 text, images and resource links. A `file` resource link is attached by its literal path, so a file named `notes#L12` is attached whole rather than read as a line selection. Other resource links, such as HTTP(S) URLs, are read like an `--attach` value. An editor can approve or deny a requested operation once, cancel the active turn, or reopen a saved session by ID. The editor receives assistant text, tool activity and file diffs as session updates. Scope changes and context revision IDs appear as text. Created files have a native ACP diff when the journal retained their full contents in the patch. For edits the editor receives the recorded unified patch and file location. Replaying a session uses its recorded result even if the file has since changed.
 
 When context pressure triggers compaction, the handoff stays in the recorded invocation history. The editor shows the conversation without the internal summary, both during the turn and when you reopen the session.
 
@@ -935,8 +935,11 @@ verona run --otel-traces-endpoint http://127.0.0.1:4318/v1/traces "Review this c
 ```
 
 Export is off by default. Environment variables alone do not enable it.
-The URL must omit credentials, query and fragment. The OpenTelemetry SDK
-supports collector headers through `OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
+The URL must omit credentials, query and fragment. Verona checks the URL
+when it parses the command line and exits with status 2 if the URL is
+invalid. The error names the flag and the rule but not the URL. The
+OpenTelemetry SDK supports collector headers through
+`OTEL_EXPORTER_OTLP_TRACES_HEADERS`.
 The flag also applies to a session writer started by `sessions resume` or
 `serve`. Offline inspection never exports. Restarting a writer begins a
 new trace for the same conversation ID. Already recorded calls stay in

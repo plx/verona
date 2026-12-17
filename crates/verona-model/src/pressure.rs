@@ -556,7 +556,10 @@ mod tests {
 
     #[test]
     fn relief_options_by_tier() {
-        assert_eq!(PressureTier::Fits.relief_options(), &[] as &[ReliefOption]);
+        assert_eq!(
+            PressureTier::Fits.relief_options(),
+            Vec::<ReliefOption>::new()
+        );
         for option in ReliefOption::ALL {
             assert!(!PressureTier::Fits.allows(*option));
             assert!(PressureTier::Soft.allows(*option));
