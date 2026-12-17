@@ -2091,7 +2091,7 @@ mod tests {
         };
         assert!(result.content.contains(&image));
         // The wire carries the spelling the Messages API lists.
-        let body: serde_json::Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+        let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
         let parts = body["messages"][2]["content"][0]["content"]
             .as_array()
             .unwrap();
