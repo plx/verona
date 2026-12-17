@@ -82,6 +82,10 @@ impl Proxy {
         checked(addresses.collect())
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the sandbox egress client pins the resolved addresses, bypasses proxies and makes a single attempt, so it cannot use HttpClient"
+    )]
     pub(super) async fn destination(&self, uri: &hyper::Uri) -> Result<(Client, Url), StatusCode> {
         let mut url =
             Url::parse(&format!("https://{}/", self.domain)).map_err(|_| StatusCode::FORBIDDEN)?;

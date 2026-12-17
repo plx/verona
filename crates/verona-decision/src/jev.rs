@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use tokio::time::{Instant, timeout_at};
-use verona_config::load::Config;
+use verona_config::{load::Config, schema::DECISION};
 use verona_credentials::{
     resolve::{CredentialResolver, EnvSource},
     secret::{ApiKey, ExposeSecret},
@@ -131,7 +131,7 @@ impl JevBackend {
     ) -> Result<Option<Self>, JevError> {
         let section = config
             .host_settings()?
-            .section::<DecisionSection<IgnoredAny, IgnoredAny, JevConfig>>("decision")?;
+            .section::<DecisionSection<IgnoredAny, IgnoredAny, JevConfig>>(&DECISION)?;
         let Some(settings) = section.and_then(|s| s.jev) else {
             return Ok(None);
         };

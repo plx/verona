@@ -336,12 +336,6 @@ impl Projector {
         self.states().get(session).cloned()
     }
 
-    /// Forgets the cached state of every session. The next append for each
-    /// replays its journal.
-    pub fn clear_cache(&self) {
-        self.states().clear();
-    }
-
     /// Appends model events in their stored form (spec 3.2), as
     /// [`Journal::append_events`] does, and updates the session's
     /// projections in the same transaction.

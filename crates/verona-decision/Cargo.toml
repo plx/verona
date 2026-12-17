@@ -11,6 +11,8 @@ publish.workspace = true
 [features]
 # Loopback clients with fixed dummy credentials for adapter replay (#298).
 replay = []
+# Test helpers for other crates' tests. Enable it only from dev-dependencies.
+test-support = []
 
 [dependencies]
 blake3 = { workspace = true }
