@@ -1,9 +1,107 @@
-//! Vertex publisher and deployment selection (#223).
+//! Vertex publisher and deployment selection (#223, #789).
+
+use std::{fmt, str::FromStr};
 
 use url::Url;
 use verona_types::ModelId;
 
 use super::ClientError;
+
+/// A Google Cloud project ID or project number.
+///
+/// A project ID has 6 to 30 lowercase ASCII letters, digits and hyphens,
+/// starts with a letter and does not end with a hyphen. A project number
+/// has 1 to 20 ASCII digits. Only these characters can reach the request
+/// path, so a project cannot change the origin or the resource.
+///
+/// This is the Google Cloud project, not Verona's own project identity.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GcpProject(String);
+
+impl GcpProject {
+    /// Check a project ID or number.
+    ///
+    /// # Errors
+    /// Returns [`ClientError::Project`] for anything else. The error does
+    /// not repeat the input.
+    pub fn new(project: impl Into<String>) -> Result<Self, ClientError> {
+        let project = project.into();
+        let id = (6..=30).contains(&project.len()) && label(&project);
+        let number =
+            (1..=20).contains(&project.len()) && project.bytes().all(|c| c.is_ascii_digit());
+        if id || number {
+            Ok(Self(project))
+        } else {
+            Err(ClientError::Project)
+        }
+    }
+
+    /// The project ID or number.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for GcpProject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for GcpProject {
+    type Err = ClientError;
+
+    fn from_str(project: &str) -> Result<Self, Self::Err> {
+        Self::new(project)
+    }
+}
+
+/// A Vertex AI location: `global`, the `us` or `eu` multi-region, or a
+/// region such as `us-central1`.
+///
+/// A location has at most 52 lowercase ASCII letters, digits and hyphens,
+/// starts with a letter and does not end with a hyphen, so a regional
+/// host name stays one DNS label. The location selects the Google host;
+/// it does not establish that a model is available there.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Location(String);
+
+impl Location {
+    /// Check a location name.
+    ///
+    /// # Errors
+    /// Returns [`ClientError::Location`] for anything else. The error does
+    /// not repeat the input.
+    pub fn new(location: impl Into<String>) -> Result<Self, ClientError> {
+        let location = location.into();
+        if location.len() <= 52 && label(&location) {
+            Ok(Self(location))
+        } else {
+            Err(ClientError::Location)
+        }
+    }
+
+    /// The location name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for Location {
+    type Err = ClientError;
+
+    fn from_str(location: &str) -> Result<Self, Self::Err> {
+        Self::new(location)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Publisher {
@@ -38,19 +136,19 @@ impl Publisher {
         }
     }
 
-    pub(super) fn url(self, root: &Url, model: &ModelId) -> Result<Url, ClientError> {
+    pub(super) fn url(self, root: &Url, model: &ModelId) -> Option<Url> {
         let (publisher, method) = match self {
             Self::Claude => ("anthropic", "streamRawPredict"),
             Self::Gemini => ("google", "streamGenerateContent"),
         };
         let mut url = root.clone();
         url.path_segments_mut()
-            .map_err(|()| ClientError::Endpoint)?
+            .ok()?
             .extend([publisher, "models", &format!("{model}:{method}")]);
         if self == Self::Gemini {
             url.set_query(Some("alt=sse"));
         }
-        Ok(url)
+        Some(url)
     }
 }
 
@@ -61,28 +159,25 @@ fn label(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
-// The host configures a project ID or number and location, never a URL to
-// which Application Default Credentials could be forwarded.
-pub(super) fn root(project: &str, location: &str) -> Result<Url, ClientError> {
-    let id = (6..=30).contains(&project.len()) && label(project);
-    let number = (1..=20).contains(&project.len()) && project.bytes().all(|c| c.is_ascii_digit());
-    if !(id || number) || !label(location) || location.len() > 52 {
-        return Err(ClientError::Endpoint);
-    }
-    let host = match location {
+// The host configures a project and location, never a URL to which
+// Application Default Credentials could be forwarded.
+pub(super) fn root(project: &GcpProject, location: &Location) -> Result<Url, ClientError> {
+    let host = match location.as_str() {
         "global" => "aiplatform.googleapis.com".to_owned(),
         "us" | "eu" => format!("aiplatform.{location}.rep.googleapis.com"),
         _ => format!("{location}-aiplatform.googleapis.com"),
     };
-    let mut root = Url::parse(&format!("https://{host}")).map_err(|_| ClientError::Endpoint)?;
+    // A checked location keeps the host one valid DNS label, so these
+    // conversions cannot fail in practice.
+    let mut root = Url::parse(&format!("https://{host}")).map_err(|_| ClientError::Location)?;
     root.path_segments_mut()
-        .map_err(|()| ClientError::Endpoint)?
+        .map_err(|()| ClientError::Location)?
         .extend([
             "v1",
             "projects",
-            project,
+            project.as_str(),
             "locations",
-            location,
+            location.as_str(),
             "publishers",
         ]);
     Ok(root)

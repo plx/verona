@@ -8,7 +8,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
 use verona_catalog::refresh::CatalogCache;
-use verona_config::{layer::KeyPath, load::Config, paths::StorageLayout};
+use verona_config::{
+    layer::KeyPath,
+    load::Config,
+    paths::StorageLayout,
+    schema::{PROVIDERS, ROLES},
+};
 use verona_roles::{
     config::load_roles,
     prefs::{PreferenceSource, PrioritySource, Settings},
@@ -159,8 +164,8 @@ pub(crate) fn run(args: &ModelsArgs, out: &mut impl Write) -> Result<Exit> {
         );
     }
     let mut sources = Sources::new();
-    add_sources(&mut sources, &config, &KeyPath::new(["roles"]));
-    add_sources(&mut sources, &config, &KeyPath::new(["providers"]));
+    add_sources(&mut sources, &config, &ROLES.path());
+    add_sources(&mut sources, &config, &PROVIDERS.path());
     if args.json {
         write_json(out, &json!({"roles":choices,"sources":sources}))?;
     } else {
@@ -175,10 +180,7 @@ fn discover(
     json_output: bool,
     out: &mut impl Write,
 ) -> Result<Exit> {
-    let models = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(server.discover(base_url))?;
+    let models = crate::runtime::one_shot(server.discover(base_url))??;
     if json_output {
         write_json(out, &json!({"profile":server,"models":models}))?;
     } else {
@@ -204,16 +206,13 @@ fn refresh(
     out: &mut impl Write,
 ) -> Result<Exit> {
     let cache = CatalogCache::new(layout.cache_dir());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     let http =
         verona_provider::http::HttpClient::new(verona_provider::http::HttpConfig::default())?;
-    let loaded = runtime.block_on(cache.refresh(
+    let loaded = crate::runtime::one_shot(cache.refresh(
         &http,
         source,
         if_older_than.map(std::time::Duration::from_secs),
-    ))?;
+    ))??;
     let version = loaded.version()?;
     if json_output {
         write_json(
@@ -335,14 +334,10 @@ fn trace_sources(config: &Config, input: &ResolverInput, trace: &Trace) -> Sourc
         else {
             continue;
         };
-        add_sources(
-            &mut sources,
-            config,
-            &KeyPath::new(["roles", role.as_str()]),
-        );
+        add_sources(&mut sources, config, &ROLES.key([role.as_str()]));
         let priority_key = match priority {
-            PrioritySource::Global => KeyPath::new(["providers", "priority", "global"]),
-            PrioritySource::Role => KeyPath::new(["providers", "priority", "roles", role.as_str()]),
+            PrioritySource::Global => PROVIDERS.key(["priority", "global"]),
+            PrioritySource::Role => PROVIDERS.key(["priority", "roles", role.as_str()]),
         };
         add_sources(&mut sources, config, &priority_key);
         for provider in providers {
@@ -353,7 +348,7 @@ fn trace_sources(config: &Config, input: &ResolverInput, trace: &Trace) -> Sourc
             else {
                 continue;
             };
-            let key = KeyPath::new(["providers", provider.as_str()]);
+            let key = PROVIDERS.key([provider.as_str()]);
             let prefix = match source {
                 PreferenceSource::Role => key.child("roles").child(role.as_str()),
                 PreferenceSource::ProviderDefault => key.child("default"),

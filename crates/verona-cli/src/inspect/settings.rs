@@ -90,10 +90,10 @@ pub(super) fn show(
     let view = Settings {
         session_id,
         as_of_seq: at,
-        role: settings.role,
-        model_overrides: settings.overrides,
-        catalog_ref: settings.catalog_ref,
-        permission_mode: settings.permission_mode,
+        role: settings.role().to_owned(),
+        model_overrides: settings.overrides().clone(),
+        catalog_ref: settings.catalog_ref(),
+        permission_mode: settings.permission_mode(),
         approval_modes: state.controls.approval,
         layers,
     };

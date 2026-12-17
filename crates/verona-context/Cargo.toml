@@ -1,6 +1,6 @@
 [package]
 name = "verona-context"
-description = "Accounting, output spill, cache placement, compaction."
+description = "Model limits, output spill, cache placement, compaction."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

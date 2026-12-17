@@ -3,10 +3,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use futures::StreamExt;
 use serde_json::json;
-use std::{
-    future::Future,
-    io::{Read, Write},
-};
+use std::io::{Read, Write};
 use verona_core::{
     api::{Engine, SessionReader},
     r#loop::{LoopStop, RunOutcome},
@@ -118,10 +115,7 @@ pub(super) enum Opening {
 
 fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -> Result<Exit> {
     let input = input(args)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
+    crate::runtime::run(async {
         let (engine, opening, structured) = setup::engine(args, logging, existing).await?;
         drive(
             &engine,
@@ -133,7 +127,7 @@ fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -
             tokio::signal::ctrl_c(),
         )
         .await
-    })
+    })?
 }
 
 fn command(body: Command) -> ClientCommand {
@@ -276,6 +270,10 @@ fn command_result(reader: &SessionReader) -> Result<CommandResult> {
     Ok(CommandResult::Incomplete)
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "the result goes to stdout and the run's error to stderr"
+)]
 fn render_result(
     session: SessionId,
     done: Result<Option<RunOutcome>, ErrorInfo>,
@@ -288,8 +286,7 @@ fn render_result(
     let mut structured_output = None;
     let (exit, status, error) = match done {
         Ok(Some(outcome)) => match outcome.stop {
-            LoopStop::EndTurn
-            | LoopStop::Stopped(verona_provider::event::StopReason::StopSequence { .. }) => {
+            LoopStop::EndTurn => {
                 if matches!(command_result, CommandResult::Incomplete) {
                     final_text.clear();
                     (
@@ -436,10 +433,7 @@ mod tests {
         r#loop::{LoopConfig, LoopSetup},
         prepare::{ModelConfig, RequestPreamble},
     };
-    use verona_model::{
-        id::SessionId,
-        session::{ProjectBasis, SessionProjectAssigned},
-    };
+    use verona_model::session::{ProjectBasis, SessionProjectAssigned};
     use verona_provider::adapter::Credentials;
     use verona_store::{catalog::ModelIndexer, layout::ProjectStore};
     use verona_testkit::scripted::{Matcher, Script, ScriptedProvider, Turn};

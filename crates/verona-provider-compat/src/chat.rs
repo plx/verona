@@ -10,7 +10,7 @@ mod lower;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeMap, pin::pin};
+use std::{collections::BTreeMap, pin::pin, time::Duration};
 
 use futures::{
     StreamExt, TryStreamExt,
@@ -21,6 +21,7 @@ use reqwest::{
     Url,
     header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue},
 };
+use serde_json::Value;
 use thiserror::Error;
 use verona_provider::{
     adapter::{
@@ -239,50 +240,79 @@ impl ProviderAdapter for ChatClient {
     }
 }
 
-// A compatible service can echo private inputs in a diagnostic. Keep only
-// the status, request ID, retry hint and recognized error codes.
+// `HttpError`'s own text can quote the request URL, so never include it.
 fn http_error(error: HttpError) -> ProviderError {
-    let mut detail = ErrorDetail {
+    let detail = ErrorDetail {
         request_id: error.request_id().map(str::to_owned),
-        status: error.status().map(|status| status.as_u16()),
         ..ErrorDetail::new("Chat Completions request failed")
     };
     match error {
         HttpError::Admission(error) => ProviderError::Admission(error),
         HttpError::Status(status) => {
-            let body: serde_json::Value = serde_json::from_str(&status.body).unwrap_or_default();
-            let code = body["error"]["code"]
-                .as_str()
-                .or_else(|| body["error"]["type"].as_str());
-            if matches!(
-                code,
-                Some(
-                    "context_length_exceeded" | "insufficient_quota" | "billing_hard_limit_reached"
-                )
-            ) {
-                detail.code = code.map(str::to_owned);
-            }
-            let retry_after = status.retry_after;
-            match (status.status.as_u16(), code) {
-                (401 | 403, _) => ProviderError::Auth(detail),
-                (_, Some("insufficient_quota" | "billing_hard_limit_reached")) => {
-                    ProviderError::InvalidRequest(detail)
-                }
-                (_, Some("context_length_exceeded")) => ProviderError::ContextTooLong(detail),
-                (429, _) => ProviderError::RateLimited {
-                    detail,
-                    retry_after,
-                },
-                (503 | 529, _) => ProviderError::Overloaded {
-                    detail,
-                    retry_after,
-                },
-                (408, _) => ProviderError::Network(detail),
-                (409 | 500..=599, _) => ProviderError::Server(detail),
-                _ => ProviderError::InvalidRequest(detail),
-            }
+            let body = serde_json::from_str::<Value>(&status.body).unwrap_or_default();
+            classify(
+                &body["error"],
+                Some(status.status.as_u16()),
+                status.request_id,
+                status.retry_after,
+            )
         }
         HttpError::Config(_) | HttpError::Request(_) => ProviderError::InvalidRequest(detail),
         _ => ProviderError::Network(detail),
+    }
+}
+
+/// Classify a provider's `error` object from a rejected request
+/// (`http_status` is set) or from an error frame in the stream (it is not).
+///
+/// A compatible service can echo private inputs in a diagnostic. Keep only
+/// the status, request ID, retry hint and recognized error codes.
+fn classify(
+    error: &Value,
+    http_status: Option<u16>,
+    request_id: Option<String>,
+    retry_after: Option<Duration>,
+) -> ProviderError {
+    let code = error["code"]
+        .as_str()
+        .or_else(|| error["type"].as_str())
+        .filter(|code| {
+            matches!(
+                *code,
+                "context_length_exceeded" | "insufficient_quota" | "billing_hard_limit_reached"
+            )
+        });
+    let detail = ErrorDetail {
+        status: http_status,
+        code: code.map(str::to_owned),
+        request_id,
+        ..ErrorDetail::new(if http_status.is_some() {
+            "Chat Completions request failed"
+        } else {
+            "Chat Completions stream failed"
+        })
+    };
+    match (http_status, code) {
+        (Some(401 | 403), _) => ProviderError::Auth(detail),
+        (_, Some("insufficient_quota" | "billing_hard_limit_reached")) => {
+            ProviderError::InvalidRequest(detail)
+        }
+        (_, Some("context_length_exceeded")) => ProviderError::ContextTooLong(detail),
+        // A stream error frame without a recognized code.
+        (None, _) => ProviderError::Server(detail),
+        // A rejected request without a recognized code falls back to its status.
+        (Some(status), _) => match status {
+            429 => ProviderError::RateLimited {
+                detail,
+                retry_after,
+            },
+            503 | 529 => ProviderError::Overloaded {
+                detail,
+                retry_after,
+            },
+            408 => ProviderError::Network(detail),
+            409 | 500..=599 => ProviderError::Server(detail),
+            _ => ProviderError::InvalidRequest(detail),
+        },
     }
 }

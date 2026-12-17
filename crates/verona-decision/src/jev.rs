@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use tokio::time::{Instant, timeout_at};
-use verona_config::load::Config;
+use verona_config::{load::Config, schema::DECISION};
 use verona_credentials::{
     resolve::{CredentialResolver, EnvSource},
     secret::{ApiKey, ExposeSecret},
@@ -19,6 +19,7 @@ use verona_provider::{
     http::{HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
 };
+use verona_types::Usd;
 
 use crate::{
     answer::DecisionAnswer,
@@ -114,7 +115,7 @@ impl JevBackend {
     pub fn for_replay(port: u16) -> Result<Self, JevError> {
         let mut client = Self::new(JevConfig::default(), ApiKey::new("replay-only"))?;
         (client.http, client.endpoint) =
-            crate::system_one::replay(ENDPOINT, port).map_err(|_| JevError::Http)?;
+            system_one::replay(ENDPOINT, port).map_err(|_| JevError::Http)?;
         Ok(client)
     }
 
@@ -130,7 +131,7 @@ impl JevBackend {
     ) -> Result<Option<Self>, JevError> {
         let section = config
             .host_settings()?
-            .section::<DecisionSection<IgnoredAny, IgnoredAny, JevConfig>>("decision")?;
+            .section::<DecisionSection<IgnoredAny, IgnoredAny, JevConfig>>(&DECISION)?;
         let Some(settings) = section.and_then(|s| s.jev) else {
             return Ok(None);
         };
@@ -261,6 +262,8 @@ struct Response {
     usage: Usage,
 }
 
+/// OpenRouter's usage report. The cost stays an `f64` on the wire and
+/// becomes a [`Usd`] in [`decode`].
 #[derive(Deserialize)]
 struct Usage {
     cost: f64,
@@ -319,11 +322,10 @@ fn decode(bytes: &[u8], questions: &[DecisionQuestion]) -> Option<DecisionRespon
         response.model.as_str(),
         MODEL | "typesafe/jev-1.14-20261014"
     ) || response.answers.len() != questions.len()
-        || !response.usage.cost.is_finite()
-        || response.usage.cost < 0.0
     {
         return None;
     }
+    let cost = Usd::new(response.usage.cost)?;
     let answers = questions
         .iter()
         .enumerate()
@@ -332,7 +334,7 @@ fn decode(bytes: &[u8], questions: &[DecisionQuestion]) -> Option<DecisionRespon
     Some(DecisionResponse {
         answers,
         usage: DecisionUsage {
-            cost_usd: Some(response.usage.cost),
+            cost_usd: Some(cost),
             latency: Duration::ZERO,
         },
     })

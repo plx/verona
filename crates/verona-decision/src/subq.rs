@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep, sleep_until};
-use verona_config::load::Config;
+use verona_config::{load::Config, schema::DECISION};
 use verona_credentials::{
     resolve::{CredentialResolver, EnvSource},
     secret::{ApiKey, ExposeSecret},
@@ -21,6 +21,7 @@ use verona_provider::{
     ratelimit::TokenBudget,
     retry::{RetryPolicy, Retryable},
 };
+use verona_types::{Usd, UsdPerMTok};
 
 use crate::{
     backend::{DecisionBackend, DecisionError, DecisionResponse, DecisionUsage},
@@ -167,11 +168,21 @@ pub struct SubqUsage {
 }
 
 impl SubqUsage {
-    /// Estimate at the Dec 2026 reference text price of $0.04 per million
-    /// input tokens. This does not establish the actual charge or promotion.
+    /// The December 2026 reference text price: $0.04 per million input
+    /// tokens.
+    pub const REFERENCE_RATE: UsdPerMTok = UsdPerMTok::new(0.04).expect("a valid rate");
+
+    /// Estimate of the input tokens at [`REFERENCE_RATE`](Self::REFERENCE_RATE).
+    /// This does not establish the actual charge or promotion.
+    ///
+    /// # Panics
+    ///
+    /// Never: a `u32` count at the reference rate is far below `f64::MAX`.
     #[must_use]
-    pub fn estimated_normal_usd(self) -> f64 {
-        f64::from(self.input_tokens) * 0.04 / 1_000_000.0
+    pub fn estimated_normal_usd(self) -> Usd {
+        Self::REFERENCE_RATE
+            .cost(u128::from(self.input_tokens))
+            .expect("a u32 count at the reference rate is finite")
     }
 }
 
@@ -233,7 +244,7 @@ impl SubqBackend {
     ) -> Result<Option<Self>, SubqError> {
         let section = config
             .host_settings()?
-            .section::<DecisionSection<serde::de::IgnoredAny, SubqConfig>>("decision")?;
+            .section::<DecisionSection<serde::de::IgnoredAny, SubqConfig>>(&DECISION)?;
         let Some(settings) = section.and_then(|s| s.subq) else {
             return Ok(None);
         };

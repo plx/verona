@@ -26,11 +26,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - `CatalogCache::refresh` publishes only a validated document, atomically
   under `refresh.lock`. Today it does the file work inline in its
   `async fn` (#793) and caps the body with its own loop (#749).
-- A cost is `None` when a count or price is missing, never zero. Today money
-  is a bare `f64` (#787).
+- A cost is `None` when a count or price is missing, never zero.
 
 ## Types
 
+- `Pricing` holds `UsdPerMTok` rates, and costs are `Usd`
+  (`verona-types`). Price tokens with `UsdPerMTok::cost`.
 - Providers and models are `verona_types::{ProviderId, ModelId}`, and
   roles `RoleId`. Pass `Catalog::get` the typed ids where you hold them.
 - `ModelKind` has a twin, `verona-roles`' `RoleKind` (#777). `ModelFamily`

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use verona_model::id::InvocationId;
 use verona_provider::event::Usage;
-use verona_types::{ModelId, ProviderId, RoleId};
+use verona_types::{ModelId, ProviderId, RoleId, Usd};
 
 use crate::model::{Catalog, Pricing};
 
@@ -19,9 +19,10 @@ impl Pricing {
     /// Prices the reported tokens at this model's USD rates per million.
     /// A missing input or output count leaves the total unknown. Optional
     /// cache counts are unused unless reported. Each used category needs a
-    /// finite, nonnegative price. An explicitly free model can cost zero.
+    /// price, and a cost too large for `f64` is unknown too. An explicitly
+    /// free model can cost zero.
     #[must_use]
-    pub fn token_cost_usd(self, usage: &Usage) -> Option<f64> {
+    pub fn token_cost_usd(self, usage: &Usage) -> Option<Usd> {
         let input = usage.input_tokens?;
         let output = usage.output_tokens?;
         let writes = write_tokens(usage)?;
@@ -34,18 +35,13 @@ impl Pricing {
             ),
             (writes, self.cache_write),
         ];
-        let mut usd = 0.0;
+        let mut usd = Usd::ZERO;
         for (tokens, rate) in prices {
             if tokens > 0 {
-                let rate = rate.filter(|p| p.is_finite() && *p >= 0.0)?;
-                // The catalog represents rates as f64. Preserve integer counts
-                // in every usage total and convert only for a USD estimate.
-                #[allow(clippy::cast_precision_loss)]
-                let millions = tokens as f64 / 1_000_000.0;
-                usd = rate.mul_add(millions, usd);
+                usd = usd.checked_add(rate?.cost(tokens)?)?;
             }
         }
-        usd.is_finite().then_some(usd)
+        Some(usd)
     }
 }
 
@@ -83,7 +79,7 @@ impl InvocationUsage {
     /// USD token estimate using the supplied catalog, including its aliases
     /// and overrides. An unknown model or price returns `None`.
     #[must_use]
-    pub fn cost_usd(&self, catalog: &Catalog) -> Option<f64> {
+    pub fn cost_usd(&self, catalog: &Catalog) -> Option<Usd> {
         catalog
             .get(&self.provider, &self.model)?
             .pricing?
@@ -107,8 +103,9 @@ pub struct UsageTotals {
     /// The reported reasoning subset of output.
     pub reasoning_tokens: u128,
     /// Sum of token costs in USD. Unknown when any included invocation
-    /// lacks the information required to price it. An empty sum is zero.
-    pub cost_usd: Option<f64>,
+    /// lacks the information required to price it, or when the sum is too
+    /// large for `f64`. An empty sum is zero.
+    pub cost_usd: Option<Usd>,
 }
 
 impl Default for UsageTotals {
@@ -120,7 +117,7 @@ impl Default for UsageTotals {
             cache_read_tokens: 0,
             cache_write_tokens: 0,
             reasoning_tokens: 0,
-            cost_usd: Some(0.0),
+            cost_usd: Some(Usd::ZERO),
         }
     }
 }
@@ -142,8 +139,7 @@ impl UsageTotals {
         self.cost_usd = self
             .cost_usd
             .zip(invocation.cost_usd(catalog))
-            .map(|(total, cost)| total + cost)
-            .filter(|total| total.is_finite());
+            .and_then(|(total, cost)| total.checked_add(cost));
     }
 }
 
@@ -200,14 +196,19 @@ mod tests {
     use verona_model::id::{IdGen, SequentialIdGen};
 
     use super::*;
+    use crate::model::rate;
     use crate::snapshot::from_models_dev_value;
 
     const PRICES: Pricing = Pricing {
-        input: 4.0,
-        output: 16.0,
-        cache_read: Some(1.0),
-        cache_write: Some(6.0),
+        input: rate(4.0),
+        output: rate(16.0),
+        cache_read: Some(rate(1.0)),
+        cache_write: Some(rate(6.0)),
     };
+
+    fn cost(rates: Pricing, usage: &Usage) -> Option<f64> {
+        rates.token_cost_usd(usage).map(Usd::get)
+    }
 
     fn usage() -> Usage {
         Usage {
@@ -226,44 +227,50 @@ mod tests {
     fn prices_disjoint_categories_at_per_million_rates() {
         // $1 of uncached input, $2 of output, $0.50 of cache reads and
         // $1.50 of cache writes. Reasoning and TTL detail add no tokens.
-        assert_eq!(PRICES.token_cost_usd(&usage()), Some(5.0));
+        assert_eq!(cost(PRICES, &usage()), Some(5.0));
         let mut counts = usage();
         counts.cache_write_tokens = None;
-        assert_eq!(PRICES.token_cost_usd(&counts), Some(5.0));
+        assert_eq!(cost(PRICES, &counts), Some(5.0));
         counts.cache_write_extended_ttl_tokens = None;
-        assert_eq!(PRICES.token_cost_usd(&counts), None);
+        assert_eq!(cost(PRICES, &counts), None);
         counts.cache_write_default_ttl_tokens = Some(0);
-        assert_eq!(PRICES.token_cost_usd(&counts), None);
+        assert_eq!(cost(PRICES, &counts), None);
     }
 
     #[test]
     fn distinguishes_unreported_and_unpriced_from_free() {
         let mut rates = PRICES;
         rates.cache_read = None;
-        assert_eq!(rates.token_cost_usd(&usage()), None);
+        assert_eq!(cost(rates, &usage()), None);
         let mut counts = usage();
         counts.cache_read_tokens = None;
-        assert_eq!(rates.token_cost_usd(&counts), Some(4.5));
+        assert_eq!(cost(rates, &counts), Some(4.5));
         rates.cache_write = None;
-        assert_eq!(rates.token_cost_usd(&counts), None);
-        assert_eq!(rates.token_cost_usd(&Usage::default()), None);
+        assert_eq!(cost(rates, &counts), None);
+        assert_eq!(cost(rates, &Usage::default()), None);
         let empty = Usage {
             input_tokens: Some(0),
             output_tokens: Some(0),
             ..Usage::default()
         };
-        assert_eq!(rates.token_cost_usd(&empty), Some(0.0));
+        assert_eq!(cost(rates, &empty), Some(0.0));
         rates = Pricing {
-            input: 0.0,
-            output: 0.0,
-            cache_read: Some(0.0),
-            cache_write: Some(0.0),
+            input: rate(0.0),
+            output: rate(0.0),
+            cache_read: Some(rate(0.0)),
+            cache_write: Some(rate(0.0)),
         };
-        assert_eq!(rates.token_cost_usd(&usage()), Some(0.0));
-        for invalid in [f64::NEG_INFINITY, -1.0, f64::NAN] {
-            rates.output = invalid;
-            assert_eq!(rates.token_cost_usd(&usage()), None);
-        }
+        assert_eq!(cost(rates, &usage()), Some(0.0));
+    }
+
+    #[test]
+    fn a_cost_too_large_for_f64_is_unknown() {
+        let mut rates = PRICES;
+        rates.output = rate(f64::MAX);
+        assert_eq!(cost(rates, &usage()), None);
+        let mut counts = usage();
+        counts.output_tokens = Some(0);
+        assert_eq!(cost(rates, &counts), Some(3.0));
     }
 
     #[test]
@@ -292,7 +299,10 @@ mod tests {
             ]
             .into(),
         };
-        assert_eq!(session.invocations[&a].cost_usd(&catalog), Some(5.0));
+        assert_eq!(
+            session.invocations[&a].cost_usd(&catalog).map(Usd::get),
+            Some(5.0)
+        );
         assert_eq!(inv("main", "missing").cost_usd(&catalog), None);
         let totals = session.total(&catalog);
         assert_eq!(totals.cost_usd, None);
@@ -303,7 +313,7 @@ mod tests {
         assert_eq!(totals.cache_write_tokens, 750_000);
         assert_eq!(totals.reasoning_tokens, 300_000);
         let roles = session.by_role(&catalog);
-        assert_eq!(roles["main"].cost_usd, Some(10.0));
+        assert_eq!(roles["main"].cost_usd.map(Usd::get), Some(10.0));
         assert_eq!(roles["summary"].cost_usd, None);
         assert_eq!(session.for_invocations(&catalog, &[b, a, a]), roles["main"]);
         assert_eq!(
@@ -318,7 +328,7 @@ mod tests {
             counts in prop::array::uniform4(0_u32..10_000_000),
             splits in prop::array::uniform4(any::<u32>()),
         ) {
-            let price = |[i, o, r, w]: [u32; 4]| PRICES.token_cost_usd(&Usage {
+            let price = |[i, o, r, w]: [u32; 4]| cost(PRICES, &Usage {
                 input_tokens: Some(i.into()), output_tokens: Some(o.into()),
                 cache_read_tokens: Some(r.into()), cache_write_tokens: Some(w.into()),
                 ..Usage::default()

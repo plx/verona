@@ -1,6 +1,7 @@
-//! Claude Messages and Gemini `GenerateContent` over Vertex AI (#223).
+//! Claude Messages and Gemini `GenerateContent` over Vertex AI (#223, #789).
 //!
-//! Enable the `vertex` feature, configure a project and location, and use
+//! Enable the `vertex` feature, configure a [`GcpProject`] and a
+//! [`Location`], and use
 //! [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials).
 //! The Google SDK supplies fresh authorization at dispatch. Pass
 //! [`Credentials::None`]. The transport sends one inference request at most.
@@ -12,10 +13,11 @@
 //!     adapter::{CancelToken, Credentials, ProviderAdapter},
 //!     request::{CanonicalRequest, RequestItem},
 //! };
-//! use verona_provider_cloud::vertex::Vertex;
+//! use verona_provider_cloud::vertex::{GcpProject, Location, Vertex};
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! let vertex = Vertex::new("example-project", "global")?;
+//! let project = GcpProject::new("example-project")?;
+//! let vertex = Vertex::new(&project, &Location::new("global")?)?;
 //! let mut request = CanonicalRequest::new("gemini-2.5-flash");
 //! request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
 //! let prepared = vertex.lower(&request)?;
@@ -35,6 +37,7 @@ mod tests;
 use std::{fmt, time::Duration};
 
 use endpoint::Publisher;
+pub use endpoint::{GcpProject, Location};
 use futures::{StreamExt, TryStreamExt, stream};
 use google_cloud_auth::credentials::{
     Builder, CacheableResource, Credentials as GoogleCredentials,
@@ -58,9 +61,12 @@ use verona_types::ModelId;
 /// Configuration errors never include credential material or input URLs.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 pub enum ClientError {
-    /// The project or location is not a supported identifier.
-    #[error("expected a Google Cloud project ID or number and a Vertex location")]
-    Endpoint,
+    /// The project is not a Google Cloud project ID or project number.
+    #[error("expected a Google Cloud project ID or project number")]
+    Project,
+    /// The location is not a Vertex location name.
+    #[error("expected a Vertex location such as global, us or us-central1")]
+    Location,
     /// The SDK could not load Application Default Credentials.
     #[error("failed to load Google Application Default Credentials")]
     Credentials,
@@ -95,9 +101,23 @@ fn auth() -> ProviderError {
 impl Vertex {
     /// Load Application Default Credentials for a Google Cloud project.
     ///
+    /// The project and location have distinct types, so they cannot be
+    /// swapped:
+    ///
+    /// ```compile_fail,E0308
+    /// use verona_provider_cloud::vertex::{GcpProject, Location, Vertex};
+    ///
+    /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let project = GcpProject::new("my-project-1")?;
+    /// let location = Location::new("global")?;
+    /// let vertex = Vertex::new(&location, &project)?; // error: expected `&GcpProject`
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
     /// # Errors
-    /// Rejects invalid endpoints, SDK configuration or HTTP initialization.
-    pub fn new(project: &str, location: &str) -> Result<Self, ClientError> {
+    /// Rejects SDK configuration or HTTP initialization.
+    pub fn new(project: &GcpProject, location: &Location) -> Result<Self, ClientError> {
         let root = endpoint::root(project, location)?;
         let credentials = Builder::default()
             .with_scopes(["https://www.googleapis.com/auth/cloud-platform"])
@@ -110,10 +130,10 @@ impl Vertex {
     /// The provider must supply bearer authorization for googleapis.com.
     ///
     /// # Errors
-    /// Rejects invalid endpoints or HTTP configuration.
+    /// Rejects HTTP configuration.
     pub fn with_credentials(
-        project: &str,
-        location: &str,
+        project: &GcpProject,
+        location: &Location,
         credentials: GoogleCredentials,
         config: HttpConfig,
     ) -> Result<Self, ClientError> {
@@ -126,7 +146,7 @@ impl Vertex {
     }
 
     fn build(
-        project: &str,
+        project: &GcpProject,
         root: Url,
         credentials: GoogleCredentials,
         config: HttpConfig,
@@ -199,7 +219,7 @@ impl Vertex {
         let publisher = Publisher::for_model(&request.model).ok_or_else(protocol::invalid)?;
         let url = publisher
             .url(&self.root, &request.model)
-            .map_err(|_| protocol::invalid())?;
+            .ok_or_else(protocol::invalid)?;
         let mut post = self
             .http
             .post(url)

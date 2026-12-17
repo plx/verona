@@ -8,7 +8,7 @@ use verona_content::item::{Item, Role};
 use verona_model::id::Seq;
 use verona_model::invocation::DispatchStatus;
 use verona_protocol::command::Control;
-use verona_provider::adapter::{AdapterInfo, Credentials};
+use verona_provider::adapter::Credentials;
 use verona_provider::error::ErrorDetail;
 use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;
@@ -107,6 +107,10 @@ fn attempts(session: &Session, invocation: InvocationId) -> Vec<TransportAttempt
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test checks that the server's retry delay really elapsed"
+)]
 async fn overload_then_success_reuses_exact_bytes_and_journals_the_server_delay() {
     let delay = Duration::from_millis(12);
     let mut h = harness(
