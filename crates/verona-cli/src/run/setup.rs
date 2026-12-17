@@ -502,6 +502,10 @@ impl PromptModel {
     clippy::print_stderr,
     reason = "skill problems go to stderr, which keeps them out of the run output on stdout"
 )]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 reads the prompt's date from the injected clock"
+)]
 fn preamble(
     cwd: &Path,
     layout: &StorageLayout,

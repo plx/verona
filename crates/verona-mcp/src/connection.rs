@@ -196,6 +196,10 @@ impl Drop for Connection {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#749 builds the Streamable HTTP client through HttpClient"
+)]
 fn http_client() -> Result<reqwest::Client, ToolError> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
