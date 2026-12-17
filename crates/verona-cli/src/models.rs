@@ -176,10 +176,7 @@ fn discover(
     json_output: bool,
     out: &mut impl Write,
 ) -> Result<Exit> {
-    let models = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(server.discover(base_url))?;
+    let models = crate::runtime::one_shot(server.discover(base_url))??;
     if json_output {
         write_json(out, &json!({"profile":server,"models":models}))?;
     } else {
@@ -205,16 +202,13 @@ fn refresh(
     out: &mut impl Write,
 ) -> Result<Exit> {
     let cache = CatalogCache::new(layout.cache_dir());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     let http =
         verona_provider::http::HttpClient::new(verona_provider::http::HttpConfig::default())?;
-    let loaded = runtime.block_on(cache.refresh(
+    let loaded = crate::runtime::one_shot(cache.refresh(
         &http,
         source,
         if_older_than.map(std::time::Duration::from_secs),
-    ))?;
+    ))??;
     let version = loaded.version()?;
     if json_output {
         write_json(

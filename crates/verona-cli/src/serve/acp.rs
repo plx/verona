@@ -55,7 +55,7 @@ impl SessionHost for Host {
         let secrets = self
             .client_mcp_environment(cwd, servers)
             .map_err(|e| ErrorInfo::new(ErrorKind::InvalidCommand, e.to_string()))?;
-        let engine = self.engine()?;
+        let engine = self.engine().await?;
         if servers.names().any(|name| engine.has_mcp_server(name)) {
             return Err(ErrorInfo::new(
                 ErrorKind::InvalidCommand,
