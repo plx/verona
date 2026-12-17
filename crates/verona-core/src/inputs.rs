@@ -238,6 +238,7 @@ mod tests {
     use super::*;
     use verona_exec::local::LocalEnvironment;
     use verona_prompt::attachments::Origin;
+    use verona_types::{LineNumber, LineRange};
 
     fn text(incoming: &Incoming) -> String {
         incoming
@@ -292,8 +293,8 @@ mod tests {
             selection.attachments[0].mention,
             Mention::Selection {
                 path: "notes".into(),
-                start: 1,
-                end: 1
+                lines: LineRange::new(LineNumber::FIRST, LineNumber::FIRST)
+                    .expect("a one-line range is in order"),
             }
         );
         let shown = text(&selection);
