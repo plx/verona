@@ -10,9 +10,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Gathering facts is the caller's: `assemble`
   (`crates/verona-prompt/src/system.rs`) reads no clock, environment, file
   or git.
-- HTTP clients follow `verona_provider::http::HttpClient`'s policy. Today
-  the attachment client (`crates/verona-prompt/src/attachments.rs`) builds
-  its own, with no connect timeout or user agent (#749).
+- HTTP clients follow `verona_provider::http::HttpClient`'s policy. The
+  attachment client (`crates/verona-prompt/src/attachments.rs`) chooses only
+  its redirect check and per-request timeout.
 - A file change has one enum. Today `notices::FileChange` duplicates
   `verona_tools_fs::watch::FileChange` (#777).
 - A directory attachment marks each entry with

@@ -28,6 +28,7 @@ to `verona-prompt`.
   never `std::fs`. A URL is HTTP(S) without user info, every redirect passes
   `checked_url` (at most 10 hops), the request has a 30 s timeout, and the body
   read stops at `source_bytes + 1`. The resolver holds no credentials. Replay
-  uses the stored `Attachment` and never reads the path or URL again. Today the
-  client bypasses the shared HTTP policy (#749), and a literal path that
-  contains `#L` and a digit parses as a selection (#734).
+  uses the stored `Attachment` and never reads the path or URL again. The
+  client comes from `HttpClient::with_redirect_policy`, so it keeps the shared
+  connect timeout and user agent. Today a literal path that contains `#L` and
+  a digit parses as a selection (#734).
