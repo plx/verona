@@ -839,6 +839,10 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture's modification times are set relative to now"
+    )]
     async fn modified_sort_puts_newest_first() {
         let dir = TempDir::new();
         let base = SystemTime::now() - Duration::from_secs(1000);

@@ -15,7 +15,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
-use std::fs::FileType;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
@@ -250,7 +249,7 @@ impl Tool for ListTool {
         let mut structured = Vec::with_capacity(listing.shown.len());
         for entry in &listing.shown {
             let path = env.roots().display(&entry.path);
-            lines.push(format!("{path}{}", marker(entry.kind)));
+            lines.push(format!("{path}{}", kind_suffix(entry.kind)));
             structured.push(json!({
                 "path": path,
                 "kind": kind_name(entry.kind),
@@ -305,8 +304,13 @@ impl Tool for ListTool {
     }
 }
 
-/// The suffix that marks an entry's kind in the text listing.
-const fn marker(kind: FileKind) -> &'static str {
+/// The suffix that marks an entry's kind in a text listing: `/` for a
+/// directory, `@` for a symbolic link, and nothing for anything else.
+///
+/// Other listings shown to the model, such as a directory attachment, call
+/// it too, so the marks agree everywhere.
+#[must_use]
+pub const fn kind_suffix(kind: FileKind) -> &'static str {
     match kind {
         FileKind::Dir => "/",
         FileKind::Symlink => "@",
@@ -321,19 +325,6 @@ const fn kind_name(kind: FileKind) -> &'static str {
         FileKind::Dir => "dir",
         FileKind::Symlink => "symlink",
         FileKind::Other => "other",
-    }
-}
-
-/// The kind of a walked entry, without following links.
-fn file_kind(file_type: FileType) -> FileKind {
-    if file_type.is_symlink() {
-        FileKind::Symlink
-    } else if file_type.is_dir() {
-        FileKind::Dir
-    } else if file_type.is_file() {
-        FileKind::File
-    } else {
-        FileKind::Other
     }
 }
 
@@ -401,7 +392,7 @@ impl ListScan {
             };
             walked.entries.push(Entry {
                 depth: entry.depth(),
-                kind: file_kind(file_type),
+                kind: FileKind::from(file_type),
                 path: entry.into_path(),
             });
         }

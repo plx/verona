@@ -1,0 +1,52 @@
+# Agent notes: verona-tools
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns the `Tool` trait, `ToolRegistry`, `ToolOrigin`, `ToolMeta`,
+  `ToolResult`, `ToolContext`, `ToolSource` and schema checks. It knows no
+  concrete tool; per-call values arrive type-erased in `EnvironmentHandle`.
+- Qualified names come only from `ToolOrigin::qualify` and `prefix`. Today
+  `ToolOrigin::mcp` and `extension` accept any string, and other crates
+  spell `mcp__` by hand (#767).
+
+## Rules
+
+- `ToolMeta` hints grant access, so `ToolMeta::default` stays
+  `conservative()` and an `Untrusted` source never keeps its own hints.
+- Registry order is the derived `Ord` of `ToolOrigin`, then the local
+  name. Adding or moving a variant reorders every session's tools.
+- `ToolResult`, `ToolDefinition` and `ToolMeta` are stored, and
+  `ToolOrigin` is hashed into script stub fingerprints: a new field is
+  `#[serde(default, skip_serializing_if = ..)]`.
+- A new `ToolContent` or `ClientRendering` variant also updates the
+  protocol mirror and the `verona-core` conversions. Today
+  `#[non_exhaustive]` hides the missing match arms (#758).
+- A tool parses its own arguments. Today nothing on the call path runs
+  `CompiledSchema::validate_or_repair`, although
+  `crates/verona-tools/src/validate.rs` says so (#796).
+- What `verona-core` must know about a tool goes in `ToolMeta`. Today
+  `tool_info` (`crates/verona-core/src/scheduler.rs`) matches tool names
+  to find file edits and path arguments (#766).
+- Remove a source with `detach_source`, which keeps the host's own
+  registrations.
+
+## Types
+
+- `ToolDefinition` here is not `verona_provider::request::ToolDefinition`.
+  Tool names are `&str` and qualified names `String` until #765 and #767,
+  the operation id is `&str` until #779, and `mcp_description_id` is a hex
+  `String` until #761.
+
+## Tests
+
+- `crates/verona-tools/tests/sources.rs` covers tool sources through the
+  public registry; unit tests sit in `src/`.
+- `cargo test -p verona-tools`
+- `cargo clippy -p verona-tools --all-targets -- -D warnings`
+- A change to a stored or hashed type also runs `cargo test -p verona-core`
+  and `cargo test -p verona-script`.
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
+[README.md](README.md).
