@@ -10,8 +10,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   environment capture and the `shell` tool.
 - Owns spawning child processes; other crates call it. The process tree
   is `verona-process`'s (`verona_process::wrap`), and crates below this
-  one call `verona_process::run`. Today MCP stdio and LSP servers spawn
-  their own (#750).
+  one call `verona_process::run`. MCP stdio and language servers take
+  their commands from `process::long_lived_command`.
 - The `FileType` to `FileKind` mapping is this crate's `From` impl, and
   lexical normalization has the one home #757 picks. Today `normalize`
   (`crates/verona-permissions/src/matcher.rs`) copies

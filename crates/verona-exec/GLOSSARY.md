@@ -30,9 +30,9 @@ the Types table are in the [root glossary](../../GLOSSARY.md).
   Unix or a job object on Windows. A timeout, a cancellation or dropping the
   future kills the tree; with a nonzero kill grace, a timeout or cancellation
   sends `SIGTERM` first. `verona_process::wrap` builds the tree, and the
-  synchronous callers below this crate use `verona_process::run`. Several
-  crates spawn processes another way; #750 routes MCP and LSP servers through
-  this crate.
+  synchronous callers below this crate use `verona_process::run`. MCP stdio
+  and language servers come from `long_lived_command`, which starts them in a
+  process group instead.
 - **Outcome and exit**: `Outcome` says why the command ended (`Completed`,
   `TimedOut`, `Cancelled`); `ProcessExit` says how the main process ended
   (a code, a signal, or unknown). `ProcessOutput::success` needs both.

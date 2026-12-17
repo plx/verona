@@ -17,7 +17,7 @@ to `verona-exec`.
   (`background_jobs_do_not_outlive_the_command`,
   `dropping_the_run_kills_the_tree`). Code in another crate that spawns a child
   process other than through this crate or `verona_process::run` is a review
-  flag (#750).
+  flag.
 - Credential variables are removed last. `CommandSpec::to_command` scrubs
   `SecretEnvironment::default()` after the spec's own changes,
   `LocalEnvironment::run` removes the configured names after the login
