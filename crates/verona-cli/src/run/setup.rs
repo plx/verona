@@ -9,6 +9,7 @@ use std::{path::Path, sync::Arc, time::SystemTime};
 use verona_config::{
     paths::{ProjectDataPaths, ProjectSource, StorageLayout},
     personal::ProjectIdentity,
+    schema::{EDITING, SANDBOX, WEB_SEARCH},
 };
 use verona_core::{
     api::{Engine, EngineBuilder},
@@ -52,12 +53,11 @@ pub(super) async fn engine(
     Ok((builder.build(), opening, structured))
 }
 
-pub(crate) fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
-    // The synchronous wire open callback runs on serve's multithreaded runtime.
-    // Yield its worker while an external server completes its handshake.
-    let (builder, _, _) = tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(builder(args, logging, None, true))
-    })?;
+/// Builds the engine that `verona serve` opens writers with. The server awaits
+/// it rather than blocking a thread, so it keeps handling its stop signal and
+/// other requests while configured MCP servers complete their handshakes.
+pub(crate) async fn server_engine(args: &RunArgs, logging: &LoggingArgs) -> Result<Engine> {
+    let (builder, _, _) = builder(args, logging, None, true).await?;
     Ok(builder.interactive_approvals().build())
 }
 
@@ -121,7 +121,7 @@ async fn builder(
             instructions,
             &store,
         )?;
-        preamble.set_editing(Some(config.section("editing")?.unwrap_or_default()));
+        preamble.set_editing(Some(config.section(&EDITING)?.unwrap_or_default()));
         preamble
     };
     preamble.set_web_search(registration);
@@ -172,7 +172,7 @@ async fn shell_environment(
 ) -> Result<(Arc<dyn Environment>, Option<verona_sandbox::Sandbox>)> {
     let local = LocalEnvironment::new(cwd)?.with_secret_environment(secrets);
     let sandbox = host
-        .section::<verona_sandbox::Settings>("sandbox")?
+        .section::<verona_sandbox::Settings>(&SANDBOX)?
         .unwrap_or_default()
         .open(cwd)
         .await
@@ -185,7 +185,8 @@ async fn shell_environment(
     }
     #[cfg(unix)]
     let local = local.with_login_environment(
-        host.section("login_environment")?.unwrap_or_default(),
+        host.section(&verona_config::schema::LOGIN_ENVIRONMENT)?
+            .unwrap_or_default(),
         config.workspace_trusted(),
         paths.dir(),
     );
@@ -235,7 +236,7 @@ fn register_search(
     tools: &mut ToolRegistry,
     host: &verona_config::load::Config,
 ) -> Result<Option<verona_tools_web::search::Registration>> {
-    let settings = host.section("web_search")?.unwrap_or_default();
+    let settings = host.section(&WEB_SEARCH)?.unwrap_or_default();
     let Some(search) = verona_tools_web::search::WebSearch::configured(settings)? else {
         return Ok(None);
     };
@@ -486,11 +487,10 @@ impl PromptModel {
         selection: &verona_roles::resolve::Resolution,
         chat: &settings::providers::chat::Clients,
     ) -> Self {
-        let family = match selection.provider.as_str() {
-            "openai" => "gpt",
-            "anthropic" => "claude",
-            _ => "generic",
-        };
+        use settings::providers::BuiltinProvider;
+        // A provider without a built-in transport uses the generic prompt.
+        let family = BuiltinProvider::from_id(selection.provider.as_str())
+            .map_or("generic", BuiltinProvider::prompt_family);
         Self {
             family,
             small_window: chat.small_window(selection),
@@ -501,6 +501,10 @@ impl PromptModel {
 #[expect(
     clippy::print_stderr,
     reason = "skill problems go to stderr, which keeps them out of the run output on stdout"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 reads the prompt's date from the injected clock"
 )]
 fn preamble(
     cwd: &Path,

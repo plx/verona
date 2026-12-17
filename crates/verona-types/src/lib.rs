@@ -58,13 +58,24 @@
 //! for secrets: both derive `Debug`, and both display the value. The
 //! workspace's secret type arrives with #755.
 //!
-//! # Types
+//! # Money
 //!
-//! - [`ToolCallId`], the provider's id for a call to a tool the harness
-//!   runs, and [`ServerToolCallId`], its id for a call to a tool the
-//!   provider runs.
+//! [`Usd`] is an amount of US dollars and [`UsdPerMTok`] a price in US
+//! dollars per million tokens. Each holds an `f64` that is finite and not
+//! negative, checked wherever one is built or read, and serializes as the
+//! bare number. [`MicroUsd`] is a whole number of millionths of a US dollar,
+//! the unit budgets count in. [`UsdPerMTok::cost`] prices a token count and
+//! [`Usd::floor_micro_usd`] rounds an amount down to [`MicroUsd`].
+//!
+//! # Tool call ids
+//!
+//! [`ToolCallId`] is the provider's id for a call to a tool the harness
+//! runs, and [`ServerToolCallId`] its id for a call to a tool the provider
+//! runs.
 
+mod money;
 mod newtype;
 mod tool_call;
 
+pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
 pub use tool_call::{ServerToolCallId, ToolCallId};

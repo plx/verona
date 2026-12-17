@@ -115,10 +115,7 @@ pub(super) enum Opening {
 
 fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -> Result<Exit> {
     let input = input(args)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
+    crate::runtime::run(async {
         let (engine, opening, structured) = setup::engine(args, logging, existing).await?;
         drive(
             &engine,
@@ -130,7 +127,7 @@ fn execute(args: &RunArgs, logging: &LoggingArgs, existing: Option<SessionId>) -
             tokio::signal::ctrl_c(),
         )
         .await
-    })
+    })?
 }
 
 fn command(body: Command) -> ClientCommand {
