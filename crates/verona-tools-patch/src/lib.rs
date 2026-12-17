@@ -397,7 +397,8 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
             let suffix = path.strip_prefix(parent).map_err(|e| e.to_string())?;
             let projected = Physical(physical_parent.0.join(suffix));
             self.refuse_agent_ignored(given, path).await?;
-            self.refuse_agent_ignored(given, projected.as_path()).await?;
+            self.refuse_agent_ignored(given, projected.as_path())
+                .await?;
             if !(self.allows)(given, &projected) {
                 return Err(format!("Permission denied for {}", given.display()));
             }
