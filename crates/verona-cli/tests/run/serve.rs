@@ -298,8 +298,8 @@ async fn sigterm_stops_the_server_while_the_first_open_waits_for_an_mcp_handshak
 #[tokio::test]
 async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_is_fixed() {
     let fixture = Fixture::new();
-    let config = fixture.0.join(".verona/config.toml");
-    std::fs::create_dir_all(fixture.0.join(".verona")).expect("project configuration directory");
+    let config = fixture.root.join(".verona/config.toml");
+    std::fs::create_dir_all(fixture.root.join(".verona")).expect("project configuration directory");
     std::fs::write(&config, "[editing\n").expect("write invalid project configuration");
     let (mut child, mut client) = stdio(&fixture, "http://127.0.0.1:1", true);
     client.initialize().await;
@@ -333,7 +333,7 @@ async fn an_open_that_failed_on_invalid_project_configuration_succeeds_once_it_i
 #[tokio::test]
 async fn opens_during_one_engine_build_share_its_result_and_a_failed_build_is_retried() {
     let fixture = Fixture::new();
-    let config = fixture.0.join("home/config");
+    let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).expect("host configuration directory");
     // Each engine build launches this MCP server once. It records the
     // launch, waits for a release file, then exits if `fail` exists or else

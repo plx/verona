@@ -559,7 +559,7 @@ mod tests {
 
     #[test]
     fn content_that_does_not_describe_a_worktree_keeps_its_own_identity() {
-        let tmp = TempDir::new("content");
+        let tmp = TempRoot::new();
         let no_gitdir = tmp.path().join("no-gitdir");
         fs::create_dir_all(&no_gitdir).expect("mkdir");
         fs::write(no_gitdir.join(".git"), "worktree: elsewhere\n").expect(".git");
@@ -593,7 +593,7 @@ mod tests {
 
     #[test]
     fn unreadable_worktree_metadata_is_an_error() {
-        let tmp = TempDir::new("unreadable");
+        let tmp = TempRoot::new();
         let main = tmp.path().join("repo");
         let worktree = tmp.path().join("wt");
         git_worktree(&main, &worktree, "wt");

@@ -1142,8 +1142,8 @@ mod tests {
 
     #[test]
     fn bytes_that_are_not_utf8_affect_only_their_own_value() {
-        let tmp = TempDir::new("latin1");
-        let repo = tmp.0.join("repo");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let repo = tmp.path().join("repo");
         git_repo(&repo, None);
         let mut config = b"[core]\n\tbare = false\n[user]\n\tname = Ren\xe9e\n".to_vec();
         config
@@ -1169,8 +1169,8 @@ mod tests {
 
     #[test]
     fn unreadable_git_config_is_an_error() {
-        let tmp = TempDir::new("unreadable-config");
-        let repo = tmp.0.join("repo");
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let repo = tmp.path().join("repo");
         // A directory gives an I/O error other than "not found" when read,
         // even for root, which file permissions would not stop.
         fs::create_dir_all(repo.join(".git/config")).expect("config directory");
@@ -1182,7 +1182,7 @@ mod tests {
             "{err}"
         );
         assert!(err.to_string().contains(".git/config"), "{err}");
-        let layout = StorageLayout::under_home(tmp.0.join("vh"));
+        let layout = StorageLayout::under_home(tmp.path().join("vh"));
         assert!(layout.project_data(&identity).is_err());
 
         // A repository without a config file has no origin.

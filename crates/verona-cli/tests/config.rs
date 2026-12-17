@@ -319,8 +319,8 @@ fn validation_warns_when_a_checkout_file_sets_a_host_only_section() {
     assert!(text.ends_with("Configuration is valid.\n"), "{text}");
 
     // The user file's [sandbox] alone does not warn.
-    fs::remove_file(p.0.join("work/.verona/config.toml")).expect("remove project file");
-    fs::remove_file(p.0.join("work/.verona/config.local.toml")).expect("remove local file");
+    fs::remove_file(p.root.join("work/.verona/config.toml")).expect("remove project file");
+    fs::remove_file(p.root.join("work/.verona/config.local.toml")).expect("remove local file");
     assert_eq!(report(&mut p.run(&["validate"]), 0)["warnings"], json!([]));
 }
 

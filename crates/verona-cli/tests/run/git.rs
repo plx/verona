@@ -79,13 +79,13 @@ async fn unreadable_git_state_is_logged_and_never_reported_as_a_missing_reposito
     assert!(stderr.contains("is not in a Git working tree"), "{stderr}");
 
     let init = std::process::Command::new("git")
-        .current_dir(&f.0)
+        .current_dir(&f.root)
         .args(["init", "-b", "fixture-branch"])
         .output()
         .unwrap();
     assert!(init.status.success());
     // Discovery finds the repository; reading its status then fails.
-    std::fs::write(f.0.join(".git/index"), "DIRC not an index").unwrap();
+    std::fs::write(f.root.join(".git/index"), "DIRC not an index").unwrap();
     let inspection = f
         .subcommand(&model.uri(), "inspect")
         .args(["git", "--json"])

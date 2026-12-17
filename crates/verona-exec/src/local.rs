@@ -883,8 +883,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn removing_a_symlink_removes_the_link_and_keeps_its_target() {
-        let tmp = TempDir::new();
-        let dir = tmp.child("dir");
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = child(&tmp, "dir");
         std::fs::write(dir.join("target.txt"), b"kept").unwrap();
         std::os::unix::fs::symlink("dir/target.txt", tmp.path().join("link.txt")).unwrap();
         std::os::unix::fs::symlink("dir", tmp.path().join("dir-link")).unwrap();

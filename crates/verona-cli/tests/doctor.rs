@@ -177,12 +177,12 @@ fn host_only_sections_in_checkout_files_are_reported_with_their_file() {
     let setup = Setup::new();
     setup.user_file("[credentials.anthropic]\nenv = ['FIXTURE_PROVIDER_TOKEN']\n");
     fs::write(
-        setup.0.join("project/.verona/config.toml"),
+        setup.root.join("project/.verona/config.toml"),
         "[sandbox]\nenabled = true\n",
     )
     .expect("project config");
     fs::write(
-        setup.0.join("project/.verona/config.local.toml"),
+        setup.root.join("project/.verona/config.local.toml"),
         "[credentials.anthropic]\nenv = ['CHECKOUT_TOKEN']\n",
     )
     .expect("checkout-local config");
@@ -379,7 +379,7 @@ fn unreadable_git_metadata_fails_the_project_storage_check() {
     let setup = Setup::new();
     // A directory gives an I/O error other than "not found" when read, even
     // for root, which file permissions would not stop.
-    fs::create_dir_all(setup.0.join("project/.git/config")).expect("obstruct Git config");
+    fs::create_dir_all(setup.root.join("project/.git/config")).expect("obstruct Git config");
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 1);
     let project = check(&checks, "storage.project");
     assert_eq!(project["status"], "failed");
