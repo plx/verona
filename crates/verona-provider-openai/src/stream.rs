@@ -196,6 +196,7 @@ impl StreamDecoder {
         )))
     }
 
+    // jscpd:ignore-start each decoder's entry point wraps the shared decoded_stream, #831
     /// Decode a cancellable byte stream, preserving all previously yielded
     /// data in a [`ProviderError::StreamInterrupted`] after a failure.
     pub fn into_stream<S, B>(self, chunks: S, cancel: CancellationToken) -> ProviderStream
@@ -205,6 +206,7 @@ impl StreamDecoder {
     {
         decoded_stream(self, chunks, cancel)
     }
+    // jscpd:ignore-end
 
     fn detail(&self, message: impl Into<String>, code: Option<&str>) -> ErrorDetail {
         ErrorDetail {
