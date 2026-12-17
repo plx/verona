@@ -521,8 +521,9 @@ forms, and keeps stored forms byte-identical.
   rule came from (`Layer`, `crates/verona-permissions/src/rule.rs`).
 - **Mode**: the permission mode, `default`, `accept-edits`, `plan` or
   `bypass` (`PermissionMode`, `crates/verona-types/src/permission.rs`, which
-  the client protocol and the `--permission-mode` flag mirror); the approval mode of one kind of
-  decision (`ApprovalMode`, `crates/verona-model/src/control.rs`); how a
+  the client protocol and the `--permission-mode` flag mirror); the approval
+  mode of one kind of decision (`ApprovalMode`,
+  `crates/verona-model/src/control.rs`); how a
   decision point shares control with the LLM (`DecisionMode`,
   `crates/verona-decision/src/mode.rs`); or when the model sees new
   language-server diagnostics (`diagnostics::Mode`,
