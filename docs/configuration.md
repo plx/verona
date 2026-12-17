@@ -42,7 +42,7 @@ Run `verona config show` for the merged TOML. To see which file, environment var
 
 `verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
-All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
+All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces or dots, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the first `=`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
 ## Named profiles and live changes
 
@@ -105,7 +105,7 @@ Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/ver
 
 ### MCP servers
 
-Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables from the child's environment after applying the table. Use `url` for a Streamable HTTP endpoint.
+Declare a server under `mcp.servers.<name>` in Verona configuration. A stdio declaration takes `command`, an argument array, and an optional `env` table of literal values. Verona removes recognized provider credential variables from the child's environment after applying the table. The server runs in its own process group, and Verona kills the group when it stops the server, so a process the server started, such as `node` under `npx`, does not outlive it. Use `url` for a Streamable HTTP endpoint.
 
 ```toml
 [mcp.servers.notes]
@@ -135,7 +135,7 @@ With the Claude source enabled, Verona also reads `mcpServers` from the host's C
 
 Project and checkout-local commands and the project manifest require checkout approval. Use `verona trust -C <checkout> --yes` to grant it or `--revoke` to withdraw it for future sessions. Host file declarations launch from their file's directory. Project declarations launch from the checkout root.
 
-Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. Verona refuses calls when the latest catalogue removes a tool or changes its input schema. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
+Verona records each server’s catalogue when opening a session and checks for change notifications before subsequent invocations. A notification that reaches Verona before a tool’s result is seen by the check that follows that result. A changed catalogue produces a new journal snapshot. The model keeps the same declarations throughout its current epoch, including after a restart. Verona refuses calls when the latest catalogue removes a tool or changes its input schema. To use newly offered tools, open a new session with a freshly started CLI or editor launcher.
 
 ### Reviewing MCP tool changes
 
@@ -252,7 +252,7 @@ see the [settings guide](../crates/verona-hooks/README.md#settings-files).
 
 ## Editing tools by model
 
-By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. `apply_patch`, `edit` and `multi_edit` all write inserted lines in the file's most common line ending. Each invocation records the interface sent to the selected model.
+By default GPT, ChatGPT and numbered OpenAI reasoning models receive `apply_patch`. Claude and other model families receive `edit` and `multi_edit`. Both interfaces include `write`. `apply_patch`, `edit` and `multi_edit` all keep the encoding and byte order mark of a file they change, refuse a binary file or one they cannot decode without loss, and write inserted lines in the file's most common line ending. A file that `apply_patch` adds is UTF-8. Each invocation records the interface sent to the selected model.
 
 ```toml
 [editing]
@@ -792,7 +792,8 @@ Keep it private along with the original `DecisionState` and truncation records.
 `evaluate` accepts a cancellation token and returns attempt status, request
 IDs, elapsed time, model identity, token counts, validated wire scores and
 normalized answers. Snap reports no invoice amount, so `cost_usd` stays
-unknown. `SubqUsage::estimated_normal_usd` estimates text cost at the
+unknown. `SubqUsage::estimated_normal_usd` estimates text cost at
+`SubqUsage::REFERENCE_RATE`, the
 [December 2026 reference price](https://subq.ai/snap) of $0.04 per million
 input tokens. Check [current pricing](https://docs.subq.ai/using-the-api/models/)
 and [rate limits](https://docs.subq.ai/using-the-api/rate-limits/) before sending data.
@@ -849,7 +850,7 @@ agents = true
 | `codex` | User `AGENTS.override.md` or `AGENTS.md`, project `AGENTS.override.md`, user and project `.codex/config.toml` MCP configuration candidates, and legacy `.codex/skills` directories |
 | `agents` | User and project `.agents/skills` directories |
 
-Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The report reads MCP server names from Codex configuration and from Claude’s user and current-project settings. Other projects’ entries and configuration values stay out of the report. Discovery leaves project server startup to the MCP client and its approval flow.
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The report reads MCP server names from Codex configuration and from Claude’s user and current-project settings. It reads Claude’s state file and the project `.mcp.json` with the same rules as session startup. The `.mcp.json` check reports a server with `"enabled": false` or `"disabled": true` as disabled. A declaration that startup would reject, such as one whose `enabled` value is not a boolean, fails the `.mcp.json` check and produces a warning for the state file. Other projects’ entries and configuration values stay out of the report. Discovery leaves project server startup to the MCP client and its approval flow.
 
 ### Structured question defaults
 

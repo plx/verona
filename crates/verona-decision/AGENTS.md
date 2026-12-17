@@ -35,7 +35,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - `DecisionPointKey` and `Threshold` validate; `eval` thresholds are raw
-  `f64` until #775, and `DecisionUsage.cost_usd` is `f64` until #787.
+  `f64` until #775. Costs are `Usd`; a wire struct keeps its `f64` and
+  converts with `Usd::new` where it is decoded.
 
 ## Tests
 

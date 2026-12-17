@@ -172,7 +172,11 @@ the recorded result before treating the check as successful.
 
 Handlers run in registration order. A pre-tool handler may replace the
 argument object with `ModifyInput`. Later handlers see the replacement.
-Verona evaluates the final arguments under its normal permission rules.
+When Verona checked the model's arguments against the tool's input schema,
+it checks the final arguments again without repairing them. If they no
+longer match, it refuses the call and names the last handler that changed
+them. Verona evaluates the final arguments under its normal permission
+rules.
 A `Block` ends that chain, records a failed tool result with the supplied
 reason and leaves the tool unexecuted. No outcome grants permission.
 

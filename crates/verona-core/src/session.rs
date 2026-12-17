@@ -1093,10 +1093,7 @@ mod tests {
         ));
         assert_eq!(session.state(), &before);
         assert!(session.epoch().is_none());
-        assert_eq!(
-            env.journal.head(&session.id().to_string()).ok(),
-            Some(Seq::new(2))
-        );
+        assert_eq!(env.journal.head(&session.id()).ok(), Some(Seq::new(2)));
 
         assert_eq!(session.catch_up().expect("catch up"), 1);
         assert_eq!(session.state().session.title.as_deref(), Some("Elsewhere"));
@@ -1118,10 +1115,7 @@ mod tests {
             )])
             .expect_err("created twice");
         assert!(matches!(error, SessionError::Refused { .. }), "{error}");
-        assert_eq!(
-            env.journal.head(&session.id().to_string()).ok(),
-            Some(Seq::new(1))
-        );
+        assert_eq!(env.journal.head(&session.id()).ok(), Some(Seq::new(1)));
     }
 
     #[test]

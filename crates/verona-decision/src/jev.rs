@@ -19,6 +19,7 @@ use verona_provider::{
     http::{HttpClient, HttpConfig, HttpError},
     ratelimit::TokenBudget,
 };
+use verona_types::Usd;
 
 use crate::{
     answer::DecisionAnswer,
@@ -261,6 +262,8 @@ struct Response {
     usage: Usage,
 }
 
+/// OpenRouter's usage report. The cost stays an `f64` on the wire and
+/// becomes a [`Usd`] in [`decode`].
 #[derive(Deserialize)]
 struct Usage {
     cost: f64,
@@ -319,11 +322,10 @@ fn decode(bytes: &[u8], questions: &[DecisionQuestion]) -> Option<DecisionRespon
         response.model.as_str(),
         MODEL | "typesafe/jev-1.14-20261014"
     ) || response.answers.len() != questions.len()
-        || !response.usage.cost.is_finite()
-        || response.usage.cost < 0.0
     {
         return None;
     }
+    let cost = Usd::new(response.usage.cost)?;
     let answers = questions
         .iter()
         .enumerate()
@@ -332,7 +334,7 @@ fn decode(bytes: &[u8], questions: &[DecisionQuestion]) -> Option<DecisionRespon
     Some(DecisionResponse {
         answers,
         usage: DecisionUsage {
-            cost_usd: Some(response.usage.cost),
+            cost_usd: Some(cost),
             latency: Duration::ZERO,
         },
     })

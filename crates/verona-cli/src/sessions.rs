@@ -169,10 +169,9 @@ fn list_current(project: &Path) -> Result<Vec<SessionRecord>> {
     }
     let mut rows = Vec::new();
     for id in ProjectStore::session_ids_in(project)? {
-        let key = id.to_string();
         let file = session_file(&id);
         let journal = SqliteJournal::open_read_only(&project.join(&file), &options)?;
-        let head = journal.head(&key)?;
+        let head = journal.head(&id)?;
         if head == Seq::ZERO {
             continue;
         }
@@ -190,7 +189,7 @@ fn list_current(project: &Path) -> Result<Vec<SessionRecord>> {
                 working_dir: None,
             });
         if row.head != head {
-            for event in journal.read(&key, row.head)? {
+            for event in journal.read(&id, row.head)? {
                 anyhow::ensure!(
                     row.head.next() == Some(event.seq),
                     "gap in journal for session {id}"

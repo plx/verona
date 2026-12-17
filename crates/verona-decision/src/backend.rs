@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use verona_types::Usd;
 
 use crate::answer::DecisionAnswer;
 use crate::question::{DecisionQuestion, DecisionState};
@@ -67,7 +68,7 @@ impl DecisionResponse {
 pub struct DecisionUsage {
     /// The cost in US dollars, if the backend knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_usd: Option<f64>,
+    pub cost_usd: Option<Usd>,
     /// How long the call took.
     pub latency: Duration,
 }
@@ -303,7 +304,7 @@ mod tests {
                 response: DecisionResponse {
                     answers: vec![DecisionAnswer::yes_no(0.5).unwrap()],
                     usage: DecisionUsage {
-                        cost_usd: Some(0.0002),
+                        cost_usd: Usd::new(0.0002),
                         latency: Duration::from_millis(40),
                     },
                 },
@@ -324,6 +325,25 @@ mod tests {
 
         let free = serde_json::to_value(DecisionResponse::free(Vec::new())).unwrap();
         assert!(free["usage"].get("cost_usd").is_none());
+    }
+
+    #[test]
+    fn usage_records_keep_their_bytes_and_refuse_a_negative_cost() {
+        let usage = DecisionUsage {
+            cost_usd: Usd::new(7.56e-6),
+            latency: Duration::from_millis(40),
+        };
+        let text = r#"{"cost_usd":7.56e-6,"latency":{"secs":0,"nanos":40000000}}"#;
+        assert_eq!(serde_json::to_string(&usage).unwrap(), text);
+        assert_eq!(serde_json::from_str::<DecisionUsage>(text).unwrap(), usage);
+        let negative = r#"{"cost_usd":-0.01,"latency":{"secs":0,"nanos":0}}"#;
+        let error = serde_json::from_str::<DecisionUsage>(negative).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("non-negative number of US dollars, not -0.01"),
+            "{error}"
+        );
     }
 
     #[test]
