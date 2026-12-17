@@ -313,11 +313,8 @@ mod tests {
     use std::{fs, path::PathBuf, sync::Arc};
 
     use verona_model::{
-        apply::AnyEvent,
-        control::ConfigLayer,
-        event::EventKind,
-        id::ObjectRef,
-        session::{ProjectBasis, SealReason, SessionSealed},
+        apply::AnyEvent, control::ConfigLayer, event::EventKind, id::ObjectRef,
+        session::ProjectBasis,
     };
 
     use super::*;

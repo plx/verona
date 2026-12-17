@@ -611,11 +611,8 @@ impl AgentLoop {
         for report in reports {
             let notice =
                 crate::inputs::Incoming::notice(verona_prompt::notices::Notice::Diagnostics {
-                    report: verona_telemetry::init::Redact::redact(
-                        self.scheduler.secrets.as_ref(),
-                        &report.text(),
-                    )
-                    .into_owned(),
+                    report: Redact::redact(self.scheduler.secrets.as_ref(), &report.text())
+                        .into_owned(),
                 })
                 .map_err(ScheduleError::DiagnosticNotice)?;
             self.session.queue_input(&notice)?;
@@ -1907,7 +1904,7 @@ fn tool_info(tools: &ToolRegistry, name: &str, env: Option<&SharedEnvironment>) 
             let mut info = info.path_arg("cwd").command_arg("command");
             info.opaque_shell = !env.is_some_and(|env| {
                 let shell = env.shell();
-                let executable = std::path::Path::new(&shell.program)
+                let executable = Path::new(&shell.program)
                     .file_name()
                     .and_then(|n| n.to_str());
                 matches!(executable, Some("bash" | "sh" | "dash"))

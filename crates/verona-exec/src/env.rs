@@ -93,7 +93,6 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::time::SystemTime;
@@ -652,7 +651,7 @@ mod tests {
             .with_additional(abs("/work/project"))
             .unwrap();
         assert_eq!(roots.primary(), abs("/work/project"));
-        assert_eq!(roots.additional(), [] as [PathBuf; 0]);
+        assert_eq!(roots.additional(), Vec::<PathBuf>::new());
     }
 
     #[test]

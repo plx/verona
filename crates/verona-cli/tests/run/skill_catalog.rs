@@ -55,7 +55,7 @@ fn evidence(store: &ProjectStore, session: SessionId) -> Evidence {
     }
 }
 
-fn install_sources(f: &Fixture) -> std::path::PathBuf {
+fn install_sources(f: &Fixture) -> PathBuf {
     let dir = f.0.join(".verona/skills/guide");
     let shadowed = f.0.join("home/config/skills/guide");
     let disabled = f.0.join(".claude/skills/hidden");

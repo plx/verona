@@ -12,9 +12,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   no private copy. Today `normalize`
   (`crates/verona-permissions/src/matcher.rs`) copies
   `verona_exec::env::normalize_lexically` (#757).
-- The user configuration file path is `verona-config`'s. Today
-  `ApprovalFiles::new` (`crates/verona-permissions/src/remember.rs`)
-  builds it (#753).
+- The user configuration file path is `verona-config`'s
+  (`StorageLayout::user_file`); never build it here.
 
 ## Rules
 

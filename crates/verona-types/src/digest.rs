@@ -299,7 +299,7 @@ impl Serialize for SpillHandle {
 
 impl<'de> Deserialize<'de> for SpillHandle {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
+        let s = Cow::<'de, str>::deserialize(deserializer)?;
         s.parse().map_err(serde::de::Error::custom)
     }
 }
