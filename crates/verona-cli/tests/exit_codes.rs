@@ -62,6 +62,9 @@ fn usage_errors_exit_usage() {
         &["frobnicate"][..],
         &["run", "--bogus"],
         &["run", "-c", "novalue"],
+        &["run", "-c", " =x"],
+        &["run", "-c", "a b=x"],
+        &["config", "explain", "a b"],
     ] {
         let output = invoke(args, 2);
         assert_eq!(output.stdout, b"");

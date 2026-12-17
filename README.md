@@ -44,6 +44,7 @@ Common commands (run `just` for the full list):
 | `just ci`           | Run what CI runs: fmt check, clippy, tests, docs       |
 | `just ready`        | Format, apply clippy fixes, then run `just ci`         |
 | `just audit`        | Check dependency licenses, RustSec advisories and bans |
+| `just conventions-report` | Print every finding of the conventions test |
 | `just lint`         | Run every hk check against all files                   |
 | `just dupes`        | Fail on new copies of code across crates (needs Node)  |
 | `just dupes-report` | List every copy of code across crates                  |

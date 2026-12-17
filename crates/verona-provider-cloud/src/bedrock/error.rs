@@ -9,6 +9,7 @@ use aws_sdk_bedrockruntime::{
 };
 use aws_smithy_types::event_stream::RawMessage;
 use verona_provider::error::{ErrorDetail, ProviderError};
+use verona_provider_anthropic::error::is_prompt_too_long;
 
 pub(super) fn opening(error: &SdkError<InvokeModelWithResponseStreamError>) -> ProviderError {
     let response = error.raw_response();
@@ -91,7 +92,7 @@ fn classify<E: ProvideErrorMetadata, R>(
     } else if is("ValidationException")
         && service
             .and_then(ProvideErrorMetadata::message)
-            .is_some_and(|text| text.to_ascii_lowercase().contains("prompt is too long"))
+            .is_some_and(is_prompt_too_long)
     {
         ProviderError::ContextTooLong(detail)
     } else if matches!(status, Some(400 | 404 | 413)) || is("ValidationException") {
