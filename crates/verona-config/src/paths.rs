@@ -1166,7 +1166,7 @@ mod tests {
         let mut config = b"[core]\n\tbare = false\n[user]\n\tname = Ren\xe9e\n".to_vec();
         config
             .extend_from_slice(b"[remote \"origin\"]\n\turl = https://github.com/plx/verona.git\n");
-        std::fs::write(repo.join(".git/config"), &config).expect("write config");
+        fs::write(repo.join(".git/config"), &config).expect("write config");
         let identity = ProjectIdentity::resolve(&repo).expect("identity");
         assert_eq!(
             ProjectSource::infer(&identity).expect("infer"),
@@ -1174,7 +1174,7 @@ mod tests {
         );
 
         // An origin URL that is not UTF-8 itself is unusable, as before.
-        std::fs::write(
+        fs::write(
             repo.join(".git/config"),
             b"[remote \"origin\"]\n\turl = https://example.com/caf\xe9.git\n",
         )
@@ -1191,7 +1191,7 @@ mod tests {
         let repo = tmp.0.join("repo");
         // A directory gives an I/O error other than "not found" when read,
         // even for root, which file permissions would not stop.
-        std::fs::create_dir_all(repo.join(".git/config")).expect("config directory");
+        fs::create_dir_all(repo.join(".git/config")).expect("config directory");
         let identity = ProjectIdentity::resolve(&repo).expect("identity");
         let err = ProjectSource::infer(&identity).expect_err("unreadable config");
         let config = identity.path().join(".git/config");
@@ -1204,7 +1204,7 @@ mod tests {
         assert!(layout.project_data(&identity).is_err());
 
         // A repository without a config file has no origin.
-        std::fs::remove_dir(&config).expect("remove config directory");
+        fs::remove_dir(&config).expect("remove config directory");
         assert_eq!(
             ProjectSource::infer(&identity).expect("infer"),
             ProjectSource::RepositoryRoot(identity.path().to_path_buf())
