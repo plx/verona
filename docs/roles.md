@@ -184,6 +184,8 @@ parallel tool calls are unsupported here. Only enable the fallback for
 data and spending the host permits. The model returns a JSON probability
 array in label order. Its highest probability serves as uncalibrated
 confidence. A malformed answer or unexpected tool call supplies no advice.
+The request carries the role's `stop_sequences`, and an answer that ends on
+one counts when the text before it is the whole array.
 
 Each preparation records the requested role, selected role, backend,
 provider, model and reasons for skipped candidates. A language fallback
@@ -257,6 +259,16 @@ interleaved argument fragments and trailing usage. It requests
 `max_completion_tokens`. The server must finish the choice and send
 `[DONE]`. Missing usage stays unknown. Explicit reasoning controls, native
 media and provider-specific tools are outside this portable subset.
+
+A chunk with a non-null `error` member or an SSE `error` event ends the
+stream with an error. As with a rejected request, Verona recognizes
+`context_length_exceeded`, `insufficient_quota` and
+`billing_hard_limit_reached` in the error's `code` or `type`. The first
+reports a request too long for the context window. The others count as
+account credit or spend-limit errors for
+[runtime provider health](#runtime-provider-health). Verona does not retry
+these three. Other error chunks and events count as server errors. The
+provider's message stays out of the reported error.
 
 ### Local server profiles
 
@@ -342,7 +354,7 @@ Engine clients can call `SessionReader::usage()` to read the provider’s record
 
 Use `InvocationUsage::cost_usd`, `SessionUsage::total`, or `SessionUsage::by_role` with the catalog snapshot and price overrides for the run. Pass `RunOutcome::invocations` to `SessionUsage::for_invocations` to price one run within a session. These estimates use the catalog’s USD base prices per million tokens for uncached input, cache reads, cache writes, and output. Output includes reasoning. The catalog covers token charges only.
 
-A missing model, a missing price for a used category, or a missing input or output count leaves the cost unknown. A group that contains an unknown invocation also has an unknown cost. Its reported token counts remain available. An explicitly free price produces a known zero.
+A missing model, a missing price for a used category, or a missing input or output count leaves the cost unknown. A group that contains an unknown invocation also has an unknown cost. Its reported token counts remain available. An explicitly free price produces a known zero. Every catalog price must be a finite number that is not negative: a catalog, an override file or a stored session catalog that holds any other price fails to load, instead of leaving that model's cost unknown.
 
 ## Refresh the model catalog
 
@@ -350,6 +362,6 @@ A missing model, a missing price for a used category, or a missing input or outp
 
 To schedule refreshes, invoke `verona models refresh --if-older-than 86400` from a periodic job. A fresh, valid cache avoids the download. Failed downloads and invalid feeds leave the previous catalog in place. Model listing, role resolution, diagnostics and headless runs read the cache offline, falling back to the bundled catalog if the cache is missing or damaged. The OpenAI transport checks reasoning support against the same catalog. A model that a refresh marks as reasoning gets encrypted reasoning history and accepts effort and summary settings in the next session. A model that a refresh marks as nonreasoning gets neither.
 
-The refresh skips upstream placeholder models with unusable token limits and rejects an empty replacement.
+The refresh skips upstream placeholder models with unusable token limits and rejects an empty replacement. It also rejects a feed in which any model, including one it would skip, has a negative price.
 
 Each new session stores its effective catalog as an immutable project object and records that object’s reference in its starting loop configuration. Resuming restores the original catalog. Usage reports price each session from its recorded version, even after a refresh. Older sessions that predate versioning use bundled pricing.

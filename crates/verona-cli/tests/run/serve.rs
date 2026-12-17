@@ -238,6 +238,56 @@ async fn sigint_with_an_open_stdin_pipe_settles_an_active_turn_before_exit() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn sigterm_stops_the_server_while_the_first_open_waits_for_an_mcp_handshake() {
+    let fixture = Fixture::new();
+    let started = fixture.0.join("mcp-started");
+    let config = fixture.0.join("home/config");
+    std::fs::create_dir_all(&config).expect("host configuration directory");
+    // The MCP server reads its input but never answers `initialize`.
+    let silent = "import pathlib, sys; pathlib.Path(sys.argv[1]).touch(); sys.stdin.read()";
+    std::fs::write(
+        config.join("config.toml"),
+        format!(
+            "[mcp.servers.silent]\ncommand='python3'\nargs=['-c','{silent}','{}']\n",
+            started.display()
+        ),
+    )
+    .expect("configure a silent MCP server");
+    let (mut child, mut client) = stdio(&fixture, "http://127.0.0.1:1", true);
+    client.initialize().await;
+    client
+        .send(2, "session/start_session", json!({"command_id":"start"}))
+        .await;
+    timeout(DEADLINE, async {
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the first open starts the configured MCP server");
+    // The connection keeps answering while the engine is built.
+    let other = verona_model::id::IdGen::next_id::<verona_model::id::SessionId>(
+        &verona_model::id::SystemIdGen,
+    );
+    client
+        .send(3, "session/unsubscribe", json!({"session":other}))
+        .await;
+    assert_eq!(
+        client.until(|n| n["id"] == 3).await["result"]["session"],
+        json!(other)
+    );
+    signal(&child, "-TERM");
+    // The handshake would time out after 30 seconds.
+    let status = timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("SIGTERM stops the server during the MCP handshake")
+        .expect("wait for the server");
+    assert_eq!(status.code(), Some(0));
+    drop(client);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn socket_accepts_separate_clients_and_releases_the_name_on_termination() {
     use tokio::net::UnixStream;
     let server = delayed_provider().await;
