@@ -768,7 +768,7 @@ by line, so every row keeps this format:
 | Injectable clock | `Clock` | `crates/verona-core/src/session.rs` |  |  | #762 |
 | Credential secret in verona-credentials | `ApiKey` | `crates/verona-credentials/src/secret.rs` |  | never the value; `Display` prints `[REDACTED]` | #755 |
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
-| Media type | `MediaType` | `crates/verona-types/src/media_type.rs` | `crates/verona-store/src/objects.rs` (deprecated alias, removed by #772) | `type/subtype` with optional parameters, kept as given | #772 |
+| Media type | `MediaType` | `crates/verona-types/src/media_type.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
 | An amount of US dollars, finite and not negative | `Usd` | `crates/verona-types/src/money.rs` |  | a bare number, such as `0.75` |  |
