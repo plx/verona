@@ -12,7 +12,10 @@
 use async_trait::async_trait;
 use regex::Regex;
 use serde::{Deserialize, Deserializer, de::Error as _};
-use verona_config::load::{Config, ConfigError};
+use verona_config::{
+    load::{Config, ConfigError},
+    schema::DECISION,
+};
 
 use crate::{
     answer::DecisionAnswer,
@@ -63,7 +66,7 @@ impl RulesBackend {
     /// Returns the loader's configuration error for malformed rules or patterns.
     pub fn from_config(config: &Config) -> Result<Self, ConfigError> {
         let section =
-            config.section::<crate::local::DecisionSection<serde::de::IgnoredAny>>("decision")?;
+            config.section::<crate::local::DecisionSection<serde::de::IgnoredAny>>(&DECISION)?;
         Ok(Self {
             rules: section.map_or_default(|s| s.rules),
         })

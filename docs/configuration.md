@@ -91,6 +91,8 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 | `[chat_completions]` | `verona-provider-compat` | Host-only Chat Completions deployments, headers and model limits. |
 | `[web_search]` | `verona-tools-web` | Host permission for provider search and an optional SearXNG endpoint. |
 | `[mcp]` | `verona-mcp` | MCP server transports, enablement and tool filters. |
+| `[sandbox]` | `verona-sandbox` | Host-only shell confinement: the worker path, network domain rules and the write retry directory. |
+| `[credentials]` | `verona-credentials` | Host-only API key sources for each provider: environment variables, files and helper commands. |
 
 <!-- END generated configuration sections -->
 

@@ -145,7 +145,7 @@ pub(crate) struct HeadlessProviders {
 impl HeadlessProviders {
     pub(crate) fn load(host: &Config, catalog: Catalog, chat: &chat::Clients) -> Result<Self> {
         let credentials = host
-            .section::<CredentialsConfig>("credentials")
+            .get_section::<CredentialsConfig>()
             .map_err(|_| anyhow!("invalid host credential configuration"))?
             .unwrap_or_default();
         let secret_env =
