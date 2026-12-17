@@ -27,8 +27,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Use the field of `LocalEnvironment::locate`'s `Located` that an operation
   needs: `real` for the file a link leads to, `resolved` for the link itself.
 - A command's whole tree dies on exit, timeout, cancellation or drop
-  (`verona_process::wrap`); keep `background_jobs_do_not_outlive_the_command` and
-  `dropping_the_run_kills_the_tree` passing.
+  (`verona_process::wrap`); keep `background_jobs_do_not_outlive_the_command`
+  and `dropping_the_run_kills_the_tree` passing.
 - Credential variables are removed last, after the spec's and the login
   capture's own changes, in every way a child's environment is built.
 - `LoginSnapshot` is journaled and holds only names and a digest; values
