@@ -1,6 +1,6 @@
 //! Estimated cost of an accepted scope cut (spec 4.5, 17, #117 and #654).
 
-use super::materialize::StoreMaterializer;
+use super::materialize::{StoreMaterializer, recorded_dialect};
 use crate::controls::read_object;
 use crate::r#loop::LoopError;
 use crate::prepare::{
@@ -72,7 +72,7 @@ fn estimate(
     // still covers it. Marks are recorded in request order.
     let materializer = StoreMaterializer::new(s.store())
         .with_state(state)
-        .with_adapter(&input.adapter_id);
+        .with_dialect(recorded_dialect(&input.adapter_id));
     let copies = copied_entries(s, &prefix, tx, materializer)?;
     let marks = input.cache_marks.as_deref().unwrap_or_default();
     if copies.is_empty() && marks.is_empty() {

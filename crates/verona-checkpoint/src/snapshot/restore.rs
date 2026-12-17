@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use super::{GitCheckpoints, Snapshot, metadata, select::Selection, tree};
+use super::{CheckpointPath, GitCheckpoints, Snapshot, metadata, select::Selection, tree};
 
 impl GitCheckpoints {
     pub(super) fn restore_files(&self, target: &Snapshot) -> Result<()> {
@@ -68,7 +68,7 @@ impl GitCheckpoints {
         &self,
         path: &Path,
         current: &Selection,
-        remove: &BTreeSet<PathBuf>,
+        remove: &BTreeSet<CheckpointPath>,
         directories: &mut BTreeSet<PathBuf>,
     ) -> Result<()> {
         let mut prefix = PathBuf::new();
@@ -79,7 +79,7 @@ impl GitCheckpoints {
             if !meta.is_dir() {
                 ensure!(
                     (prefix == path && current.files.contains_key(path))
-                        || remove.contains(&prefix),
+                        || remove.contains(prefix.as_path()),
                     "excluded file obstructs restore: {}",
                     prefix.display()
                 );
@@ -100,7 +100,7 @@ impl GitCheckpoints {
     fn check_directory(
         &self,
         dir: &Path,
-        remove: &BTreeSet<PathBuf>,
+        remove: &BTreeSet<CheckpointPath>,
         directories: &mut BTreeSet<PathBuf>,
     ) -> Result<()> {
         let full = self.root.join(dir);
@@ -116,7 +116,7 @@ impl GitCheckpoints {
                 self.check_directory(&path, remove, directories)?;
             } else {
                 ensure!(
-                    remove.contains(&path),
+                    remove.contains(path.as_path()),
                     "excluded file obstructs restore: {}",
                     path.display()
                 );
