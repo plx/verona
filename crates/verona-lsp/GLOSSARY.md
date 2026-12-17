@@ -26,8 +26,8 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   kills the whole tree.
 - **Authorized file**: `AuthorizedFile` (`crates/verona-lsp/src/symbols.rs`),
   the canonical path the scheduler approved for one `lsp` call, passed as the
-  tool's environment handle. Any code can build one; #771 lets only the
-  permission check do so.
+  tool's environment handle. It is built only from a `CheckedPath`, so only
+  the permission check can approve a file.
 - **Symbol tool**: `SymbolTool`, the `lsp` tool (`NAME`). The model names a
   symbol and an optional occurrence, never a position. Locations outside
   the call's read filter are hidden, and no operation applies an edit.

@@ -11,11 +11,11 @@ to `verona-lsp`.
   installers run only with `with_installation(true)`. Today the crate reads
   `PATH` itself (#752).
 - The `lsp` tool reads only the file the scheduler approved: it compares the
-  `AuthorizedFile` with the named path, canonicalized before and after opening,
-  and refuses a mismatch (`SymbolTool::execute`). Results outside the call's
-  read filter are hidden, an edit with an inaccessible target is withheld, and
-  nothing applies an edit or runs a server command. Today `AuthorizedFile::new`
-  accepts any path (#771). ([GLOSSARY.md](GLOSSARY.md))
+  `AuthorizedFile` with the named path, both canonicalized again after the
+  file is read, and refuses a mismatch (`SymbolTool::execute`). Results outside
+  the call's read filter are hidden, an edit with an inaccessible target is
+  withheld, and nothing applies an edit or runs a server command.
+  `AuthorizedFile::new` takes only a `CheckedPath`. ([GLOSSARY.md](GLOSSARY.md))
 - LSP positions count lines from 0 and columns in UTF-16 code units; the
   tool shows both from 1, columns still in UTF-16 units. Conversions go
   through `src/symbols/positions.rs`. The model names a symbol and an
