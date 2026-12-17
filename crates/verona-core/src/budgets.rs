@@ -24,6 +24,7 @@ use verona_model::{
     refs::{ActorRef, Timestamp},
 };
 use verona_prompt::notices::Notice;
+use verona_types::MicroUsd;
 
 use crate::{
     api,
@@ -41,7 +42,7 @@ pub struct Quota {
     /// Total input (including cache reads and writes) plus generated output tokens.
     pub tokens: Option<u64>,
     /// Estimated provider token cost in millionths of one USD.
-    pub cost_microusd: Option<u64>,
+    pub cost_microusd: Option<MicroUsd>,
     /// Wall-clock milliseconds since the session or scope was created.
     pub elapsed_ms: Option<u64>,
     /// Distinct model invocations, including fallbacks. HTTP retries belong to one invocation.
@@ -56,7 +57,7 @@ impl Quota {
     /// Applies the lower of each specified ceiling. An omitted value imposes no additional restriction.
     #[must_use]
     pub(crate) fn tightened(self, other: Self) -> Self {
-        fn lower(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+        fn lower<T: Ord + Copy>(a: Option<T>, b: Option<T>) -> Option<T> {
             match (a, b) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 _ => a.or(b),
@@ -98,7 +99,7 @@ impl Limits {
     fn quota(&self, scope: Option<ScopeId>) -> Quota {
         Quota {
             tokens: self.limit(scope, Metric::Tokens),
-            cost_microusd: self.limit(scope, Metric::CostMicrousd),
+            cost_microusd: self.limit(scope, Metric::CostMicrousd).map(MicroUsd::new),
             elapsed_ms: self.limit(scope, Metric::ElapsedMs),
             iterations: self.limit(scope, Metric::Iterations),
         }
@@ -144,10 +145,14 @@ impl Metric {
             Self::Iterations => "iterations",
         }
     }
+    /// The limit `quota` sets on this metric. Cost counts in [`MicroUsd`].
     const fn limit(self, quota: &Quota) -> Option<u64> {
         match self {
             Self::Tokens => quota.tokens,
-            Self::CostMicrousd => quota.cost_microusd,
+            Self::CostMicrousd => match quota.cost_microusd {
+                Some(limit) => Some(limit.get()),
+                None => None,
+            },
             Self::ElapsedMs => quota.elapsed_ms,
             Self::Iterations => quota.iterations,
         }
@@ -199,15 +204,6 @@ fn accounting_key(owner: Option<SessionId>, scope: Option<ScopeId>, metric: Metr
         Some(parent) => format!("ancestor/{parent}/{name}"),
         None => name,
     }
-}
-
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "catalog cost is a nonnegative USD estimate rounded down to whole microdollars"
-)]
-fn microusd(usd: f64) -> u64 {
-    (usd * 1_000_000.0).floor() as u64
 }
 
 fn key(scope: Option<ScopeId>, metric: Metric) -> String {

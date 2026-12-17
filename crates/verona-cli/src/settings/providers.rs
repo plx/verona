@@ -4,7 +4,7 @@ pub(crate) mod chat;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use verona_catalog::model::Catalog;
 use verona_config::load::Config;
 use verona_core::roles::RoleProviders;
@@ -19,40 +19,120 @@ use verona_roles::{
     role::RoleId,
 };
 
-pub(crate) const SUPPORTED: [&str; 3] = [
-    verona_provider_anthropic::lower::PROVIDER,
-    verona_provider_openai::lower::PROVIDER,
-    gemini::PROVIDER,
-];
+/// A provider whose transport is built into this binary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuiltinProvider {
+    Anthropic,
+    OpenAi,
+    Google,
+}
+
+/// One row of the built-in provider table.
+struct Spec {
+    /// The provider id, as the adapter crate names it.
+    id: &'static str,
+    /// The environment variable that overrides the API root.
+    base_url_var: &'static str,
+    /// The system prompt family for this provider's models.
+    prompt_family: &'static str,
+}
+
+impl BuiltinProvider {
+    /// Every built-in provider, in the default provider order.
+    pub(crate) const ALL: [Self; 3] = [Self::Anthropic, Self::OpenAi, Self::Google];
+
+    // The one table of facts about each built-in provider.
+    const fn spec(self) -> Spec {
+        match self {
+            Self::Anthropic => Spec {
+                id: verona_provider_anthropic::lower::PROVIDER,
+                base_url_var: "ANTHROPIC_BASE_URL",
+                prompt_family: "claude",
+            },
+            Self::OpenAi => Spec {
+                id: verona_provider_openai::lower::PROVIDER,
+                base_url_var: "OPENAI_BASE_URL",
+                prompt_family: "gpt",
+            },
+            Self::Google => Spec {
+                id: gemini::PROVIDER,
+                base_url_var: "GEMINI_BASE_URL",
+                prompt_family: "generic",
+            },
+        }
+    }
+
+    /// The provider id used in configuration, credentials and the catalog.
+    pub(crate) const fn id(self) -> &'static str {
+        self.spec().id
+    }
+
+    /// The environment variable that overrides this provider's API root.
+    pub(crate) const fn base_url_var(self) -> &'static str {
+        self.spec().base_url_var
+    }
+
+    /// The system prompt family for this provider's models.
+    pub(crate) const fn prompt_family(self) -> &'static str {
+        self.spec().prompt_family
+    }
+
+    /// The built-in provider with this id, if any.
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|provider| provider.id() == id)
+    }
+
+    /// Build this provider's transport, honoring its base-URL variable.
+    pub(crate) fn adapter(self) -> Result<Arc<dyn ProviderAdapter>> {
+        let var = self.base_url_var();
+        let base = std::env::var_os(var)
+            .map(|base| {
+                base.into_string()
+                    .map_err(|_| anyhow!("{var} must be UTF-8"))
+            })
+            .transpose()?;
+        let base = base.as_deref();
+        Ok(match self {
+            Self::Anthropic => {
+                let mut client = AnthropicClient::new()?;
+                if let Some(base) = base {
+                    client = client.with_base_url(base)?;
+                }
+                Arc::new(client)
+            }
+            Self::OpenAi => {
+                let mut client = OpenAiClient::new()?;
+                if let Some(base) = base {
+                    client = client.with_base_url(base)?;
+                }
+                Arc::new(client)
+            }
+            Self::Google => {
+                let mut client = GeminiClient::new()?;
+                if let Some(base) = base {
+                    client = client.with_base_url(base)?;
+                }
+                Arc::new(client)
+            }
+        })
+    }
+}
+
+/// The ids of the built-in providers, in the default provider order.
+pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
+    let mut ids = [""; BuiltinProvider::ALL.len()];
+    let mut i = 0;
+    while i < ids.len() {
+        ids[i] = BuiltinProvider::ALL[i].id();
+        i += 1;
+    }
+    ids
+};
 
 pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
-    match provider {
-        "anthropic" => {
-            let mut client = AnthropicClient::new()?;
-            if let Some(base) = std::env::var_os("ANTHROPIC_BASE_URL") {
-                client = client
-                    .with_base_url(base.to_str().context("ANTHROPIC_BASE_URL must be UTF-8")?)?;
-            }
-            Ok(Arc::new(client))
-        }
-        "openai" => {
-            let mut client = OpenAiClient::new()?;
-            if let Some(base) = std::env::var_os("OPENAI_BASE_URL") {
-                client = client
-                    .with_base_url(base.to_str().context("OPENAI_BASE_URL must be UTF-8")?)?;
-            }
-            Ok(Arc::new(client))
-        }
-        gemini::PROVIDER => {
-            let mut client = GeminiClient::new()?;
-            if let Some(base) = std::env::var_os("GEMINI_BASE_URL") {
-                client = client
-                    .with_base_url(base.to_str().context("GEMINI_BASE_URL must be UTF-8")?)?;
-            }
-            Ok(Arc::new(client))
-        }
-        _ => bail!("no headless transport registered for this provider"),
-    }
+    BuiltinProvider::from_id(provider)
+        .context("no headless transport registered for this provider")?
+        .adapter()
 }
 
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
@@ -178,5 +258,38 @@ impl ProviderAvailability for HeadlessProviders {
                     .unwrap_or_else(|| "no headless transport registered for this provider".into()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_names_each_provider_by_its_adapter_id_and_base_url_variable() {
+        assert_eq!(
+            SUPPORTED,
+            [
+                verona_provider_anthropic::lower::PROVIDER,
+                verona_provider_openai::lower::PROVIDER,
+                gemini::PROVIDER,
+            ]
+        );
+        let rows: Vec<_> = BuiltinProvider::ALL
+            .into_iter()
+            .map(|p| (p.id(), p.base_url_var(), p.prompt_family()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("anthropic", "ANTHROPIC_BASE_URL", "claude"),
+                ("openai", "OPENAI_BASE_URL", "gpt"),
+                ("google", "GEMINI_BASE_URL", "generic"),
+            ]
+        );
+        for provider in BuiltinProvider::ALL {
+            assert_eq!(BuiltinProvider::from_id(provider.id()), Some(provider));
+        }
+        assert_eq!(BuiltinProvider::from_id("chat"), None);
     }
 }

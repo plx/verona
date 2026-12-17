@@ -245,6 +245,10 @@ impl DecisionBackend for LocalBackend {
     fn name(&self) -> &str {
         &self.name
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: the answer's latency"
+    )]
     async fn answer(
         &self,
         state: &DecisionState,

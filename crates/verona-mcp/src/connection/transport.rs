@@ -2,7 +2,8 @@
 //!
 //! Keep the SDK's concurrent send futures, sequential receives and close
 //! behavior. Dispatch only at the transport boundary so the full service
-//! loop and both handshakes are compiled once.
+//! loop and both handshakes are compiled once. Catalogue changes are also
+//! recorded here, in the order the server sent them (#897).
 
 use futures::{
     TryFutureExt,
@@ -10,11 +11,13 @@ use futures::{
 };
 use rmcp::{
     RoleClient, ServiceError,
+    model::{JsonRpcMessage, JsonRpcNotification, ServerNotification},
     service::{ClientInitializeError, RxJsonRpcMessage, TxJsonRpcMessage},
     transport::{
         DynamicTransportError, StreamableHttpClientTransport, TokioChildProcess, Transport,
     },
 };
+use tokio::sync::watch;
 use verona_tools::result::ToolError;
 
 use crate::failed;
@@ -22,10 +25,22 @@ use crate::failed;
 type Http = StreamableHttpClientTransport<reqwest::Client>;
 type Authorized = StreamableHttpClientTransport<crate::authorization::Client>;
 
-pub(super) enum ClientTransport {
+pub(super) enum Kind {
     Child(TokioChildProcess),
     Http(Http),
     Authorized(Authorized),
+}
+
+pub(super) struct ClientTransport {
+    kind: Kind,
+    changes: watch::Sender<()>,
+}
+
+impl ClientTransport {
+    /// Signal `changes` for each catalogue change notification `kind` reads.
+    pub(super) const fn new(kind: Kind, changes: watch::Sender<()>) -> Self {
+        Self { kind, changes }
+    }
 }
 
 impl Transport<RoleClient> for ClientTransport {
@@ -37,26 +52,38 @@ impl Transport<RoleClient> for ClientTransport {
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
         // Let the concrete transport register the request immediately,
         // before returning a future that can outlive this mutable borrow.
-        match self {
-            Self::Child(child) => Left(send(child, item)),
-            Self::Http(http) => Right(Left(send(http, item))),
-            Self::Authorized(http) => Right(Right(send(http, item))),
+        match &mut self.kind {
+            Kind::Child(child) => Left(send(child, item)),
+            Kind::Http(http) => Right(Left(send(http, item))),
+            Kind::Authorized(http) => Right(Right(send(http, item))),
         }
     }
 
     async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
-        match self {
-            Self::Child(child) => child.receive().await,
-            Self::Http(http) => http.receive().await,
-            Self::Authorized(http) => http.receive().await,
+        let message = match &mut self.kind {
+            Kind::Child(child) => child.receive().await,
+            Kind::Http(http) => http.receive().await,
+            Kind::Authorized(http) => http.receive().await,
+        };
+        // The service loop completes a call as soon as it reads the result,
+        // but passes a notification to another task, which may run later.
+        // Record the change while reading it, so any result read after it
+        // finds the change already pending.
+        if let Some(JsonRpcMessage::Notification(JsonRpcNotification {
+            notification: ServerNotification::ToolListChangedNotification(_),
+            ..
+        })) = &message
+        {
+            self.changes.send_replace(());
         }
+        message
     }
 
     async fn close(&mut self) -> Result<(), Self::Error> {
-        match self {
-            Self::Child(child) => close(child).await,
-            Self::Http(http) => close(http).await,
-            Self::Authorized(http) => close(http).await,
+        match &mut self.kind {
+            Kind::Child(child) => close(child).await,
+            Kind::Http(http) => close(http).await,
+            Kind::Authorized(http) => close(http).await,
         }
     }
 }

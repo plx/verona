@@ -120,11 +120,11 @@ pub(crate) fn loader(
     let root = config_root(cwd);
     Ok(Loader::new()
         .defaults(verona_roles::defaults::builtin_table()?)
-        .user_file(layout.config_dir().join("config.toml"))
+        .user_file(layout.user_file())
         .project_root(&root)
         .personal_file(layout.personal_file(&ProjectIdentity::resolve(&root)?))
         .process_env()
-        .flags(overrides.iter().map(|v| format!("{}={}", v.key, v.value))))
+        .flags(overrides.iter().map(ConfigOverride::flag)))
 }
 
 /// Home base supplied to the runtime permission matcher and its validator.

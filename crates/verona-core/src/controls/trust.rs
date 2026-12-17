@@ -114,7 +114,7 @@ pub(super) fn refresh(
     saved.remove(PERMISSIONS.name);
     let Some(config) = config else {
         let restricted = previous_mode.limited_by(PermissionMode::default());
-        super::insert(
+        insert(
             &mut saved,
             default_permission_mode_key().segments(),
             toml::Value::try_from(restricted)?,

@@ -583,6 +583,10 @@ fn non_blank(mut raw: String) -> Option<ApiKey> {
 }
 
 /// Runs a helper and returns its standard output.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 decides: the credential helper's deadline"
+)]
 fn run_helper(
     provider: &str,
     program: &str,
@@ -1013,6 +1017,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks that the helper was killed long before it would exit"
+    )]
     fn helper_timeout_kills_the_helper() {
         let settings = ProviderCredentials {
             helper: Some(sh("sleep 5")),
