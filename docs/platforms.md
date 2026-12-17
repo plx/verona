@@ -3,11 +3,11 @@
 | Environment | Support | CI coverage |
 | --- | --- | --- |
 | macOS | First tier | The `macos-latest` job builds all targets and runs the workspace tests. |
-| Linux | First tier | The `ubuntu-latest` job builds all targets and runs the workspace tests. Linux also runs Clippy, rustdoc, formatting, hooks, the minimum supported Rust check, the `compile_fail` error code check on a pinned nightly, and on pull requests the duplicate-code check. |
+| Linux | First tier | The `ubuntu-latest` job builds all targets and runs the workspace tests. Linux also runs Clippy, rustdoc, formatting, hooks, the minimum supported Rust check, the `compile_fail` error code check on a pinned nightly, and on pull requests and merge-queue groups the duplicate-code check. |
 | Windows with WSL | Run the Linux build inside a WSL distribution. Use the distribution's Rust toolchain and shell. | The Linux job exercises the Unix implementation. WSL host integration has no dedicated runner. |
 | Native Windows | Outside the initial support matrix | The gaps below track the work needed for native support. |
 
-The test matrix runs on pull requests and pushes to the main branch. Contributors can run the same workspace tests locally with `cargo test --workspace --locked`. [CI workflow](../.github/workflows/ci.yml)
+The test matrix runs on pull requests, merge-queue groups and pushes to the main branch. Contributors can run the same workspace tests locally with `cargo test --workspace --locked`. [CI workflow](../.github/workflows/ci.yml)
 
 ## Platform-dependent behavior
 
