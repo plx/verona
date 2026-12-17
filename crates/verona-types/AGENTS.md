@@ -27,9 +27,6 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `$crate`). Callers never invoke `__string_newtype_common!`.
 - Keep `Eq`, `Ord` and `Hash` exact, as `Borrow<str>` requires. Offer a
   looser comparison as a named method.
-- Each `compile_fail` example in `crates/verona-types/src/newtype.rs`
-  keeps a compiling twin that differs only in its last visible line. Today
-  the fences name no error code (#729).
 - `SystemClock` is the crate's only I/O. Add no other, and keep it out of
   `verona-model` and `verona-content`, which the layout test checks.
 - Each `Timestamp` helper documents its rule at the ends of the `i64`

@@ -37,15 +37,14 @@ to `verona-model`.
   [AGENTS.md](../../AGENTS.md#dependency-direction))
 - A value whose constructor proves a check can be built no other way:
   `LegalCut` only through `LegalCut::validate`, and `Scope` has no public
-  field. No new `pub` field, constructor or `From` impl skips the check. Today
-  `Id` is not sealed, and the `compile_fail` doctests in `scope.rs` and
-  `cut.rs` have no compiling twin (#729).
+  field. No new `pub` field, constructor or `From` impl skips the check, and
+  `Id` stays sealed.
   ([spec 19](../../docs/spec/data-model.md#19-rust-realization-notes))
-- A new generated id is named in spec section 2 first, uses `define_id!` with a
-  prefix no other id has, and is added to the prefix table in the `id` module
-  docs, to `for_each_id!` in its tests and to `VERONA_ID_PREFIXES` in
-  `crates/verona-testkit/src/golden.rs`. Today that list holds 15 of the 21
-  prefixes (#743).
+- A new generated id is named in spec section 2 first, joins the one
+  `define_id!` call with a prefix no other id has, which also puts it in the
+  `id` tests, and is added to the prefix table in the `id` module docs and to
+  `VERONA_ID_PREFIXES` in `crates/verona-testkit/src/golden.rs`. Today that
+  list holds 15 of the 21 prefixes (#743).
   ([spec 2](../../docs/spec/data-model.md#2-vocabulary-and-ordering))
 - A new event kind is also handled where `verona-store` reads events by
   kind; see [its review notes](../verona-store/REVIEW.md).
