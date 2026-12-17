@@ -62,9 +62,6 @@ before they ask for review.
   [Types table](GLOSSARY.md#types), or changes its text form, updates its
   row. A new concept that crosses crates gets a glossary term.
   ([GLOSSARY.md](GLOSSARY.md#how-it-stays-current))
-- A new `verona-types` type is described in its module's doc comment and
-  its glossary row, and the PR adds it to no other list of the crate's
-  types. ([AGENTS.md](AGENTS.md#types-and-shared-definitions))
 - No type, helper, constant, macro or test fixture is copied from another
   crate. Search the workspace for the name and for the logic. Shared code
   moves down, to `verona-types` or the lowest crate its users depend on.

@@ -8,8 +8,8 @@
 //! spec does not name belongs here; the ids the spec names stay in
 //! `verona_model::id`. See `AGENTS.md` at the repository root.
 //!
-//! Each module's doc comment says what the module owns and the rules its
-//! types keep, and the Types table in the root `GLOSSARY.md` names the file
+//! Each module's doc comment says what the module owns and any rules of
+//! its own, and the Types table in the root `GLOSSARY.md` names the file
 //! of each type that carries a shared concept. This page covers only what
 //! holds for the whole crate.
 //!
@@ -77,9 +77,39 @@
 //! workspace's secret type arrives with #755.
 
 mod byte_size;
+pub use byte_size::{ApproximateByteSize, ByteSize};
+
+pub mod digest;
+
+mod duration;
+
+mod effort;
+
+pub mod error;
+
+pub mod fingerprint;
+
+mod index;
+
+mod line;
+
+mod media_type;
+
+mod model_id;
+
 mod money;
+pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
+
 mod newtype;
+
+mod permission;
+
+mod provider;
+
+mod role;
+
 pub mod time;
 
-pub use byte_size::{ApproximateByteSize, ByteSize};
-pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
+mod tokens;
+
+mod tool_call;

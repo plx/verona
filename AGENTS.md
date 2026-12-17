@@ -75,9 +75,6 @@ dependencies for `verona-types` and for the two pure crates.
   shared vocabulary comes from `verona-types`, whose crate documentation
   describes the two kinds of string newtype: tagging names and validated
   strings.
-- A new `verona-types` type is described in its module's doc comment, with
-  its rules, and in its row of the glossary's Types table. No other prose
-  lists the crate's types, so adding one edits no shared list.
 - A validating type keeps its field private and validates at construction
   and at every boundary: serde, configuration, CLI arguments, the wire and
   tool arguments.

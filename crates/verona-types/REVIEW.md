@@ -15,8 +15,9 @@ to `verona-types`.
   type from this crate.
   ([AGENTS.md](../../AGENTS.md#types-and-shared-definitions))
 - A change to a module keeps the rules that its doc comment states under
-  `# Rules`, such as a serialized form that must not change, and a new
-  module states its own rules there, not here. ([AGENTS.md](AGENTS.md))
+  `# Rules`, such as a serialized form that must not change. A new type is
+  described in its module's doc comment, with its rules, not in the crate
+  docs, `AGENTS.md` or here. ([AGENTS.md](AGENTS.md))
 - A change to `string_id!` or `validated_string!` changes every type they
   generate, in every crate. The serde form stays a bare string, a
   validated string gains no `From<String>`, and neither kind gains
