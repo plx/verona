@@ -243,10 +243,6 @@ impl RetryPolicy {
     ///
     /// Returns the last attempt's error when the policy gives up. The
     /// observer has already seen why.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 decides: each attempt's duration"
-    )]
     pub async fn run<T, E, F, Fut, O>(&self, mut operation: F, mut observer: O) -> Result<T, E>
     where
         E: Retryable,

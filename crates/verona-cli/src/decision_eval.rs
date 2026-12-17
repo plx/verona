@@ -307,10 +307,6 @@ fn run_with(
     Ok(exit)
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#762 decides: the run's start, against which each job is timed"
-)]
 async fn drive(
     worker: Worker<'_>,
     mut queue: VecDeque<Job>,
