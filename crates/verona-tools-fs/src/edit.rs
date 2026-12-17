@@ -1276,7 +1276,7 @@ mod tests {
             .joined_text();
         assert_eq!(paths, "a.py\nlib/b.py");
         let mut diffs = String::new();
-        let read = crate::read::ReadTool::new(Arc::clone(&ws.files));
+        let read = ReadTool::new(Arc::clone(&ws.files));
         for path in paths.lines() {
             let args = json!({"path":path,"old_string":"old($A)","new_string":"new($A)",
                 "replace_all":true,"structural":"python"});

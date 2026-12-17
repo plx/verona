@@ -26,7 +26,7 @@ use verona_model::{
 };
 
 use crate::{
-    journal::{Journal, JournalError, Seq},
+    journal::{Journal, JournalError, Seq, SqlText},
     layout::{LayoutError, ProjectStore},
     projections::{ProjectionError, Projector, open_read_only},
     schema::StoreOptions,
@@ -137,19 +137,18 @@ impl ProjectStore {
         }
         let phrase = format!("\"{}\"", text.replace('"', "\"\""));
         let sessions = match query.session {
-            Some(id) if self.head(&id.to_string())? == Seq::ZERO => return Ok(result),
+            Some(id) if self.head(&id)? == Seq::ZERO => return Ok(result),
             Some(id) => vec![id],
             None => self.session_ids()?,
         };
         let projector = Projector::new();
         for id in sessions {
             let conn = open_read_only(&self.session_path(&id), &StoreOptions::default())?;
-            let key = id.to_string();
             let tx = snapshot(&conn, self, &projector, id)?;
             let project: Option<String> = tx
                 .query_row(
                     "SELECT project_id FROM projection_sessions WHERE session_id=?1",
-                    [&key],
+                    [SqlText(id)],
                     |r| r.get(0),
                 )
                 .optional()?
@@ -162,7 +161,7 @@ impl ProjectStore {
             }
             let missing: i64 = tx.query_row(
                 "SELECT count(*) FROM archive_pending WHERE session=?1",
-                [&key],
+                [SqlText(id)],
                 |r| r.get(0),
             )?;
             result.incomplete_events += usize::try_from(missing)
@@ -191,10 +190,9 @@ fn snapshot<'a>(
     projector: &Projector,
     session: SessionId,
 ) -> Result<rusqlite::Transaction<'a>, SearchError> {
-    let key = session.to_string();
     for attempt in 0..=8 {
         let tx = conn.unchecked_transaction()?;
-        if index::current(&tx, &key, attempt > 0)? {
+        if index::current(&tx, &session, attempt > 0)? {
             return Ok(tx);
         }
         drop(tx);
@@ -227,8 +225,8 @@ fn query_session(
     )?;
     let rows = stmt.query_map(
         params![
-            session.to_string(),
-            query.scope.map(|s| s.to_string()),
+            SqlText(session),
+            query.scope.map(SqlText),
             phrase,
             i64::try_from(query.limit).unwrap_or(i64::MAX)
         ],

@@ -95,7 +95,7 @@ pub trait ShellEgress: std::fmt::Debug + Send + Sync {
 }
 
 /// Proxy service polled alongside one shell command. It never runs detached.
-pub type ProxyService = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+pub type ProxyService = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// An approved call that must go through the host's single-use sandbox worker.
 /// The command line is appended as one argument, as for an ordinary shell.
@@ -198,14 +198,6 @@ impl ShellTool {
     pub fn with_output_limit(mut self, max_bytes: usize) -> Self {
         self.output_limit = max_bytes;
         self.described()
-    }
-
-    /// Sets how long a command that timed out or was cancelled gets to exit
-    /// after `SIGTERM` before it is killed. Zero kills it at once.
-    #[must_use]
-    pub fn with_kill_grace(mut self, grace: Duration) -> Self {
-        self.kill_grace = grace;
-        self
     }
 
     /// Sets an environment variable for every command, such as `PAGER=cat`.

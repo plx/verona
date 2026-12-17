@@ -10,7 +10,7 @@ use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
-use verona_config::load::Config;
+use verona_config::{load::Config, schema::DECISION};
 use verona_provider::{
     adapter::Credentials,
     http::{HttpClient, HttpConfig, HttpError},
@@ -150,7 +150,7 @@ impl LocalBackend {
     pub fn from_config(config: &Config) -> Result<Option<Self>, LocalError> {
         let host = config.host_settings()?;
         let local = host
-            .section::<DecisionSection<LocalConfig>>("decision")?
+            .section::<DecisionSection<LocalConfig>>(&DECISION)?
             .and_then(|s| s.local);
         local
             .map(|settings| Self::new(settings, HttpClient::new(HttpConfig::default())?))
@@ -245,6 +245,10 @@ impl DecisionBackend for LocalBackend {
     fn name(&self) -> &str {
         &self.name
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: the answer's latency"
+    )]
     async fn answer(
         &self,
         state: &DecisionState,

@@ -54,7 +54,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rusqlite::{Connection, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use verona_model::apply::{AnyEvent, ApplyError, Payload};
@@ -69,7 +69,9 @@ use verona_model::revision::ContextRevision;
 use verona_model::scope::{AttemptClosure, Scope, ScopeAttempt};
 use verona_model::state::{SessionState, SessionStatus};
 
-use crate::journal::{Appended, Journal, JournalError, NewEvent, Seq, StoredEvent, UnixMillis};
+use crate::journal::{
+    Appended, Journal, JournalError, NewEvent, Seq, SqlText, StoredEvent, UnixMillis,
+};
 use crate::schema::StoreOptions;
 
 /// The version of the projection tables and of what the reducer writes into
@@ -219,7 +221,7 @@ pub enum ProjectionError {
     #[error("session {session}, event {seq}: {source}")]
     Event {
         /// The session.
-        session: String,
+        session: SessionId,
         /// The event's sequence number.
         seq: Seq,
         /// What is wrong with it.
@@ -236,7 +238,7 @@ pub enum ProjectionError {
     #[error("session {session}: the reducer refused event {seq}: {source}")]
     Refused {
         /// The session.
-        session: String,
+        session: SessionId,
         /// The refused event's sequence number.
         seq: Seq,
         /// Why the reducer refused it.
@@ -333,12 +335,6 @@ impl Projector {
         self.states().get(session).cloned()
     }
 
-    /// Forgets the cached state of every session. The next append for each
-    /// replays its journal.
-    pub fn clear_cache(&self) {
-        self.states().clear();
-    }
-
     /// Appends model events in their stored form (spec 3.2), as
     /// [`Journal::append_events`] does, and updates the session's
     /// projections in the same transaction.
@@ -364,8 +360,8 @@ impl Projector {
                 .ok_or(JournalError::OutOfRange("sequence number"))?;
             if event.session_id != *session || event.seq != seq {
                 return Err(JournalError::Misstamped {
-                    session: session.to_string(),
-                    id: event.id.to_string(),
+                    session: *session,
+                    id: event.id,
                     expected: format!("{session} #{seq}"),
                     stamped: format!("{} #{}", event.session_id, event.seq),
                 }
@@ -437,10 +433,9 @@ impl Projector {
         session: &SessionId,
         rewrite: bool,
     ) -> Result<Seq, ProjectionError> {
-        let key = session.to_string();
         let mut attempts = 0;
         loop {
-            let head = journal.head(&key)?;
+            let head = journal.head(session)?;
             match self.run(journal, session, head, &[], rewrite) {
                 Ok(appended) => return Ok(appended.head),
                 Err(ProjectionError::Journal(JournalError::HeadMismatch { .. }))
@@ -466,25 +461,20 @@ impl Projector {
         let mut states = self.states();
         let cached = states.get(session);
         let mut committed: Option<SessionState> = None;
-        let result = journal.append_with(
-            &session.to_string(),
-            expected_head,
-            events,
-            &mut |tx, stored| {
-                let state = project(
-                    tx,
-                    session,
-                    expected_head,
-                    cached,
-                    stored,
-                    rewrite,
-                    journal.archive_objects(),
-                )
-                .map_err(|err| JournalError::Within(Box::new(err)))?;
-                committed = Some(state);
-                Ok(())
-            },
-        );
+        let result = journal.append_with(session, expected_head, events, &mut |tx, stored| {
+            let state = project(
+                tx,
+                session,
+                expected_head,
+                cached,
+                stored,
+                rewrite,
+                journal.archive_objects(),
+            )
+            .map_err(|err| JournalError::Within(Box::new(err)))?;
+            committed = Some(state);
+            Ok(())
+        });
         let appended = result.map_err(ProjectionError::from_journal)?;
         if let Some(state) = committed {
             states.insert(*session, state);
@@ -574,37 +564,33 @@ fn project(
     objects: Option<&dyn crate::objects::ObjectStore>,
 ) -> Result<SessionState, ProjectionError> {
     ensure_schema(tx)?;
-    let key = session.to_string();
-    let projected = frontier(tx, &key)?;
+    let projected = frontier(tx, session)?;
 
     let base: Cow<'_, SessionState> = match cached {
         Some(state) if !rewrite && through(state) == previous_head => Cow::Borrowed(state),
         Some(state) if !rewrite && through(state) < previous_head => {
             let mut state = state.clone();
-            let missing = read_events(tx, &key, through(&state), to_sql_seq(previous_head)?)?;
-            apply_events(&mut state, &key, &missing)?;
+            let missing = read_events(tx, session, through(&state), to_sql_seq(previous_head)?)?;
+            apply_events(&mut state, session, &missing)?;
             Cow::Owned(state)
         }
         _ => {
             let mut state = SessionState::default();
-            let all = read_events(tx, &key, Seq::ZERO, to_sql_seq(previous_head)?)?;
-            apply_events(&mut state, &key, &all)?;
+            let all = read_events(tx, session, Seq::ZERO, to_sql_seq(previous_head)?)?;
+            apply_events(&mut state, session, &all)?;
             Cow::Owned(state)
         }
     };
 
     let mut next = base.as_ref().clone();
-    let new_events = stored
-        .iter()
-        .map(|row| decode(&key, row))
-        .collect::<Result<Vec<_>, _>>()?;
-    apply_events(&mut next, &key, &new_events)?;
+    let new_events = stored.iter().map(decode).collect::<Result<Vec<_>, _>>()?;
+    apply_events(&mut next, session, &new_events)?;
 
     if rewrite || projected != previous_head {
-        clear(tx, &key)?;
-        write_changes(tx, &key, &SessionState::default(), &next)?;
+        clear(tx, session)?;
+        write_changes(tx, session, &SessionState::default(), &next)?;
     } else {
-        write_changes(tx, &key, &base, &next)?;
+        write_changes(tx, session, &base, &next)?;
     }
     if let Some(objects) = objects {
         crate::search::index::update(
@@ -621,12 +607,12 @@ fn project(
 }
 
 /// The head a session's projections reflect: [`Seq::ZERO`] if it has none.
-fn frontier(conn: &Connection, session: &str) -> Result<Seq, ProjectionError> {
+fn frontier(conn: &Connection, session: &SessionId) -> Result<Seq, ProjectionError> {
     let seq: Option<i64> = conn
         .prepare_cached(
             "SELECT applied_through_seq FROM projection_sessions WHERE session_id = ?1",
         )?
-        .query_row([session], |row| row.get(0))
+        .query_row([SqlText(session)], |row| row.get(0))
         .optional()?;
     seq.map_or(Ok(Seq::ZERO), |seq| {
         from_sql_seq(seq, "projected sequence number")
@@ -644,7 +630,7 @@ pub fn session_events(
     conn: &Connection,
     session: &SessionId,
 ) -> Result<Vec<AnyEvent>, ProjectionError> {
-    read_events(conn, &session.to_string(), Seq::ZERO, i64::MAX)
+    read_events(conn, session, Seq::ZERO, i64::MAX)
 }
 
 /// Reads only the first journal envelope. Clients can identify the command
@@ -657,14 +643,14 @@ pub fn session_creation(
     conn: &Connection,
     session: &SessionId,
 ) -> Result<Option<AnyEvent>, ProjectionError> {
-    Ok(read_events(conn, &session.to_string(), Seq::ZERO, 1)?.pop())
+    Ok(read_events(conn, session, Seq::ZERO, 1)?.pop())
 }
 
 /// Reads and decodes a session's events in `(after, through]`, from the
 /// journal table in the same database.
 pub(crate) fn read_events(
     conn: &Connection,
-    session: &str,
+    session: &SessionId,
     after: Seq,
     through: i64,
 ) -> Result<Vec<AnyEvent>, ProjectionError> {
@@ -674,7 +660,7 @@ pub(crate) fn read_events(
          WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3
          ORDER BY seq",
     )?;
-    let rows = stmt.query_map((session, to_sql_seq(after)?, through), |row| {
+    let rows = stmt.query_map((SqlText(session), to_sql_seq(after)?, through), |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
@@ -688,7 +674,7 @@ pub(crate) fn read_events(
     for row in rows {
         let (seq, id, kind, schema_version, recorded_at, payload) = row?;
         let stored = StoredEvent {
-            session: session.to_owned(),
+            session: *session,
             seq: from_sql_seq(seq, "stored sequence number")?,
             id,
             kind,
@@ -697,16 +683,16 @@ pub(crate) fn read_events(
             recorded_at: UnixMillis(recorded_at),
             payload,
         };
-        events.push(decode(session, &stored)?);
+        events.push(decode(&stored)?);
     }
     Ok(events)
 }
 
 /// Decodes a stored event through the model's payload enum. Unknown kinds
 /// and newer schema versions stay raw.
-fn decode(session: &str, row: &StoredEvent) -> Result<AnyEvent, ProjectionError> {
+fn decode(row: &StoredEvent) -> Result<AnyEvent, ProjectionError> {
     let event = |source| ProjectionError::Event {
-        session: session.to_owned(),
+        session: row.session,
         seq: row.seq,
         source,
     };
@@ -716,14 +702,14 @@ fn decode(session: &str, row: &StoredEvent) -> Result<AnyEvent, ProjectionError>
 
 fn apply_events(
     state: &mut SessionState,
-    session: &str,
+    session: &SessionId,
     events: &[AnyEvent],
 ) -> Result<(), ProjectionError> {
     for event in events {
         state
             .apply(event)
             .map_err(|source| ProjectionError::Refused {
-                session: session.to_owned(),
+                session: *session,
                 seq: match event {
                     JournalEvent::Known(event) => event.seq,
                     JournalEvent::Raw(raw) => raw.seq,
@@ -735,13 +721,13 @@ fn apply_events(
 }
 
 /// Deletes every projection row of one session.
-fn clear(conn: &Connection, session: &str) -> Result<(), ProjectionError> {
+fn clear(conn: &Connection, session: &SessionId) -> Result<(), ProjectionError> {
     for table in Table::ALL {
         conn.prepare_cached(&format!(
             "DELETE FROM {} WHERE session_id = ?1",
             table.name()
         ))?
-        .execute([session])?;
+        .execute([SqlText(session)])?;
     }
     Ok(())
 }
@@ -750,7 +736,7 @@ fn clear(conn: &Connection, session: &str) -> Result<(), ProjectionError> {
 /// tables hold `old`'s rows.
 fn write_changes(
     conn: &Connection,
-    session: &str,
+    session: &SessionId,
     old: &SessionState,
     new: &SessionState,
 ) -> Result<(), ProjectionError> {
@@ -816,11 +802,11 @@ fn attempts(
 /// row of `old` that `new` lacks.
 fn sync<K, V>(
     conn: &Connection,
-    session: &str,
+    session: &SessionId,
     table: Table,
     old: impl IntoIterator<Item = (K, V)>,
     new: impl IntoIterator<Item = (K, V)>,
-    upsert: fn(&Connection, &str, V) -> Result<(), ProjectionError>,
+    upsert: fn(&Connection, &SessionId, V) -> Result<(), ProjectionError>,
 ) -> Result<(), ProjectionError>
 where
     K: Ord + fmt::Display,
@@ -833,23 +819,23 @@ where
         }
     }
     for key in old.into_keys() {
-        delete(conn, session, table, &key.to_string())?;
+        delete(conn, session, table, key)?;
     }
     Ok(())
 }
 
 fn delete(
     conn: &Connection,
-    session: &str,
+    session: &SessionId,
     table: Table,
-    key: &str,
+    key: impl fmt::Display,
 ) -> Result<(), ProjectionError> {
     conn.prepare_cached(&format!(
         "DELETE FROM {} WHERE session_id = ?1 AND {} = ?2",
         table.name(),
         table.key()
     ))?
-    .execute([session, key])?;
+    .execute((SqlText(session), SqlText(key)))?;
     Ok(())
 }
 
@@ -878,7 +864,7 @@ const fn status_label(status: SessionStatus) -> &'static str {
 
 fn upsert_session(
     conn: &Connection,
-    session: &str,
+    session: &SessionId,
     state: &SessionState,
 ) -> Result<(), ProjectionError> {
     conn.prepare_cached(
@@ -888,7 +874,7 @@ fn upsert_session(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?
     .execute((
-        session,
+        SqlText(session),
         to_sql_seq(through(state))?,
         state.last_recorded_at.map(Timestamp::as_millis),
         text(state.head_revision_id),
@@ -903,7 +889,7 @@ fn upsert_session(
 
 fn upsert_revision(
     conn: &Connection,
-    session: &str,
+    session: &SessionId,
     revision: &ContextRevision,
 ) -> Result<(), ProjectionError> {
     conn.prepare_cached(
@@ -913,7 +899,7 @@ fn upsert_revision(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?
     .execute((
-        session,
+        SqlText(session),
         revision.id.to_string(),
         revision.epoch_id.to_string(),
         text(revision.head),
@@ -925,14 +911,18 @@ fn upsert_revision(
     Ok(())
 }
 
-fn upsert_scope(conn: &Connection, session: &str, scope: &Scope) -> Result<(), ProjectionError> {
+fn upsert_scope(
+    conn: &Connection,
+    session: &SessionId,
+    scope: &Scope,
+) -> Result<(), ProjectionError> {
     conn.prepare_cached(
         "INSERT OR REPLACE INTO projection_scopes
              (session_id, scope_id, revises, defined_by, record)
          VALUES (?1, ?2, ?3, ?4, ?5)",
     )?
     .execute((
-        session,
+        SqlText(session),
         scope.id().to_string(),
         text(scope.revises()),
         scope.defined_by().event_id.to_string(),
@@ -943,7 +933,7 @@ fn upsert_scope(conn: &Connection, session: &str, scope: &Scope) -> Result<(), P
 
 fn upsert_attempt(
     conn: &Connection,
-    session: &str,
+    session: &SessionId,
     (attempt, closure): (&ScopeAttempt, Option<&AttemptClosure>),
 ) -> Result<(), ProjectionError> {
     conn.prepare_cached(
@@ -953,7 +943,7 @@ fn upsert_attempt(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?
     .execute((
-        session,
+        SqlText(session),
         attempt.id.to_string(),
         attempt.scope_id.to_string(),
         text(attempt.parent_attempt_id),
@@ -969,7 +959,7 @@ fn upsert_attempt(
 
 fn upsert_operation(
     conn: &Connection,
-    session: &str,
+    session: &SessionId,
     record: &OperationRecord,
 ) -> Result<(), ProjectionError> {
     conn.prepare_cached(
@@ -979,7 +969,7 @@ fn upsert_operation(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?
     .execute((
-        session,
+        SqlText(session),
         record.id.to_string(),
         record.anchor.to_string(),
         label(&record.state)?,
@@ -993,7 +983,7 @@ fn upsert_operation(
 
 fn upsert_invocation(
     conn: &Connection,
-    session: &str,
+    session: &SessionId,
     record: &InvocationRecord,
 ) -> Result<(), ProjectionError> {
     conn.prepare_cached(
@@ -1003,7 +993,7 @@ fn upsert_invocation(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?
     .execute((
-        session,
+        SqlText(session),
         record.invocation_id().to_string(),
         record.input.context_revision_id.to_string(),
         record.input.epoch_id.to_string(),
@@ -1106,7 +1096,7 @@ impl<'c> Projections<'c> {
                         status, title, project_id, working_directory
                  FROM projection_sessions WHERE session_id = ?1",
             )?
-            .query_row([&key], |row| {
+            .query_row([SqlText(session)], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, Option<i64>>(1)?,
@@ -1157,7 +1147,7 @@ impl<'c> Projections<'c> {
         let max: Option<i64> = self
             .conn
             .prepare_cached("SELECT MAX(seq) FROM events WHERE session_id = ?1")?
-            .query_row([session.to_string()], |row| row.get(0))?;
+            .query_row([SqlText(session)], |row| row.get(0))?;
         max.map_or(Ok(Seq::ZERO), |seq| {
             from_sql_seq(seq, "stored sequence number")
         })
@@ -1237,7 +1227,7 @@ impl<'c> Projections<'c> {
                 "SELECT attempt_id, record, closure FROM projection_attempts
                  WHERE session_id = ?1 AND attempt_id = ?2",
             )?
-            .query_row([session.to_string(), key], attempt_row)
+            .query_row((SqlText(session), key), attempt_row)
             .optional()?;
         row.map(|(key, record, closure)| decode_attempt(&key, &record, closure.as_deref()))
             .transpose()
@@ -1294,10 +1284,10 @@ impl<'c> Projections<'c> {
         ))?;
         let rows = match value {
             Some(value) => stmt
-                .query_map([session.to_string(), value], attempt_row)?
+                .query_map((SqlText(session), value), attempt_row)?
                 .collect::<Result<Vec<_>, _>>()?,
             None => stmt
-                .query_map([session.to_string()], attempt_row)?
+                .query_map([SqlText(session)], attempt_row)?
                 .collect::<Result<Vec<_>, _>>()?,
         };
         rows.iter()
@@ -1410,7 +1400,7 @@ impl<'c> Projections<'c> {
                 table.name(),
                 table.key()
             ))?
-            .query_row([session.to_string(), key.to_owned()], |row| row.get(0))
+            .query_row((SqlText(session), key), |row| row.get(0))
             .optional()?;
         record
             .map(|record| decode_record(table, key, &record))
@@ -1429,8 +1419,9 @@ impl<'c> Projections<'c> {
             key = table.key(),
             table = table.name(),
         ))?;
-        let mut params = vec![session.to_string()];
-        params.extend(values.iter().cloned());
+        let session = SqlText(session);
+        let params = std::iter::once::<&dyn ToSql>(&session)
+            .chain(values.iter().map(|value| -> &dyn ToSql { value }));
         let rows = stmt
             .query_map(rusqlite::params_from_iter(params), |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -2036,11 +2027,10 @@ mod tests {
         journal: &dyn Journal,
         session: &SessionId,
     ) -> Vec<(&'static str, Vec<Vec<SqlValue>>)> {
-        let key = session.to_string();
-        let head = journal.head(&key).expect("head");
+        let head = journal.head(session).expect("head");
         let mut out = Vec::new();
         journal
-            .append_with(&key, head, &[], &mut |tx, _| {
+            .append_with(session, head, &[], &mut |tx, _| {
                 out = dump(tx);
                 Ok(())
             })
@@ -2227,9 +2217,9 @@ mod tests {
             .append_events(&journal, &b.session, head, &[bogus])
             .expect_err("refused");
         assert!(
-            matches!(err, ProjectionError::Refused { seq, .. } if seq == head.next().expect("fits"))
+            matches!(err, ProjectionError::Refused { session, seq, .. } if session == b.session && seq == head.next().expect("fits"))
         );
-        assert_eq!(journal.head(&b.session.to_string()).expect("head"), head);
+        assert_eq!(journal.head(&b.session).expect("head"), head);
         assert_eq!(dump(&conn), before);
         assert_eq!(projector.cached_state(&b.session), Some(b.state.clone()));
 
@@ -2365,9 +2355,7 @@ mod tests {
             .expect("append");
         let writer = Connection::open(dir.db()).expect("conn");
         let before = dump(&writer);
-        let events_before = journal
-            .read(&b.session.to_string(), Seq::ZERO)
-            .expect("read");
+        let events_before = journal.read(&b.session, Seq::ZERO).expect("read");
 
         // A read-only, query-only connection: any write would fail. No
         // projector, reducer, or journal object is involved in reading.
@@ -2399,9 +2387,7 @@ mod tests {
 
         assert_eq!(dump(&writer), before);
         assert_eq!(
-            journal
-                .read(&b.session.to_string(), Seq::ZERO)
-                .expect("read"),
+            journal.read(&b.session, Seq::ZERO).expect("read"),
             events_before
         );
         assert_eq!(

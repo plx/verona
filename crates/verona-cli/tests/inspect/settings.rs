@@ -158,7 +158,7 @@ fn a_cleared_pin_stays_visible_at_its_event_and_the_catalog_stays_fixed() {
     )
     .unwrap()
     .into_session();
-    let catalog = writer.settings().unwrap().catalog_ref.unwrap();
+    let catalog = writer.settings().unwrap().catalog_ref().unwrap();
     writer
         .set_control(Control::ModelOverride {
             role: "main".into(),
@@ -184,7 +184,7 @@ fn a_cleared_pin_stays_visible_at_its_event_and_the_catalog_stays_fixed() {
     layer(&mut writer, missing, SourceRef::Object { object: missing });
     let failed = f.run(&["settings"]);
     assert!(!failed.status.success());
-    assert_eq!(failed.stdout, [] as [u8; 0]);
+    assert_eq!(failed.stdout, b"");
     assert!(String::from_utf8_lossy(&failed.stderr).contains("cannot read recorded settings"));
     assert_eq!(f.json(&["settings", "--through", &selected]), old);
 }
@@ -212,8 +212,8 @@ fn bad_later_values_cannot_break_an_earlier_read_or_disclose_decoder_input() {
     ] {
         let out = f.run(args);
         assert!(!out.status.success());
-        assert_eq!(out.stdout, [] as [u8; 0]);
-        assert_ne!(out.stderr, [] as [u8; 0]);
+        assert_eq!(out.stdout, b"");
+        assert_ne!(out.stderr, b"");
         assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_"));
     }
     assert_eq!(f.json(&["settings", "--through", &first]), before);
