@@ -9,7 +9,7 @@ use verona_model::id::Seq;
 use verona_model::invocation::DispatchStatus;
 use verona_model::refs::Timestamp;
 use verona_protocol::command::Control;
-use verona_provider::adapter::{AdapterInfo, Credentials};
+use verona_provider::adapter::Credentials;
 use verona_provider::error::ErrorDetail;
 use verona_store::journal::SqliteJournal;
 use verona_store::objects::MemoryObjectStore;

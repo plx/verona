@@ -321,7 +321,7 @@ mod tests {
         event::EventKind,
         id::{IdGen, ObjectRef, SequentialIdGen, SystemIdGen},
         refs::Timestamp,
-        session::{ProjectBasis, SealReason, SessionSealed},
+        session::ProjectBasis,
     };
     use verona_types::time::ManualClock;
 
