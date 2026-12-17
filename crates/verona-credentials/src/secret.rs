@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn containing_struct_debug_stays_redacted() {
         #[derive(Debug)]
-        #[allow(dead_code, reason = "only the derived Debug reads the field")]
+        #[expect(dead_code, reason = "only the derived Debug reads the field")]
         struct Holder {
             key: ApiKey,
         }

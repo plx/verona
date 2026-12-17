@@ -58,6 +58,10 @@ impl MontyRuntime {
     /// # Errors
     /// Returns a script configuration error for a missing, relative or
     /// incompatible worker.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#751 runs the version probe through the shared process-tree primitive"
+    )]
     pub fn new(executable: impl AsRef<Path>, key: [u8; 32]) -> Result<Self> {
         let path = executable.as_ref();
         if !path.is_absolute() {
