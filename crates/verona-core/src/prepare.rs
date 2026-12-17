@@ -50,7 +50,7 @@
 //! (spec 4.5). Those omissions are recorded in
 //! [`InvocationInput::omitted_bound_content`].
 //!
-//! [`RequestSourceRef`]: verona_provider::request::SourceRef
+//! [`RequestSourceRef`]: verona_provider::request::RequestSourceRef
 //! [`Provenance::Copy`]: verona_provider::request::Provenance::Copy
 
 use std::cell::RefCell;
