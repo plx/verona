@@ -206,6 +206,7 @@ impl RawModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::rate;
 
     #[test]
     fn bundled_snapshot_parses_with_its_date() {
@@ -251,10 +252,10 @@ mod tests {
         assert_eq!(
             opus.pricing,
             Some(Pricing {
-                input: 4.0,
-                output: 20.0,
-                cache_read: Some(0.2),
-                cache_write: Some(5.0),
+                input: rate(4.0),
+                output: rate(20.0),
+                cache_read: Some(rate(0.2)),
+                cache_write: Some(rate(5.0)),
             })
         );
         assert_eq!(opus.release_date.as_deref(), Some("2026-09-22"));
@@ -278,9 +279,9 @@ mod tests {
         assert_eq!(
             carbon.pricing,
             Some(Pricing {
-                input: 4.0,
-                output: 20.0,
-                cache_read: Some(0.2),
+                input: rate(4.0),
+                output: rate(20.0),
+                cache_read: Some(rate(0.2)),
                 cache_write: None,
             })
         );

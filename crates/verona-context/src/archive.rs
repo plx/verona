@@ -185,8 +185,8 @@ impl Tool for Load {
 
     async fn call(&self, ctx: &ToolContext, args: Value) -> Result<ToolResult, ToolError> {
         ctx.check_cancelled()?;
-        let args = load_args(args)?;
         let archive = self.0.clone();
+        let args = load_args(args)?;
         tokio::task::spawn_blocking(move || {
             let page = archive
                 .store
