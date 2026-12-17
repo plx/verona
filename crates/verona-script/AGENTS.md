@@ -1,0 +1,54 @@
+# Agent notes: verona-script
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns the runtime contract (`Runtime`, `Suspension`, `Limits`,
+  `Snapshot` in `crates/verona-script/src/lib.rs`), the Monty backend
+  (`crates/verona-script/src/monty/`, feature `monty`), typed stubs
+  (`ToolStubs`) and the `run_script` and `script_tools` definitions.
+- A runtime only describes host calls and holds no tool handles. The
+  engine looks up, authorizes, journals and runs each call (`with_scripts`
+  and `script_target`, `crates/verona-core/src/scheduler/scripts.rs`).
+- The workspace dependency turns default features off: a workspace crate
+  that needs Monty names `features = ["monty"]`.
+
+## Rules
+
+- Limits only shrink: `Limits::limited_by` and `Runtime::restore` never
+  widen a saved allowance, and Verona counts host calls itself.
+- A change to the snapshot layout or MAC inputs
+  (`crates/verona-script/src/monty/snapshot.rs`) bumps the `+verona.N`
+  suffix in `version`, so older bytes are refused, not misread.
+- `MontyRuntime.key` is MAC key material: never log, serialize or copy it
+  into a type that derives `Debug`. Today it is a `[u8; 32]` in a `Clone`
+  struct, hidden only by a hand-written `Debug` (#755).
+- `ToolStubs::from_registry` hashes origin, local name, definition and
+  declaration, and epochs freeze the result. A PR that changes any of them
+  or the output of `render::declaration` says so.
+- `Runtime` methods block; call them on a blocking thread, as `advance`
+  (`crates/verona-script/src/tools.rs`) does.
+- Every child process has a deadline. Today `MontyRuntime::new` runs the
+  worker's `--version` with `std::process::Command` and no timeout (#751).
+
+## Types
+
+- A tool's qualified, local and Python function names are all strings until
+  #767; `check_call` takes the qualified one. `ToolStubs::fingerprint` is a
+  hex `String` until #761, and `RUN` and `BROWSE` are `&str` constants until
+  #765.
+
+## Tests
+
+- `crates/verona-script/tests/runtime.rs` checks the contract offline.
+  `crates/verona-script/tests/monty.rs` needs feature `monty`, and its
+  ignored tests a worker in `VERONA_TEST_MONTY`. Unit tests sit in `src/`.
+- `cargo test -p verona-script`
+- `cargo clippy -p verona-script --all-targets -- -D warnings`
+- After a change to `crates/verona-script/src/monty/` or the engine's
+  script path, run `python3 crates/verona-script/tests/worker/check.py`.
+  CI's test job runs it; `just ci` does not.
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
+[README.md](README.md).

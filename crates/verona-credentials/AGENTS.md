@@ -1,0 +1,50 @@
+# Agent notes: verona-credentials
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns key resolution (`CredentialResolver`), the credential variable
+  names (`DEFAULT_ENV_VARS`), the credential store and keychain, OAuth
+  grants, and `SecretEnvironment`. Other crates get keys from it.
+- Depends only on `verona-config`, and `verona-exec` depends on it, so it
+  cannot call `verona-exec`. Today `run_helper`
+  (`crates/verona-credentials/src/resolve.rs`) kills helpers by hand and
+  builds only on Unix (#751).
+- The home directory is `verona-config`'s. Today `expand_home` reads `HOME`
+  itself (#752).
+- One secret scrubber. Today `Redactor` and `redact`
+  (`crates/verona-credentials/src/secret.rs`) have no caller, and
+  production scrubs with `verona-telemetry`'s `SecretList` (#755).
+
+## Rules
+
+- Never format a secret or copy it into a `String`. Errors and `KeySource`
+  name where a key came from, never the key or a keyring payload. Today
+  the OAuth `Record` holds tokens as `String`, and callers copy keys into
+  the provider `Secret` (#755).
+- Every public operation can block: async callers use `spawn_blocking`.
+  `OAuthAccount::access_token` refreshes on a scoped thread, so a call on
+  a runtime worker blocks that worker instead of panicking.
+- Stored names (keychain service, `backend` markers, `key.<hex>`, vault
+  names, the OAuth `Record` JSON) never change, or stored keys are lost.
+- A keyring error keeps its kind. Today every kind but "no entry" becomes
+  `StoreError::Keychain`, and a failed probe picks the file backend (#791).
+- Test helpers (`CredentialStore::simulated`, the memory keychain) stay
+  behind `cfg(any(test, feature = "test-support"))`.
+- Read the time from an injected clock. Today `now` in
+  `crates/verona-credentials/src/oauth.rs` reads `SystemTime` (#762).
+
+## Types
+
+- Secrets are `ApiKey` until #755. Provider keys are `&str` until #759,
+  credential names until #775, and variable names `String` until #769.
+
+## Tests
+
+- Unit tests sit in `src/`, with `wiremock` OAuth servers; there is no
+  `tests/` directory.
+- `cargo test -p verona-credentials`
+- `cargo clippy -p verona-credentials --all-targets -- -D warnings`
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

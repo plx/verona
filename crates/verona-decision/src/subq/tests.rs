@@ -420,7 +420,7 @@ async fn retries_transient_errors_only_within_the_call_budget() {
     assert_eq!(last.request_id.as_deref(), Some("try-2"));
     assert!(obs.result.is_ok());
     assert!(obs.elapsed >= Duration::from_millis(5));
-    assert!((obs.usage.unwrap().estimated_normal_usd() - 0.000_001).abs() < 1e-12);
+    assert!((obs.usage.unwrap().estimated_normal_usd().get() - 0.000_001).abs() < 1e-12);
 
     let other = mock_server().await;
     backend.endpoint = format!("{}/v1/systemone", other.uri());
@@ -544,6 +544,15 @@ proptest! {
         let answer = wire::decode(&body, &[question], &mut obs, "local-only").unwrap().answers.remove(0);
         prop_assert!((answer.probability("yes").unwrap() - value).abs() < 1e-12);
         prop_assert!((answer.probability("no").unwrap() + value - 1.0).abs() < 1e-12);
+    }
+
+    // Evaluation ledgers store this estimate, so it keeps the arithmetic,
+    // and therefore the bits, it had as a bare `f64`.
+    #[test]
+    fn the_reference_estimate_keeps_its_bits(input_tokens in any::<u32>()) {
+        let usage = SubqUsage { input_tokens, output_tokens: 0 };
+        let before = f64::from(input_tokens) * 0.04 / 1_000_000.0;
+        prop_assert_eq!(usage.estimated_normal_usd().get().to_bits(), before.to_bits());
     }
 }
 

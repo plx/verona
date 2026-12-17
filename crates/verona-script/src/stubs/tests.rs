@@ -78,7 +78,12 @@ fn browse_one_source_and_resolve_qualified_names_from_the_frozen_registry() {
             .unwrap();
     }
     let tree = ToolStubs::from_registry(&registry).unwrap();
-    registry.remove_origin(&mcp);
+    // The tree is a snapshot: removing the server's tools afterwards leaves it whole.
+    for (origin, name) in &sources {
+        if *origin == mcp {
+            assert!(registry.unregister(&origin.qualify(name)).is_some());
+        }
+    }
     assert_eq!(
         tree.origins().cloned().collect::<Vec<_>>(),
         [ToolOrigin::Builtin, extension, mcp.clone()]

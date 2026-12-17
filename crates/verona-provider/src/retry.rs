@@ -190,12 +190,6 @@ impl Attempt {
         self.number
     }
 
-    /// The run's output gate.
-    #[must_use]
-    pub fn output_gate(&self) -> &OutputGate {
-        &self.gate
-    }
-
     /// Records that output has reached the caller, which stops further
     /// retries unless [`RetryPolicy::retry_after_output`] is set.
     pub fn mark_output_delivered(&self) {

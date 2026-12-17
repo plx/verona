@@ -45,14 +45,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, SessionId};
 
+use crate::event::ApprovalId;
 use crate::event::model_schema::{OperationIdSchema, SessionIdSchema};
-use crate::event::{ApprovalId, string_id};
 
-string_id!(
+verona_types::string_id! {
     /// A client-chosen id for one command, unique among that client's
     /// commands. Any string will do; a UUID is a good choice.
-    CommandId
-);
+    #[cfg_attr(test, derive(ts_rs::TS))]
+    #[derive(JsonSchema)]
+    pub struct CommandId(String);
+}
 
 /// One command from a client.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -248,6 +250,16 @@ pub enum InputPart {
     Attachment {
         /// The user's reference, for example `src/lib.rs#L2-L7`.
         reference: String,
+    },
+    /// A file or directory named by a literal path. It resolves in the session
+    /// environment like a plain path mention in an `attachment` reference, but
+    /// is never read as mention syntax, so `#L12`, a leading `@` and `://` are
+    /// part of the name.
+    AttachmentPath {
+        /// The path, for example `/work/notes#L12`. A relative path is
+        /// resolved against the environment's primary root, normally the
+        /// project directory.
+        path: String,
     },
     /// An image.
     Image {
@@ -452,6 +464,9 @@ mod tests {
                         },
                         InputPart::Attachment {
                             reference: "image.png".into(),
+                        },
+                        InputPart::AttachmentPath {
+                            path: "/work/notes#L12".into(),
                         },
                     ],
                 },

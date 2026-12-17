@@ -200,14 +200,6 @@ impl ShellTool {
         self.described()
     }
 
-    /// Sets how long a command that timed out or was cancelled gets to exit
-    /// after `SIGTERM` before it is killed. Zero kills it at once.
-    #[must_use]
-    pub fn with_kill_grace(mut self, grace: Duration) -> Self {
-        self.kill_grace = grace;
-        self
-    }
-
     /// Sets an environment variable for every command, such as `PAGER=cat`.
     #[must_use]
     pub fn with_env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {

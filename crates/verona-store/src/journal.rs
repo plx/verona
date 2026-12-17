@@ -29,7 +29,8 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
+use rusqlite::types::ToSqlOutput;
+use rusqlite::{Connection, ErrorCode, ToSql, Transaction, TransactionBehavior};
 use verona_model::event::{self as model, EventColumns, EventKind, RawEvent, StoredFormError};
 use verona_model::id::{EventId, SessionId};
 use verona_model::refs::Timestamp;
@@ -77,9 +78,9 @@ impl From<SystemTime> for UnixMillis {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewEvent {
     /// The event's ID, unique within its session.
-    pub id: String,
+    pub id: EventId,
     /// The event kind, such as `scope.enter`.
-    pub kind: String,
+    pub kind: EventKind,
     /// The version of the payload's schema for this kind.
     pub schema_version: u32,
     /// When the harness recorded the event.
@@ -89,15 +90,19 @@ pub struct NewEvent {
 }
 
 /// An event as the journal holds it.
+///
+/// The session is the one the journal was asked for. The ID and kind are
+/// the row's text, as stored: [`StoredEvent::columns`] parses them, and
+/// reports a row whose ID does not parse as corrupt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredEvent {
     /// The session the event belongs to.
-    pub session: String,
+    pub session: SessionId,
     /// The event's position in its session.
     pub seq: Seq,
-    /// The event's ID, unique within its session.
+    /// The event's ID, unique within its session, as the row holds it.
     pub id: String,
-    /// The event kind.
+    /// The event kind, as the row holds it.
     pub kind: String,
     /// The version of the payload's schema for this kind.
     pub schema_version: u32,
@@ -114,8 +119,8 @@ impl NewEvent {
     #[must_use]
     pub fn from_stored(row: &model::StoredEvent) -> Self {
         Self {
-            id: row.columns.id.to_string(),
-            kind: row.columns.kind.as_str().to_owned(),
+            id: row.columns.id,
+            kind: row.columns.kind.clone(),
             schema_version: row.columns.schema_version,
             recorded_at: UnixMillis(row.columns.recorded_at.as_millis()),
             payload: row.bytes.clone(),
@@ -126,20 +131,14 @@ impl NewEvent {
 impl StoredEvent {
     /// The row's index columns, in the model's types.
     ///
+    /// The session is already typed: it is the one the row was read for.
+    ///
     /// # Errors
     ///
-    /// Returns [`StoredFormError::ColumnMismatch`] if the session or event
-    /// column is not a valid ID. No stored event can hold such an ID, so the
-    /// row is corrupt.
+    /// Returns [`StoredFormError::ColumnMismatch`] if the event ID column is
+    /// not a valid ID. No stored event can hold such an ID, so the row is
+    /// corrupt.
     pub fn columns(&self) -> Result<EventColumns, StoredFormError> {
-        let session_id: SessionId =
-            self.session
-                .parse()
-                .map_err(|_| StoredFormError::ColumnMismatch {
-                    column: model::EventColumn::SessionId,
-                    in_column: self.session.clone(),
-                    in_event: String::from("a valid session ID"),
-                })?;
         let id: EventId = self
             .id
             .parse()
@@ -149,7 +148,7 @@ impl StoredEvent {
                 in_event: String::from("a valid event ID"),
             })?;
         Ok(EventColumns {
-            session_id,
+            session_id: self.session,
             seq: self.seq,
             id,
             kind: EventKind::parse(&self.kind),
@@ -202,7 +201,7 @@ pub enum JournalError {
     #[error("session {session}: expected head {expected}, but the head is {actual}")]
     HeadMismatch {
         /// The session.
-        session: String,
+        session: SessionId,
         /// The head the writer expected.
         expected: Seq,
         /// The session's head when the append started.
@@ -214,15 +213,10 @@ pub enum JournalError {
     #[error("session {session}: event ID {id} is already in the journal")]
     DuplicateEventId {
         /// The session.
-        session: String,
+        session: SessionId,
         /// The repeated event ID.
-        id: String,
+        id: EventId,
     },
-
-    /// The session string does not name a session this journal can hold.
-    /// A per-session layout needs a valid session ID to name the file.
-    #[error("{0:?} is not a valid session ID")]
-    InvalidSession(String),
 
     /// A sequence number or schema version does not fit the journal's
     /// storage, or a stored value is outside its range.
@@ -238,9 +232,9 @@ pub enum JournalError {
     )]
     Misstamped {
         /// The session appended to.
-        session: String,
+        session: SessionId,
         /// The event's ID.
-        id: String,
+        id: EventId,
         /// What the append would record, as `<session> #<seq>`.
         expected: String,
         /// What the event says, as `<session> #<seq>`.
@@ -256,7 +250,7 @@ pub enum JournalError {
     #[error("session {session}, event {seq}: {source}")]
     CorruptRow {
         /// The session.
-        session: String,
+        session: SessionId,
         /// The row's sequence number.
         seq: Seq,
         /// What is wrong with the row.
@@ -294,7 +288,7 @@ pub trait Journal: Send + Sync {
     /// # Errors
     ///
     /// Returns [`JournalError`] if the journal cannot be read.
-    fn head(&self, session: &str) -> Result<Seq, JournalError>;
+    fn head(&self, session: &SessionId) -> Result<Seq, JournalError>;
 
     /// The session's events after `after`, in sequence order.
     ///
@@ -304,7 +298,7 @@ pub trait Journal: Send + Sync {
     /// # Errors
     ///
     /// Returns [`JournalError`] if the journal cannot be read.
-    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError>;
+    fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError>;
 
     /// Appends `events` to the session in one transaction, if its head is
     /// still `expected_head`.
@@ -316,7 +310,7 @@ pub trait Journal: Send + Sync {
     /// case, and on any other error, nothing is appended.
     fn append(
         &self,
-        session: &str,
+        session: &SessionId,
         expected_head: Seq,
         events: &[NewEvent],
     ) -> Result<Appended, JournalError> {
@@ -333,7 +327,7 @@ pub trait Journal: Send + Sync {
     /// case nothing is appended and nothing `within` did is kept.
     fn append_with(
         &self,
-        session: &str,
+        session: &SessionId,
         expected_head: Seq,
         events: &[NewEvent],
         within: &mut WithinAppend<'_>,
@@ -357,7 +351,6 @@ pub trait Journal: Send + Sync {
         expected_head: Seq,
         events: &[RawEvent],
     ) -> Result<Appended, JournalError> {
-        let key = session.to_string();
         let mut seq = expected_head;
         let mut rows = Vec::with_capacity(events.len());
         for event in events {
@@ -366,8 +359,8 @@ pub trait Journal: Send + Sync {
                 .ok_or(JournalError::OutOfRange("sequence number"))?;
             if event.session_id != *session || event.seq != seq {
                 return Err(JournalError::Misstamped {
-                    session: key,
-                    id: event.id.to_string(),
+                    session: *session,
+                    id: event.id,
                     expected: format!("{session} #{seq}"),
                     stamped: format!("{} #{}", event.session_id, event.seq),
                 });
@@ -375,7 +368,7 @@ pub trait Journal: Send + Sync {
             let row = event.to_stored().map_err(JournalError::Encode)?;
             rows.push(NewEvent::from_stored(&row));
         }
-        self.append(&key, expected_head, &rows)
+        self.append(session, expected_head, &rows)
     }
 
     /// The session's events after `after`, in sequence order, read as model
@@ -387,7 +380,7 @@ pub trait Journal: Send + Sync {
     /// event or a column disagrees with it, and otherwise as for
     /// [`Journal::read`].
     fn read_events(&self, session: &SessionId, after: Seq) -> Result<Vec<RawEvent>, JournalError> {
-        decode_rows(self.read(&session.to_string(), after)?)
+        decode_rows(self.read(session, after)?)
     }
 
     /// Reads the stored envelopes in `(after, through]` (spec 16, #661).
@@ -403,7 +396,7 @@ pub trait Journal: Send + Sync {
         after: Seq,
         through: Seq,
     ) -> Result<Vec<RawEvent>, JournalError> {
-        let rows = self.read(&session.to_string(), after)?;
+        let rows = self.read(session, after)?;
         decode_rows(rows.into_iter().take_while(|row| row.seq <= through))
     }
 }
@@ -412,7 +405,7 @@ fn decode_rows(rows: impl IntoIterator<Item = StoredEvent>) -> Result<Vec<RawEve
     rows.into_iter()
         .map(|row| {
             row.to_raw().map_err(|source| JournalError::CorruptRow {
-                session: row.session.clone(),
+                session: row.session,
                 seq: row.seq,
                 source,
             })
@@ -479,20 +472,6 @@ impl SqliteJournal {
         )?))
     }
 
-    /// Wraps an existing connection, preparing it with [`schema::prepare`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`JournalError::Schema`] if the database cannot be configured
-    /// or migrated.
-    pub fn from_connection(
-        mut conn: Connection,
-        options: &StoreOptions,
-    ) -> Result<Self, JournalError> {
-        schema::prepare(&mut conn, options)?;
-        Ok(Self::from_prepared(conn))
-    }
-
     fn from_prepared(conn: Connection) -> Self {
         Self {
             conn: Mutex::new(conn),
@@ -508,7 +487,7 @@ impl SqliteJournal {
 
     fn read_rows(
         &self,
-        session: &str,
+        session: &SessionId,
         after: Seq,
         through: i64,
     ) -> Result<Vec<StoredEvent>, JournalError> {
@@ -519,7 +498,7 @@ impl SqliteJournal {
              WHERE session_id = ?1 AND seq > ?2 AND seq <= ?3
              ORDER BY seq",
         )?;
-        let rows = stmt.query_map((session, to_sql_seq(after)?, through), |row| {
+        let rows = stmt.query_map((SqlText(session), to_sql_seq(after)?, through), |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -532,7 +511,7 @@ impl SqliteJournal {
         rows.map(|row| {
             let (seq, id, kind, schema_version, recorded_at, payload) = row?;
             Ok(StoredEvent {
-                session: session.to_owned(),
+                session: *session,
                 seq: from_sql_seq(seq)?,
                 id,
                 kind,
@@ -547,11 +526,11 @@ impl SqliteJournal {
 }
 
 impl Journal for SqliteJournal {
-    fn head(&self, session: &str) -> Result<Seq, JournalError> {
+    fn head(&self, session: &SessionId) -> Result<Seq, JournalError> {
         head_of(&self.conn(), session)
     }
 
-    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+    fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
         self.read_rows(session, after, i64::MAX)
     }
 
@@ -562,12 +541,12 @@ impl Journal for SqliteJournal {
         through: Seq,
     ) -> Result<Vec<RawEvent>, JournalError> {
         let end = i64::try_from(through.get()).unwrap_or(i64::MAX);
-        decode_rows(self.read_rows(&session.to_string(), after, end)?)
+        decode_rows(self.read_rows(session, after, end)?)
     }
 
     fn append_with(
         &self,
-        session: &str,
+        session: &SessionId,
         expected_head: Seq,
         events: &[NewEvent],
         within: &mut WithinAppend<'_>,
@@ -582,7 +561,7 @@ impl Journal for SqliteJournal {
         let actual = head_of(&tx, session)?;
         if actual != expected_head {
             return Err(JournalError::HeadMismatch {
-                session: session.to_owned(),
+                session: *session,
                 expected: expected_head,
                 actual,
             });
@@ -601,10 +580,10 @@ impl Journal for SqliteJournal {
                     .next()
                     .ok_or(JournalError::OutOfRange("sequence number"))?;
                 let inserted = insert.execute((
-                    session,
+                    SqlText(session),
                     to_sql_seq(head)?,
-                    &event.id,
-                    &event.kind,
+                    SqlText(&event.id),
+                    event.kind.as_str(),
                     i64::from(event.schema_version),
                     event.recorded_at.0,
                     &event.payload,
@@ -615,17 +594,17 @@ impl Journal for SqliteJournal {
                         // The head check rules out a clash on (session, seq),
                         // so the clash is on the event ID.
                         return Err(JournalError::DuplicateEventId {
-                            session: session.to_owned(),
-                            id: event.id.clone(),
+                            session: *session,
+                            id: event.id,
                         });
                     }
                     Err(err) => return Err(err.into()),
                 }
                 stored.push(StoredEvent {
-                    session: session.to_owned(),
+                    session: *session,
                     seq: head,
-                    id: event.id.clone(),
-                    kind: event.kind.clone(),
+                    id: event.id.to_string(),
+                    kind: event.kind.as_str().to_owned(),
                     schema_version: event.schema_version,
                     recorded_at: event.recorded_at,
                     payload: event.payload.clone(),
@@ -643,10 +622,10 @@ impl Journal for SqliteJournal {
 }
 
 /// The session's head as seen by `conn`.
-fn head_of(conn: &Connection, session: &str) -> Result<Seq, JournalError> {
+fn head_of(conn: &Connection, session: &SessionId) -> Result<Seq, JournalError> {
     let max: Option<i64> = conn
         .prepare_cached("SELECT MAX(seq) FROM events WHERE session_id = ?1")?
-        .query_row([session], |row| row.get(0))?;
+        .query_row([SqlText(session)], |row| row.get(0))?;
     max.map_or(Ok(Seq::ZERO), from_sql_seq)
 }
 
@@ -662,6 +641,21 @@ fn from_sql_seq(value: i64) -> Result<Seq, JournalError> {
 
 fn is_constraint_violation(err: &rusqlite::Error) -> bool {
     err.sqlite_error_code() == Some(ErrorCode::ConstraintViolation)
+}
+
+/// Binds a value to SQL as its `Display` text.
+///
+/// The store keeps the model's IDs, such as a [`SessionId`] or an
+/// [`EventId`], in `TEXT` columns, in the form they print as. The orphan rule
+/// keeps this crate from implementing [`ToSql`] for those types, so every
+/// bind of one goes through this wrapper, and the form is chosen here alone.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SqlText<T>(pub(crate) T);
+
+impl<T: fmt::Display> ToSql for SqlText<T> {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        Ok(ToSqlOutput::from(self.0.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -701,32 +695,48 @@ mod tests {
         }
     }
 
-    fn event(id: &str) -> NewEvent {
+    /// The test session numbered `n`.
+    fn session(n: u64) -> SessionId {
+        format!("ses_{n:032x}").parse().expect("session ID")
+    }
+
+    /// The test event ID numbered `n`.
+    fn evt(n: u64) -> EventId {
+        format!("evt_{n:032x}").parse().expect("event ID")
+    }
+
+    /// An event whose ID is `evt(n)` and whose payload is that ID's text.
+    fn event(n: u64) -> NewEvent {
         NewEvent {
-            id: id.to_owned(),
-            kind: "test.event".to_owned(),
+            id: evt(n),
+            kind: EventKind::parse("test.event"),
             schema_version: 1,
             recorded_at: UnixMillis(1_765_000_000_000),
-            payload: id.as_bytes().to_vec(),
+            payload: evt(n).to_string().into_bytes(),
         }
     }
 
-    fn ids(events: &[StoredEvent]) -> Vec<&str> {
-        events.iter().map(|event| event.id.as_str()).collect()
+    fn ids(events: &[StoredEvent]) -> Vec<EventId> {
+        events
+            .iter()
+            .map(|event| event.id.parse().expect("stored event ID"))
+            .collect()
     }
 
     #[test]
     fn empty_session_has_zero_head_and_no_events() {
         let journal = SqliteJournal::open_in_memory().expect("open");
-        assert_eq!(journal.head("s").expect("head"), Seq::ZERO);
-        assert_eq!(journal.read("s", Seq::ZERO).expect("read"), Vec::new());
+        let s = session(1);
+        assert_eq!(journal.head(&s).expect("head"), Seq::ZERO);
+        assert_eq!(journal.read(&s, Seq::ZERO).expect("read"), Vec::new());
     }
 
     #[test]
     fn append_assigns_consecutive_seqs_and_reads_in_order() {
         let journal = SqliteJournal::open_in_memory().expect("open");
+        let s = session(1);
         let first = journal
-            .append("s", Seq::ZERO, &[event("a"), event("b")])
+            .append(&s, Seq::ZERO, &[event(1), event(2)])
             .expect("first append");
         assert_eq!(
             first,
@@ -736,83 +746,109 @@ mod tests {
             }
         );
         let second = journal
-            .append("s", Seq::new(2), &[event("c")])
+            .append(&s, Seq::new(2), &[event(3)])
             .expect("second append");
         assert_eq!(second.head, Seq::new(3));
-        assert_eq!(journal.head("s").expect("head"), Seq::new(3));
+        assert_eq!(journal.head(&s).expect("head"), Seq::new(3));
 
-        let all = journal.read("s", Seq::ZERO).expect("read");
-        assert_eq!(ids(&all), ["a", "b", "c"]);
+        let all = journal.read(&s, Seq::ZERO).expect("read");
+        assert_eq!(ids(&all), [evt(1), evt(2), evt(3)]);
         let seqs: Vec<u64> = all.iter().map(|event| event.seq.get()).collect();
         assert_eq!(seqs, [1, 2, 3]);
         assert_eq!(
             all[0],
             StoredEvent {
-                session: "s".to_owned(),
+                session: s,
                 seq: Seq::new(1),
-                id: "a".to_owned(),
+                id: "evt_00000000000000000000000000000001".to_owned(),
                 kind: "test.event".to_owned(),
                 schema_version: 1,
                 recorded_at: UnixMillis(1_765_000_000_000),
-                payload: b"a".to_vec(),
+                payload: b"evt_00000000000000000000000000000001".to_vec(),
             }
         );
 
-        let tail = journal.read("s", Seq::new(1)).expect("read tail");
-        assert_eq!(ids(&tail), ["b", "c"]);
+        let tail = journal.read(&s, Seq::new(1)).expect("read tail");
+        assert_eq!(ids(&tail), [evt(2), evt(3)]);
         assert_eq!(
-            journal.read("s", Seq::new(3)).expect("read past head"),
+            journal.read(&s, Seq::new(3)).expect("read past head"),
             Vec::new()
+        );
+    }
+
+    #[test]
+    fn ids_are_stored_as_their_text() {
+        let journal = SqliteJournal::open_in_memory().expect("open");
+        let s = session(1);
+        journal.append(&s, Seq::ZERO, &[event(1)]).expect("append");
+        let row: (String, String, String) = journal
+            .conn()
+            .query_row("SELECT session_id, event_id, kind FROM events", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .expect("row");
+        assert_eq!(
+            row,
+            (
+                "ses_00000000000000000000000000000001".to_owned(),
+                "evt_00000000000000000000000000000001".to_owned(),
+                "test.event".to_owned(),
+            )
         );
     }
 
     #[test]
     fn sessions_are_independent() {
         let journal = SqliteJournal::open_in_memory().expect("open");
-        journal.append("s1", Seq::ZERO, &[event("a")]).expect("s1");
-        journal.append("s2", Seq::ZERO, &[event("a")]).expect("s2");
+        let (s1, s2) = (session(1), session(2));
+        journal.append(&s1, Seq::ZERO, &[event(1)]).expect("s1");
+        journal.append(&s2, Seq::ZERO, &[event(1)]).expect("s2");
         journal
-            .append("s2", Seq::new(1), &[event("b")])
+            .append(&s2, Seq::new(1), &[event(2)])
             .expect("s2 again");
-        assert_eq!(journal.head("s1").expect("head"), Seq::new(1));
-        assert_eq!(journal.head("s2").expect("head"), Seq::new(2));
-        assert_eq!(ids(&journal.read("s1", Seq::ZERO).expect("read")), ["a"]);
+        assert_eq!(journal.head(&s1).expect("head"), Seq::new(1));
+        assert_eq!(journal.head(&s2).expect("head"), Seq::new(2));
+        assert_eq!(ids(&journal.read(&s1, Seq::ZERO).expect("read")), [evt(1)]);
     }
 
     #[test]
     fn head_mismatch_is_rejected_and_appends_nothing() {
         let journal = SqliteJournal::open_in_memory().expect("open");
-        journal
-            .append("s", Seq::ZERO, &[event("a")])
-            .expect("append");
+        let s = session(1);
+        journal.append(&s, Seq::ZERO, &[event(1)]).expect("append");
 
         for stale in [Seq::ZERO, Seq::new(2)] {
             let err = journal
-                .append("s", stale, &[event("b")])
+                .append(&s, stale, &[event(2)])
                 .expect_err("stale head");
+            assert_eq!(
+                err.to_string(),
+                format!("session {s}: expected head {stale}, but the head is 1")
+            );
             match err {
                 JournalError::HeadMismatch {
                     session,
                     expected,
                     actual,
                 } => {
-                    assert_eq!(session, "s");
+                    assert_eq!(session, s);
                     assert_eq!(expected, stale);
                     assert_eq!(actual, Seq::new(1));
                 }
                 other => panic!("expected a head mismatch, got {other}"),
             }
         }
-        assert_eq!(ids(&journal.read("s", Seq::ZERO).expect("read")), ["a"]);
+        assert_eq!(ids(&journal.read(&s, Seq::ZERO).expect("read")), [evt(1)]);
     }
 
     #[test]
     fn empty_append_checks_the_head() {
         let journal = SqliteJournal::open_in_memory().expect("open");
-        let appended = journal.append("s", Seq::ZERO, &[]).expect("empty append");
+        let s = session(1);
+        let appended = journal.append(&s, Seq::ZERO, &[]).expect("empty append");
         assert_eq!(appended.previous_head, appended.head);
         assert!(matches!(
-            journal.append("s", Seq::new(1), &[]),
+            journal.append(&s, Seq::new(1), &[]),
             Err(JournalError::HeadMismatch { .. })
         ));
     }
@@ -820,22 +856,27 @@ mod tests {
     #[test]
     fn duplicate_event_id_rolls_back_the_whole_append() {
         let journal = SqliteJournal::open_in_memory().expect("open");
-        journal
-            .append("s", Seq::ZERO, &[event("a")])
-            .expect("append");
+        let s = session(1);
+        journal.append(&s, Seq::ZERO, &[event(1)]).expect("append");
 
         let err = journal
-            .append("s", Seq::new(1), &[event("b"), event("a")])
+            .append(&s, Seq::new(1), &[event(2), event(1)])
             .expect_err("duplicate across appends");
-        assert!(matches!(err, JournalError::DuplicateEventId { ref id, .. } if id == "a"));
+        assert_eq!(
+            err.to_string(),
+            format!("session {s}: event ID {} is already in the journal", evt(1))
+        );
+        assert!(
+            matches!(err, JournalError::DuplicateEventId { session, id } if session == s && id == evt(1))
+        );
 
         let err = journal
-            .append("s", Seq::new(1), &[event("c"), event("c")])
+            .append(&s, Seq::new(1), &[event(3), event(3)])
             .expect_err("duplicate within an append");
-        assert!(matches!(err, JournalError::DuplicateEventId { ref id, .. } if id == "c"));
+        assert!(matches!(err, JournalError::DuplicateEventId { id, .. } if id == evt(3)));
 
-        assert_eq!(journal.head("s").expect("head"), Seq::new(1));
-        assert_eq!(ids(&journal.read("s", Seq::ZERO).expect("read")), ["a"]);
+        assert_eq!(journal.head(&s).expect("head"), Seq::new(1));
+        assert_eq!(ids(&journal.read(&s, Seq::ZERO).expect("read")), [evt(1)]);
     }
 
     /// Creates a side table standing in for a projection.
@@ -867,40 +908,37 @@ mod tests {
     fn append_with_commits_statements_with_the_events() {
         let journal = SqliteJournal::open_in_memory().expect("open");
         with_projection_table(&journal);
+        let s = session(1);
 
         let mut seen = Vec::new();
         journal
-            .append_with(
-                "s",
-                Seq::ZERO,
-                &[event("a"), event("b")],
-                &mut |tx, stored| {
-                    seen.extend(stored.iter().map(|event| event.seq));
-                    project(tx, stored)
-                },
-            )
+            .append_with(&s, Seq::ZERO, &[event(1), event(2)], &mut |tx, stored| {
+                seen.extend(stored.iter().map(|event| (event.session, event.seq)));
+                project(tx, stored)
+            })
             .expect("append_with");
 
-        assert_eq!(seen, [Seq::new(1), Seq::new(2)]);
+        assert_eq!(seen, [(s, Seq::new(1)), (s, Seq::new(2))]);
         assert_eq!(projection_rows(&journal), 2);
-        assert_eq!(journal.head("s").expect("head"), Seq::new(2));
+        assert_eq!(journal.head(&s).expect("head"), Seq::new(2));
     }
 
     #[test]
     fn failed_statements_leave_nothing_behind() {
         let journal = SqliteJournal::open_in_memory().expect("open");
         with_projection_table(&journal);
+        let s = session(1);
 
         let err = journal
-            .append_with("s", Seq::ZERO, &[event("a")], &mut |tx, stored| {
+            .append_with(&s, Seq::ZERO, &[event(1)], &mut |tx, stored| {
                 project(tx, stored)?;
                 Err(JournalError::Within("projection rejected the event".into()))
             })
             .expect_err("caller error");
         assert!(matches!(err, JournalError::Within(_)));
 
-        assert_eq!(journal.head("s").expect("head"), Seq::ZERO);
-        assert_eq!(journal.read("s", Seq::ZERO).expect("read"), Vec::new());
+        assert_eq!(journal.head(&s).expect("head"), Seq::ZERO);
+        assert_eq!(journal.read(&s, Seq::ZERO).expect("read"), Vec::new());
         assert_eq!(projection_rows(&journal), 0);
     }
 
@@ -908,9 +946,10 @@ mod tests {
     fn a_panic_inside_the_append_leaves_nothing_behind() {
         let journal = SqliteJournal::open_in_memory().expect("open");
         with_projection_table(&journal);
+        let s = session(1);
 
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            journal.append_with("s", Seq::ZERO, &[event("a")], &mut |tx, stored| {
+            journal.append_with(&s, Seq::ZERO, &[event(1)], &mut |tx, stored| {
                 project(tx, stored)?;
                 panic!("projection code panicked");
             })
@@ -919,12 +958,12 @@ mod tests {
 
         // The lock is poisoned, but the transaction was rolled back on drop,
         // so the journal is consistent and still usable.
-        assert_eq!(journal.head("s").expect("head"), Seq::ZERO);
+        assert_eq!(journal.head(&s).expect("head"), Seq::ZERO);
         assert_eq!(projection_rows(&journal), 0);
         journal
-            .append("s", Seq::ZERO, &[event("a")])
+            .append(&s, Seq::ZERO, &[event(1)])
             .expect("append after the panic");
-        assert_eq!(journal.head("s").expect("head"), Seq::new(1));
+        assert_eq!(journal.head(&s).expect("head"), Seq::new(1));
     }
 
     #[test]
@@ -932,59 +971,63 @@ mod tests {
         let dir = TempDir::new();
         let writer = SqliteJournal::open(&dir.db()).expect("open writer");
         let reader = SqliteJournal::open(&dir.db()).expect("open reader");
+        let s = session(1);
 
-        let _ = writer.append_with("s", Seq::ZERO, &[event("a")], &mut |_, _| {
+        let _ = writer.append_with(&s, Seq::ZERO, &[event(1)], &mut |_, _| {
             // While the transaction is open, another connection sees nothing.
-            assert_eq!(reader.head("s").expect("head"), Seq::ZERO);
+            assert_eq!(reader.head(&s).expect("head"), Seq::ZERO);
             Err(JournalError::Within("abandon".into()))
         });
         drop(writer);
 
         let reopened = SqliteJournal::open(&dir.db()).expect("reopen");
-        assert_eq!(reopened.head("s").expect("head"), Seq::ZERO);
-        assert_eq!(reopened.read("s", Seq::ZERO).expect("read"), Vec::new());
+        assert_eq!(reopened.head(&s).expect("head"), Seq::ZERO);
+        assert_eq!(reopened.read(&s, Seq::ZERO).expect("read"), Vec::new());
     }
 
     #[test]
     fn recorded_events_cannot_be_changed_inside_an_append() {
         let journal = SqliteJournal::open_in_memory().expect("open");
-        journal
-            .append("s", Seq::ZERO, &[event("a")])
-            .expect("append");
+        let s = session(1);
+        journal.append(&s, Seq::ZERO, &[event(1)]).expect("append");
 
         for statement in [
-            "UPDATE events SET payload = x'00'",
-            "DELETE FROM events",
-            "INSERT OR REPLACE INTO events \
-             VALUES ('s', 1, 'z', 'test.event', 1, 0, x'00')",
+            "UPDATE events SET payload = x'00'".to_owned(),
+            "DELETE FROM events".to_owned(),
+            format!(
+                "INSERT OR REPLACE INTO events \
+                 VALUES ('{s}', 1, '{}', 'test.event', 1, 0, x'00')",
+                evt(26)
+            ),
         ] {
             let err = journal
-                .append_with("s", Seq::new(1), &[event("b")], &mut |tx, _| {
-                    tx.execute(statement, [])?;
+                .append_with(&s, Seq::new(1), &[event(2)], &mut |tx, _| {
+                    tx.execute(&statement, [])?;
                     Ok(())
                 })
                 .expect_err("events are append-only");
             assert!(matches!(err, JournalError::Sqlite(_)), "{statement}: {err}");
         }
-        let all = journal.read("s", Seq::ZERO).expect("read");
-        assert_eq!(ids(&all), ["a"]);
-        assert_eq!(all[0].payload, b"a");
+        let all = journal.read(&s, Seq::ZERO).expect("read");
+        assert_eq!(ids(&all), [evt(1)]);
+        assert_eq!(all[0].payload, evt(1).to_string().as_bytes());
     }
 
     #[test]
     fn events_survive_reopening_the_file() {
         let dir = TempDir::new();
+        let s = session(1);
         {
             let journal = SqliteJournal::open(&dir.db()).expect("open");
             journal
-                .append("s", Seq::ZERO, &[event("a"), event("b")])
+                .append(&s, Seq::ZERO, &[event(1), event(2)])
                 .expect("append");
         }
         let journal = SqliteJournal::open(&dir.db()).expect("reopen");
-        assert_eq!(journal.head("s").expect("head"), Seq::new(2));
+        assert_eq!(journal.head(&s).expect("head"), Seq::new(2));
         assert_eq!(
-            ids(&journal.read("s", Seq::ZERO).expect("read")),
-            ["a", "b"]
+            ids(&journal.read(&s, Seq::ZERO).expect("read")),
+            [evt(1), evt(2)]
         );
 
         let mode: String = journal
@@ -998,10 +1041,11 @@ mod tests {
     /// tries to extend it. Returns how many writers won each round.
     fn race(journals: &[Arc<SqliteJournal>], rounds: u64) -> Vec<usize> {
         let barrier = Arc::new(Barrier::new(journals.len()));
+        let writers = u64::try_from(journals.len()).expect("writers fit u64");
         let handles: Vec<_> = journals
             .iter()
-            .enumerate()
-            .map(|(writer, journal)| {
+            .zip(0..)
+            .map(|(journal, writer)| {
                 let journal = Arc::clone(journal);
                 let barrier = Arc::clone(&barrier);
                 thread::spawn(move || {
@@ -1009,8 +1053,8 @@ mod tests {
                     for round in 0..rounds {
                         let head = Seq::new(round);
                         barrier.wait();
-                        let id = format!("round-{round}-writer-{writer}");
-                        match journal.append("s", head, &[event(&id)]) {
+                        let id = round * writers + writer;
+                        match journal.append(&session(1), head, &[event(id)]) {
                             Ok(appended) => {
                                 assert_eq!(appended.head, Seq::new(round + 1));
                                 wins.push(round);
@@ -1045,7 +1089,7 @@ mod tests {
             .collect();
         let winners = race(&journals, 25);
         assert!(winners.iter().all(|&count| count == 1), "{winners:?}");
-        assert_eq!(journals[0].head("s").expect("head"), Seq::new(25));
+        assert_eq!(journals[0].head(&session(1)).expect("head"), Seq::new(25));
     }
 
     #[test]
@@ -1054,16 +1098,15 @@ mod tests {
         let journals = vec![Arc::clone(&journal); 4];
         let winners = race(&journals, 25);
         assert!(winners.iter().all(|&count| count == 1), "{winners:?}");
-        assert_eq!(journal.head("s").expect("head"), Seq::new(25));
+        assert_eq!(journal.head(&session(1)).expect("head"), Seq::new(25));
     }
 
     #[test]
     fn journal_is_object_safe() {
         let journal: Box<dyn Journal> = Box::new(SqliteJournal::open_in_memory().expect("open"));
-        journal
-            .append("s", Seq::ZERO, &[event("a")])
-            .expect("append");
-        assert_eq!(journal.head("s").expect("head"), Seq::new(1));
+        let s = session(1);
+        journal.append(&s, Seq::ZERO, &[event(1)]).expect("append");
+        assert_eq!(journal.head(&s).expect("head"), Seq::new(1));
     }
 
     #[test]
@@ -1115,10 +1158,9 @@ mod tests {
                 events
             );
             // The row's columns are copied from the stored event.
-            let rows = journal
-                .read(&session.to_string(), Seq::new(1))
-                .expect("rows");
+            let rows = journal.read(&session, Seq::new(1)).expect("rows");
             assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].session, session);
             assert_eq!(rows[0].id, events[1].id.to_string());
             assert_eq!(rows[0].kind, "session.renamed");
             assert_eq!(rows[0].recorded_at, UnixMillis(1_700_000_000_002));
@@ -1136,15 +1178,12 @@ mod tests {
             let other: SessionId = ids.next_id();
             let selected = raw(id, 2, ids.next_id());
             let second = NewEvent::from_stored(&selected.to_stored().expect("encode"));
+            // The first and last rows' payloads are not events.
             journal
-                .append(
-                    &id.to_string(),
-                    Seq::ZERO,
-                    &[event("earlier"), second, event("later")],
-                )
+                .append(&id, Seq::ZERO, &[event(1), second, event(3)])
                 .expect("three events");
             journal
-                .append(&other.to_string(), Seq::ZERO, &[event("one"), event("two")])
+                .append(&other, Seq::ZERO, &[event(1), event(2)])
                 .expect("another session");
 
             let read = |lo, hi| journal.read_events_through(&id, Seq::new(lo), Seq::new(hi));
@@ -1174,9 +1213,12 @@ mod tests {
                 let err = journal
                     .append_events(&session, Seq::ZERO, &events)
                     .expect_err("misstamped");
-                assert!(matches!(err, JournalError::Misstamped { .. }), "{err}");
+                assert!(
+                    matches!(err, JournalError::Misstamped { session: s, id, .. } if s == session && id == events.last().expect("an event").id),
+                    "{err}"
+                );
             }
-            assert_eq!(journal.head(&session.to_string()).expect("head"), Seq::ZERO);
+            assert_eq!(journal.head(&session).expect("head"), Seq::ZERO);
         }
 
         #[test]
@@ -1186,20 +1228,50 @@ mod tests {
             let journal = SqliteJournal::open_in_memory().expect("journal");
             let row = raw(session, 1, ids.next_id()).to_stored().expect("row");
             let mut event = NewEvent::from_stored(&row);
-            event.kind = "session.created".to_owned();
+            event.kind = EventKind::SessionCreated;
             journal
-                .append(&session.to_string(), Seq::ZERO, &[event])
+                .append(&session, Seq::ZERO, &[event])
                 .expect("append");
             let err = journal
                 .read_events(&session, Seq::ZERO)
                 .expect_err("corrupt");
             match err {
-                JournalError::CorruptRow { seq, source, .. } => {
+                JournalError::CorruptRow {
+                    session: s,
+                    seq,
+                    source,
+                } => {
+                    assert_eq!(s, session);
                     assert_eq!(seq, Seq::new(1));
                     assert!(source.is_corrupt_row());
                 }
                 other => panic!("unexpected error: {other}"),
             }
+        }
+
+        #[test]
+        fn an_event_id_column_that_does_not_parse_is_a_corrupt_row() {
+            let ids = SequentialIdGen::new();
+            let session: SessionId = ids.next_id();
+            let row = raw(session, 1, ids.next_id()).to_stored().expect("row");
+            let journal = SqliteJournal::open_in_memory().expect("journal");
+            journal
+                .append(&session, Seq::ZERO, &[NewEvent::from_stored(&row)])
+                .expect("append");
+            let mut stored = journal.read(&session, Seq::ZERO).expect("read");
+            assert_eq!(stored[0].columns().expect("columns"), row.columns);
+
+            stored[0].id = "not an event ID".to_owned();
+            match stored[0].columns() {
+                Err(StoredFormError::ColumnMismatch {
+                    column, in_column, ..
+                }) => {
+                    assert_eq!(column, model::EventColumn::Id);
+                    assert_eq!(in_column, "not an event ID");
+                }
+                other => panic!("unexpected columns: {other:?}"),
+            }
+            assert!(stored[0].to_raw().expect_err("corrupt").is_corrupt_row());
         }
     }
 }
