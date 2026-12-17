@@ -1,5 +1,4 @@
 //! Stdio integration with an independent peer and a real language server (#148).
-
 use std::time::Duration;
 
 use lsp_types::{
