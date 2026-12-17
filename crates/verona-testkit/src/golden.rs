@@ -33,7 +33,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -43,6 +43,7 @@ use verona_model::id::{
 };
 use verona_provider::adapter::LoweredRequest;
 use verona_provider::event::{Delta, ProviderEvent};
+use verona_types::time::{Clock, Timestamp};
 
 /// The snapshot library these helpers build on, re-exported so the
 /// [`assert_golden!`](crate::assert_golden) macro works in crates that do not
@@ -512,13 +513,18 @@ pub const FIXTURE_EPOCH_MILLIS: u64 = 1_767_225_600_000;
 /// differ the same way on every run. It takes `&self` throughout, so one
 /// clock can be shared by everything under test.
 ///
+/// It is a [`Clock`], so a session environment or a project store can take
+/// it in an `Arc` directly. [`ManualClock`](verona_types::time::ManualClock)
+/// is the plain settable clock for crates that do not depend on this one.
+///
 /// ```
 /// use std::time::Duration;
 /// use verona_testkit::golden::{FIXTURE_EPOCH_MILLIS, TestClock};
+/// use verona_types::time::{Clock, Timestamp};
 ///
 /// let clock = TestClock::new().with_tick(Duration::from_millis(5));
 /// assert_eq!(clock.now_millis(), FIXTURE_EPOCH_MILLIS);
-/// assert_eq!(clock.now_millis(), FIXTURE_EPOCH_MILLIS + 5);
+/// assert_eq!(clock.now(), Timestamp::from_millis(1_767_225_600_005));
 /// clock.advance(Duration::from_secs(1));
 /// assert_eq!(clock.peek_millis(), FIXTURE_EPOCH_MILLIS + 1_010);
 /// ```
@@ -559,11 +565,6 @@ impl TestClock {
             .fetch_add(self.tick_millis, Ordering::Relaxed)
     }
 
-    /// The current time. The clock then advances by its tick.
-    pub fn now(&self) -> SystemTime {
-        UNIX_EPOCH + Duration::from_millis(self.now_millis())
-    }
-
     /// The current time in Unix milliseconds, without ticking.
     #[must_use]
     pub fn peek_millis(&self) -> u64 {
@@ -585,6 +586,14 @@ impl TestClock {
 impl Default for TestClock {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Clock for TestClock {
+    /// The current time. The clock then advances by its tick. A reading past
+    /// `i64::MAX` milliseconds saturates at [`Timestamp::MAX`].
+    fn now(&self) -> Timestamp {
+        Timestamp::from_millis(i64::try_from(self.now_millis()).unwrap_or(i64::MAX))
     }
 }
 
@@ -966,7 +975,7 @@ mod tests {
         assert_eq!(id_millis, Some(FIXTURE_EPOCH_MILLIS));
 
         let clock = TestClock::starting_at(1_000).with_tick(Duration::from_millis(10));
-        assert_eq!(clock.now(), UNIX_EPOCH + Duration::from_millis(1_000));
+        assert_eq!(clock.now(), Timestamp::from_millis(1_000));
         assert_eq!(clock.now_millis(), 1_010);
         assert_eq!(clock.peek_millis(), 1_020);
         clock.advance(Duration::from_micros(2_500));
@@ -974,5 +983,11 @@ mod tests {
         clock.set_millis(5);
         assert_eq!(clock.now_millis(), 5);
         assert_eq!(TestClock::default().peek_millis(), FIXTURE_EPOCH_MILLIS);
+        assert_eq!(TestClock::starting_at(u64::MAX).now(), Timestamp::MAX);
+        let shared: std::sync::Arc<dyn Clock> = std::sync::Arc::new(TestClock::new());
+        assert_eq!(
+            shared.now().as_millis(),
+            i64::try_from(FIXTURE_EPOCH_MILLIS).unwrap()
+        );
     }
 }

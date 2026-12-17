@@ -41,7 +41,7 @@ use url::{Host, Url};
 use verona_provider::{
     adapter::{
         AdapterInfo, CancelToken, Capabilities, Credentials, LoweredRequest, ProviderAdapter,
-        ProviderStream, Secret,
+        ProviderStream, Secret, WireDialect,
     },
     error::{ErrorDetail, LowerError, ProviderError},
     http::{HttpClient, HttpConfig},
@@ -364,6 +364,10 @@ impl ProviderAdapter for Azure {
             parallel_tool_calls: true,
             ..Capabilities::default()
         }
+    }
+
+    fn dialect(&self, _model: &ModelId) -> WireDialect {
+        WireDialect::Responses
     }
 
     fn lower(&self, request: &CanonicalRequest) -> Result<LoweredRequest, LowerError> {

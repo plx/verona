@@ -1,11 +1,30 @@
-//! Shared vocabulary types. No I/O.
+//! Shared vocabulary types and the clock. No I/O except reading the wall
+//! clock.
 //!
 //! Part of the Verona coding-agent harness. This crate sits at the bottom of
-//! the workspace: it depends on nothing in the workspace, does no I/O and
-//! uses only the dependencies that `crates/verona-core/tests/workspace_layout.rs`
-//! allows, so every crate may depend on it. Shared vocabulary that the
-//! data-model spec does not name belongs here; the ids the spec names stay
-//! in `verona_model::id`. See `AGENTS.md` at the repository root.
+//! the workspace: it depends on nothing in the workspace and uses only the
+//! dependencies that `crates/verona-core/tests/workspace_layout.rs` allows,
+//! so every crate may depend on it. Shared vocabulary that the data-model
+//! spec does not name belongs here; the ids the spec names stay in
+//! `verona_model::id`. See `AGENTS.md` at the repository root.
+//!
+//! # Time
+//!
+//! The [`time`] module holds the one wall-clock instant type,
+//! [`Timestamp`](time::Timestamp), and the [`Clock`](time::Clock) that
+//! code takes to read the current time. `Timestamp` is the one type here
+//! that the data-model spec names (spec 3.2); it lives here so that every
+//! crate can reach it, and `verona_model::refs::Timestamp` names it too.
+//!
+//! This crate does no I/O, with one exception: [`SystemClock`]
+//! (`time::SystemClock`) reads the system's wall clock. It is the only
+//! sanctioned way to read the wall clock for a timestamp. A host makes one
+//! and passes it down, and library code takes a `&dyn Clock` or
+//! `Arc<dyn Clock>` from its caller. `verona-model` and `verona-content`
+//! never name `SystemClock`; `crates/verona-core/tests/workspace_layout.rs`
+//! checks that.
+//!
+//! [`SystemClock`]: time::SystemClock
 //!
 //! # Value types
 //!
@@ -78,6 +97,7 @@
 mod index;
 mod money;
 mod newtype;
+pub mod time;
 
 pub use index::{BlockIndex, SummaryPartIndex};
 pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};

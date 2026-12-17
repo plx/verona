@@ -254,6 +254,10 @@ impl ProviderError {
     /// cause. Part of the response has already been handed to the caller,
     /// though, so the retry layer retries it only when the caller opts in.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the Retryable impl forwards here, so callers need not import the trait"
+    )]
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::RateLimited { .. }
@@ -271,6 +275,10 @@ impl ProviderError {
 
     /// How long the provider asked the caller to wait before retrying.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the Retryable impl forwards here, so callers need not import the trait"
+    )]
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::RateLimited { retry_after, .. } | Self::Overloaded { retry_after, .. } => {

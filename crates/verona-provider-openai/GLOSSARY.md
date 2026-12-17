@@ -37,10 +37,11 @@ Words common to all adapters, such as lowering and extras key, are in the
   (`crates/verona-provider-openai/src/cuts.rs`), the Responses answer to when
   a protocol group (spec 4.4) is complete. A call and its output are linked by
   `call_id` and other items may sit between them, unlike the Messages
-  adjacency rule. `StoreMaterializer::with_adapter`
-  (`crates/verona-core/src/scope_tools/materialize.rs`) picks these rules only
-  for the adapter id `openai`, so Azure and Open Responses get the Messages
-  rules; #731 picks them by dialect.
+  adjacency rule. `StoreMaterializer::with_dialect`
+  (`crates/verona-core/src/scope_tools/materialize.rs`) picks these rules for
+  the Responses dialect. Replay infers the dialect from the recorded adapter
+  id, so a recorded Azure or Open Responses invocation gets the Messages
+  rules until #839.
 - **Rejection**: `Rejection` (`crates/verona-provider-openai/src/lower.rs`),
   why `lower` refused a request. It converts into `LowerError`. `lower` reads
   reasoning support from the bundled catalog under `openai`; a model the

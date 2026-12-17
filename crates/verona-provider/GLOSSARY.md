@@ -38,11 +38,12 @@ are in the [root glossary](../../GLOSSARY.md).
   Messages lowerer reads `"anthropic"`, also for Bedrock and Vertex; the
   Responses and Chat Completions lowerers read the adapter id. The Messages
   and Responses lowerers send a `ToolSpec::Native` only when its `provider` is
-  that key. #731 names the key in one function.
-- **Wire dialect**: the format an adapter speaks: Messages, Responses, Chat
-  Completions or Gemini. No type carries it, so code compares adapter ids.
-  `Dialect` (`crates/verona-provider/src/output_schema.rs`) covers only the
-  structured-output grammar. #731 adds `WireDialect`.
+  that key. `WireDialect::extras_key` names it.
+- **Wire dialect**: the format an adapter speaks for a model: Messages,
+  Responses, Chat Completions or Gemini (`WireDialect`,
+  `crates/verona-provider/src/adapter.rs`), as `ProviderAdapter::dialect`
+  reports it. `Dialect` (`crates/verona-provider/src/output_schema.rs`)
+  covers only the structured-output grammar.
 - **Block index**: `BlockIndex` (`crates/verona-types/src/index.rs`), the
   `index` of `ProviderEvent::BlockStart`, `BlockDelta`, `BlockStop` and
   `ReasoningMetadata` and of `DecodedResponse.incomplete`
