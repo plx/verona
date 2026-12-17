@@ -13,7 +13,7 @@ use crate::{
 };
 
 // Enumerate roots only. Both generators walk references to the nested Rust types.
-#[allow(
+#[expect(
     dead_code,
     reason = "never built; only its schema and TypeScript derives are used"
 )]
@@ -132,6 +132,10 @@ impl TypeVisitor for Declarations {
 mod typescript;
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "VERONA_UPDATE_PROTOCOL_BINDINGS rewrites the checked-in bindings"
+)]
 fn checked_in_client_bindings_match_the_protocol() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("bindings");
     let generated = [

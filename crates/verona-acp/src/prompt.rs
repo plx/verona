@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use verona_protocol::{
-    command::{ApprovalAnswer, Command, InputPart},
+    command::{ApprovalAnswer, Command, InputPart, LineRange},
     event::ErrorKind,
     wire::{FeedItem, PendingApproval, Subscribe, WireSession},
 };
@@ -185,6 +185,8 @@ fn input(block: Input) -> Result<InputPart> {
             if let Ok(url) = url::Url::parse(&uri)
                 && url.scheme() == "file"
             {
+                // `to_file_path` drops the fragment, so read its line selection first.
+                let lines = url.fragment().map(line_fragment).transpose()?.flatten();
                 // The decoded path is literal: `%23L12` must not become a line selection.
                 let path = url
                     .to_file_path()
@@ -192,7 +194,7 @@ fn input(block: Input) -> Result<InputPart> {
                     .to_str()
                     .ok_or_else(|| invalid("file path is not UTF-8"))?
                     .to_owned();
-                Ok(InputPart::AttachmentPath { path })
+                Ok(InputPart::AttachmentPath { path, lines })
             } else {
                 Ok(InputPart::Attachment { reference: uri })
             }
@@ -201,6 +203,46 @@ fn input(block: Input) -> Result<InputPart> {
             "this agent accepts text, images and resource links",
         )),
     }
+}
+
+/// The lines a file link's fragment names, 1-based and inclusive, as editors
+/// such as Zed write a selection: `L10`, `L10-20`, `L10-L20` or `L10:20`.
+///
+/// A fragment that does not start with `L` and a digit names no lines, and
+/// the whole file is attached. One that does but is not a valid range, such
+/// as `L0`, `L20:10` or `L10C5`, is refused, like `#L` in an `--attach`
+/// value, rather than silently attaching more than was selected.
+fn line_fragment(fragment: &str) -> Result<Option<LineRange>> {
+    let Some(range) = fragment
+        .strip_prefix('L')
+        .filter(|range| range.starts_with(|c: char| c.is_ascii_digit()))
+    else {
+        return Ok(None);
+    };
+    let (start, end) = range
+        .split_once(':')
+        .or_else(|| {
+            let (start, end) = range.split_once('-')?;
+            Some((start, end.strip_prefix('L').unwrap_or(end)))
+        })
+        .unwrap_or((range, range));
+    // Digits only: `parse` alone would also take a leading `+`.
+    let line = |n: &str| {
+        n.parse::<u64>()
+            .ok()
+            .filter(|_| n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    match (line(start), line(end)) {
+        (Some(start), Some(end)) => LineRange::new(start, end),
+        _ => None,
+    }
+    .map(Some)
+    .ok_or_else(|| {
+        invalid(format!(
+            "file resource link fragment #{fragment} is not a line range such as \
+             #L10, #L10-L20 or #L10:20, counted from 1 and not ending before it starts"
+        ))
+    })
 }
 
 async fn answer<S: WireSession>(peer: &Peer, session: &S, question: PendingApproval) -> Result<()> {
@@ -237,28 +279,96 @@ async fn answer<S: WireSession>(peer: &Peer, session: &S, question: PendingAppro
 mod tests {
     use super::*;
 
-    fn link(uri: &str) -> InputPart {
+    fn parse(uri: &str) -> Result<InputPart> {
         let block = json!({"type":"resource_link","name":"attachment","uri":uri});
-        let Ok(part) = input(serde_json::from_value(block).expect("resource link")) else {
+        input(serde_json::from_value(block).expect("resource link"))
+    }
+
+    fn link(uri: &str) -> InputPart {
+        let Ok(part) = parse(uri) else {
             panic!("{uri} is rejected");
         };
         part
+    }
+
+    fn file(path: &str, lines: Option<(u64, u64)>) -> InputPart {
+        InputPart::AttachmentPath {
+            path: path.into(),
+            lines: lines.map(|(start, end)| LineRange::new(start, end).expect("a valid range")),
+        }
     }
 
     #[test]
     fn file_resource_links_carry_their_decoded_path_literally() {
         assert_eq!(
             link("file:///w/issue%23L1.md"),
-            InputPart::AttachmentPath {
-                path: "/w/issue#L1.md".into()
-            }
+            file("/w/issue#L1.md", None)
         );
+        assert_eq!(link("file:///w/notes%23L12"), file("/w/notes#L12", None));
+    }
+
+    #[test]
+    fn a_line_fragment_selects_lines_of_the_linked_file() {
+        for (fragment, lines) in [
+            ("L10:20", (10, 20)),
+            ("L10-20", (10, 20)),
+            ("L10-L20", (10, 20)),
+            ("L10", (10, 10)),
+            ("L7:7", (7, 7)),
+        ] {
+            let uri = format!("file:///w/a.rs#{fragment}");
+            assert_eq!(link(&uri), file("/w/a.rs", Some(lines)), "{uri}");
+        }
+        // Zed names a symbol's lines the same way, beside a query the path drops.
         assert_eq!(
-            link("file:///w/notes%23L12"),
-            InputPart::AttachmentPath {
-                path: "/w/notes#L12".into()
-            }
+            link("file:///w/a.rs?symbol=main#L3:9"),
+            file("/w/a.rs", Some((3, 9)))
         );
+        // An encoded `#` is part of the name; only the real fragment selects.
+        assert_eq!(
+            link("file:///w/notes%23L12#L2"),
+            file("/w/notes#L12", Some((2, 2)))
+        );
+    }
+
+    #[test]
+    fn other_fragments_attach_the_whole_file() {
+        for uri in [
+            "file:///w/a.rs#section",
+            "file:///w/a.rs#",
+            "file:///w/a.rs#L",
+            "file:///w/a.rs#Lexicon",
+            "file:///w/a.rs#l10",
+            "file:///w/a.rs#10:20",
+        ] {
+            assert_eq!(link(uri), file("/w/a.rs", None), "{uri}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_line_fragment_is_refused() {
+        for fragment in [
+            "L0",
+            "L0-3",
+            "L20:10",
+            "L20-L10",
+            "L10-",
+            "L10:",
+            "L10-+20",
+            "L10C5",
+            "L10:20:30",
+            "L10-L",
+            "L99999999999999999999",
+        ] {
+            let uri = format!("file:///w/a.rs#{fragment}");
+            let Err(error) = parse(&uri) else {
+                panic!("{uri} is accepted");
+            };
+            let error = serde_json::to_value(error).expect("error serializes");
+            assert_eq!(error["code"], -32602, "{error}");
+            let message = error["message"].as_str().expect("message");
+            assert!(message.contains(&format!("#{fragment} ")), "{message}");
+        }
     }
 
     #[test]

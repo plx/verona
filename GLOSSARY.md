@@ -65,15 +65,17 @@ own.
   a wire format: `bedrock` lowers requests through the Anthropic lowerer, and
   `azure.<namespace>.<deployment>`
   (`crates/verona-provider-cloud/src/azure.rs`) through the OpenAI one.
+  Code asks `ProviderAdapter::dialect` for the format instead.
   `model_config` (`crates/verona-core/src/roles.rs`) writes role params into
   `CanonicalRequest.extras` (`crates/verona-provider/src/request.rs`) under
-  it, but the Messages lowerer reads `anthropic` whatever the adapter id
-  ("Extras key" in the
+  `WireDialect::extras_key`: `anthropic` for every Messages adapter and the
+  adapter id otherwise ("Extras key" in the
   [verona-provider glossary](crates/verona-provider/GLOSSARY.md)). For the
   adapters the CLI registers, the adapter id and the registration key are the
   same text (`SUPPORTED` in `crates/verona-cli/src/settings/providers.rs`).
-  #731 stops code from reading the wire format off this id, and #785 gives it
-  a type.
+  Replay still reads a recorded invocation's format off this id
+  (`recorded_dialect` in `crates/verona-core/src/scope_tools/materialize.rs`)
+  until #839 records it, and #785 gives the id a type.
 - **Binding namespace**: who may read provider-bound content (spec 4.5),
   `ProviderBinding.provider: String` (`crates/verona-content/src/block.rs`).
   A stream decoder fills it with its own provider name, as the OpenAI one
@@ -275,7 +277,7 @@ The spec defines these. Their ids are in `verona_model::id`.
 
 ### Paths
 
-All of these are `PathBuf` or `&Path` today.
+Given and resolved paths are `PathBuf` or `&Path`.
 
 - **Given path**: the path as a tool argument or a user wrote it, relative
   or absolute.
@@ -285,16 +287,21 @@ All of these are `PathBuf` or `&Path` today.
   inside one of the roots. Nothing touches the file system.
 - **Physical or canonical path**: where the path leads with symlinks resolved.
   `Environment::physical_path` returns it before a mutation, and
-  `PathPolicy::check` returns it as `CheckedPath.canonical`
+  `PathPolicy::check` returns it as `CheckedPath::canonical`
   (`crates/verona-permissions/src/paths.rs`). For a path that does not exist
   yet, the deepest existing ancestor is canonical. `CheckedPath`'s fields are
-  public, so any code can build one; #771 makes authorized paths impossible to
-  forge.
-- **Display path**: the path shown to the model, relative to the primary root
-  when it lies under it. The two `display_path` helpers disagree: the one in
-  `crates/verona-tools-fs/src/read.rs` shows the root itself as an absolute
-  path and keeps the platform's separators; the one in
-  `crates/verona-tools-fs/src/glob.rs` shows `.` and uses `/`. #771 plans one.
+  private, so only `PathPolicy::check` and `check_after_unlink` make one. The
+  patch tool holds a physical target as `Physical`
+  (`crates/verona-tools-patch/src/lib.rs`), so it cannot take a given path's
+  place.
+- **Display path**: the path shown to the model, from `Roots::display`
+  (`crates/verona-exec/src/env.rs`). A path under the primary root is shown
+  relative to it with `/` separators, the root itself as `.`, and any other
+  path absolute. Every tool that names a workspace path uses it.
+- **Checkpoint path**: `CheckpointPath`
+  (`crates/verona-checkpoint/src/snapshot.rs`), a workspace-relative path
+  that a file checkpoint stores: plain names only, and no `.git` component in
+  any letter case. A stored snapshot is checked the same way when it is read.
 - **Config root and working directory**: the config root is the enclosing git
   root, or the working directory when there is none (`config_root(cwd)`,
   `crates/verona-cli/src/settings.rs`). Project configuration and commands are
@@ -473,8 +480,8 @@ forms, and keeps stored forms byte-identical.
   approval mode is set on its own (`DecisionKind`,
   `crates/verona-model/src/control.rs`, spec 7); or a decision model's
   answer at a decision point (`crates/verona-decision/src/mode.rs`).
-- **Dialect**: the wire format an adapter speaks, which no type carries yet
-  (#731 adds `WireDialect`); the structured-output grammar (`Dialect`,
+- **Dialect**: the wire format an adapter speaks for a model (`WireDialect`,
+  `crates/verona-provider/src/adapter.rs`); the structured-output grammar (`Dialect`,
   `crates/verona-provider/src/output_schema.rs`); the kind of local server
   (`LocalServer`, `crates/verona-provider-compat/src/chat/local.rs`); or the
   language of a structural search (`Dialect`,
@@ -744,7 +751,7 @@ by line, so every row keeps this format:
 | Model id, the provider's name for a model | `ModelId` | `crates/verona-catalog/src/model.rs` | `crates/verona-provider/src/request.rs` (duplicate, removed by #759); `crates/verona-roles/src/prefs.rs` (duplicate, removed by #759) | any string, such as `claude-opus-5-5` | #759 |
 | Role name | `RoleId` | `crates/verona-roles/src/role.rs` |  | any string, such as `main` | #759 |
 | Model family for prompt and tool variants | `ModelFamily` | `crates/verona-catalog/src/family.rs` |  | lowercase ASCII letters, digits, `-` and `_`, such as `claude` |  |
-| Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #731, #785 |
+| Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #785 |
 | Binding namespace of provider-bound content | `String` | `crates/verona-content/src/block.rs` |  | such as `openai` | #785 |
 | Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` | #759 |
 | Model catalog | `Catalog` | `crates/verona-catalog/src/model.rs` |  |  |  |

@@ -20,8 +20,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Fail closed: input the matcher cannot read is `Command::Opaque` or sets
   `paths_opaque`, and no allow rule covers either.
 - Authorize file access only with `PathPolicy::check` or
-  `check_after_unlink`; the matcher does no I/O. Today `CheckedPath` has
-  public fields, so any crate can forge one (#771).
+  `check_after_unlink`; the matcher does no I/O. Only they make a
+  `CheckedPath`, whose fields stay private.
 - Add a new `ContentBlock` variant that carries outside content to
   `Authority::of` (`crates/verona-permissions/src/provenance.rs`) by hand:
   its `_` arm hides it from the compiler.

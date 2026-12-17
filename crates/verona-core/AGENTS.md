@@ -27,9 +27,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Take the times and ids the journal records from `SessionEnv`. Today
   `SessionHandle::notify` and `send_interruptible_prompt` mint client
   command ids from `SystemIdGen`, and no issue changes that.
-- Choose adapter behavior from what the adapter declares, never from its
-  id. Today `StoreMaterializer::with_adapter`, the cache TTL in
-  `AgentLoop::prepare_at` and `model_config` go by the id (#731).
+- Choose adapter behavior from what the adapter declares, such as
+  `ProviderAdapter::dialect`, never from its id. Today replay, compaction
+  and scope cost go by the recorded id through `recorded_dialect` (#839).
 - Recognize a tool by its registered instance or metadata, never by name
   alone. Today `tool_info`, `changed_file`, `edit_denial` and
   `AgentLoop::observe_local_file` match name literals (#765, #766).

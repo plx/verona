@@ -86,7 +86,7 @@ fn record(row: &SessionRecord) -> Value {
 
 pub(crate) fn run(args: &SessionsArgs, logging: &LoggingArgs) -> Result<Exit> {
     let cwd = crate::settings::working_directory(args.cwd.as_deref())?;
-    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?);
+    let project = StorageLayout::from_env()?.project_data(&ProjectIdentity::resolve(&cwd)?)?;
     match &args.command {
         Some(Action::Show { id }) => {
             show(project.dir(), *id, args.json, &mut std::io::stdout().lock())?;
