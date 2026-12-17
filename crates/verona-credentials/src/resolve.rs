@@ -594,7 +594,7 @@ fn non_blank(mut raw: String) -> Option<ApiKey> {
 /// in the tree is killed.
 #[expect(
     clippy::disallowed_methods,
-    reason = "#762 decides: the credential helper's deadline. #751 spawns the helper through the shared process-tree primitive"
+    reason = "builds the helper's command for verona_process::run, which kills its process tree and enforces the timeout"
 )]
 fn run_helper(
     provider: &str,
@@ -1033,6 +1033,10 @@ mod tests {
 
     /// Whether `pid` has exited. A zombie counts: it has exited, but whoever
     /// adopted it has not reaped it yet.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads a process's state with ps, which exits on its own"
+    )]
     fn exited(pid: &str) -> bool {
         let state = Command::new("ps")
             .args(["-o", "stat=", "-p", pid])

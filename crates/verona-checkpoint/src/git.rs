@@ -209,7 +209,7 @@ fn with_excludes_file(mut repo: gix::Repository) -> Result<gix::Repository> {
 /// both output streams are piped for [`output`].
 #[expect(
     clippy::disallowed_methods,
-    reason = "#751 starts Git through the shared process-tree primitive"
+    reason = "builds the Git command that `output` runs through verona_process::run, which kills its process group"
 )]
 pub(crate) fn command(cwd: &Path) -> Command {
     // Clearing and restoring PATH with a bare executable makes Rust fall

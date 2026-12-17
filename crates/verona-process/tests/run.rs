@@ -1,5 +1,9 @@
 //! Blocking runs: output, timeouts and the process tree (#751).
 #![cfg(unix)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests build the std commands that verona_process::run takes, and check for perl with a short run"
+)]
 
 use std::path::Path;
 use std::process::{Command, Stdio};

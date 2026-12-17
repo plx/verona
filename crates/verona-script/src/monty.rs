@@ -97,7 +97,7 @@ impl MontyRuntime {
 /// `timeout`.
 #[expect(
     clippy::disallowed_methods,
-    reason = "#751 runs the version probe through the shared process-tree primitive"
+    reason = "builds the probe's command for verona_process::run, which kills its process tree and enforces the timeout"
 )]
 fn check_version(path: &Path, timeout: Duration) -> Result<()> {
     let mut command = Command::new(path);
