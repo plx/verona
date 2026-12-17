@@ -67,7 +67,7 @@ pub const VCS_DIRS: &[&str] = &[".git", ".hg", ".jj", ".svn"];
 
 /// Which ignore rules the file tools honor.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[allow(
+#[expect(
     clippy::struct_excessive_bools,
     reason = "independent switches, one per kind of rule, as in the ignore crate's WalkBuilder"
 )]

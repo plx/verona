@@ -105,7 +105,7 @@ impl Servers {
             add(declarations, root);
         }
         let settings = config.execution_settings()?;
-        if let Some(mcp) = settings.values().get("mcp") {
+        if let Some(mcp) = settings.values().get(MCP.name) {
             let servers = mcp
                 .get("servers")
                 .and_then(|v| v.as_table())

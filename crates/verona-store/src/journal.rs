@@ -27,7 +27,6 @@
 use std::fmt;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::ToSqlOutput;
 use rusqlite::{Connection, ErrorCode, ToSql, Transaction, TransactionBehavior};
@@ -43,36 +42,18 @@ use crate::schema::{self, SchemaError, StoreOptions};
 /// head of a session with no events.
 pub use verona_model::id::Seq;
 
-/// A wall-clock time in whole milliseconds since the Unix epoch, as the
-/// journal stores it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct UnixMillis(pub i64);
-
-impl UnixMillis {
-    /// The current wall-clock time.
-    ///
-    /// A clock set before the epoch gives a negative value, and one beyond
-    /// the range of `i64` milliseconds saturates.
-    #[must_use]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#762 retires UnixMillis and stamps events from an injected clock"
-    )]
-    pub fn now() -> Self {
-        Self::from(SystemTime::now())
-    }
-}
-
-impl From<SystemTime> for UnixMillis {
-    fn from(time: SystemTime) -> Self {
-        match time.duration_since(UNIX_EPOCH) {
-            Ok(after) => Self(i64::try_from(after.as_millis()).unwrap_or(i64::MAX)),
-            Err(before) => Self(
-                i64::try_from(before.duration().as_millis()).map_or(i64::MIN, |millis| -millis),
-            ),
-        }
-    }
-}
+/// A wall-clock time, at the name the journal used before #762 retired it
+/// for [`Timestamp`].
+///
+/// The alias keeps the name. It cannot keep the tuple constructor, the
+/// public `.0` field or `UnixMillis::now`: build one with
+/// `Timestamp::from_millis`, read it with `Timestamp::as_millis`, and take
+/// the time from a `verona_types::time::Clock`.
+#[deprecated(
+    since = "0.1.0",
+    note = "use verona_types::time::Timestamp; removal tracked in #762"
+)]
+pub type UnixMillis = Timestamp;
 
 /// An event to append. The journal assigns its sequence number.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,8 +64,9 @@ pub struct NewEvent {
     pub kind: EventKind,
     /// The version of the payload's schema for this kind.
     pub schema_version: u32,
-    /// When the harness recorded the event.
-    pub recorded_at: UnixMillis,
+    /// When the harness recorded the event. The `recorded_at` column holds
+    /// its milliseconds.
+    pub recorded_at: Timestamp,
     /// The encoded event. The journal does not interpret it.
     pub payload: Vec<u8>,
 }
@@ -106,8 +88,9 @@ pub struct StoredEvent {
     pub kind: String,
     /// The version of the payload's schema for this kind.
     pub schema_version: u32,
-    /// When the harness recorded the event.
-    pub recorded_at: UnixMillis,
+    /// When the harness recorded the event. The `recorded_at` column holds
+    /// its milliseconds.
+    pub recorded_at: Timestamp,
     /// The encoded event.
     pub payload: Vec<u8>,
 }
@@ -122,7 +105,7 @@ impl NewEvent {
             id: row.columns.id,
             kind: row.columns.kind.clone(),
             schema_version: row.columns.schema_version,
-            recorded_at: UnixMillis(row.columns.recorded_at.as_millis()),
+            recorded_at: row.columns.recorded_at,
             payload: row.bytes.clone(),
         }
     }
@@ -153,7 +136,7 @@ impl StoredEvent {
             id,
             kind: EventKind::parse(&self.kind),
             schema_version: self.schema_version,
-            recorded_at: Timestamp::from_millis(self.recorded_at.0),
+            recorded_at: self.recorded_at,
         })
     }
 
@@ -517,7 +500,7 @@ impl SqliteJournal {
                 kind,
                 schema_version: u32::try_from(schema_version)
                     .map_err(|_| JournalError::OutOfRange("stored schema version"))?,
-                recorded_at: UnixMillis(recorded_at),
+                recorded_at: Timestamp::from_millis(recorded_at),
                 payload,
             })
         })
@@ -585,7 +568,7 @@ impl Journal for SqliteJournal {
                     SqlText(&event.id),
                     event.kind.as_str(),
                     i64::from(event.schema_version),
-                    event.recorded_at.0,
+                    event.recorded_at.as_millis(),
                     &event.payload,
                 ));
                 match inserted {
@@ -665,6 +648,8 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
+    use verona_types::time::{Clock as _, SystemClock};
+
     use super::*;
 
     /// A directory under the system temp dir, removed on drop.
@@ -677,7 +662,7 @@ mod tests {
                 "verona-store-journal-{}-{}-{}",
                 std::process::id(),
                 COUNTER.fetch_add(1, Ordering::Relaxed),
-                UnixMillis::now().0,
+                SystemClock.now().as_millis(),
             );
             let path = std::env::temp_dir().join(unique);
             std::fs::create_dir_all(&path).expect("create temp dir");
@@ -711,7 +696,7 @@ mod tests {
             id: evt(n),
             kind: EventKind::parse("test.event"),
             schema_version: 1,
-            recorded_at: UnixMillis(1_765_000_000_000),
+            recorded_at: Timestamp::from_millis(1_765_000_000_000),
             payload: evt(n).to_string().into_bytes(),
         }
     }
@@ -763,7 +748,7 @@ mod tests {
                 id: "evt_00000000000000000000000000000001".to_owned(),
                 kind: "test.event".to_owned(),
                 schema_version: 1,
-                recorded_at: UnixMillis(1_765_000_000_000),
+                recorded_at: Timestamp::from_millis(1_765_000_000_000),
                 payload: b"evt_00000000000000000000000000000001".to_vec(),
             }
         );
@@ -1110,13 +1095,10 @@ mod tests {
     }
 
     #[test]
-    fn unix_millis_from_system_time() {
-        let epoch = UnixMillis::from(UNIX_EPOCH);
-        assert_eq!(epoch, UnixMillis(0));
-        let later = UnixMillis::from(UNIX_EPOCH + std::time::Duration::from_millis(1_500));
-        assert_eq!(later, UnixMillis(1_500));
-        let earlier = UnixMillis::from(UNIX_EPOCH - std::time::Duration::from_millis(20));
-        assert_eq!(earlier, UnixMillis(-20));
+    #[expect(deprecated, reason = "#762")]
+    fn unix_millis_names_timestamp_until_762_removes_it() {
+        let at: UnixMillis = Timestamp::from_millis(1_500);
+        assert_eq!(at.as_millis(), 1_500);
     }
 
     mod stored_form {
@@ -1163,7 +1145,10 @@ mod tests {
             assert_eq!(rows[0].session, session);
             assert_eq!(rows[0].id, events[1].id.to_string());
             assert_eq!(rows[0].kind, "session.renamed");
-            assert_eq!(rows[0].recorded_at, UnixMillis(1_700_000_000_002));
+            assert_eq!(
+                rows[0].recorded_at,
+                Timestamp::from_millis(1_700_000_000_002)
+            );
             let stored: serde_json::Value =
                 serde_json::from_slice(&rows[0].payload).expect("payload is JSON");
             assert_eq!(stored["data"]["title"], "title 2");

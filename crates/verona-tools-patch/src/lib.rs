@@ -57,6 +57,36 @@ pub struct PlannedPath<'a> {
     pub removed_ancestor: Option<PathBuf>,
 }
 
+/// The physical target of a patch path: where it leads with every symbolic
+/// link followed.
+///
+/// A host authorizes a patch by its spellings and their physical targets.
+/// The two are different types, so they cannot be passed in each other's
+/// place. Only [`Environment::physical_path`], during application, and
+/// [`PatchAccess::new`](tool::PatchAccess::new), from the paths the host
+/// checked, make one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Physical(PathBuf);
+
+impl Physical {
+    /// Where `path` leads in `env`, with every symbolic link followed.
+    async fn of(env: &dyn Environment, path: &Path) -> Result<Self, EnvError> {
+        env.physical_path(path).await.map(Self)
+    }
+
+    /// The physical path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Physical {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
 /// A filesystem mutation that completed, including those preceding a failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -163,7 +193,7 @@ impl Patch {
         &self,
         env: &dyn Environment,
         files: &FileStateTracker,
-        allows: impl Fn(&Path, &Path) -> bool,
+        allows: impl Fn(&Path, &Physical) -> bool,
     ) -> Result<Vec<Change>, Failure> {
         self.apply_with_ignore(env, files, &IgnoreOptions::default(), allows)
             .await
@@ -181,7 +211,7 @@ impl Patch {
         env: &dyn Environment,
         files: &FileStateTracker,
         ignore: &IgnoreOptions,
-        allows: impl Fn(&Path, &Path) -> bool,
+        allows: impl Fn(&Path, &Physical) -> bool,
     ) -> Result<Vec<Change>, Failure> {
         let mut apply = Applier {
             env,
@@ -204,7 +234,7 @@ impl Patch {
 struct Current {
     given: PathBuf,
     path: PathBuf,
-    physical: PathBuf,
+    physical: Physical,
     contents: Option<Vec<u8>>,
     seen: ReadRange,
 }
@@ -217,7 +247,7 @@ struct Applier<'a, F> {
     completed: Vec<Change>,
 }
 
-impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
+impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
     /// Refuses `path`, the resolved spelling of `given`, when the agent
     /// ignore file excludes it or the file it leads to.
     async fn refuse_agent_ignored(&self, given: &Path, path: &Path) -> Result<(), String> {
@@ -233,12 +263,10 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
             .map_err(|e| e.to_string())
     }
 
-    async fn resolve(&self, given: &Path) -> Result<(PathBuf, PathBuf), String> {
+    async fn resolve(&self, given: &Path) -> Result<(PathBuf, Physical), String> {
         let path = self.env.resolve(given).map_err(|e| e.to_string())?;
         self.refuse_agent_ignored(given, &path).await?;
-        let physical = self
-            .env
-            .physical_path(&path)
+        let physical = Physical::of(self.env, &path)
             .await
             .map_err(|e| e.to_string())?;
         if !(self.allows)(given, &physical) {
@@ -320,12 +348,12 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
             self.recheck(source).await?;
         }
         self.env
-            .write_atomic(&current.physical, bytes)
+            .write_atomic(current.physical.as_path(), bytes)
             .await
             .map_err(|e| e.to_string())?;
         let modified = self
             .env
-            .metadata(&current.physical)
+            .metadata(current.physical.as_path())
             .await
             .ok()
             .and_then(|m| m.modified);
@@ -363,15 +391,13 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
             )
             && let Some(parent) = ancestor.parent()
         {
-            let physical_parent = self
-                .env
-                .physical_path(parent)
+            let physical_parent = Physical::of(self.env, parent)
                 .await
                 .map_err(|e| e.to_string())?;
             let suffix = path.strip_prefix(parent).map_err(|e| e.to_string())?;
-            let projected = physical_parent.join(suffix);
+            let projected = Physical(physical_parent.0.join(suffix));
             self.refuse_agent_ignored(given, path).await?;
-            self.refuse_agent_ignored(given, &projected).await?;
+            self.refuse_agent_ignored(given, projected.as_path()).await?;
             if !(self.allows)(given, &projected) {
                 return Err(format!("Permission denied for {}", given.display()));
             }

@@ -49,7 +49,7 @@ use ignore::overrides::{Override, OverrideBuilder};
 use ignore::types::{Types, TypesBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use verona_exec::env::{EnvError, Environment, FileKind};
+use verona_exec::env::{EnvError, Environment, FileKind, Roots};
 use verona_syntax::structural::Query;
 use verona_tools::context::{CancellationToken, ToolContext};
 use verona_tools::meta::ToolMeta;
@@ -388,7 +388,7 @@ impl Tool for GrepTool {
             .refuse_agent_ignored(env.as_ref(), &target, is_dir, requested, AgentAccess::Read)
             .await?;
 
-        let roots: Vec<PathBuf> = env.roots().iter().map(Path::to_path_buf).collect();
+        let roots = env.roots().clone();
         let mut search = Search::new(&self.config, &args, target, is_dir, roots)?;
         search.read_filter = ctx.read_filter();
         let cancel = ctx.cancellation().clone();
@@ -441,8 +441,8 @@ struct Search {
     overrides: Override,
     target: PathBuf,
     is_dir: bool,
-    /// The environment's roots, primary first.
-    roots: Vec<PathBuf>,
+    /// The environment's roots.
+    roots: Roots,
 }
 
 impl Search {
@@ -452,7 +452,7 @@ impl Search {
         args: &GrepArgs,
         target: PathBuf,
         is_dir: bool,
-        roots: Vec<PathBuf>,
+        roots: Roots,
     ) -> Result<Self, ToolError> {
         let matcher = if let Some(language) = args.structural {
             if args.case_insensitive || args.literal {
@@ -566,7 +566,7 @@ impl Search {
             .iter()
             .filter(|root| self.target.starts_with(root))
             .max_by_key(|root| root.components().count())?;
-        Some(self.ignore.matcher(root.clone()))
+        Some(self.ignore.matcher(root.to_path_buf()))
     }
 
     /// The walker for a directory search.
@@ -594,20 +594,6 @@ impl Search {
             .bom_sniffing(true)
             .encoding(encoding);
         builder.build()
-    }
-
-    /// How a path appears in results: relative to the primary root when it
-    /// is under it, absolute otherwise.
-    fn display(&self, path: &Path) -> String {
-        let relative = self
-            .roots
-            .first()
-            .and_then(|primary| path.strip_prefix(primary).ok());
-        match relative {
-            Some(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
-            Some(relative) => relative.display().to_string(),
-            None => path.display().to_string(),
-        }
     }
 }
 
@@ -895,12 +881,12 @@ impl Run<'_> {
             Ok(Sniffed::Text(encoding)) => encoding,
             Err(error) => {
                 self.stats
-                    .record_error(&format!("{}: {error}", self.search.display(path)));
+                    .record_error(&format!("{}: {error}", self.search.roots.display(path)));
                 return Ok(true);
             }
         };
         self.stats.files_searched += 1;
-        let shown = self.search.display(path);
+        let shown = self.search.roots.display(path);
         self.collector.begin_file();
         let mut sink = FileSink {
             collector: &mut self.collector,

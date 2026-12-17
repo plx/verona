@@ -63,7 +63,7 @@ pub(crate) enum ParseError {
 use ParseError::InvalidPatchError;
 
 #[derive(Debug, PartialEq, Clone)]
-#[allow(
+#[expect(
     clippy::enum_variant_names,
     reason = "the names follow the Add File, Delete File and Update File headers"
 )]
