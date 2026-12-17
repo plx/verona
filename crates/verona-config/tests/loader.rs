@@ -234,8 +234,8 @@ fn unknown_keys_warn_and_do_not_fail() {
 
 #[test]
 fn host_only_sections_are_known() {
-    let dir = scratch("host-only");
-    let user = dir.join("user.toml");
+    let tmp = scratch();
+    let user = tmp.path().join("user.toml");
     write(
         &user,
         r#"
