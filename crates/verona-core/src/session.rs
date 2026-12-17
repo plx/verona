@@ -841,7 +841,7 @@ pub(crate) mod rebuild_tests;
 #[cfg(test)]
 mod tests {
     use verona_content::item::Role;
-    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::id::SequentialIdGen;
     use verona_model::session::SessionRenamed;
     use verona_store::journal::SqliteJournal;
     use verona_store::objects::MemoryObjectStore;
@@ -1053,10 +1053,7 @@ mod tests {
         ));
         assert_eq!(session.state(), &before);
         assert!(session.epoch().is_none());
-        assert_eq!(
-            env.journal.head(&session.id().to_string()).ok(),
-            Some(Seq::new(2))
-        );
+        assert_eq!(env.journal.head(&session.id()).ok(), Some(Seq::new(2)));
 
         assert_eq!(session.catch_up().expect("catch up"), 1);
         assert_eq!(session.state().session.title.as_deref(), Some("Elsewhere"));
@@ -1078,10 +1075,7 @@ mod tests {
             )])
             .expect_err("created twice");
         assert!(matches!(error, SessionError::Refused { .. }), "{error}");
-        assert_eq!(
-            env.journal.head(&session.id().to_string()).ok(),
-            Some(Seq::new(1))
-        );
+        assert_eq!(env.journal.head(&session.id()).ok(), Some(Seq::new(1)));
     }
 
     #[test]

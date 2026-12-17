@@ -8,14 +8,18 @@
 //! <project dir>/
 //!   sessions/<session_id>.db    One journal and its projections. One writer.
 //!   objects/                    Immutable content, addressed by digest.
+//!     tmp/                      Objects being written, before they are linked in.
 //!   catalog.db                  A derived index of sessions and links.
 //! ```
 //!
-//! `verona-config` names the project directory (`ProjectDataPaths`), and
-//! [`ProjectStore`] keeps the files inside it. Each session's database is an
-//! ordinary [`SqliteJournal`] holding one session, so a session can be
-//! exported, moved, or discarded as a unit, and concurrent sessions never
-//! contend for one write lock.
+//! `verona-config` names only the project directory
+//! ([`ProjectDataPaths`](verona_config::paths::ProjectDataPaths)). This
+//! module names everything inside it: [`sessions_dir`], [`session_file`],
+//! [`objects_dir`], [`objects_staging_dir`] and [`catalog_file`] compute the
+//! paths without touching the filesystem, and [`ProjectStore`] creates and
+//! keeps the files. Each session's database is an ordinary [`SqliteJournal`]
+//! holding one session, so a session can be exported, moved, or discarded as
+//! a unit, and concurrent sessions never contend for one write lock.
 //!
 //! [`ProjectStore`] implements [`Journal`] by routing each session to its own
 //! file. Callers that hold a `dyn Journal` therefore do not depend on this
@@ -30,11 +34,12 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use verona_config::paths::create_private_dir;
 use verona_model::{event::RawEvent, id::SessionId};
 
 use crate::catalog::{Catalog, CatalogError, CatalogIndexer, CatalogSource};
@@ -50,11 +55,22 @@ pub const SESSIONS_DIR: &str = "sessions";
 /// The directory, inside a project directory, that holds the object store.
 pub const OBJECTS_DIR: &str = "objects";
 
+/// The directory, inside the object store, where [`FsObjectStore`] writes an
+/// object before linking it into place.
+const OBJECTS_STAGING_DIR: &str = "tmp";
+
 /// The catalog database's file name, inside a project directory.
 pub const CATALOG_FILE: &str = "catalog.db";
 
 /// The extension of a session database's file name.
 pub const SESSION_FILE_EXTENSION: &str = "db";
+
+/// The directory that holds a project's session databases,
+/// `<project>/sessions`.
+#[must_use]
+pub fn sessions_dir(project: &Path) -> PathBuf {
+    project.join(SESSIONS_DIR)
+}
 
 /// The path of a session's database, relative to the project directory:
 /// `sessions/<session_id>.db`.
@@ -64,6 +80,30 @@ pub const SESSION_FILE_EXTENSION: &str = "db";
 #[must_use]
 pub fn session_file(session: &SessionId) -> PathBuf {
     Path::new(SESSIONS_DIR).join(format!("{session}.{SESSION_FILE_EXTENSION}"))
+}
+
+/// The root of a project's object store, `<project>/objects`.
+#[must_use]
+pub fn objects_dir(project: &Path) -> PathBuf {
+    project.join(OBJECTS_DIR)
+}
+
+/// Where a project's object store stages new objects,
+/// `<project>/objects/tmp`.
+#[must_use]
+pub fn objects_staging_dir(project: &Path) -> PathBuf {
+    staging_dir(&objects_dir(project))
+}
+
+/// The staging directory of an object store rooted at `objects`.
+pub(crate) fn staging_dir(objects: &Path) -> PathBuf {
+    objects.join(OBJECTS_STAGING_DIR)
+}
+
+/// A project's catalog database, `<project>/catalog.db`.
+#[must_use]
+pub fn catalog_file(project: &Path) -> PathBuf {
+    project.join(CATALOG_FILE)
 }
 
 /// An error from opening or scanning a project's files.
@@ -132,7 +172,8 @@ impl ProjectStore {
 
     /// Opens the project at `dir`, creating its directories and catalog if
     /// needed. On Unix, new directories are readable only by the owner,
-    /// because sessions hold conversation content.
+    /// because sessions hold conversation content (see
+    /// [`create_private_dir`]).
     ///
     /// # Errors
     ///
@@ -144,16 +185,21 @@ impl ProjectStore {
         options: StoreOptions,
     ) -> Result<Self, LayoutError> {
         let dir = dir.into();
-        create_dir(&dir)?;
-        create_dir(&dir.join(SESSIONS_DIR))?;
-        let objects_dir = dir.join(OBJECTS_DIR);
-        create_dir(&objects_dir)?;
-        let objects = FsObjectStore::open(&objects_dir).map_err(|source| LayoutError::Io {
+        let objects_root = objects_dir(&dir);
+        for path in [
+            &dir,
+            &sessions_dir(&dir),
+            &objects_root,
+            &objects_staging_dir(&dir),
+        ] {
+            create_dir(path)?;
+        }
+        let objects = FsObjectStore::open(&objects_root).map_err(|source| LayoutError::Io {
             action: "open object store",
-            path: objects_dir,
+            path: objects_root,
             source,
         })?;
-        let catalog = Catalog::open(&dir.join(CATALOG_FILE), &options)?;
+        let catalog = Catalog::open(&catalog_file(&dir), &options)?;
         Ok(Self {
             dir,
             options,
@@ -173,19 +219,13 @@ impl ProjectStore {
     /// The directory that holds the session databases.
     #[must_use]
     pub fn sessions_dir(&self) -> PathBuf {
-        self.dir.join(SESSIONS_DIR)
+        sessions_dir(&self.dir)
     }
 
     /// The path of a session's database, whether or not it exists.
     #[must_use]
     pub fn session_path(&self, session: &SessionId) -> PathBuf {
         self.dir.join(session_file(session))
-    }
-
-    /// The path of the catalog database.
-    #[must_use]
-    pub fn catalog_path(&self) -> PathBuf {
-        self.dir.join(CATALOG_FILE)
     }
 
     /// The project's object store, shared by its sessions.
@@ -258,7 +298,7 @@ impl ProjectStore {
     ///
     /// Returns an error when the sessions directory cannot be read.
     pub fn session_ids_in(project: &Path) -> Result<Vec<SessionId>, LayoutError> {
-        let dir = project.join(SESSIONS_DIR);
+        let dir = sessions_dir(project);
         let io_error = |source| LayoutError::Io {
             action: "read sessions directory",
             path: dir.clone(),
@@ -354,27 +394,20 @@ impl ProjectStore {
     }
 }
 
-/// Parses the session string the [`Journal`] trait passes.
-fn parse_session(session: &str) -> Result<SessionId, JournalError> {
-    session
-        .parse()
-        .map_err(|_| JournalError::InvalidSession(session.to_owned()))
-}
-
 impl Journal for ProjectStore {
     fn archive_objects(&self) -> Option<&dyn crate::objects::ObjectStore> {
         Some(self.objects.as_ref())
     }
 
-    fn head(&self, session: &str) -> Result<Seq, JournalError> {
-        match self.existing_session(&parse_session(session)?)? {
+    fn head(&self, session: &SessionId) -> Result<Seq, JournalError> {
+        match self.existing_session(session)? {
             Some(journal) => journal.head(session),
             None => Ok(Seq::ZERO),
         }
     }
 
-    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
-        match self.existing_session(&parse_session(session)?)? {
+    fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+        match self.existing_session(session)? {
             Some(journal) => journal.read(session, after),
             None => Ok(Vec::new()),
         }
@@ -400,32 +433,24 @@ impl Journal for ProjectStore {
     /// [`ProjectStore::catch_up`] or [`ProjectStore::sync_catalog`].
     fn append_with(
         &self,
-        session: &str,
+        session: &SessionId,
         expected_head: Seq,
         events: &[NewEvent],
         within: &mut WithinAppend<'_>,
     ) -> Result<Appended, JournalError> {
-        let id = parse_session(session)?;
-        let appended = self
-            .session(&id)?
-            .append_with(session, expected_head, events, within)?;
+        let appended =
+            self.session(session)?
+                .append_with(session, expected_head, events, within)?;
         // The catalog is a projection that catches up from its own head, so
         // a failure here loses nothing.
-        let _lagging = self.catch_up(&id);
+        let _lagging = self.catch_up(session);
         Ok(appended)
     }
 }
 
-/// Creates `dir` and any missing parents, owner-only on Unix.
+/// [`create_private_dir`], reporting a failure as [`LayoutError::Io`].
 fn create_dir(dir: &Path) -> Result<(), LayoutError> {
-    let mut builder = DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir).map_err(|source| LayoutError::Io {
+    create_private_dir(dir).map_err(|source| LayoutError::Io {
         action: "create directory",
         path: dir.to_path_buf(),
         source,
@@ -436,7 +461,8 @@ fn create_dir(dir: &Path) -> Result<(), LayoutError> {
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::event::EventKind;
+    use verona_model::id::{EventId, IdGen, SequentialIdGen};
 
     use super::*;
     use crate::catalog::{CatalogFact, IndexError, LinkKind, SessionLink};
@@ -490,10 +516,16 @@ mod tests {
         ProjectStore::open(dir, Arc::new(indexer)).expect("open project")
     }
 
-    fn event(id: &str, at: i64, payload: &str) -> NewEvent {
+    /// The test event ID numbered `n`. Each session's events are numbered
+    /// from 1.
+    fn evt(n: u64) -> EventId {
+        format!("evt_{n:032x}").parse().expect("event ID")
+    }
+
+    fn event(n: u64, at: i64, payload: &str) -> NewEvent {
         NewEvent {
-            id: id.to_owned(),
-            kind: "test.event".to_owned(),
+            id: evt(n),
+            kind: EventKind::parse("test.event"),
             schema_version: 1,
             recorded_at: UnixMillis(at),
             payload: payload.as_bytes().to_vec(),
@@ -506,30 +538,23 @@ mod tests {
         let (a, b): (SessionId, SessionId) = (ids.next_id(), ids.next_id());
         store
             .append(
-                &a.to_string(),
+                &a,
                 Seq::ZERO,
-                &[
-                    event("e1", 100, "cwd:/work"),
-                    event("e2", 110, "title:first"),
-                ],
+                &[event(1, 100, "cwd:/work"), event(2, 110, "title:first")],
             )
             .expect("append a");
         store
             .append(
-                &b.to_string(),
+                &b,
                 Seq::ZERO,
                 &[
-                    event("e1", 200, &format!("from:{a}")),
-                    event("e2", 210, "status:open"),
+                    event(1, 200, &format!("from:{a}")),
+                    event(2, 210, "status:open"),
                 ],
             )
             .expect("append b");
         store
-            .append(
-                &a.to_string(),
-                Seq::new(2),
-                &[event("e3", 300, "status:handed_off")],
-            )
+            .append(&a, Seq::new(2), &[event(3, 300, "status:handed_off")])
             .expect("append a again");
         (a, b)
     }
@@ -548,13 +573,13 @@ mod tests {
 
         // Each file holds its own session only.
         let a_only = SqliteJournal::open(&a_file).expect("open a");
-        assert_eq!(a_only.head(&a.to_string()).expect("head"), Seq::new(3));
-        assert_eq!(a_only.head(&b.to_string()).expect("head"), Seq::ZERO);
-        assert_eq!(store.head(&b.to_string()).expect("head"), Seq::new(2));
+        assert_eq!(a_only.head(&a).expect("head"), Seq::new(3));
+        assert_eq!(a_only.head(&b).expect("head"), Seq::ZERO);
+        assert_eq!(store.head(&b).expect("head"), Seq::new(2));
 
         // One object store under the project, shared by every session.
         let objects = store.objects();
-        assert_eq!(objects.root(), tmp.project().join(OBJECTS_DIR));
+        assert_eq!(objects.root(), objects_dir(&tmp.project()));
         let put = objects
             .put(
                 &MediaType::new("text/plain").expect("media type"),
@@ -563,6 +588,59 @@ mod tests {
             .expect("put");
         let reopened = open(&tmp.project());
         assert!(reopened.objects().exists(&put.meta.digest).expect("exists"));
+    }
+
+    #[test]
+    fn the_layout_keeps_its_names() {
+        // Existing project directories must keep opening, so these names
+        // cannot change.
+        let project = Path::new("projects").join("demo");
+        assert_eq!(sessions_dir(&project), project.join("sessions"));
+        assert_eq!(objects_dir(&project), project.join("objects"));
+        assert_eq!(
+            objects_staging_dir(&project),
+            project.join("objects").join("tmp")
+        );
+        assert_eq!(catalog_file(&project), project.join("catalog.db"));
+        let id: SessionId = SequentialIdGen::new().next_id();
+        assert_eq!(
+            project.join(session_file(&id)),
+            sessions_dir(&project).join(format!("{id}.db"))
+        );
+    }
+
+    #[test]
+    fn opening_a_project_creates_its_layout_owner_only() {
+        let tmp = TempDir::new();
+        let project = tmp.project();
+        let store = open(&project);
+
+        assert_eq!(store.dir(), project);
+        assert_eq!(store.sessions_dir(), sessions_dir(&project));
+        assert_eq!(store.objects().root(), objects_dir(&project));
+        assert!(catalog_file(&project).is_file());
+        for dir in [
+            project.clone(),
+            sessions_dir(&project),
+            objects_dir(&project),
+            objects_staging_dir(&project),
+        ] {
+            assert!(dir.is_dir(), "{dir:?}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&dir).expect("metadata").permissions().mode();
+                assert_eq!(mode & 0o077, 0, "{dir:?} is owner-only: {mode:o}");
+            }
+        }
+
+        // An object is staged in the staging directory, which it leaves.
+        store
+            .objects()
+            .put(&MediaType::new("text/plain").expect("media type"), b"x")
+            .expect("put");
+        let staged = fs::read_dir(objects_staging_dir(&project)).expect("read staging dir");
+        assert_eq!(staged.count(), 0);
     }
 
     #[test]
@@ -587,7 +665,7 @@ mod tests {
             store.catalog().links_to(&a).expect("links to a"),
             [SessionLink {
                 from: b,
-                event_id: "e1".to_owned(),
+                event_id: evt(1),
                 kind: LinkKind::ContinuedFrom,
                 to: a,
             }]
@@ -642,12 +720,8 @@ mod tests {
         // Append behind the catalog's back, as a crash before the catalog
         // update would leave things.
         let file = store.session(&a).expect("session");
-        file.append(
-            &a.to_string(),
-            Seq::new(3),
-            &[event("e4", 400, "title:later")],
-        )
-        .expect("append directly");
+        file.append(&a, Seq::new(3), &[event(4, 400, "title:later")])
+            .expect("append directly");
         assert_eq!(store.catalog().indexed_head(&a).expect("head"), Seq::new(3));
 
         store.sync_catalog().expect("sync");
@@ -691,8 +765,8 @@ mod tests {
         let tmp = TempDir::new();
         let store = open(&tmp.project());
         let id: SessionId = SequentialIdGen::new().next_id();
-        assert_eq!(store.head(&id.to_string()).expect("head"), Seq::ZERO);
-        assert_eq!(store.read(&id.to_string(), Seq::ZERO).expect("read"), []);
+        assert_eq!(store.head(&id).expect("head"), Seq::ZERO);
+        assert_eq!(store.read(&id, Seq::ZERO).expect("read"), []);
         assert_eq!(
             store
                 .read_events_through(&id, Seq::ZERO, Seq::new(1))
@@ -700,23 +774,6 @@ mod tests {
             []
         );
         assert!(!store.session_path(&id).exists());
-        assert_eq!(store.session_ids().expect("ids"), []);
-    }
-
-    #[test]
-    fn session_strings_must_be_session_ids() {
-        let tmp = TempDir::new();
-        let store = open(&tmp.project());
-        for bad in ["../escape", "s", "scp_00000000000070008000000000000000"] {
-            assert!(
-                matches!(store.head(bad), Err(JournalError::InvalidSession(ref s)) if s == bad),
-                "{bad}"
-            );
-            assert!(matches!(
-                store.append(bad, Seq::ZERO, &[event("e1", 1, "")]),
-                Err(JournalError::InvalidSession(_))
-            ));
-        }
         assert_eq!(store.session_ids().expect("ids"), []);
     }
 
@@ -742,35 +799,23 @@ mod tests {
         // While `a`'s append transaction is open, `b` appends and commits on
         // its own. No transaction spans the two sessions.
         store
-            .append_with(
-                &a.to_string(),
-                Seq::ZERO,
-                &[event("e1", 1, "")],
-                &mut |_, _| {
-                    store
-                        .append(&b.to_string(), Seq::ZERO, &[event("e1", 2, "")])
-                        .map(|_| ())
-                },
-            )
+            .append_with(&a, Seq::ZERO, &[event(1, 1, "")], &mut |_, _| {
+                store.append(&b, Seq::ZERO, &[event(1, 2, "")]).map(|_| ())
+            })
             .expect("nested append");
-        assert_eq!(store.head(&a.to_string()).expect("head a"), Seq::new(1));
-        assert_eq!(store.head(&b.to_string()).expect("head b"), Seq::new(1));
+        assert_eq!(store.head(&a).expect("head a"), Seq::new(1));
+        assert_eq!(store.head(&b).expect("head b"), Seq::new(1));
 
         // `b` stands even when `a`'s append rolls back.
         let err = store
-            .append_with(
-                &a.to_string(),
-                Seq::new(1),
-                &[event("e2", 3, "")],
-                &mut |_, _| {
-                    store.append(&b.to_string(), Seq::new(1), &[event("e2", 4, "")])?;
-                    Err(JournalError::Within("abandon".into()))
-                },
-            )
+            .append_with(&a, Seq::new(1), &[event(2, 3, "")], &mut |_, _| {
+                store.append(&b, Seq::new(1), &[event(2, 4, "")])?;
+                Err(JournalError::Within("abandon".into()))
+            })
             .expect_err("a rolls back");
         assert!(matches!(err, JournalError::Within(_)));
-        assert_eq!(store.head(&a.to_string()).expect("head a"), Seq::new(1));
-        assert_eq!(store.head(&b.to_string()).expect("head b"), Seq::new(2));
+        assert_eq!(store.head(&a).expect("head a"), Seq::new(1));
+        assert_eq!(store.head(&b).expect("head b"), Seq::new(2));
         assert_eq!(
             store.catalog().indexed_head(&b).expect("indexed"),
             Seq::new(2)
@@ -781,17 +826,17 @@ mod tests {
     fn project_store_works_behind_the_journal_trait() {
         let tmp = TempDir::new();
         let journal: Box<dyn Journal> = Box::new(open(&tmp.project()));
-        let id = SequentialIdGen::new().next_id::<SessionId>().to_string();
+        let id = SequentialIdGen::new().next_id::<SessionId>();
         journal
-            .append(&id, Seq::ZERO, &[event("e1", 1, ""), event("e2", 2, "")])
+            .append(&id, Seq::ZERO, &[event(1, 1, ""), event(2, 2, "")])
             .expect("append");
         assert!(matches!(
-            journal.append(&id, Seq::new(1), &[event("e3", 3, "")]),
+            journal.append(&id, Seq::new(1), &[event(3, 3, "")]),
             Err(JournalError::HeadMismatch { .. })
         ));
         let events = journal.read(&id, Seq::new(1)).expect("read");
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].id, "e2");
+        assert_eq!(events[0].id, evt(2).to_string());
         assert_eq!(events[0].session, id);
     }
 }

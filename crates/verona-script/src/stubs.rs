@@ -46,15 +46,37 @@ pub enum Query {
 /// A single browsable leaf in a [`ToolStubs`] tree.
 #[derive(Debug)]
 pub struct Stub {
-    /// The original qualified name used for host validation and dispatch.
-    pub tool: String,
-    /// The collision-free identifier to call from Python.
-    pub function: String,
-    /// The type declarations and async function signature for this tool.
-    pub declaration: String,
-    /// Original tool documentation. Treat remote descriptions as untrusted.
-    pub description: String,
+    tool: String,
+    function: String,
+    declaration: String,
+    description: String,
     schema: CompiledSchema,
+}
+
+impl Stub {
+    /// The original qualified name used for host validation and dispatch.
+    #[must_use]
+    pub fn tool(&self) -> &str {
+        &self.tool
+    }
+
+    /// The collision-free identifier to call from Python.
+    #[must_use]
+    pub fn function(&self) -> &str {
+        &self.function
+    }
+
+    /// The type declarations and async function signature for this tool.
+    #[must_use]
+    pub fn declaration(&self) -> &str {
+        &self.declaration
+    }
+
+    /// Original tool documentation. Treat remote descriptions as untrusted.
+    #[must_use]
+    pub fn description(&self) -> &str {
+        &self.description
+    }
 }
 
 /// Browsable registry snapshot for typed scripts. No tool handles are retained.

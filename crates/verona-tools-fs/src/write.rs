@@ -568,7 +568,6 @@ mod tests {
 
     use super::testing::Workspace;
     use super::*;
-    use crate::state::ReadRange;
 
     fn tool(ws: &Workspace) -> WriteTool {
         WriteTool::new(Arc::clone(&ws.files))

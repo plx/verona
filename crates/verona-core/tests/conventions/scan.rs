@@ -769,7 +769,7 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
 
     fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
         let name = match &*node.self_ty {
-            syn::Type::Path(p) => p
+            Type::Path(p) => p
                 .path
                 .segments
                 .last()
@@ -829,9 +829,9 @@ impl<'ast> Visit<'ast> for FileScan<'_> {
     }
 
     fn visit_variant(&mut self, node: &'ast syn::Variant) {
-        self.scope.push(node.ident.to_string());
+        let test = self.enter(&node.attrs, node.ident.to_string());
         visit::visit_variant(self, node);
-        self.scope.pop();
+        self.leave(test);
     }
 
     fn visit_fields_named(&mut self, node: &'ast syn::FieldsNamed) {
@@ -1078,4 +1078,25 @@ fn path_attr(attrs: &[Attribute]) -> Option<String> {
         },
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Facts;
+
+    #[test]
+    fn the_fields_of_a_test_variant_are_test_code() {
+        let code = "pub enum Event {\n    Run { model: String },\n    #[cfg(test)]\n    Probe { model: String },\n    #[cfg(test)]\n    Pair(String, u64),\n}\n";
+        let facts = Facts::from_sources(&[("verona-roles", "crates/verona-roles/src/a.rs", code)]);
+        let shown: Vec<(String, bool)> = facts.bindings.iter().map(|b| (b.key(), b.test)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("enum Event::Run.model".to_owned(), false),
+                ("enum Event::Probe.model".to_owned(), true),
+                ("enum Event::Pair.0".to_owned(), true),
+                ("enum Event::Pair.1".to_owned(), true),
+            ]
+        );
+    }
 }

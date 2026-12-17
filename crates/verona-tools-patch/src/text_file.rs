@@ -1,23 +1,8 @@
 // Copyright 2025 OpenAI. Licensed under Apache-2.0.
 // Adapted for Verona from openai/codex. See UPSTREAM.md for the revision and modifications.
+use verona_tools_fs::text::{LineEnding, LineEndingCounts};
+
 pub(super) type Replacement = (usize, usize, Vec<String>);
-
-#[derive(Clone, Copy)]
-enum LineEnding {
-    Lf,
-    CrLf,
-    Cr,
-}
-
-impl LineEnding {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Lf => "\n",
-            Self::CrLf => "\r\n",
-            Self::Cr => "\r",
-        }
-    }
-}
 
 struct SourceLine {
     text: String,
@@ -32,11 +17,11 @@ pub(super) struct SourceFile {
 impl SourceFile {
     /// Splits contents into logical lines while retaining each line ending.
     ///
-    /// The first existing ending becomes the preferred style for inserted
-    /// lines; files without an ending default to LF.
+    /// The file's most common ending becomes the preferred style for inserted
+    /// lines, the rule the edit tool uses. Ties go to LF, then CRLF, and files
+    /// without an ending default to LF.
     pub(super) fn parse(contents: &str) -> Self {
         let mut lines = Vec::new();
-        let mut preferred_ending = None;
         let mut line_start = 0;
         let mut cursor = 0;
 
@@ -52,7 +37,6 @@ impl SourceFile {
                     continue;
                 }
             };
-            preferred_ending.get_or_insert(ending);
             lines.push(SourceLine {
                 text: contents[line_start..cursor].to_string(),
                 ending: Some(ending),
@@ -70,7 +54,9 @@ impl SourceFile {
 
         Self {
             lines,
-            preferred_ending: preferred_ending.unwrap_or(LineEnding::Lf),
+            preferred_ending: LineEndingCounts::count(contents)
+                .dominant()
+                .unwrap_or_default(),
         }
     }
 
@@ -80,9 +66,10 @@ impl SourceFile {
 
     /// Rebuilds the file from source-ordered, non-overlapping replacements.
     ///
-    /// Unchanged lines retain their original endings, inserted lines use the
-    /// preferred ending, and every resulting line receives an ending to match
-    /// apply-patch's historical trailing-newline behavior.
+    /// Unchanged lines retain their original endings. Inserted lines, and an
+    /// unchanged line that had no ending, use the file's most common ending
+    /// (see [`SourceFile::parse`]). Every resulting line receives an ending to
+    /// match apply-patch's historical trailing-newline behavior.
     pub(super) fn apply_replacements(&mut self, replacements: &[Replacement]) {
         let mut source_lines = std::mem::take(&mut self.lines).into_iter();
         let mut new_lines = Vec::new();
@@ -119,5 +106,45 @@ impl SourceFile {
             }
         }
         contents
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SourceFile;
+
+    /// Inserts the line `x` after the first line of `contents`.
+    fn insert_second_line(contents: &str) -> String {
+        let mut file = SourceFile::parse(contents);
+        file.apply_replacements(&[(1, 0, vec!["x".to_owned()])]);
+        file.into_contents()
+    }
+
+    #[test]
+    fn an_inserted_line_takes_the_most_common_ending() {
+        assert_eq!(insert_second_line("a\r\nb\nc\n"), "a\r\nx\nb\nc\n");
+        assert_eq!(insert_second_line("a\nb\r\nc\r\n"), "a\nx\r\nb\r\nc\r\n");
+    }
+
+    #[test]
+    fn a_tie_between_endings_goes_to_lf() {
+        assert_eq!(insert_second_line("a\r\nb\n"), "a\r\nx\nb\n");
+    }
+
+    #[test]
+    fn a_file_with_only_cr_endings_inserts_cr() {
+        assert_eq!(insert_second_line("a\rb\r"), "a\rx\rb\r");
+    }
+
+    #[test]
+    fn a_file_without_line_endings_inserts_lf() {
+        assert_eq!(insert_second_line("a"), "a\nx\n");
+    }
+
+    #[test]
+    fn an_unterminated_last_line_takes_the_most_common_ending() {
+        let mut file = SourceFile::parse("a\nb\r\nc\r\nd");
+        file.apply_replacements(&[(4, 0, vec!["x".to_owned()])]);
+        assert_eq!(file.into_contents(), "a\nb\r\nc\r\nd\r\nx\r\n");
     }
 }

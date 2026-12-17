@@ -37,7 +37,7 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   `verona_roles::resolve::Resolution`.
 - **Backend**: a `DecisionBackend` (`crates/verona-decision/src/backend.rs`)
   answers a batch of questions and reports `DecisionUsage`: cost in US
-  dollars and latency. Its `name`, such as `rules` or
+  dollars (`Usd`) and latency. Its `name`, such as `rules` or
   `subq/subq-snap-1.3`, is recorded with each consultation. The backends
   are `RulesBackend` (offline rules), `LocalBackend` (one-token log
   probabilities from an OpenAI-compatible server), `SubqBackend`,

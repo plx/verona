@@ -33,10 +33,7 @@ settings, and what it runs and serves.
   `status` counts a stop sequence as `completed` (#754).
 - An argument with a rule parses into its type through clap (`FromStr` or a
   `value_parser`, as `ConfigOverride` in `src/args.rs` does), so a bad value
-  exits with code 2 before any work starts. Today `-c` keys are split by hand
-  instead of parsed as a `KeyPath` (#735), and `--otel-traces-endpoint` is a
-  `String` checked only when an engine is built, so `serve` starts and then
-  fails every session open (#736).
+  exits with code 2 before any work starts.
 - `verona doctor` checks through the parsers and tables the commands use, not
   copies of them. Today `check_manifest` (`src/doctor.rs`) and `mcp_names`
   (`src/doctor/layouts.rs`) parse MCP manifests with their own 1 MiB limits,

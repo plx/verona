@@ -7456,6 +7456,7 @@ dependencies = [
  "tokio",
  "verona-model",
  "verona-provider",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7694,6 +7695,7 @@ dependencies = [
  "verona-provider",
  "verona-testkit",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7763,11 +7765,13 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
  "verona-config",
  "verona-credentials",
+ "verona-exec",
  "verona-permissions",
  "verona-tools",
 ]
@@ -7794,6 +7798,7 @@ dependencies = [
  "verona-commands",
  "verona-config",
  "verona-credentials",
+ "verona-exec",
  "verona-roles",
  "verona-tools",
  "verona-tools-session",
@@ -8085,6 +8090,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "verona-config",
  "verona-content",
  "verona-model",
 ]

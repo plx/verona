@@ -208,6 +208,10 @@ impl<'a> AttachmentResolver<'a> {
     /// # Errors
     ///
     /// Returns a client setup or template error.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#749 builds the attachment client through HttpClient"
+    )]
     pub fn new(
         environment: &'a dyn Environment,
         limits: AttachmentLimits,

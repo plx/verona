@@ -5,49 +5,59 @@
 //! [`map_http_error`] turns anything [`HttpClient`] can report while sending
 //! a Messages request or reading its body into a [`ProviderError`], and
 //! [`map_status_error`] does the same for a non-success response. Errors
-//! that arrive inside a `200` stream as `error` events are mapped by the
-//! stream decoder ([`crate::stream`]).
+//! that arrive inside a `200` stream as `error` events are decoded by
+//! [`crate::stream`], which maps them with the same table.
 //!
 //! # Mapping
 //!
-//! An error response's body names the failure in `error.type`. The API may
-//! use a type with a status other than its usual one (it sends
-//! `invalid_request_error` for several 4xx statuses and `timeout_error` with
-//! a 500 as well as a 504), so the type decides first, and the status
-//! decides only when the body has no type this module knows.
+//! An error names its failure in `error.type`, which is read once as an
+//! [`AnthropicErrorType`]. The API may use a type with a status other than
+//! its usual one (it sends `invalid_request_error` for several 4xx statuses
+//! and `timeout_error` with a 500 as well as a 504), so the type decides
+//! first, in the same way for an error response and a stream's `error`
+//! event.
 //!
-//! | `error.type` | Usual status | [`ProviderError`] |
-//! | --- | --- | --- |
-//! | `authentication_error` | 401 | [`Auth`](ProviderError::Auth) |
-//! | `billing_error` | 402 | [`Auth`](ProviderError::Auth) |
-//! | `permission_error` | 403 | [`Auth`](ProviderError::Auth) |
-//! | `rate_limit_error` | 429 | [`RateLimited`](ProviderError::RateLimited), with the `retry-after` hint |
-//! | `overloaded_error` | 529 | [`Overloaded`](ProviderError::Overloaded), with the `retry-after` hint |
-//! | `invalid_request_error` saying the prompt is too long | 400 | [`ContextTooLong`](ProviderError::ContextTooLong) |
-//! | any other `invalid_request_error` | 400 | [`InvalidRequest`](ProviderError::InvalidRequest) |
-//! | `not_found_error` | 404 | [`InvalidRequest`](ProviderError::InvalidRequest) |
-//! | `request_too_large` | 413 | [`InvalidRequest`](ProviderError::InvalidRequest), code `request_too_large` |
-//! | `api_error`, `timeout_error` | 500, 504 | [`Server`](ProviderError::Server) |
+//! | `error.type` | [`AnthropicErrorType`] | Usual status | [`ProviderError`] |
+//! | --- | --- | --- | --- |
+//! | `authentication_error` | [`Authentication`](AnthropicErrorType::Authentication) | 401 | [`Auth`](ProviderError::Auth) |
+//! | `billing_error` | [`Billing`](AnthropicErrorType::Billing) | 402 | [`Auth`](ProviderError::Auth) |
+//! | `permission_error` | [`Permission`](AnthropicErrorType::Permission) | 403 | [`Auth`](ProviderError::Auth) |
+//! | `rate_limit_error` | [`RateLimit`](AnthropicErrorType::RateLimit) | 429 | [`RateLimited`](ProviderError::RateLimited), with the `retry-after` hint |
+//! | `overloaded_error` | [`Overloaded`](AnthropicErrorType::Overloaded) | 529 | [`Overloaded`](ProviderError::Overloaded), with the `retry-after` hint |
+//! | `invalid_request_error` saying the prompt is too long | [`InvalidRequest`](AnthropicErrorType::InvalidRequest) | 400 | [`ContextTooLong`](ProviderError::ContextTooLong) |
+//! | any other `invalid_request_error` | [`InvalidRequest`](AnthropicErrorType::InvalidRequest) | 400 | [`InvalidRequest`](ProviderError::InvalidRequest) |
+//! | `not_found_error` | [`NotFound`](AnthropicErrorType::NotFound) | 404 | [`InvalidRequest`](ProviderError::InvalidRequest) |
+//! | `request_too_large` | [`RequestTooLarge`](AnthropicErrorType::RequestTooLarge) | 413 | [`InvalidRequest`](ProviderError::InvalidRequest), code `request_too_large` |
+//! | `conflict_error` | [`Conflict`](AnthropicErrorType::Conflict) | 409 | [`Server`](ProviderError::Server) |
+//! | `api_error` | [`Api`](AnthropicErrorType::Api) | 500 | [`Server`](ProviderError::Server) |
+//! | `timeout_error` | [`Timeout`](AnthropicErrorType::Timeout) | 504 | [`Server`](ProviderError::Server) |
 //!
-//! Without a known type, 401, 402 and 403 are [`Auth`](ProviderError::Auth),
-//! 429 is [`RateLimited`](ProviderError::RateLimited), 529 is
-//! [`Overloaded`](ProviderError::Overloaded), a status worth retrying
-//! ([`is_retryable_status`]: 408, 409 and most 5xx) is
+//! An error response without a documented type (an
+//! [`Unknown`](AnthropicErrorType::Unknown) one, or a body that is not an API
+//! error object) maps by its status: 401, 402 and 403 are
+//! [`Auth`](ProviderError::Auth), 429 is
+//! [`RateLimited`](ProviderError::RateLimited), 529 is
+//! [`Overloaded`](ProviderError::Overloaded), a 400 whose message says the
+//! prompt is too long is [`ContextTooLong`](ProviderError::ContextTooLong), a
+//! status worth retrying ([`is_retryable_status`]: 408, 409 and most 5xx) is
 //! [`Server`](ProviderError::Server), and anything else is
 //! [`InvalidRequest`](ProviderError::InvalidRequest). That covers bodies a
-//! proxy wrote, such as an HTML 413 page.
+//! proxy wrote, such as an HTML 413 page. A stream's `error` event has no
+//! status of its own, so without a documented type it is
+//! [`Server`](ProviderError::Server).
 //!
 //! The taxonomy has no variant for a request over the API's size limit in
 //! bytes, so that is an [`InvalidRequest`](ProviderError::InvalidRequest)
-//! whose [`ErrorDetail::code`] is [`REQUEST_TOO_LARGE`], the same mapping the
-//! stream decoder uses.
+//! whose [`ErrorDetail::code`] is [`REQUEST_TOO_LARGE`].
 //!
 //! # Context too long
 //!
-//! The API reports input longer than the model's context window as a 400
+//! The API reports input longer than the model's context window as an
 //! `invalid_request_error` whose message says "prompt is too long", with no
-//! error code. This module therefore reads the message for that one phrase
-//! ([`PROMPT_TOO_LONG`]). If the wording ever changes, the error degrades to
+//! error code. [`is_prompt_too_long`] reads the message for that one phrase,
+//! for error responses and stream `error` events alike, and the Bedrock and
+//! Vertex adapters use it for the same Claude errors. If the wording ever
+//! changes, the error degrades to
 //! [`InvalidRequest`](ProviderError::InvalidRequest), which is not retried
 //! either. Input plus `max_tokens` over the window is not an error on
 //! current models: the response stops with
@@ -55,12 +65,14 @@
 //!
 //! # Detail
 //!
-//! Every mapped error carries an [`ErrorDetail`] with the API's message, the
-//! HTTP status, the request id (from the `request-id` header, or the body's
-//! `request_id` when the header is missing), and a code: the body's
-//! `error.details.error_code` when it has one, such as
+//! Every mapped error carries an [`ErrorDetail`] with the API's message and
+//! a code: the error's `details.error_code` when it has one, such as
 //! `enforced_spend_limit_reached` on a 429 for a monthly spend cap, and
-//! otherwise `error.type`.
+//! otherwise `error.type`. An error response adds its HTTP status and the
+//! request id from the `request-id` header, or from the body's `request_id`
+//! when the header is missing. A stream's `error` event has no status, and
+//! its request id is the event's own `request_id` when that is not empty,
+//! and otherwise the one from the response headers.
 //!
 //! ```
 //! use std::time::Duration;
@@ -88,6 +100,8 @@
 //!
 //! [`HttpClient`]: verona_provider::http::HttpClient
 
+use std::time::Duration;
+
 use serde_json::Value;
 use verona_provider::error::{ErrorDetail, ProviderError};
 use verona_provider::http::{HttpError, HttpStatusError, is_retryable_status};
@@ -95,9 +109,9 @@ use verona_provider::http::{HttpError, HttpStatusError, is_retryable_status};
 use crate::wire::ErrorResponse;
 use verona_types::error::ErrorChain;
 
-/// The phrase in the message of a 400 `invalid_request_error` whose input is
-/// longer than the model's context window. Matched without regard to case.
-pub const PROMPT_TOO_LONG: &str = "prompt is too long";
+/// The phrase in the message of an `invalid_request_error` whose input is
+/// longer than the model's context window.
+const PROMPT_TOO_LONG: &str = "prompt is too long";
 
 /// The [`ErrorDetail::code`] of a request over the API's size limit in bytes:
 /// the API's `request_too_large` error type, kept when the body lacks it.
@@ -106,6 +120,103 @@ pub const REQUEST_TOO_LARGE: &str = "request_too_large";
 /// The most characters of a body that is not an API error object to keep as
 /// the message. Proxies sometimes answer with a whole HTML page.
 const MAX_RAW_MESSAGE_CHARS: usize = 512;
+
+/// An error type the API names in `error.type`, in an error response's body
+/// or a stream's `error` event.
+///
+/// The documented types each have a variant. A type the API adds later is
+/// [`Unknown`](Self::Unknown), which maps by status where there is one (see
+/// the [module docs](self)). The wire string itself is kept as the error's
+/// [`ErrorDetail::code`], so nothing is lost.
+///
+/// ```
+/// use verona_provider_anthropic::error::AnthropicErrorType;
+///
+/// assert_eq!(
+///     AnthropicErrorType::parse("overloaded_error"),
+///     AnthropicErrorType::Overloaded
+/// );
+/// assert_eq!(
+///     AnthropicErrorType::parse("brand_new_error"),
+///     AnthropicErrorType::Unknown
+/// );
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnthropicErrorType {
+    /// `invalid_request_error`: the request's format or content is wrong,
+    /// usually with a 400 but also with other 4xx statuses.
+    InvalidRequest,
+    /// `authentication_error`: the credential is malformed, revoked or
+    /// expired (401).
+    Authentication,
+    /// `billing_error`: the account's billing or payment details need
+    /// attention (402).
+    Billing,
+    /// `permission_error`: the credential may not use the resource (403).
+    Permission,
+    /// `not_found_error`: the resource does not exist (404).
+    NotFound,
+    /// `conflict_error`: the request conflicts with the current state of a
+    /// resource (409).
+    Conflict,
+    /// `request_too_large`: the request is over the size limit in bytes
+    /// (413).
+    RequestTooLarge,
+    /// `rate_limit_error`: the account hit a rate limit or a spend limit
+    /// (429).
+    RateLimit,
+    /// `api_error`: an unexpected error inside the API (500).
+    Api,
+    /// `timeout_error`: the request timed out while processing (504, and
+    /// sometimes 500).
+    Timeout,
+    /// `overloaded_error`: the API is temporarily overloaded (529).
+    Overloaded,
+    /// Any other type, such as one the API adds later.
+    Unknown,
+}
+
+impl AnthropicErrorType {
+    /// The type that the wire string `kind` names. Matching is exact, as the
+    /// API spells types in lower case.
+    #[must_use]
+    pub fn parse(kind: &str) -> Self {
+        match kind {
+            "invalid_request_error" => Self::InvalidRequest,
+            "authentication_error" => Self::Authentication,
+            "billing_error" => Self::Billing,
+            "permission_error" => Self::Permission,
+            "not_found_error" => Self::NotFound,
+            "conflict_error" => Self::Conflict,
+            "request_too_large" => Self::RequestTooLarge,
+            "rate_limit_error" => Self::RateLimit,
+            "api_error" => Self::Api,
+            "timeout_error" => Self::Timeout,
+            "overloaded_error" => Self::Overloaded,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Whether `message` reports input longer than the model's context window:
+/// it contains "prompt is too long", in any case.
+///
+/// Claude uses the same phrase on Bedrock and Vertex, so those adapters use
+/// this check too.
+///
+/// ```
+/// use verona_provider_anthropic::error::is_prompt_too_long;
+///
+/// assert!(is_prompt_too_long("Prompt is too long: 1000001 tokens > 1000000 maximum"));
+/// assert!(!is_prompt_too_long("max_tokens: too big"));
+/// ```
+#[must_use]
+pub fn is_prompt_too_long(message: &str) -> bool {
+    message
+        .as_bytes()
+        .windows(PROMPT_TOO_LONG.len())
+        .any(|window| window.eq_ignore_ascii_case(PROMPT_TOO_LONG.as_bytes()))
+}
 
 /// Map a failure from [`HttpClient`](verona_provider::http::HttpClient) while
 /// sending a Messages request or reading its response.
@@ -155,16 +266,11 @@ pub fn map_status_error(response: &HttpStatusError) -> ProviderError {
     let message = parsed
         .as_ref()
         .map_or_else(|| raw_message(response), |body| body.error.message.clone());
-    let class = classify(kind, status, &message);
-    let error_code = parsed.as_ref().and_then(|body| {
-        body.error
-            .extra
-            .get("details")
-            .and_then(|details| details.get("error_code"))
-            .and_then(Value::as_str)
-    });
-    let code = error_code
-        .or(kind)
+    let class = classify(kind.map(AnthropicErrorType::parse), Some(status), &message);
+    let details = parsed
+        .as_ref()
+        .and_then(|body| body.error.extra.get("details"));
+    let code = error_code(kind, details)
         .map(str::to_owned)
         .or_else(|| (status == 413).then(|| REQUEST_TOO_LARGE.to_owned()));
     let request_id = response.request_id.clone().or_else(|| {
@@ -179,26 +285,12 @@ pub fn map_status_error(response: &HttpStatusError) -> ProviderError {
         code,
         request_id,
     };
-    let retry_after = response.retry_after;
-    match class {
-        Class::Auth => ProviderError::Auth(detail),
-        Class::RateLimited => ProviderError::RateLimited {
-            detail,
-            retry_after,
-        },
-        Class::Overloaded => ProviderError::Overloaded {
-            detail,
-            retry_after,
-        },
-        Class::ContextTooLong => ProviderError::ContextTooLong(detail),
-        Class::InvalidRequest => ProviderError::InvalidRequest(detail),
-        Class::Server => ProviderError::Server(detail),
-    }
+    class.error(detail, response.retry_after)
 }
 
 /// The [`ProviderError`] variant a failure maps to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(crate) enum Class {
     Auth,
     RateLimited,
     Overloaded,
@@ -207,34 +299,71 @@ enum Class {
     Server,
 }
 
-/// Choose a variant from the error type when it is known, and from the
-/// status otherwise.
-fn classify(kind: Option<&str>, status: u16, message: &str) -> Class {
+impl Class {
+    /// The error of this class. Only rate limits and overloads carry
+    /// `retry_after`.
+    pub(crate) fn error(self, detail: ErrorDetail, retry_after: Option<Duration>) -> ProviderError {
+        match self {
+            Self::Auth => ProviderError::Auth(detail),
+            Self::RateLimited => ProviderError::RateLimited {
+                detail,
+                retry_after,
+            },
+            Self::Overloaded => ProviderError::Overloaded {
+                detail,
+                retry_after,
+            },
+            Self::ContextTooLong => ProviderError::ContextTooLong(detail),
+            Self::InvalidRequest => ProviderError::InvalidRequest(detail),
+            Self::Server => ProviderError::Server(detail),
+        }
+    }
+}
+
+/// Classify an error the API reported, in an error response or a stream's
+/// `error` event.
+///
+/// A documented `kind` decides. Without one, an error response's `status`
+/// decides, and an error with no status (a stream event) is
+/// [`Class::Server`]. `message` tells a prompt that is too long from other
+/// invalid requests.
+pub(crate) fn classify(
+    kind: Option<AnthropicErrorType>,
+    status: Option<u16>,
+    message: &str,
+) -> Class {
+    use AnthropicErrorType as Type;
     match kind {
-        Some("authentication_error" | "permission_error" | "billing_error") => Class::Auth,
-        Some("rate_limit_error") => Class::RateLimited,
-        Some("overloaded_error") => Class::Overloaded,
-        Some("invalid_request_error") if says_prompt_too_long(message) => Class::ContextTooLong,
-        Some("invalid_request_error" | "not_found_error" | "request_too_large") => {
+        Some(Type::Authentication | Type::Permission | Type::Billing) => Class::Auth,
+        Some(Type::RateLimit) => Class::RateLimited,
+        Some(Type::Overloaded) => Class::Overloaded,
+        Some(Type::InvalidRequest) if is_prompt_too_long(message) => Class::ContextTooLong,
+        Some(Type::InvalidRequest | Type::NotFound | Type::RequestTooLarge) => {
             Class::InvalidRequest
         }
-        Some("api_error" | "timeout_error") => Class::Server,
-        _ => match status {
-            401..=403 => Class::Auth,
-            429 => Class::RateLimited,
-            529 => Class::Overloaded,
-            400 if says_prompt_too_long(message) => Class::ContextTooLong,
-            code if http::StatusCode::from_u16(code).is_ok_and(is_retryable_status) => {
+        Some(Type::Api | Type::Timeout | Type::Conflict) => Class::Server,
+        Some(Type::Unknown) | None => match status {
+            Some(401..=403) => Class::Auth,
+            Some(429) => Class::RateLimited,
+            Some(529) => Class::Overloaded,
+            Some(400) if is_prompt_too_long(message) => Class::ContextTooLong,
+            Some(code) if http::StatusCode::from_u16(code).is_ok_and(is_retryable_status) => {
                 Class::Server
             }
-            _ => Class::InvalidRequest,
+            Some(_) => Class::InvalidRequest,
+            None => Class::Server,
         },
     }
 }
 
-/// Whether `message` reports input longer than the context window.
-fn says_prompt_too_long(message: &str) -> bool {
-    message.to_ascii_lowercase().contains(PROMPT_TOO_LONG)
+/// The [`ErrorDetail::code`] of an error object with type `kind` and
+/// `details`: the details' `error_code` when there is one, and otherwise the
+/// type.
+pub(crate) fn error_code<'a>(kind: Option<&'a str>, details: Option<&'a Value>) -> Option<&'a str> {
+    details
+        .and_then(|details| details.get("error_code"))
+        .and_then(Value::as_str)
+        .or(kind)
 }
 
 /// A message for a body that is not an API error object.
@@ -255,12 +384,13 @@ fn raw_message(response: &HttpStatusError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use http::{HeaderMap, StatusCode};
     use serde_json::json;
 
+    use verona_provider::sse::SseEvent;
+
     use super::*;
+    use crate::stream::StreamDecoder;
 
     fn response(status: u16, body: impl Into<String>) -> HttpStatusError {
         HttpStatusError {
@@ -327,6 +457,7 @@ mod tests {
                 "Request too large",
                 "invalid_request",
             ),
+            (409, "conflict_error", "Conflict", "server"),
             (429, "rate_limit_error", "Rate limited", "rate_limited"),
             (500, "api_error", "Internal server error", "server"),
             (504, "timeout_error", "Request timed out", "server"),
@@ -340,6 +471,126 @@ mod tests {
             assert_eq!(detail.status, Some(status));
             assert_eq!(detail.code.as_deref(), Some(kind));
             assert_eq!(detail.request_id.as_deref(), Some("req_body"));
+        }
+    }
+
+    #[test]
+    fn every_documented_type_parses_and_others_are_unknown() {
+        use AnthropicErrorType as Type;
+        let cases = [
+            ("invalid_request_error", Type::InvalidRequest),
+            ("authentication_error", Type::Authentication),
+            ("billing_error", Type::Billing),
+            ("permission_error", Type::Permission),
+            ("not_found_error", Type::NotFound),
+            ("conflict_error", Type::Conflict),
+            ("request_too_large", Type::RequestTooLarge),
+            ("rate_limit_error", Type::RateLimit),
+            ("api_error", Type::Api),
+            ("timeout_error", Type::Timeout),
+            ("overloaded_error", Type::Overloaded),
+            ("brand_new_error", Type::Unknown),
+            ("Overloaded_Error", Type::Unknown),
+            ("", Type::Unknown),
+        ];
+        for (kind, expected) in cases {
+            assert_eq!(AnthropicErrorType::parse(kind), expected, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_prompt_too_long_phrase_matches_in_any_case() {
+        assert!(is_prompt_too_long(
+            "prompt is too long: 1000123 tokens > 1000000 maximum"
+        ));
+        assert!(is_prompt_too_long("Prompt is too long"));
+        assert!(is_prompt_too_long("input rejected: PROMPT IS TOO LONG."));
+        assert!(!is_prompt_too_long("prompt is too lon"));
+        assert!(!is_prompt_too_long("the prompt was too long"));
+        assert!(!is_prompt_too_long(""));
+        // Non-ASCII text around the phrase is fine.
+        assert!(is_prompt_too_long("é prompt is too long é"));
+    }
+
+    /// One error object, sent once as an error response's body with `status`
+    /// and once as a stream's `error` event.
+    fn both_ways(status: u16, error: &Value) -> (ProviderError, ProviderError) {
+        let body = json!({"type": "error", "error": error, "request_id": "req_both"}).to_string();
+        let from_response = map_status_error(&response(status, body.clone()));
+        let event = SseEvent {
+            event: "error".into(),
+            data: body,
+            id: String::new(),
+        };
+        let from_stream = StreamDecoder::new()
+            .decode(&event)
+            .expect_err("an error event fails the stream");
+        (from_response, from_stream)
+    }
+
+    #[test]
+    fn responses_and_stream_events_classify_alike() {
+        let documented = [
+            (400, "invalid_request_error", "invalid_request"),
+            (401, "authentication_error", "auth"),
+            (402, "billing_error", "auth"),
+            (403, "permission_error", "auth"),
+            (404, "not_found_error", "invalid_request"),
+            (409, "conflict_error", "server"),
+            (413, "request_too_large", "invalid_request"),
+            (429, "rate_limit_error", "rate_limited"),
+            (500, "api_error", "server"),
+            (504, "timeout_error", "server"),
+            (529, "overloaded_error", "overloaded"),
+        ];
+        let mut cases: Vec<(u16, Value, &str, &str)> = documented
+            .into_iter()
+            .map(|(status, kind, expected)| {
+                let error = json!({"type": kind, "message": "it failed"});
+                (status, error, expected, kind)
+            })
+            .collect();
+        cases.push((
+            400,
+            json!({
+                "type": "invalid_request_error",
+                "message": "Prompt is too long: 1000001 tokens > 1000000 maximum",
+            }),
+            "context_too_long",
+            "invalid_request_error",
+        ));
+        cases.push((
+            429,
+            json!({
+                "type": "rate_limit_error",
+                "message": "You have reached your API usage limits.",
+                "details": {"error_code": "enforced_spend_limit_reached"},
+            }),
+            "rate_limited",
+            "enforced_spend_limit_reached",
+        ));
+
+        for (status, error, expected, code) in cases {
+            let (from_response, from_stream) = both_ways(status, &error);
+            assert_eq!(variant(&from_response), expected, "{status} {error}");
+            assert_eq!(variant(&from_stream), expected, "stream {error}");
+            let response_detail = from_response.detail().expect("a detail");
+            let stream_detail = from_stream.detail().expect("a detail");
+            assert_eq!(response_detail.code.as_deref(), Some(code), "{error}");
+            assert_eq!(stream_detail.code.as_deref(), Some(code), "stream {error}");
+            assert_eq!(response_detail.message, stream_detail.message);
+            assert_eq!(response_detail.request_id.as_deref(), Some("req_both"));
+            assert_eq!(stream_detail.request_id.as_deref(), Some("req_both"));
+            assert_eq!(response_detail.status, Some(status));
+            assert_eq!(stream_detail.status, None);
+        }
+    }
+
+    #[test]
+    fn without_a_status_an_unknown_or_missing_type_is_a_server_error() {
+        for kind in [Some(AnthropicErrorType::Unknown), None] {
+            assert_eq!(classify(kind, None, "it failed"), Class::Server);
+            assert_eq!(classify(kind, None, "prompt is too long"), Class::Server);
         }
     }
 

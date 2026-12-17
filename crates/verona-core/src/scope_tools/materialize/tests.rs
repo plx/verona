@@ -10,7 +10,7 @@ use verona_content::block::{ToolCallBlock, ToolResultBlock};
 use verona_model::apply::Payload;
 use verona_model::control::ApprovalMode;
 use verona_model::id::{EventId, PolicyId, SequentialIdGen};
-use verona_model::outcome::{Elided, Projection, Rung};
+use verona_model::outcome::{Elided, Projection};
 use verona_model::proposal::{Decision, Proposal, ProposalKind, Verdict};
 use verona_model::refs::{ActorRef, SourceRef};
 use verona_model::scope::{Declaration, Scope, ScopeDraft};
@@ -352,7 +352,7 @@ fn entering_call_keeps_its_answer_through_closure_and_reopen() {
         assert!(rules.check_rebuild(&misplaced).is_err());
         let missing: Vec<_> = entries
             .into_iter()
-            .filter(|e| verona_model::cut::protocol_group(e) != Some(group))
+            .filter(|e| protocol_group(e) != Some(group))
             .collect();
         assert!(rules.check_rebuild(&missing).is_err());
     }
@@ -529,7 +529,7 @@ fn an_entering_answer_cannot_stand_in_for_a_missing_sibling_result() {
     ));
     assert!(
         matches!(close_scope(&mut s, attempt, false), Err(verona_model::transition::TransitionError::Cut(
-        verona_model::cut::CutError::DividesProtocolGroup {group: split}
+        CutError::DividesProtocolGroup {group: split}
     )) if split == group)
     );
     assert_eq!(s.head(), head);

@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn byte_budget_can_force_further_resizing_and_has_a_floor() {
         let source = bitmap(150, 110);
-        let preview = super::preview(&source, MAX_SIDE, 1024).expect("fit encoded PNG");
+        let preview = preview(&source, MAX_SIDE, 1024).expect("fit encoded PNG");
         assert!(preview.payload.len() <= 1024);
         assert!(preview.displayed.0 < 150);
         assert!(super::preview(&source, MAX_SIDE, 1).is_err());
