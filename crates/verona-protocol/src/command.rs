@@ -45,14 +45,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use verona_model::id::{OperationId, SessionId};
 
+use crate::event::ApprovalId;
 use crate::event::model_schema::{OperationIdSchema, SessionIdSchema};
-use crate::event::{ApprovalId, string_id};
 
-string_id!(
+verona_types::string_id! {
     /// A client-chosen id for one command, unique among that client's
     /// commands. Any string will do; a UUID is a good choice.
-    CommandId
-);
+    #[cfg_attr(test, derive(ts_rs::TS))]
+    #[derive(JsonSchema)]
+    pub struct CommandId(String);
+}
 
 /// One command from a client.
 #[cfg_attr(test, derive(ts_rs::TS))]

@@ -841,7 +841,7 @@ pub(crate) mod rebuild_tests;
 #[cfg(test)]
 mod tests {
     use verona_content::item::Role;
-    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::id::SequentialIdGen;
     use verona_model::session::SessionRenamed;
     use verona_store::journal::SqliteJournal;
     use verona_store::objects::MemoryObjectStore;

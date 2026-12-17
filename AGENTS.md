@@ -7,11 +7,26 @@ tracks the build, and each task issue names the crate and files it owns.
 ## Working agreement
 
 - A PR that changes user-visible behavior updates the relevant page in [the documentation](docs/README.md).
-- One issue, one pull request. The PR description says `Closes #N`.
+- An issue may land in more than one PR. Each PR for an earlier slice says
+  `Part of #N`, and the PR that completes the issue says `Closes #N`. A
+  "Depends on" entry names a whole issue: when work needs only part of
+  another issue, that part is its own issue.
 - Stay inside the crate and files the issue names. If you must change
-  something elsewhere, keep it minimal and call it out in the PR.
+  something elsewhere, keep it minimal and call it out in the PR. You may
+  also move an existing definition to its canonical home, such as
+  `verona-types` or the lowest crate that all its users already depend on,
+  when the move is mechanical: the definition moves as it is and its users
+  follow. List each such move in the PR. A move that is not mechanical
+  needs a follow-up issue.
 - Run `just ci` before pushing. Warnings are errors, and `unsafe` is
   forbidden.
+- Reviewers, people and agents alike, apply [the review checklist](REVIEW.md)
+  and the `REVIEW.md` of each crate the PR changes. Check both before you
+  ask for review.
+- CI fails a PR that adds a copy of 50 or more tokens of code that another
+  crate already has. The fix is to move the code to one home, and `just dupes`
+  runs the same check locally. A copy that has to stay is wrapped in
+  `// jscpd:ignore-start <reason, #issue>` and `// jscpd:ignore-end`.
 - Add dependencies through `[workspace.dependencies]` in the root
   `Cargo.toml`, at the versions the epics name unless there is a reason, and
   say why in the PR. Crate manifests refer to them with `workspace = true`.
@@ -28,15 +43,51 @@ tracks the build, and each task issue names the crate and files it owns.
 
 ## Dependency direction
 
+- `verona-types` depends on nothing in the workspace, does no I/O and uses
+  only the dependencies on its allow-list. Every crate may depend on it.
 - `verona-model` and `verona-content` do no I/O. They depend on nothing in
-  the workspace except each other.
+  the workspace except each other and `verona-types`.
 - Leaf crates never depend on `verona-core`.
 - `verona-core` wires everything together.
 - `verona-cli` depends on `verona-core` and is the only binary crate. Its
   binary is named `verona`.
 
 `crates/verona-core/tests/workspace_layout.rs` checks these rules, so
-`just ci` fails if a change breaks one.
+`just ci` fails if a change breaks one. It also holds the allow-lists of
+dependencies for `verona-types` and for the two pure crates.
+
+## Types and shared definitions
+
+- One concept has one definition. Check [the glossary](GLOSSARY.md) for the
+  concept's name and type, and search the workspace, before you add a type
+  or helper.
+- A PR that adds, moves, renames or retires a type in the glossary's Types
+  table updates its row in the same PR.
+- Never copy a definition from another crate. Move it down instead.
+- Ids that the data-model spec names come from `verona_model::id`. Other
+  shared vocabulary comes from `verona-types`, whose crate documentation
+  describes the two kinds of string newtype: tagging names and validated
+  strings.
+- A validating type keeps its field private and validates at construction
+  and at every boundary: serde, configuration, CLI arguments, the wire and
+  tool arguments.
+- Use a tagging newtype where a value crosses crates or where one primitive
+  carries two meanings.
+- Convert a wire mirror of a type with one `From` impl, not field by field.
+- A secret never sits in a `String` field of a type that derives `Debug`.
+- Migrations use the deprecation ledger. The old path keeps working as an
+  item marked `#[deprecated(note = "... #N")]`: a `pub type` alias for a
+  type, such as `pub type Old = new_home::Type;`, a wrapper fn for a
+  function, or a `pub const` for a constant. Not a `pub use`: rustc 1.100.1
+  ignores `#[deprecated]` on a re-export, so uses through it neither warn
+  nor fulfil an `#[expect(deprecated)]`. A trait cannot be aliased, so a
+  moved trait has no deprecated path and its uses move in the same PR
+  (see #762). Move the other uses in the same PR too, and mark any use that
+  cannot move yet with `#[expect(deprecated, reason = "#N")]`. A deprecated
+  use is a hard error under `-D warnings`, and an `expect` fails once its
+  use is gone, so the ledger cleans up after itself.
+- A dependency rule that forces duplication or type erasure is raised on
+  the issue and revised. Do not work around it.
 
 ## Layout
 
@@ -51,46 +102,105 @@ tracks the build, and each task issue names the crate and files it owns.
 - The cargo lints `unused_dependencies` and `unused_workspace_dependencies`
   are off while the scaffold's dependencies wait for their code.
 
+## Crate notes
+
+Each crate has an `AGENTS.md` with the rules for working in it, a
+`CLAUDE.md` that holds only `@AGENTS.md` as the root one does, a
+`REVIEW.md`, and a `GLOSSARY.md` if it has words of its own. The
+[crate map](#crate-map) links each crate's `AGENTS.md`.
+
+- This file is authoritative. A crate's `AGENTS.md` only adds rules for
+  that crate, and never relaxes or restates one from here. If the two
+  disagree, follow this file and fix the crate's file.
+- Read a crate's `AGENTS.md` before you change the crate, unless your tool
+  has already loaded it. As documented on 16 December 2026:
+  - Claude Code loads a crate's `CLAUDE.md` when it starts in the crate, or
+    once it reads, writes or edits a file there. Because the root has a
+    `CLAUDE.md`, by default it reads `AGENTS.md` only through an
+    `@AGENTS.md` import ([memory docs](https://code.claude.com/docs/en/memory),
+    "How CLAUDE.md files load" and "AGENTS.md").
+  - Codex reads `AGENTS.md` only from the Git root down to its working
+    directory, once when it starts, so it sees a crate's file only when
+    started in the crate, as with `codex --cd crates/<crate>`
+    ([AGENTS.md guide](https://learn.chatgpt.com/docs/agent-configuration/agents-md),
+    "How Codex discovers guidance").
+  - Verona reads both files in each directory from the project root down
+    to its working directory, once when a session starts
+    (`crates/verona-instructions/src/discover.rs`). #797 adds the files of
+    directories it touches later.
+- Every tool reads a crate's file after this one. Codex lets the later file
+  override, and Claude Code may follow either of two conflicting
+  instructions, so neither resolves a conflict in this file's favor.
+- Codex (by default) and Verona (`DEFAULT_CAP_BYTES`) keep at most 32 KiB
+  of instructions in total and cut the closest file first, so a crate's
+  file goes before this one. Keep this file short, and each crate's
+  `AGENTS.md` under 3 KiB.
+- A PR that changes a crate's ownership or invariants updates its
+  `AGENTS.md`. A PR that fixes the code behind a "Today ... (#N)" clause
+  deletes the clause.
+- `crates/verona-core/tests/workspace_layout.rs` fails when a crate lacks
+  `AGENTS.md` or `REVIEW.md`, when its `AGENTS.md` reaches 3 KiB, or when
+  its `CLAUDE.md` holds anything but `@AGENTS.md`.
+
+A crate's `AGENTS.md` is titled `# Agent notes: <crate>` and says in one
+line that this file applies first. Then come these headings, in this
+order, leaving out any that would be empty. Each bullet tells the reader
+what to do or not to do. Repeat nothing from the crate's other notes, and
+cite a path from the repository root and an item name, not a line number.
+
+- `## Ownership`: what the crate owns, and what it must call in another
+  crate rather than copy.
+- `## Rules`: its invariants and the sharp edges agents have hit, each
+  written as a rule. Where code breaks one, add "Today", what the code
+  does, and the issue that fixes it.
+- `## Types`: the [glossary](GLOSSARY.md) types for the concepts it handles.
+- `## Tests`: where its tests live, `cargo test -p <crate>`,
+  `cargo clippy -p <crate> --all-targets -- -D warnings`, and any `just`
+  recipe it needs.
+- Last, a line that links its `REVIEW.md`, and its `GLOSSARY.md` and
+  `README.md` where they exist.
+
 ## Crate map
 
 | Crate | Purpose |
 | --- | --- |
-| `verona-model` | Data model: ids, events, entry tree, scopes, reducer. No I/O. |
-| `verona-content` | Canonical content blocks. No I/O. |
-| `verona-store` | Journal, object store, projections, sessions. |
-| `verona-provider` | Provider interface, SSE, partial JSON, HTTP, retry. |
-| `verona-provider-anthropic` | Anthropic Messages adapter. |
-| `verona-provider-openai` | OpenAI Responses adapter. |
-| `verona-provider-compat` | OpenAI-compatible adapter. |
-| `verona-provider-cloud` | Bedrock, Vertex, Azure transports. |
-| `verona-catalog` | Model catalog. |
-| `verona-roles` | Roles, preferences, runtime resolution. |
-| `verona-decision` | Decision model types and backends. |
-| `verona-credentials` | Secrets, key resolution, keychain, OAuth. |
-| `verona-tokens` | Token estimation. |
-| `verona-prompt` | Templates, system prompt, notices, attachments. |
-| `verona-instructions` | AGENTS.md and CLAUDE.md loading. |
-| `verona-context` | Accounting, output spill, cache placement, compaction. |
-| `verona-tools` | Tool trait, registry, schemas, results. |
-| `verona-tools-fs` | Read, edit, write, glob, list, grep. |
-| `verona-tools-patch` | Patch tool. |
-| `verona-tools-web` | Web fetch and search. |
-| `verona-tools-session` | Plan, ask-user, wait. |
-| `verona-exec` | Execution environment, process manager, shell tools. |
-| `verona-permissions` | Rules, modes, approvals, path protection, trust. |
-| `verona-sandbox` | OS sandbox and network proxy. |
-| `verona-checkpoint` | File checkpoints and git. |
-| `verona-config` | Layered configuration and storage paths. |
-| `verona-mcp` | MCP client. |
-| `verona-skills` | Agent Skills. |
-| `verona-hooks` | Hooks. |
-| `verona-commands` | Slash commands and agent definitions. |
-| `verona-script` | Script runtime. |
-| `verona-lsp` | LSP manager and tools. |
-| `verona-syntax` | Tree-sitter and command parsing. |
-| `verona-protocol` | Client events, commands, wire protocol. |
-| `verona-telemetry` | Logging, spans, OpenTelemetry, usage. |
-| `verona-testkit` | Scripted model, replay, golden helpers, scenarios. |
-| `verona-core` | The engine: loop, scheduler, scope tools, API. |
-| `verona-cli` | The `verona` binary: run, inspect, doctor. |
-| `verona-acp` | Agent Client Protocol adapter. |
+| [`verona-types`](crates/verona-types/AGENTS.md) | Shared vocabulary types and the macros that define them. No I/O. |
+| [`verona-model`](crates/verona-model/AGENTS.md) | Data model: ids, events, entry tree, scopes, reducer. No I/O. |
+| [`verona-content`](crates/verona-content/AGENTS.md) | Canonical content blocks. No I/O. |
+| [`verona-store`](crates/verona-store/AGENTS.md) | Journal, object store, projections, sessions. |
+| [`verona-provider`](crates/verona-provider/AGENTS.md) | Provider interface, SSE, partial JSON, HTTP, retry. |
+| [`verona-provider-anthropic`](crates/verona-provider-anthropic/AGENTS.md) | Anthropic Messages adapter. |
+| [`verona-provider-openai`](crates/verona-provider-openai/AGENTS.md) | OpenAI Responses adapter. |
+| [`verona-provider-compat`](crates/verona-provider-compat/AGENTS.md) | OpenAI-compatible adapter. |
+| [`verona-provider-cloud`](crates/verona-provider-cloud/AGENTS.md) | Bedrock, Vertex, Azure transports. |
+| [`verona-catalog`](crates/verona-catalog/AGENTS.md) | Model catalog. |
+| [`verona-roles`](crates/verona-roles/AGENTS.md) | Roles, preferences, runtime resolution. |
+| [`verona-decision`](crates/verona-decision/AGENTS.md) | Decision model types and backends. |
+| [`verona-credentials`](crates/verona-credentials/AGENTS.md) | Secrets, key resolution, keychain, OAuth. |
+| [`verona-tokens`](crates/verona-tokens/AGENTS.md) | Token estimation. |
+| [`verona-prompt`](crates/verona-prompt/AGENTS.md) | Templates, system prompt, notices, attachments. |
+| [`verona-instructions`](crates/verona-instructions/AGENTS.md) | AGENTS.md and CLAUDE.md loading. |
+| [`verona-context`](crates/verona-context/AGENTS.md) | Model limits, output spill, cache placement, compaction. |
+| [`verona-tools`](crates/verona-tools/AGENTS.md) | Tool trait, registry, schemas, results. |
+| [`verona-tools-fs`](crates/verona-tools-fs/AGENTS.md) | Read, edit, write, glob, list, grep. |
+| [`verona-tools-patch`](crates/verona-tools-patch/AGENTS.md) | Patch tool. |
+| [`verona-tools-web`](crates/verona-tools-web/AGENTS.md) | Web fetch and search. |
+| [`verona-tools-session`](crates/verona-tools-session/AGENTS.md) | Plan, ask-user, wait. |
+| [`verona-exec`](crates/verona-exec/AGENTS.md) | Execution environment, process manager, shell tools. |
+| [`verona-permissions`](crates/verona-permissions/AGENTS.md) | Rules, modes, approvals, path protection, trust. |
+| [`verona-sandbox`](crates/verona-sandbox/AGENTS.md) | OS sandbox and network proxy. |
+| [`verona-checkpoint`](crates/verona-checkpoint/AGENTS.md) | File checkpoints and git. |
+| [`verona-config`](crates/verona-config/AGENTS.md) | Layered configuration and storage paths. |
+| [`verona-mcp`](crates/verona-mcp/AGENTS.md) | MCP client. |
+| [`verona-skills`](crates/verona-skills/AGENTS.md) | Agent Skills. |
+| [`verona-hooks`](crates/verona-hooks/AGENTS.md) | Hooks. |
+| [`verona-commands`](crates/verona-commands/AGENTS.md) | Slash commands and agent definitions. |
+| [`verona-script`](crates/verona-script/AGENTS.md) | Script runtime. |
+| [`verona-lsp`](crates/verona-lsp/AGENTS.md) | LSP manager and tools. |
+| [`verona-syntax`](crates/verona-syntax/AGENTS.md) | Tree-sitter and command parsing. |
+| [`verona-protocol`](crates/verona-protocol/AGENTS.md) | Client events, commands, wire protocol. |
+| [`verona-telemetry`](crates/verona-telemetry/AGENTS.md) | Logging, spans, OpenTelemetry, usage. |
+| [`verona-testkit`](crates/verona-testkit/AGENTS.md) | Scripted model, replay, golden helpers, scenarios. |
+| [`verona-core`](crates/verona-core/AGENTS.md) | The engine: loop, scheduler, scope tools, API. |
+| [`verona-cli`](crates/verona-cli/AGENTS.md) | The `verona` binary: run, inspect, doctor. |
+| [`verona-acp`](crates/verona-acp/AGENTS.md) | Agent Client Protocol adapter. |

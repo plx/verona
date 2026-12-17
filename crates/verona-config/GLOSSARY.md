@@ -1,0 +1,58 @@
+# Glossary: verona-config
+
+Shared terms and the Types table are in the
+[root glossary](../../GLOSSARY.md); this file adds this crate's words.
+
+## Terms
+
+- **Layer**: one source of configuration, `Layer`
+  (`crates/verona-config/src/layer.rs`), lowest precedence first: `default`,
+  `user`, `project`, `personal`, `local`, `env` and `flags`. The personal
+  file, `<config>/projects/<key>/config.toml`, is one person's settings for
+  a project and all its worktrees; the local file,
+  `.verona/config.local.toml`, is for one checkout. `LayerData` is what one
+  layer contributes. The journal records a coarser layer; see
+  [Layer](../../GLOSSARY.md#other-words-with-more-than-one-meaning).
+- **Source, origin and provenance**: a `Source` is a value's `Layer` and its
+  `Origin`: built in, a file and position, an environment variable or a
+  flag (`crates/verona-config/src/layer.rs`). `Provenance`
+  (`crates/verona-config/src/load.rs`) is the effective source and the
+  sources it overrode. This origin is not a repository's origin URL
+  (`ProjectSource::Origin`, `crates/verona-config/src/paths.rs`).
+- **Key path**: `KeyPath` (`crates/verona-config/src/layer.rs`), a TOML dotted
+  key such as `roles."my role".model`. A `VERONA_*` variable outside
+  `RESERVED_ENV_VARS` sets the key its lowercased name spells, with `__`
+  between segments. The CLI parses `-c` keys with its own grammar
+  (`crates/verona-cli/src/args.rs`); #735 uses `KeyPath` there.
+- **Section**: a top-level table that one crate owns, registered as a
+  `SectionSpec` in `BUILTIN_SECTIONS` or with `Schema::register`
+  (`crates/verona-config/src/schema.rs`). An unknown top-level key only warns.
+  Owners read sections by name with `Config::section`; no production type
+  implements the `Section` trait. `sandbox` and `credentials` are read but not
+  registered; #732 registers them and reads sections through typed specs.
+- **Profile**: a table under `[profiles.<name>]` that a layer applies after
+  its own keys. A `profile=<name>` flag, `Loader::profile` or
+  `VERONA_PROFILE` selects it, in that order of precedence
+  (`crates/verona-config/src/load.rs`).
+- **Workspace trust**: the host's decision, `Config::set_workspace_trusted`;
+  no file can set it. Untrusted, `Config::execution_settings` drops the
+  `project` and `local` layers, so hooks, MCP servers and language servers
+  come from host-owned layers only (`crates/verona-config/src/load.rs`).
+- **Storage roots**: `<config>`, `<data>`, `<state>`, `<cache>` and
+  `<logs>`, held by `StorageLayout` (`crates/verona-config/src/paths.rs`).
+  `VERONA_HOME` puts all five under one directory.
+- **Project identity**: `ProjectIdentity`
+  (`crates/verona-config/src/personal.rs`), the path the project root has in
+  its repository's main checkout. Its `key` names the personal file and
+  equals the state directory's
+  [project key](../../GLOSSARY.md#session-project-and-workspace), except in
+  a linked worktree, which shares its main checkout's personal file but has
+  its own state directory.
+- **Project source**: `ProjectSource` (`crates/verona-config/src/paths.rs`),
+  what the project id is derived from: `Origin`, `RepositoryRoot` or
+  `WorkingDirectory`. `ProjectSource::infer` treats an unreadable
+  `.git/config` as no origin, which changes the project id; #740 reports the
+  error instead.
+- **Project root**: the directory whose `.verona/` holds the project and
+  local files (`Loader::project_root`, `crates/verona-config/src/load.rs`).
+  The CLI passes the [config root](../../GLOSSARY.md#paths).
