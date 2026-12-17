@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use verona_types::UsdPerMTok;
 
 /// A provider identifier, such as `anthropic` or `openai`.
 ///
@@ -193,18 +194,28 @@ impl Modalities {
 }
 
 /// Prices in US dollars per million tokens.
+///
+/// Each rate is finite and not negative, so a catalog that holds any other
+/// price fails to load. Each serializes as the bare number, as models.dev
+/// writes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Pricing {
     /// Price of uncached input tokens.
-    pub input: f64,
+    pub input: UsdPerMTok,
     /// Price of output tokens, including reasoning tokens.
-    pub output: f64,
+    pub output: UsdPerMTok,
     /// Price of input tokens read from the prompt cache, when the provider
     /// prices them separately.
-    pub cache_read: Option<f64>,
+    pub cache_read: Option<UsdPerMTok>,
     /// Price of input tokens written to the prompt cache, when the provider
     /// prices them separately.
-    pub cache_write: Option<f64>,
+    pub cache_write: Option<UsdPerMTok>,
+}
+
+/// A rate for tests, which must be finite and not negative.
+#[cfg(test)]
+pub(crate) const fn rate(usd_per_mtok: f64) -> UsdPerMTok {
+    UsdPerMTok::new(usd_per_mtok).expect("a test rate is finite and not negative")
 }
 
 /// What a model supports.
@@ -496,6 +507,8 @@ impl Catalog {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn model(provider: &str, id: &str, aliases: &[&str]) -> Model {
@@ -597,5 +610,22 @@ mod tests {
         let json = serde_json::to_string(&original).unwrap();
         let back: Model = serde_json::from_str(&json).unwrap();
         assert_eq!(back, original);
+    }
+
+    #[test]
+    fn a_negative_price_cannot_be_read() {
+        for output in [json!(-1), json!(-0.5), json!(-1e-300)] {
+            let read = serde_json::from_value::<Pricing>(json!({"input": 1, "output": output}));
+            assert!(read.is_err(), "{output}");
+        }
+        let error = serde_json::from_value::<Pricing>(json!({"input": -2, "output": 1}))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(
+                "expected a finite, non-negative number of US dollars per million tokens, not -2"
+            ),
+            "{error}"
+        );
     }
 }

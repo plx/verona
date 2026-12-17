@@ -792,7 +792,8 @@ Keep it private along with the original `DecisionState` and truncation records.
 `evaluate` accepts a cancellation token and returns attempt status, request
 IDs, elapsed time, model identity, token counts, validated wire scores and
 normalized answers. Snap reports no invoice amount, so `cost_usd` stays
-unknown. `SubqUsage::estimated_normal_usd` estimates text cost at the
+unknown. `SubqUsage::estimated_normal_usd` estimates text cost at
+`SubqUsage::REFERENCE_RATE`, the
 [December 2026 reference price](https://subq.ai/snap) of $0.04 per million
 input tokens. Check [current pricing](https://docs.subq.ai/using-the-api/models/)
 and [rate limits](https://docs.subq.ai/using-the-api/rate-limits/) before sending data.
