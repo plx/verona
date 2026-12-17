@@ -10,7 +10,7 @@ Verona merges configuration from lowest to highest precedence.
 6. Configuration from `VERONA_*` environment variables.
 7. Command-line overrides.
 
-Tables merge recursively by key. For other values, including arrays, the value from the higher layer wins. Missing files are skipped. The loader records which layer set each value. Unknown top-level keys produce warnings and remain available to callers. A known section must be a TOML table.
+Tables merge recursively by key. For other values, including arrays, the value from the higher layer wins. Missing files are skipped. The loader records which layer set each value. Unknown top-level keys produce warnings and remain available to callers. A known section must be a TOML table. Some sections are [host-only](#host-only-sections).
 
 ## Stored provider credentials
 
@@ -40,7 +40,7 @@ Embedded hosts can also authorize a remote MCP server with its approved OAuth is
 
 Run `verona config show` for the merged TOML. To see which file, environment variable or command-line override supplied a value, use `verona config explain permissions.default_mode`. A table key lists the sources of its individual values. Lower-precedence sources appear in override order. Quote a dotted TOML segment for keys that contain a literal period, for example `verona config explain 'roles."my.role"'`.
 
-`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
+`verona config validate` checks roles, provider preferences, decision rules, permission rule examples, credential source settings, enabled hooks and the configured after-edit command. It prints warnings for unknown sections, for host-only sections in project or checkout-local files and for `session_end` hooks that the CLI cannot run yet, and exits with status 1 when a configuration check fails. These commands read local settings without invoking hooks, credential helpers or provider requests.
 
 All three accept `-C DIR`, repeated `-c KEY=VALUE` overrides, and `--json`. KEY is a TOML dotted key, as in a configuration file. Quote a segment that contains spaces or dots, for example `-c 'providers.anthropic.roles."my role".model=claude-sonnet-5-5'`. The value is everything after the first `=`. JSON represents TOML dates and nonfinite floats as strings. Show and explain display values supplied in configuration, including values in custom sections.
 
@@ -73,26 +73,26 @@ Library clients can use `verona_config::watch::ConfigWatcher` to receive the sam
 
 <!-- BEGIN generated configuration sections -->
 
-| TOML section | Owning crate | Purpose |
-| --- | --- | --- |
-| `[roles]` | `verona-roles` | Role definitions and per-role preferences. |
-| `[providers]` | `verona-roles` | Provider settings, per-provider role preferences and provider priority. |
-| `[permissions]` | `verona-permissions` | Permission rules, modes and approvals. |
-| `[login_environment]` | `verona-exec` | Host-approved login shell and toolchain paths for trusted Unix sessions. |
-| `[ask_user]` | `verona-tools-session` | Default numbered answer and interactive question timeout. |
-| `[checks]` | `verona-core` | Check commands to run after file edits. |
-| `[hooks]` | `verona-hooks` | Lifecycle handlers and their execution limits. |
-| `[decision]` | `verona-decision` | Configured rules for answering typed decision questions. |
-| `[lsp]` | `verona-lsp` | Language server commands and file detection. |
-| `[instructions]` | `verona-instructions` | Instruction file precedence and external imports. |
-| `[editing]` | `verona-tools-patch` | Per-model selection of patch or exact-replace editing. |
-| `[budgets]` | `verona-core` | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
-| `[prompt_cache]` | `verona-provider-anthropic` | Cache lifetime for Anthropic prompt breakpoints. |
-| `[chat_completions]` | `verona-provider-compat` | Host-only Chat Completions deployments, headers and model limits. |
-| `[web_search]` | `verona-tools-web` | Host permission for provider search and an optional SearXNG endpoint. |
-| `[mcp]` | `verona-mcp` | MCP server transports, enablement and tool filters. |
-| `[sandbox]` | `verona-sandbox` | Host-only shell confinement: the worker path, network domain rules and the write retry directory. |
-| `[credentials]` | `verona-credentials` | Host-only API key sources for each provider: environment variables, files and helper commands. |
+| TOML section | Owning crate | Layers | Purpose |
+| --- | --- | --- | --- |
+| `[roles]` | `verona-roles` | All | Role definitions and per-role preferences. |
+| `[providers]` | `verona-roles` | All | Provider settings, per-provider role preferences and provider priority. |
+| `[permissions]` | `verona-permissions` | All | Permission rules, modes and approvals. |
+| `[login_environment]` | `verona-exec` | Host only | Host-approved login shell and toolchain paths for trusted Unix sessions. |
+| `[ask_user]` | `verona-tools-session` | Host only | Default numbered answer and interactive question timeout. |
+| `[checks]` | `verona-core` | All | Check commands to run after file edits. |
+| `[hooks]` | `verona-hooks` | All | Lifecycle handlers and their execution limits. |
+| `[decision]` | `verona-decision` | All | Configured rules for answering typed decision questions. |
+| `[lsp]` | `verona-lsp` | All | Language server commands and file detection. |
+| `[instructions]` | `verona-instructions` | All | Instruction file precedence and external imports. |
+| `[editing]` | `verona-tools-patch` | All | Per-model selection of patch or exact-replace editing. |
+| `[budgets]` | `verona-core` | Host only | Cumulative token, cost, elapsed time and invocation limits for sessions, scopes and child sessions. |
+| `[prompt_cache]` | `verona-provider-anthropic` | All | Cache lifetime for Anthropic prompt breakpoints. |
+| `[chat_completions]` | `verona-provider-compat` | Host only | Chat Completions deployments, headers and model limits. |
+| `[web_search]` | `verona-tools-web` | Host only | Host permission for provider search and an optional SearXNG endpoint. |
+| `[mcp]` | `verona-mcp` | All | MCP server transports, enablement and tool filters. |
+| `[sandbox]` | `verona-sandbox` | Host only | Shell confinement: the worker path, network domain rules and the write retry directory. |
+| `[credentials]` | `verona-credentials` | Host only | API key sources for each provider: environment variables, files and helper commands. |
 
 <!-- END generated configuration sections -->
 
@@ -102,6 +102,16 @@ For custom servers, see [Chat Completions providers](roles.md#chat-completions-p
 The [language-server registry](../crates/verona-lsp/README.md#registry-and-lifecycle) documents host server commands, extension detection, and optional installation. Set `lsp.diagnostics.mode` to `auto` for a notice after an edit or `on_request` to expose the `lsp_diagnostics` tool. The default is `off`.
 
 Set `lsp.tools = true` in host settings to enable [symbol queries](../crates/verona-lsp/README.md#symbol-queries) in new sessions. This is independent of diagnostic mode and defaults to false. Project settings cannot enable it.
+
+### Host-only sections
+
+Verona reads a host-only section from host settings only: the built-in defaults, the user file, your personal configuration for the project, `VERONA_*` variables and command-line overrides. The tracked project file and the checkout-local file cannot set these sections, even in a trusted checkout. If either file sets one, Verona ignores it there and warns once for each file and section, naming the file. `verona config validate` and `verona doctor` show the warning. Move the section to your user or personal configuration file.
+
+```text
+Warning: /work/app/.verona/config.toml:3:2 (project layer): host-only section [sandbox] is ignored in the project file; set it in the user or personal configuration file
+```
+
+Other sections can still take individual keys from host settings only, without a warning, such as `lsp.tools`, `instructions.external_imports` and `[decision.shadow]`.
 
 ## Workspace trust
 
@@ -269,7 +279,7 @@ A family matches the model ID on a hyphen boundary after any provider prefix, su
 
 ## Anthropic prompt cache
 
-Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
+Set `prompt_cache.anthropic_ttl` to `"5m"` (the default) or `"1h"` for the marked prefixes in Messages requests. This includes Claude on Amazon Bedrock and Vertex AI. Vertex AI rejects the one-hour lifetime for some Claude 3 models. The longer setting changes the lifetime and the provider’s cache-write price. Each request retains the lifetime that was actually sent.
 
 ```toml
 [prompt_cache]

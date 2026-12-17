@@ -35,9 +35,9 @@ use verona_model::event::JournalEvent;
 #[cfg(test)]
 use verona_model::event::RawEvent;
 use verona_model::id::{EventId, SessionId};
-use verona_model::refs::{ActorRef, EventRef};
+use verona_model::refs::{ActorRef, EventRef, Timestamp};
 
-use crate::journal::{Journal, JournalError, Seq, SqlText, StoredEvent, UnixMillis};
+use crate::journal::{Journal, JournalError, Seq, SqlText, StoredEvent};
 use crate::schema::{self, SchemaError, StoreOptions};
 
 /// The catalog's schema migrations, in the order they apply. Append new
@@ -274,9 +274,9 @@ pub struct SessionRecord {
     /// The last sequence number of the session that the catalog has indexed.
     pub head: Seq,
     /// When the session's first event was recorded, if it has one.
-    pub created_at: Option<UnixMillis>,
+    pub created_at: Option<Timestamp>,
     /// When the session's latest event was recorded, if it has one.
-    pub last_used_at: Option<UnixMillis>,
+    pub last_used_at: Option<Timestamp>,
     /// The latest status the session recorded.
     pub status: Option<String>,
     /// The latest title the session recorded.
@@ -690,8 +690,8 @@ impl RawSession {
             session_id: parse_session(self.session_id)?,
             file: PathBuf::from(self.file),
             head: from_sql_seq(self.head)?,
-            created_at: self.created_at.map(UnixMillis),
-            last_used_at: self.last_used_at.map(UnixMillis),
+            created_at: self.created_at.map(Timestamp::from_millis),
+            last_used_at: self.last_used_at.map(Timestamp::from_millis),
             status: self.status,
             title: self.title,
             working_dir: self.working_dir,
@@ -769,8 +769,8 @@ fn index_events(
     }
 
     if let (Some(first), Some(latest)) = (
-        events.first().map(|event| event.recorded_at.0),
-        events.last().map(|event| event.recorded_at.0),
+        events.first().map(|event| event.recorded_at.as_millis()),
+        events.last().map(|event| event.recorded_at.as_millis()),
     ) {
         tx.prepare_cached(
             "UPDATE sessions
@@ -831,7 +831,7 @@ mod tests {
             id: evt(n),
             kind: EventKind::parse(kind),
             schema_version: 1,
-            recorded_at: UnixMillis(at),
+            recorded_at: Timestamp::from_millis(at),
             payload: payload.as_bytes().to_vec(),
         }
     }
@@ -903,8 +903,8 @@ mod tests {
                 session_id: a,
                 file: file.to_path_buf(),
                 head: Seq::new(4),
-                created_at: Some(UnixMillis(10)),
-                last_used_at: Some(UnixMillis(40)),
+                created_at: Some(Timestamp::from_millis(10)),
+                last_used_at: Some(Timestamp::from_millis(40)),
                 status: None,
                 title: Some("second".to_owned()),
                 working_dir: None,
@@ -1095,7 +1095,7 @@ mod tests {
                     b.event("session.project_assigned", json!({
                         "project_id": "p", "basis": "declared", "working_directory": dir
                     }));
-                    b.events.last_mut().unwrap().recorded_at = verona_model::refs::Timestamp::from_millis(*time);
+                    b.events.last_mut().unwrap().recorded_at = Timestamp::from_millis(*time);
                 }
                 let journal = SqliteJournal::open_in_memory().unwrap();
                 let catalog = Catalog::open_in_memory().unwrap();
@@ -1108,8 +1108,8 @@ mod tests {
                 let incremental = catalog.session(&b.session).unwrap().unwrap();
                 let (dir, time) = events.last().unwrap();
                 proptest::prop_assert_eq!(incremental.working_dir.as_ref(), dir.as_ref());
-                proptest::prop_assert_eq!(incremental.created_at, Some(UnixMillis(1001)));
-                proptest::prop_assert_eq!(incremental.last_used_at, Some(UnixMillis(*time)));
+                proptest::prop_assert_eq!(incremental.created_at, Some(Timestamp::from_millis(1001)));
+                proptest::prop_assert_eq!(incremental.last_used_at, Some(Timestamp::from_millis(*time)));
                 catalog.rebuild([CatalogSource { session_id: b.session, file, journal: &journal }], &ModelIndexer).unwrap();
                 proptest::prop_assert_eq!(catalog.session(&b.session).unwrap(), Some(incremental));
             }
@@ -1311,7 +1311,7 @@ mod tests {
                         id: ids.next_id(),
                         kind: EventKind::SessionCreated,
                         schema_version: 1,
-                        recorded_at: UnixMillis(1),
+                        recorded_at: Timestamp::from_millis(1),
                         payload: b"{}".to_vec(),
                     }],
                 )
