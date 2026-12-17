@@ -9,8 +9,11 @@
 //! policy. A caller may choose its redirect policy
 //! ([`HttpClient::with_redirect_policy`]), and code that must block uses
 //! `BlockingHttpClient` (the `blocking` feature), but neither can drop the
-//! policy's settings. On top of reqwest, [`HttpClient::execute`] adds two
-//! timeouts that fit streaming model responses better than reqwest's own:
+//! policy's settings. `clippy.toml` bans reqwest's client constructors
+//! everywhere else; a client that cannot take this policy, such as the
+//! sandbox egress client, carries the `#[expect]` exception it describes. On
+//! top of reqwest, [`HttpClient::execute`] adds two timeouts that fit
+//! streaming model responses better than reqwest's own:
 //!
 //! - a *first-byte* timeout, from sending the request until the response
 //!   headers arrive, and
@@ -321,6 +324,10 @@ impl HttpClient {
     /// # Errors
     ///
     /// As for [`Self::new`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn with_redirect_policy(
         config: HttpConfig,
         redirects: reqwest::redirect::Policy,
@@ -517,6 +524,10 @@ impl BlockingHttpClient {
     ///
     /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
     /// for example an unparsable proxy URL or user agent.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "BlockingHttpClient is where blocking reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn new(
         config: HttpConfig,
         redirects: reqwest::redirect::Policy,

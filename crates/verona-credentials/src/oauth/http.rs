@@ -36,10 +36,6 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub(super) struct Http(BlockingHttpClient);
 
 impl Http {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#749 builds the blocking OAuth client through HttpClient's policy"
-    )]
     pub(super) fn new() -> Result<Self, OAuthError> {
         let client = BlockingHttpClient::new(
             HttpConfig::default(),
