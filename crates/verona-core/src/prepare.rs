@@ -2131,7 +2131,7 @@ mod tests {
             panic!("expected the recorded tool result")
         };
         assert!(sent.content.contains(&kept.content[0]));
-        let body: serde_json::Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
+        let body: Value = serde_json::from_slice(&prepared.lowered.body).unwrap();
         let encoded = body.to_string();
         assert!(encoded.contains(&image.to_string()), "{encoded}");
     }
