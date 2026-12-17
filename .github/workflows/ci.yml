@@ -165,6 +165,8 @@ jobs:
             echo "$missing"
             exit 1
           fi
+      # --all-features also runs doctests behind a cargo feature, such as
+      # the vertex example in verona-provider-cloud.
       - name: Run the doctests of each crate that has a compile_fail doctest
         run: |
           mapfile -t crates < <(grep -rlP "$FENCE" crates/*/src | cut -d/ -f2 | sort -u)
@@ -173,7 +175,7 @@ jobs:
             exit 1
           fi
           for crate in "${crates[@]}"; do
-            cargo +nightly-2026-12-09 test --locked --doc -p "$crate"
+            cargo +nightly-2026-12-09 test --locked --doc --all-features -p "$crate"
           done
 
   hk:
