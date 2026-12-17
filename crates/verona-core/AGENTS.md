@@ -39,8 +39,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   variant. Today `crates/verona-core/src/api/transcript.rs` converts
   `Rendering`, `Disposition` and effort through serde JSON (#758, #777; no
   issue changes `Disposition`).
-- Decide whether a run completed in one place. Today each consumer of
-  `LoopStop` decides, and they disagree about a stop sequence (#754).
+- Decide whether a run completed in one place: `StopReason::ends_turn`.
 - Keep a failure's cause. Today `edit_denial` reports a failed object read
   as "was not offered" (#791).
 

@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A merge queue tests each pull request on top of the ones queued ahead of
+  # it, so two changes that pass alone cannot break main together. GitHub
+  # starts these runs only for the merge_group event.
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -36,7 +40,24 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Both runs keep their output for the clippy.toml check below. The bash
+      # shell sets pipefail, so a clippy failure still fails the step.
+      - name: Lint the workspace
+        shell: bash
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/clippy.log"
+      # No workspace crate enables the optional Azure, Bedrock and Vertex
+      # transports, so the workspace run above never lints them.
+      - name: Lint the optional cloud transports
+        shell: bash
+        run: cargo clippy -p verona-provider-cloud --all-features --all-targets --locked -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/clippy.log"
+      # A clippy.toml path that no longer resolves is only a warning, even
+      # under -D warnings, and would quietly lift its ban.
+      - name: Fail if a clippy.toml path no longer resolves
+        run: |
+          if grep -F 'does not refer to a' "$RUNNER_TEMP/clippy.log"; then
+            echo "::error file=clippy.toml::a clippy.toml path no longer resolves; fix or remove the entry"
+            exit 1
+          fi
 
   test:
     name: Test (${{ matrix.os }})
@@ -55,7 +76,7 @@ jobs:
       - name: Exercise Docker file and shell tools as a non-root caller
         if: runner.os == 'Linux'
         env:
-          VERONA_TEST_DOCKER_IMAGE: alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+          VERONA_TEST_DOCKER_IMAGE: mirror.gcr.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
           VERONA_TEST_DOCKER_SOCKET: /var/run/docker.sock
         run: |
           test "$(id -u)" -ne 0
@@ -195,3 +216,21 @@ jobs:
         run: cargo deny --config ../../../deny.toml --locked check advisories bans licenses
       - name: Verify policy rejects a disallowed license and a known advisory
         run: python3 .github/scripts/test-dependency-audit.py
+
+  dupes:
+    name: Duplicate code
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    env:
+      # Keep in step with jscpd_version in the justfile.
+      JSCPD_VERSION: "5.4.3"
+      # The tree new copies are measured against: the pull request's base
+      # branch, or the commit a merge-queue group builds on.
+      BASELINE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || format('origin/{0}', github.base_ref) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # --baseline-from-ref scans the baseline's tree, so fetch it.
+          fetch-depth: 0
+      - name: Fail on new copies of code across crates
+        run: npm exec --yes --package="jscpd@${JSCPD_VERSION}" -- jscpd crates/*/src --config .jscpd.json --baseline-from-ref "$BASELINE" --fail-on-new-clones

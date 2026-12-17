@@ -159,10 +159,10 @@ R1.id	crates/verona-tools-web/src/search.rs	fn hosted_tool.provider	1
 R1.id	crates/verona-tools-web/src/search.rs	fn responses_search.model	1
 R1.id	crates/verona-tools-web/src/search.rs	impl Registration::fn select.provider	1
 R1.id	crates/verona-tools/src/tool.rs	impl ToolVariant::fn select.model	1
+R2.time	crates/verona-cli/src/decision_eval.rs	struct Args.timeout_ms	1
+R2.time	crates/verona-cli/src/decision_eval.rs	struct Limits.timeout_ms	1
 R2.time	crates/verona-cli/src/decision_eval/ledger.rs	enum Event::Reserved.started_ms	1
 R2.time	crates/verona-cli/src/decision_eval/ledger.rs	enum Event::Run.started_ms	1
-R2.time	crates/verona-cli/src/decision_eval/mod.rs	struct Args.timeout_ms	1
-R2.time	crates/verona-cli/src/decision_eval/mod.rs	struct Limits.timeout_ms	1
 R2.time	crates/verona-core/src/budgets.rs	struct Quota.elapsed_ms	1
 R2.time	crates/verona-core/src/decisions.rs	struct Point.timeout_ms	1
 R2.time	crates/verona-core/src/decisions/shadow.rs	struct Settings.timeout_ms	1
@@ -206,17 +206,12 @@ R2.tokens	crates/verona-provider-openai/src/wire.rs	struct Body.max_output_token
 R2.tokens	crates/verona-provider/src/ratelimit.rs	struct Limits.tokens	1
 R2.tokens	crates/verona-provider/src/request.rs	struct OutputLimits.max_output_tokens	1
 R2.tokens	crates/verona-provider/src/request.rs	struct ReasoningControls.budget_tokens	1
-R5.const	CATALOG_FILE	verona-config	1
-R5.const	CATALOG_FILE	verona-store	1
+R2.tokens	crates/verona-types/src/money.rs	impl UsdPerMTok::fn cost.tokens	1
 R5.const	MALFORMED_STREAM	verona-provider-anthropic	1
 R5.const	MALFORMED_STREAM	verona-provider-openai	1
-R5.const	OBJECTS_DIR	verona-config	1
-R5.const	OBJECTS_DIR	verona-store	1
 R5.const	REDACTED	verona-credentials	1
 R5.const	REDACTED	verona-telemetry	1
 R5.const	REDACTED	verona-testkit	1
-R5.const	SESSIONS_DIR	verona-config	1
-R5.const	SESSIONS_DIR	verona-store	1
 R5.id	ApprovalId	verona-permissions	1
 R5.id	ApprovalId	verona-protocol	1
 R5.id	CommandId	verona-model	1
@@ -245,7 +240,6 @@ R6.pub_field	crates/verona-permissions/src/mode.rs	struct ParseModeError	1
 R6.pub_field	crates/verona-store/src/catalog.rs	struct UnknownLinkKind	1
 R6.pub_field	crates/verona-store/src/journal.rs	struct UnixMillis	1
 R6.pub_field	crates/verona-telemetry/src/init.rs	struct ContentSummary	1
-R6.secret	crates/verona-testkit/src/cassette.rs	struct Redactor.secrets	1
 R7.env	VERONA_LOG	verona-config	1
 R7.env	VERONA_LOG	verona-telemetry	1
 R7.file	.claude	verona-commands	1
@@ -258,12 +252,8 @@ R7.file	.git	verona-tools-fs	1
 R7.file	.mcp.json	verona-cli	2
 R7.file	.mcp.json	verona-instructions	1
 R7.file	.mcp.json	verona-mcp	1
-R7.file	catalog.db	verona-config	1
-R7.file	catalog.db	verona-store	1
-R7.file	config.toml	verona-cli	1
-R7.file	config.toml	verona-config	2
+R7.file	config.toml	verona-config	3
 R7.file	config.toml	verona-instructions	1
-R7.file	config.toml	verona-permissions	1
 R8.source	crates/verona-catalog/src/model.rs	enum CatalogError::InvalidModel	1
 R8.source	crates/verona-catalog/src/model.rs	enum CatalogError::Io	1
 R8.source	crates/verona-catalog/src/model.rs	enum CatalogError::Json	1

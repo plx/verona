@@ -6,8 +6,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns shared vocabulary that the data-model spec does not name, the
   `string_id!` and `validated_string!` macros
-  (`crates/verona-types/src/newtype.rs`), and `ErrorChain`, which shows an
-  error with its causes (`crates/verona-types/src/error.rs`).
+  (`crates/verona-types/src/newtype.rs`), money: `Usd`, `UsdPerMTok` and
+  `MicroUsd` (`crates/verona-types/src/money.rs`), and `ErrorChain`, which
+  shows an error with its causes (`crates/verona-types/src/error.rs`).
 - The ids of spec section 2 stay in `verona_model::id`. A spec-named type
   that moves here keeps its `verona_model` path, as #762 plans for
   `Timestamp`.
@@ -31,11 +32,14 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Neither macro is for secrets: both derive `Debug` and display the value.
   A secret type here shows its value through neither `Debug` nor
   `Display` (#755).
+- Money serializes as the bare number it replaced. `Usd` and `UsdPerMTok`
+  refuse a negative or non-finite `f64` in every constructor and on
+  deserializing, and their arithmetic returns `None` on overflow.
 
 ## Tests
 
-- Unit tests and doctests: `crates/verona-types/src/newtype.rs` and
-  `crates/verona-types/src/error.rs`.
+- Unit tests and doctests: `crates/verona-types/src/newtype.rs`,
+  `crates/verona-types/src/money.rs` and `crates/verona-types/src/error.rs`.
 - `cargo test -p verona-types`
 - `cargo clippy -p verona-types --all-targets -- -D warnings`
 - After a macro change, `just protocol-bindings` must leave no diff.

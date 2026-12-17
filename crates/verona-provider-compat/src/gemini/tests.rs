@@ -94,7 +94,7 @@ proptest! {
     }
 }
 
-async fn one_frame(body: serde_json::Value) -> Result<DecodedResponse, ProviderError> {
+async fn one_frame(body: Value) -> Result<DecodedResponse, ProviderError> {
     decode(vec![format!("data: {body}\n\n").into_bytes()]).await
 }
 
@@ -169,7 +169,7 @@ async fn parallel_calls_keep_the_first_signature_and_omit_generated_pairing_ids_
     ));
     let adapter = GeminiClient::new().unwrap();
     let result = adapter.lower(&request).unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&result.body).unwrap();
+    let body: Value = serde_json::from_slice(&result.body).unwrap();
     assert_eq!(body["contents"][1]["parts"], json!([first, second]));
     assert_eq!(
         body["contents"][2]["parts"],
