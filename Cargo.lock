@@ -7845,6 +7845,7 @@ dependencies = [
  "verona-exec",
  "verona-model",
  "verona-tools-fs",
+ "verona-types",
  "wiremock",
 ]
 
