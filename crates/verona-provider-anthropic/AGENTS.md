@@ -40,7 +40,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - `cargo test -p verona-provider-anthropic`; stream goldens in
   `crates/verona-provider-anthropic/tests/fixtures/stream/` change only
-  with `UPDATE_GOLDEN=1`.
+  with `VERONA_UPDATE_STREAM_GOLDENS=1`.
 - `cargo clippy -p verona-provider-anthropic --all-targets -- -D warnings`
 - `cargo test -p verona-provider-cloud --all-features` for Bedrock and
   Vertex, which `just ci` skips.

@@ -26,8 +26,8 @@ Messages lowerer and stream decoder, which Bedrock and Vertex also use.
   `image/PNG` makes every later request fail to lower (#772).
 - Unknown events, blocks, deltas and fields pass through as
   `ProviderEvent::Passthrough` ("Nothing is lost" in `src/stream.rs`). The
-  goldens in `tests/fixtures/stream/` change only through `UPDATE_GOLDEN=1`,
-  and the PR explains each changed file.
+  goldens in `tests/fixtures/stream/` change only through
+  `VERONA_UPDATE_STREAM_GOLDENS=1`, and the PR explains each changed file.
 - Credentials enter a request only in `build_post` (`src/client.rs`), as
   sensitive header values, and it refuses lowered headers that would carry
   them; the count endpoint uses it too. `tests/secrets.rs` checks `Debug`
