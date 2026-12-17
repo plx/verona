@@ -251,6 +251,16 @@ pub enum InputPart {
         /// The user's reference, for example `src/lib.rs#L2-L7`.
         reference: String,
     },
+    /// A file or directory named by a literal path. It resolves in the session
+    /// environment like a plain path mention in an `attachment` reference, but
+    /// is never read as mention syntax, so `#L12`, a leading `@` and `://` are
+    /// part of the name.
+    AttachmentPath {
+        /// The path, for example `/work/notes#L12`. A relative path is
+        /// resolved against the environment's primary root, normally the
+        /// project directory.
+        path: String,
+    },
     /// An image.
     Image {
         /// The IANA media type, such as `image/png`.
@@ -454,6 +464,9 @@ mod tests {
                         },
                         InputPart::Attachment {
                             reference: "image.png".into(),
+                        },
+                        InputPart::AttachmentPath {
+                            path: "/work/notes#L12".into(),
                         },
                     ],
                 },
