@@ -44,6 +44,7 @@ Common commands (run `just` for the full list):
 | `just ci`           | Run what CI runs: fmt check, clippy, tests, docs       |
 | `just ready`        | Format, apply clippy fixes, then run `just ci`         |
 | `just audit`        | Check dependency licenses, RustSec advisories and bans |
+| `just conventions-report` | Print every finding of the conventions test |
 | `just lint`         | Run every hk check against all files                   |
 | `just dupes`        | Fail on new copies of code across crates (needs Node)  |
 | `just dupes-report` | List every copy of code across crates                  |
@@ -66,9 +67,11 @@ Hooks are managed by [hk](https://hk.jdx.dev) and configured in `hk.pkl`.
   full test suite.
 
 CI runs the same `hk check --all` alongside separate fmt, clippy, test (Linux
-and macOS), docs, MSRV and dependency audit jobs. On pull requests, a
-duplicate-code job fails when the change adds a copy of code that another crate
-already has; `just dupes` runs the same check locally. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
+and macOS), docs, MSRV and dependency audit jobs. On pull requests and
+merge-queue groups, a duplicate-code job fails when the change adds a copy of
+code that another crate already has; `just dupes` runs the same check locally.
+CI and parser fuzzing also run on the `merge_group` event, so a merge queue on
+`main` can test each pull request on top of the ones queued ahead of it. See the [dependency audit](docs/dependency-audit.md) for tool setup, policy and license review notes.
 
 ## License
 

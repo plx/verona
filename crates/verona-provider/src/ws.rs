@@ -158,6 +158,10 @@ impl WsClient {
     ///
     /// # Errors
     /// Fails if the HTTP client rejects the configuration.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the builder goes straight into HttpClient, which applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn new(config: HttpConfig) -> std::result::Result<Self, HttpError> {
         let http =
             HttpClient::single_request_with(config, reqwest::Client::builder().http1_only())?;
@@ -311,6 +315,10 @@ fn has_token(headers: &HeaderMap, name: HeaderName, expected: &str) -> bool {
         .any(|s| s.trim().eq_ignore_ascii_case(expected))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 gives HttpClient an injected clock for parse_retry_after"
+)]
 fn rejected(status: StatusCode, headers: &HeaderMap, request_id: Option<String>) -> ProviderError {
     let detail = ErrorDetail {
         status: Some(status.as_u16()),

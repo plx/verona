@@ -6,10 +6,11 @@ use crate::args::ConfigOverride;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use verona_config::{
-    layer::{KeyPath, Layer},
+    layer::Layer,
     load::{Config, Loader},
     paths::StorageLayout,
     personal::ProjectIdentity,
+    schema::{INSTRUCTIONS, PERMISSIONS, default_permission_mode_key},
 };
 use verona_instructions::find_git_root;
 use verona_permissions::claude::{SettingsSource, import_rules};
@@ -23,10 +24,10 @@ pub(crate) fn instruction_settings(
 ) -> Result<verona_instructions::imports::InstructionSettings> {
     use verona_instructions::imports::InstructionSettings;
     let mut settings = config
-        .section::<InstructionSettings>("instructions")?
+        .section::<InstructionSettings>(&INSTRUCTIONS)?
         .unwrap_or_default();
     settings.external_imports = host
-        .section::<InstructionSettings>("instructions")?
+        .section::<InstructionSettings>(&INSTRUCTIONS)?
         .unwrap_or_default()
         .external_imports;
     Ok(settings)
@@ -94,7 +95,7 @@ pub(crate) fn claude_execution(config: &Config, host: &Config) -> Result<bool> {
     use verona_instructions::imports::InstructionSettings;
     let enabled = |settings: &Config| {
         settings
-            .section::<InstructionSettings>("instructions")
+            .section::<InstructionSettings>(&INSTRUCTIONS)
             .map(|s| s.unwrap_or_default().sources.claude)
     };
     Ok(enabled(host)? && enabled(config.execution_settings()?.as_ref())?)
@@ -123,7 +124,7 @@ pub(crate) fn loader(
         .project_root(&root)
         .personal_file(layout.personal_file(&ProjectIdentity::resolve(&root)?))
         .process_env()
-        .flags(overrides.iter().map(|v| format!("{}={}", v.key, v.value))))
+        .flags(overrides.iter().map(ConfigOverride::flag)))
 }
 
 /// Home base supplied to the runtime permission matcher and its validator.
@@ -132,7 +133,7 @@ pub(crate) fn permission_home() -> Option<PathBuf> {
 }
 
 pub(crate) fn permission_mode(config: &Config) -> Result<PermissionMode> {
-    match config.get(&KeyPath::new(["permissions", "default_mode"])) {
+    match config.get(&default_permission_mode_key()) {
         Some(value) => Ok(value.clone().try_into()?),
         None => Ok(PermissionMode::default()),
     }
@@ -149,7 +150,8 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
             Layer::Local => RuleLayer::Local,
             Layer::Env | Layer::Flags => RuleLayer::Flags,
         };
-        let mut entries: Vec<Rule> = KeyPath::new(["permissions", "rules"])
+        let mut entries: Vec<Rule> = PERMISSIONS
+            .key(["rules"])
             .lookup(layer.values())
             .map(|raw| raw.clone().try_into())
             .transpose()
@@ -161,7 +163,7 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
             SettingsSource::Workspace
         };
         for effect in [Effect::Deny, Effect::Ask, Effect::Allow] {
-            let key = KeyPath::new(["permissions", effect.as_str()]);
+            let key = PERMISSIONS.key([effect.as_str()]);
             if let Some(raw) = key.lookup(layer.values()) {
                 let strings: Vec<String> = raw
                     .clone()
@@ -189,7 +191,10 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
 #[cfg(test)]
 mod trust_tests {
     use super::*;
-    use verona_config::{layer::LayerData, schema::Schema};
+    use verona_config::{
+        layer::LayerData,
+        schema::{HOOKS, MCP, Schema},
+    };
     #[test]
     fn only_trusted_checkout_settings_supply_programs_and_grants() {
         let layer = |authority, tool: &str| {
@@ -211,22 +216,13 @@ mod trust_tests {
             let policy = all.execution_settings().unwrap();
             for server in ["shared", "local"] {
                 assert_eq!(
-                    policy
-                        .get(&KeyPath::new(["mcp", "servers", server]))
-                        .is_some(),
+                    policy.get(&MCP.key(["servers", server])).is_some(),
                     approved
                 );
             }
-            assert!(
-                policy
-                    .get(&KeyPath::new(["mcp", "servers", "private"]))
-                    .is_some()
-            );
+            assert!(policy.get(&MCP.key(["servers", "private"])).is_some());
             assert_eq!(
-                policy
-                    .get(&KeyPath::new(["hooks", "command"]))
-                    .unwrap()
-                    .as_str(),
+                policy.get(&HOOKS.key(["command"])).unwrap().as_str(),
                 Some(if approved { "local" } else { "private" })
             );
             let set = rules(&all).unwrap();

@@ -987,16 +987,6 @@ impl<'a> ContextFit<'a> {
 }
 
 impl<'a, H> ContextFit<'a, H> {
-    /// Starts the soft tier at `percent` of the budget, for thresholds that
-    /// come from the catalog. Fixed thresholds are unchanged.
-    #[must_use]
-    pub fn with_soft_percent(mut self, percent: u8) -> Self {
-        if let ThresholdSource::Catalog { soft_percent, .. } = &mut self.thresholds {
-            *soft_percent = percent;
-        }
-        self
-    }
-
     /// Wraps `inner`, which places cache breakpoints and may add its own
     /// fit check.
     #[must_use]

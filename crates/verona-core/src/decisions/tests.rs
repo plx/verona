@@ -187,7 +187,7 @@ async fn only_admitted_answers_are_used_and_bundle_replay_needs_no_provider() {
     let mut s = start(env(&db));
     let id = s.id();
     let usage = DecisionUsage {
-        cost_usd: Some(0.0003),
+        cost_usd: verona_types::Usd::new(0.0003),
         latency: Duration::from_millis(42),
     };
     let backend = Arc::new(
