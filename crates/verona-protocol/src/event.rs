@@ -1398,7 +1398,7 @@ pub(crate) mod testing {
 mod tests {
     use std::collections::BTreeSet;
 
-    use serde_json::{Value, json};
+    use serde_json::json;
     use verona_model::id::{IdGen, SequentialIdGen};
 
     use super::testing::{assert_valid_and_round_trips, schema_tags};

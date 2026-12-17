@@ -139,6 +139,13 @@ impl<S: CheckpointStore> Checkpoints<S> {
         }
         cache.settled = settled;
         let reference = cache.tracker.observe(&mut evidence, at);
+        if let Some(error) = evidence.capture_error() {
+            // The journal records only that the reference is missing.
+            tracing::warn!(
+                error = %format_args!("{error:#}"),
+                "workspace capture failed; recording no workspace reference"
+            );
+        }
         Observation {
             cache,
             evidence,

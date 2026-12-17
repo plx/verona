@@ -111,7 +111,7 @@ impl McpServers {
         secrets: &SecretEnvironment,
         timeout: Duration,
     ) -> std::result::Result<BTreeMap<String, Arc<dyn ToolSource>>, ErrorInfo> {
-        let mut sources = BTreeMap::new();
+        let mut sources: BTreeMap<String, Arc<dyn ToolSource>> = BTreeMap::new();
         for (name, server) in &self.0 {
             let endpoint = Endpoint::Stdio {
                 program: server.command.clone(),
@@ -128,7 +128,7 @@ impl McpServers {
                             format!("could not start client MCP server {name}"),
                         )
                     })?;
-            sources.insert(name.clone(), Arc::new(source) as Arc<dyn ToolSource>);
+            sources.insert(name.clone(), Arc::new(source));
         }
         Ok(sources)
     }

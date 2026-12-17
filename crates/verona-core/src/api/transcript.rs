@@ -477,6 +477,64 @@ mod tests {
     }
 
     #[test]
+    fn recorded_attachment_references_still_replay_beside_literal_paths() {
+        use serde_json::json;
+        use verona_model::{
+            id::{IdGen, SequentialIdGen},
+            message::MessageReceived,
+        };
+        use verona_store::objects::MemoryObjectStore;
+
+        let store = MemoryObjectStore::new();
+        let ids = SequentialIdGen::new();
+        let target = ids.next_id();
+        let receipt = ObjectRef::of(b"attachment receipt").to_string();
+        // An earlier engine wrote `attachment` parts; newer ones also write `attachment_path`.
+        for (parts, expected) in [
+            (
+                json!([{"kind":"text","text":"Compare."},{"kind":"attachment","reference":"notes#L1"}]),
+                vec![
+                    InputPart::text("Compare."),
+                    InputPart::Attachment {
+                        reference: "notes#L1".into(),
+                    },
+                ],
+            ),
+            (
+                json!([{"kind":"attachment_path","path":"/w/notes#L12"}]),
+                vec![InputPart::AttachmentPath {
+                    path: "/w/notes#L12".into(),
+                }],
+            ),
+        ] {
+            let record = json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "User attachment from \"notes\"."}],
+                "input_sources": [receipt],
+                "submitted_parts": parts,
+            });
+            let bytes = serde_json::to_vec(&record).unwrap();
+            store.put(&verona_types::MediaType::JSON, &bytes).unwrap();
+            let recv = MessageReceived {
+                message_id: ids.next_id(),
+                from: ActorRef::User,
+                target_session_id: target,
+                target_attempt_id: None,
+                origin: None,
+                in_reply_to: None,
+                content_ref: ObjectRef::of(&bytes),
+            };
+            let Some(Durable::MessageReceived { content, .. }) =
+                message_event(&store, &recv).unwrap()
+            else {
+                panic!("a user message receipt for {parts}");
+            };
+            assert_eq!(content, expected);
+            assert_eq!(serde_json::to_value(&content).unwrap(), parts);
+        }
+    }
+
+    #[test]
     fn headline_reading_leaves_other_records_intact() {
         for original in [
             r#"{"role":"user","content":[{"type":"text","text":"x","unknown":1}]}"#,

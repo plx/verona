@@ -183,18 +183,20 @@ fn input(block: Input) -> Result<InputPart> {
             data,
         }),
         Input::ResourceLink { uri } => {
-            let reference = if let Ok(url) = url::Url::parse(&uri)
+            if let Ok(url) = url::Url::parse(&uri)
                 && url.scheme() == "file"
             {
-                url.to_file_path()
+                // The decoded path is literal: `%23L12` must not become a line selection.
+                let path = url
+                    .to_file_path()
                     .map_err(|()| invalid("invalid file resource URI"))?
                     .to_str()
                     .ok_or_else(|| invalid("file path is not UTF-8"))?
-                    .to_owned()
+                    .to_owned();
+                Ok(InputPart::AttachmentPath { path })
             } else {
-                uri
-            };
-            Ok(InputPart::Attachment { reference })
+                Ok(InputPart::Attachment { reference: uri })
+            }
         }
         Input::Unsupported => Err(invalid(
             "this agent accepts text, images and resource links",
@@ -256,6 +258,40 @@ mod tests {
         assert_eq!(
             serde_json::to_value(error).unwrap(),
             json!({"code": -32602, "message": "invalid media type \"png\""})
+        );
+    }
+
+    fn link(uri: &str) -> InputPart {
+        let block = json!({"type":"resource_link","name":"attachment","uri":uri});
+        let Ok(part) = input(serde_json::from_value(block).expect("resource link")) else {
+            panic!("{uri} is rejected");
+        };
+        part
+    }
+
+    #[test]
+    fn file_resource_links_carry_their_decoded_path_literally() {
+        assert_eq!(
+            link("file:///w/issue%23L1.md"),
+            InputPart::AttachmentPath {
+                path: "/w/issue#L1.md".into()
+            }
+        );
+        assert_eq!(
+            link("file:///w/notes%23L12"),
+            InputPart::AttachmentPath {
+                path: "/w/notes#L12".into()
+            }
+        );
+    }
+
+    #[test]
+    fn other_resource_links_stay_mention_references() {
+        assert_eq!(
+            link("https://example.com/a#L1"),
+            InputPart::Attachment {
+                reference: "https://example.com/a#L1".into()
+            }
         );
     }
 }
