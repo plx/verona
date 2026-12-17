@@ -15,60 +15,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::role::RoleId;
 
-macro_rules! string_id {
-    ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-        #[serde(transparent)]
-        pub struct $name(String);
-
-        impl $name {
-            /// Creates an id from any string.
-            pub fn new(id: impl Into<String>) -> Self {
-                Self(id.into())
-            }
-
-            /// Returns the id as a string slice.
-            #[must_use]
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl From<&str> for $name {
-            fn from(id: &str) -> Self {
-                Self::new(id)
-            }
-        }
-
-        impl From<String> for $name {
-            fn from(id: String) -> Self {
-                Self(id)
-            }
-        }
-
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                &self.0
-            }
-        }
-    };
-}
-
-string_id! {
+verona_types::string_id! {
     /// The name of a provider, such as `anthropic` or `openai`.
-    ProviderId
+    pub struct ProviderId(String);
 }
 
-string_id! {
+verona_types::string_id! {
     /// A model id as the provider names it, such as `claude-opus-5-5`.
-    ModelId
+    pub struct ModelId(String);
 }
 
 /// How much reasoning effort to ask of a model.

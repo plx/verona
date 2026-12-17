@@ -1,8 +1,10 @@
-//! Azure OpenAI v1 Responses over HTTPS (#224).
+//! Azure OpenAI v1 Responses over HTTPS (#224, #789).
 //!
-//! One adapter targets one deployment. Use its deployment name as the
-//! canonical model ID, even when the underlying model has a different name.
-//! The shared OpenAI adapter prepares the body, maps errors and decodes SSE.
+//! One adapter targets one deployment on one resource, named by a
+//! [`ResourceOrigin`] and a [`DeploymentName`]. Use the deployment name as
+//! the canonical model ID, even when the underlying model has a different
+//! name. The shared OpenAI adapter prepares the body, maps errors and
+//! decodes SSE.
 //!
 //! ```no_run
 //! use futures::StreamExt;
@@ -11,10 +13,11 @@
 //!     adapter::{CancelToken, Credentials, ProviderAdapter},
 //!     request::{CanonicalRequest, RequestItem},
 //! };
-//! use verona_provider_cloud::azure::Azure;
+//! use verona_provider_cloud::azure::{Azure, DeploymentName, ResourceOrigin};
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! let client = Azure::new("https://example.openai.azure.com", "team-chat")?
+//! let origin = ResourceOrigin::new("https://example.openai.azure.com")?;
+//! let client = Azure::new(origin, DeploymentName::new("team-chat")?)?
 //!     .with_developer_identity()?;
 //! let mut request = CanonicalRequest::new("team-chat");
 //! request.items.push(RequestItem::new("entry-1", Item::text(Role::User, "Hello")));
@@ -28,7 +31,7 @@
 //! # }
 //! ```
 
-use std::{fmt, sync::Arc};
+use std::{fmt, str::FromStr, sync::Arc};
 
 use azure_core::{credentials::TokenCredential, time::OffsetDateTime};
 use azure_identity::DeveloperToolsCredential;
@@ -68,6 +71,108 @@ pub enum Error {
     Transport(#[from] ClientError),
 }
 
+/// The origin of an Azure OpenAI or Foundry resource, such as
+/// `https://example.openai.azure.com` or
+/// `https://example.services.ai.azure.com`.
+///
+/// An origin is HTTPS on the default port, with one resource label of ASCII
+/// letters, digits and hyphens before `openai.azure.com` or
+/// `services.ai.azure.com`, and no credentials, path, query or fragment. A
+/// trailing `/` is accepted. Numeric loopback HTTP on any port is also
+/// accepted for isolated replay with synthetic credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ResourceOrigin {
+    url: Url,
+    namespace: String,
+}
+
+impl ResourceOrigin {
+    /// Check a resource origin.
+    ///
+    /// # Errors
+    /// Returns [`Error::Endpoint`] for anything else. The error does not
+    /// repeat the input, which could hold credentials.
+    pub fn new(origin: &str) -> Result<Self, Error> {
+        let url = Url::parse(origin).map_err(|_| Error::Endpoint)?;
+        let namespace = resource(&url)?;
+        Ok(Self { url, namespace })
+    }
+
+    /// The origin as a URL with the root path.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.url.as_str()
+    }
+}
+
+impl fmt::Display for ResourceOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.url.as_str())
+    }
+}
+
+impl FromStr for ResourceOrigin {
+    type Err = Error;
+
+    fn from_str(origin: &str) -> Result<Self, Self::Err> {
+        Self::new(origin)
+    }
+}
+
+/// The name of a model deployment on an Azure resource, such as
+/// `team-chat`. A deployment name is independent of the model it serves.
+///
+/// A name is non-empty and has only ASCII letters, digits, underscores,
+/// periods and hyphens.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DeploymentName(String);
+
+impl DeploymentName {
+    /// Check a deployment name.
+    ///
+    /// # Errors
+    /// Returns [`Error::Deployment`] for anything else. The error does not
+    /// repeat the input.
+    pub fn new(name: impl Into<String>) -> Result<Self, Error> {
+        let name = name.into();
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+        {
+            return Err(Error::Deployment);
+        }
+        Ok(Self(name))
+    }
+
+    /// The deployment name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for DeploymentName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for DeploymentName {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::new(name)
+    }
+}
+
+/// Azure takes the deployment name in the request's `model` field.
+impl From<DeploymentName> for ModelId {
+    fn from(name: DeploymentName) -> Self {
+        Self::new(name.0)
+    }
+}
+
 /// A deployment-scoped Responses client. By default supply an API key in
 /// [`Credentials::ApiKey`] at dispatch. For Microsoft Entra ID, configure a
 /// [`TokenCredential`] and pass [`Credentials::None`] instead.
@@ -92,29 +197,23 @@ impl Azure {
     /// Connect to a named deployment on an Azure OpenAI or Foundry resource.
     ///
     /// # Errors
-    /// Rejects invalid resource origins, deployment names and HTTP settings.
-    pub fn new(endpoint: &str, deployment: &str) -> Result<Self, Error> {
+    /// Returns [`Error::Transport`] if the HTTP client cannot be built.
+    pub fn new(origin: ResourceOrigin, deployment: DeploymentName) -> Result<Self, Error> {
         let http = HttpClient::new(HttpConfig::default()).map_err(ClientError::Http)?;
-        Self::with_http(endpoint, deployment, http)
+        Self::with_http(origin, deployment, http)
     }
 
-    /// Share a host-configured HTTP pool. The endpoint is the resource
-    /// origin only. The adapter supplies `/openai/v1/responses`.
+    /// Share a host-configured HTTP pool. The adapter appends
+    /// `/openai/v1/responses` to the resource origin.
     ///
     /// # Errors
-    /// Rejects credentials, paths, queries, fragments, non-Azure origins
-    /// and invalid deployment names. Numeric loopback HTTP is supported
-    /// for isolated replay with synthetic credentials.
-    pub fn with_http(endpoint: &str, deployment: &str, http: HttpClient) -> Result<Self, Error> {
-        if deployment.is_empty()
-            || !deployment
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
-        {
-            return Err(Error::Deployment);
-        }
-        let mut url = Url::parse(endpoint).map_err(|_| Error::Endpoint)?;
-        let namespace = resource(&url)?;
+    /// Returns [`Error::Transport`] if the Responses transport cannot be built.
+    pub fn with_http(
+        origin: ResourceOrigin,
+        deployment: DeploymentName,
+        http: HttpClient,
+    ) -> Result<Self, Error> {
+        let ResourceOrigin { mut url, namespace } = origin;
         url.set_path("/openai/v1");
         // Native Responses blocks are bound to a provider. Distinct Azure
         // resources or deployments cannot reuse each other's opaque state.
@@ -167,7 +266,7 @@ impl Azure {
         if request.adapter != *self.transport.info()
             || request.model != self.deployment
             || !request.headers.is_empty()
-            || !serde_json::from_slice::<Target>(&request.body).is_ok_and(|body| {
+            || !serde_json::from_slice::<Target<'_>>(&request.body).is_ok_and(|body| {
                 body.model == self.deployment.as_str() && body.stream && !body.store
             })
         {

@@ -417,10 +417,8 @@ impl AgentLoop {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        if !matches!(
-            response.stop,
-            Some(StopReason::EndTurn | StopReason::StopSequence { .. })
-        ) || summary.trim().is_empty()
+        if !response.stop.as_ref().is_some_and(StopReason::ends_turn)
+            || summary.trim().is_empty()
             || response
                 .blocks
                 .iter()
