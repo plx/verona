@@ -30,7 +30,9 @@ fn capture(root: &Path, project_data: &Path) -> anyhow::Result<()> {
 }
 ```
 
-Save the entire `Snapshot`, including `skipped` and `exclusions`. Its `tree` identifies raw
+Save the entire `Snapshot`, including `skipped` and `exclusions`. Its
+JSON form keeps each skipped name exactly. A name that is not UTF-8 is
+written as `{"bytes":"<hex>"}` instead of a string. The `tree` identifies raw
 file bytes, executable bits and symbolic links in `file-checkpoints.git`
 under the project data directory. Each capture uses a temporary index.
 It creates no commits or branches and leaves the working repository's
@@ -54,6 +56,8 @@ leaves alone, so it comes from the checkout alone. A file that only a nested
 `store.with_untracked_limit(bytes)` to change the default 10,000,000-byte
 limit for each untracked file. Larger untracked files appear in `skipped`.
 Compare those paths separately when reporting the coverage of a tree diff.
+Restoration uses the exact names, even those that are not UTF-8. Drift
+notices show such names with replacement characters.
 Empty directories, nested checkouts and Git metadata stay outside the tree.
 Each snapshot also records the names of excluded files in a private blob.
 The `exclusions` field identifies this blob. It can differ between snapshots

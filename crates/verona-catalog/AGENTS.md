@@ -1,0 +1,46 @@
+# Agent notes: verona-catalog
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns model facts (`Catalog`, `Model`, `Features`, `Pricing` in
+  `crates/verona-catalog/src/model.rs`), the bundled snapshot, overrides,
+  the refresh cache (`CatalogCache`), usage costs and `ModelFamily`.
+- Owns every per-model capability table; adapters read it. Today `Reasoning`
+  (`crates/verona-catalog/src/anthropic.rs`) and three tables in
+  `verona-provider-anthropic` cover different models (#778).
+
+## Rules
+
+- Model ids are parsed by one grammar. Today `base_model_id`,
+  `bedrock::claude`, `ModelFamily::for_model_id` and `verona-tokens`'
+  `ClaudeEstimator::for_model` each parse their own way, so
+  `us.anthropic.claude-sonnet-4-6` gets no family (#786).
+- `bedrock::claude` never infers or replaces a Bedrock inference profile.
+- `Catalog::thaw` reads every catalog a session has frozen. A PR that
+  changes the serde form of `Model` says whether `Catalog::freeze` output
+  changes, since its digest is the session's catalog version.
+- A change to `crates/verona-catalog/data/models-dev.json` updates
+  `SNAPSHOT_DATE`.
+- `CatalogCache::refresh` publishes only a validated document, atomically
+  under `refresh.lock`. Today it does the file work inline in its
+  `async fn` (#793) and caps the body with its own loop (#749).
+- A cost is `None` when a count or price is missing, never zero.
+
+## Types
+
+- `Pricing` holds `UsdPerMTok` rates, and costs are `Usd`
+  (`verona-types`). Price tokens with `UsdPerMTok::cost`.
+- `ProviderId` and `ModelId` live here until #759 moves them to
+  `verona-types`; `Catalog::get` takes both as `&str` until then.
+- `ModelKind` has a twin, `verona-roles`' `RoleKind` (#777). `ModelFamily`
+  is not the tokenizer's `TokenizerFamily`.
+
+## Tests
+
+- Unit tests sit in `crates/verona-catalog/src/`; refresh runs on wiremock.
+- `cargo test -p verona-catalog`
+- `cargo clippy -p verona-catalog --all-targets -- -D warnings`
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).
