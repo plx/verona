@@ -113,15 +113,27 @@ adapter id and the binding namespace are `String` fields still named
 - **`provider/model`**: the text form of the pair in messages and
   configuration. Decision backend names split it at the first slash
   (`crates/verona-core/src/decisions/roles.rs`, docs/roles.md), so a model id
-  may contain `/`. `ModelFamily::for_model_id` reads the text after the last
-  slash. #786 plans one parser.
+  may contain `/`. Within a model id, everything through the last slash is
+  its routing prefix.
+- **Model id parts**: the pieces of a model id that `ModelIdParts`
+  (`crates/verona-types/src/model_id.rs`) reads, the one parser of model
+  ids. In order: the **routing prefix** through the last `/`, such as
+  OpenRouter's `anthropic/`; the **platform prefix**, dot-terminated words
+  such as the `us.anthropic.` of the Bedrock profile
+  `us.anthropic.claude-sonnet-4-6`; the **base id**, such as
+  `claude-sonnet-4-6`; and, for a Claude id only, the **suffix**: a date
+  (`-20251001`, `@20251101`), the `-latest` alias or a Bedrock version
+  (`-v1:0`). The base id and suffix together are the id's **name**. A Claude
+  id's name also has a **model line** (`opus`), a **version** (`4-5`) and a
+  **date**, from `ClaudeParts`. `base_model_id`
+  (`crates/verona-catalog/src/anthropic.rs`) returns the base id.
 - **Model family**: the key that selects prompt and tool variants, such as
   `claude` or `gpt`. Type: `ModelFamily`
   (`crates/verona-catalog/src/family.rs`), a validated string.
-  `ModelFamily::for_model_id` takes the model id's first hyphen-separated
-  part, and maps `chatgpt` and the `o<digits>` reasoning models to `gpt`. It
-  is not the tokenizer family, `TokenizerFamily`
-  (`crates/verona-tokens/src/estimator.rs`).
+  `ModelFamily::for_model_id` takes the first hyphen-separated part of the
+  model id's name, after both prefixes, and maps `chatgpt` and the
+  `o<digits>` reasoning models to `gpt`. It is not the tokenizer family,
+  `TokenizerFamily` (`crates/verona-tokens/src/estimator.rs`).
 
 ### Session, project and workspace
 
@@ -778,6 +790,8 @@ by line, so every row keeps this format:
 | Model id, the provider's name for a model | `ModelId` | `crates/verona-types/src/provider.rs` |  | any string, such as `claude-opus-5-5` | #759 |
 | Role name | `RoleId` | `crates/verona-types/src/role.rs` |  | any string, such as `main` | #759 |
 | Model family for prompt and tool variants | `ModelFamily` | `crates/verona-catalog/src/family.rs` |  | lowercase ASCII letters, digits, `-` and `_`, such as `claude` |  |
+| Parts of a model id: prefixes, base id and suffix | `ModelIdParts` | `crates/verona-types/src/model_id.rs` |  |  |  |
+| Model line, version and date of a Claude model id | `ClaudeParts` | `crates/verona-types/src/model_id.rs` |  |  |  |
 | Adapter id | `String` | `crates/verona-provider/src/adapter.rs` |  | such as `anthropic` or `azure.<namespace>.<deployment>` | #785 |
 | Binding namespace of provider-bound content | `String` | `crates/verona-content/src/block.rs` |  | such as `openai` | #785 |
 | Quota scope for rate limits | `&str` | `crates/verona-provider/src/http.rs` |  | such as `anthropic/count_tokens` |  |
