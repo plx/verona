@@ -30,10 +30,11 @@ fn engine(f: &Fixture, provider: &ScriptedProvider, config: LoopConfig) -> Engin
         credentials: Credentials::None,
         preamble: RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools),
         tools: Arc::new(tools),
-        environment: Some(verona_tools::context::EnvironmentHandle::new(Arc::new(
+        environment: Some(verona_tools::context::EnvironmentHandle::new::<
+            Arc<dyn verona_exec::env::Environment>,
+        >(Arc::new(
             verona_exec::local::LocalEnvironment::new(&f.0).expect("open local workspace"),
-        )
-            as Arc<dyn verona_exec::env::Environment>)),
+        ))),
         config,
     };
     let model =

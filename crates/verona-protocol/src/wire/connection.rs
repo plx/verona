@@ -44,7 +44,7 @@ impl<'a, E: WireEngine> Parked<'a, E> {
     /// Advances a frame as far as it goes without waiting and parks the rest.
     /// Returns the frame's reply if it is already complete.
     fn advance(
-        &mut self,
+        &self,
         connection: &mut Connection<'a, E>,
         mut step: Step<'a, E::Session>,
     ) -> Option<Value> {

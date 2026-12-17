@@ -239,15 +239,18 @@ impl AgentLoop {
         Ok(true)
     }
 
+    /// Returns the calls whose arguments a hook replaced, each with the last
+    /// hook that changed them.
     pub(crate) async fn before_tool_hooks(
         &mut self,
         calls: &mut Cow<'_, [ToolCallBlock]>,
         invocation_id: InvocationId,
         cause: EventRef,
         refusals: &mut BTreeMap<usize, String>,
-    ) -> Result<(), LoopError> {
+    ) -> Result<BTreeMap<usize, String>, LoopError> {
+        let mut edited = BTreeMap::new();
         if !self.hooks.observes(Point::BeforeTool) {
-            return Ok(());
+            return Ok(edited);
         }
         for i in 0..calls.len() {
             if self.steering.interrupted() {
@@ -257,16 +260,21 @@ impl AgentLoop {
                 invocation_id,
                 call: calls[i].clone(),
             };
-            if let Directive::Refuse(reason) = self.notify(Some(cause), &mut event).await? {
+            let mut editor = None;
+            if let Directive::Refuse(reason) = self
+                .notify_editing(Some(cause), &mut event, &mut editor)
+                .await?
+            {
                 refusals.entry(i).or_insert(reason);
             }
             if let Event::BeforeTool { call, .. } = event
                 && call.arguments != calls[i].arguments
             {
                 calls.to_mut()[i].arguments = call.arguments;
+                edited.extend(editor.map(|hook| (i, hook)));
             }
         }
-        Ok(())
+        Ok(edited)
     }
 }
 

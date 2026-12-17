@@ -1,0 +1,10 @@
+{
+  "format": ["rust"],
+  "minTokens": 50,
+  "minLines": 5,
+  "kind": ["exact"],
+  "skipLocal": true,
+  "absolute": true,
+  "reporters": ["console"],
+  "noTips": true
+}

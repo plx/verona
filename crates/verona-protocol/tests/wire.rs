@@ -135,6 +135,33 @@ async fn batches_notifications_and_rejections_keep_their_ids_and_scopes() {
 }
 
 #[tokio::test]
+async fn attachment_paths_is_reported_to_a_client_that_offers_it() {
+    let session = Example.id();
+    for (offered, negotiated) in [
+        (
+            json!(["future", "attachment_paths"]),
+            json!(["attachment_paths"]),
+        ),
+        (json!(["live_previews"]), json!(["live_previews"])),
+    ] {
+        let send = request(
+            2,
+            "session/send_message",
+            json!({"command_id":"literal","session":session,
+                "content":[{"kind":"attachment_path","path":"/w/notes#L12"}]}),
+        );
+        let init = request(1, "initialize", json!({"version":1,"capabilities":offered}));
+        let replies = frames(format!("{init}\n{send}\n").as_bytes(), 64)
+            .await
+            .unwrap();
+        let reply = |id| replies.iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(reply(1)["result"]["capabilities"], negotiated);
+        // The command decodes and reaches the engine, which rejects every command.
+        assert_eq!(reply(2)["error"]["data"]["command"], "literal");
+    }
+}
+
+#[tokio::test]
 async fn malformed_text_and_oversized_unterminated_input_return_bounded_errors() {
     for (data, code) in [
         (vec![0xff, b'\n'], -32700),

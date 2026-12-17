@@ -26,6 +26,9 @@ pub struct Snapshot {
     /// Full object ID of a Git tree in this project's checkpoint database.
     pub tree: String,
     /// Workspace-relative paths omitted for exceeding the untracked file limit.
+    /// JSON keeps each name exactly. A UTF-8 name is a string, and any other
+    /// name is an object whose `bytes` field holds lowercase hexadecimal.
+    #[serde(with = "names")]
     pub skipped: Vec<PathBuf>,
     /// Private blob ID naming the paths excluded when this snapshot was taken.
     /// Different captures can have identical trees but different coverage.
@@ -153,5 +156,87 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
         Ok(meta) => Ok(Some(meta)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("inspecting {}", path.display())),
+    }
+}
+
+/// Exact JSON for workspace-relative names. A restore must never remove a
+/// file it skipped, so a lossy name would be unsafe. UTF-8 names keep the
+/// plain string form, so earlier descriptors keep their bytes.
+mod names {
+    use std::{borrow::Cow, path::PathBuf};
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged, expecting = "a name string or an object with hex `bytes`")]
+    enum Name<'a> {
+        Text(Cow<'a, str>),
+        Raw(Raw),
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Raw {
+        bytes: String,
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        paths: &[PathBuf],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let names = paths
+            .iter()
+            .map(|path| match path.to_str() {
+                Some(text) => Ok(Name::Text(text.into())),
+                // Names come from Git as bytes. Only a Unix name can be other
+                // than UTF-8, and its raw bytes are always available.
+                None => gix::path::into_bstr(path.as_path())
+                    .map(|bytes| Name::Raw(Raw { bytes: hex(&bytes) })),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(ser::Error::custom)?;
+        serializer.collect_seq(names)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<PathBuf>, D::Error> {
+        Vec::<Name<'_>>::deserialize(deserializer)?
+            .into_iter()
+            .map(|name| match name {
+                Name::Text(text) => Ok(PathBuf::from(text.into_owned())),
+                Name::Raw(Raw { bytes }) => {
+                    let bytes = unhex(&bytes)
+                        .ok_or_else(|| de::Error::custom("expected lowercase hex name bytes"))?;
+                    gix::path::from_bstring(bytes).map_err(de::Error::custom)
+                }
+            })
+            .collect()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        let mut text = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+            text.push(char::from(DIGITS[usize::from(byte & 0xf)]));
+        }
+        text
+    }
+
+    fn unhex(text: &str) -> Option<Vec<u8>> {
+        let digit = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        };
+        let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+            return None;
+        };
+        pairs
+            .iter()
+            .map(|&[high, low]| Some((digit(high)? << 4) | digit(low)?))
+            .collect()
     }
 }

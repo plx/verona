@@ -351,7 +351,7 @@ impl SessionReader {
     ///
     /// When the journal cannot be read.
     pub fn head(&self) -> Result<Seq, ApiError> {
-        Ok(self.journal.head(&self.session.to_string())?)
+        Ok(self.journal.head(&self.session)?)
     }
 
     /// Replays durable client events strictly after `after`, then (on a
