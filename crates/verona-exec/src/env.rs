@@ -93,7 +93,6 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::time::SystemTime;
@@ -298,6 +297,23 @@ pub enum FileKind {
     Symlink,
     /// Anything else, such as a socket, pipe or device.
     Other,
+}
+
+/// Maps a file type to its kind. A file type read without following links,
+/// as from [`std::fs::symlink_metadata`] or a directory entry, can be
+/// [`FileKind::Symlink`]; one read through a link is its target's kind.
+impl From<std::fs::FileType> for FileKind {
+    fn from(file_type: std::fs::FileType) -> Self {
+        if file_type.is_symlink() {
+            Self::Symlink
+        } else if file_type.is_dir() {
+            Self::Dir
+        } else if file_type.is_file() {
+            Self::File
+        } else {
+            Self::Other
+        }
+    }
 }
 
 /// Metadata about one path, as [`Environment::metadata`] reports it.
@@ -650,7 +666,7 @@ mod tests {
             .with_additional(abs("/work/project"))
             .unwrap();
         assert_eq!(roots.primary(), abs("/work/project"));
-        assert_eq!(roots.additional(), [] as [PathBuf; 0]);
+        assert_eq!(roots.additional(), Vec::<PathBuf>::new());
     }
 
     #[test]
@@ -660,6 +676,30 @@ mod tests {
             Path::new("../a")
         );
         assert_eq!(normalize_lexically(&abs("/../a")), abs("/a"));
+    }
+
+    #[test]
+    fn file_kind_comes_from_the_file_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        let kind =
+            |path: &Path| FileKind::from(std::fs::symlink_metadata(path).unwrap().file_type());
+        assert_eq!(kind(&file), FileKind::File);
+        assert_eq!(kind(dir.path()), FileKind::Dir);
+        // Creating a link on Windows needs a privilege, and `UnixListener`
+        // is Unix-only, so the link and socket cases run on Unix only.
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(kind(&link), FileKind::Symlink);
+            let followed = std::fs::metadata(&link).unwrap().file_type();
+            assert_eq!(FileKind::from(followed), FileKind::File);
+            let socket = dir.path().join("socket");
+            let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+            assert_eq!(kind(&socket), FileKind::Other);
+        }
     }
 
     #[test]

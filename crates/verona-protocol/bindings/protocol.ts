@@ -509,7 +509,13 @@ text: string, } | { "kind": "attachment",
 /**
  * The user's reference, for example `src/lib.rs#L2-L7`.
  */
-reference: string, } | { "kind": "image",
+reference: string, } | { "kind": "attachment_path",
+/**
+ * The path, for example `/work/notes#L12`. A relative path is
+ * resolved against the environment's primary root, normally the
+ * project directory.
+ */
+path: string, } | { "kind": "image",
 /**
  * The IANA media type, such as `image/png`.
  */

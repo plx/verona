@@ -4,7 +4,7 @@
 
 Verona protocol version 1 uses JSON-RPC 2.0. Each UTF-8 line contains one frame and ends in a newline. A host can serve one client on process stdin and stdout with `wire::serve_stdio`, or accept Unix filesystem socket connections with `wire::LocalListener` and pass each stream to `wire::serve`. The socket listener accepts clients with the server’s effective user ID. Reserve stdout for protocol frames when using stdio. Launch `verona serve --stdio` as a subprocess, or use `verona serve --socket PATH` to share a Unix listener between local clients.
 
-Initialize each connection and inspect the returned `commands` and `capabilities` arrays. Version 1 offers optional `live_previews` for ephemeral events, `pending_approvals` for permission requests and `structured_questions` for ask-user forms. The following exchange uses one JSON object per line. Send the first two requests, then use the returned session ID in the remaining requests.
+Initialize each connection and inspect the returned `commands` and `capabilities` arrays. Version 1 offers optional `live_previews` for ephemeral events, `pending_approvals` for permission requests, `structured_questions` for ask-user forms and `attachment_paths` for literal attachment paths. The following exchange uses one JSON object per line. Send the first two requests, then use the returned session ID in the remaining requests.
 
 ```jsonl
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"version":1,"capabilities":["live_previews","pending_approvals"]}}
@@ -22,6 +22,10 @@ For example, a successful start reply has this form.
 {"jsonrpc":"2.0","id":4,"method":"session/send_message","params":{"command_id":"message/1","session":"ses_00112233445566778899aabbccddeeff","content":[{"kind":"text","text":"Summarize the project."}]}}
 ```
 
+Message `content` is an ordered array of `text`, `image`, `attachment` and `attachment_path` parts. An `attachment` part's `reference` uses mention syntax: a path, an HTTP(S) URL or a line selection such as `src/lib.rs#L2-L7`. An `attachment_path` part names a file or directory by a literal `path` that is never read as mention syntax. For example, `{"kind":"attachment_path","path":"/w/notes#L12"}` attaches the whole file `notes#L12`, while the same text as a `reference` selects line 12 of `notes`. A relative path in either part is resolved against the project directory.
+
+To find out whether an engine accepts `attachment_path`, offer `attachment_paths` in `initialize`. An engine that accepts the part lists the capability in its reply. An earlier engine ignores the capability and rejects the part, so send an `attachment` reference instead. The capability changes nothing else on the connection. A `message_received` event can contain `attachment_path` parts submitted by another client, such as an ACP editor, whether or not your connection offered the capability.
+
 Each command uses the Rust command fields below as named parameters, with `command_id` in the parameters and the command type in the method name. Supported methods include `session/start_session`, `session/resume_session`, `session/send_message`, `session/invoke_command`, `session/set_control`, `session/interrupt` and the negotiated `session/answer_approval`. An RPC `id` correlates a single reply. Reuse the original `command_id` when retrying a command whose reply was lost. A command rejection carries the correlated engine rejection in `error.data`. Match replies by RPC ID when multiple requests are outstanding. The host keeps processing events and approvals while another command waits for an idle boundary.
 
 | Server notification | Parameters |
@@ -36,7 +40,7 @@ Subscribe again from the last processed durable sequence to reconnect. A live wr
 
 Approvals reach a client only from the active writer. With `pending_approvals` negotiated, each `session/approvals` notification replaces the session's list of pending requests, and an empty list withdraws them. A Rust host watches the same list with `SessionHandle::approvals`. The durable event stream has no approval events, so a replay or a closed writer shows no requests or answers. It shows only their effect on each call: `tool_call_started` follows the settled approval, and a denied call ends with `tool_call_finished` whose `status` is `{"kind":"denied"}`.
 
-The inbound frame limit is 16 MiB. Invalid JSON receives a parse error. Invalid UTF-8 or an oversized frame receives an error and closes the connection. JSON-RPC notifications omit the request ID and receive no reply. A batch returns one array of replies, while server events are separate frames. [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification)
+The inbound frame limit is 16 MiB. Invalid JSON receives a parse error. Invalid UTF-8 or an oversized frame receives an error and closes the connection. JSON-RPC notifications omit the request ID and receive no reply. A batch returns one array of replies, while server events are separate frames. Requests in a batch apply in order, so a request can name the session that an earlier `session/start_session` or `session/resume_session` in the same batch opened. The host keeps serving other frames and events while a session opens, for example while the first open starts configured MCP servers. Name that session in a separate frame only after its open reply arrives. [JSON-RPC 2.0 specification](https://www.jsonrpc.org/specification)
 
 ## Rust client commands
 

@@ -1,15 +1,17 @@
 # Lifecycle hooks
 
 Rust hosts can register in-process handlers with `verona_hooks::Registry`.
-Install the registry on an `AgentLoop` before submitting user input or
-pass it to `EngineBuilder::with_hooks`. The CLI builds this registry from
+A host that drives the `Engine` passes the registry to
+`EngineBuilder::with_hooks`, as the CLI does. A host that drives one
+`AgentLoop` installs it with `AgentLoop::install_hooks` before submitting
+user input. The CLI builds this registry from
 [authorized settings](../../docs/configuration.md#lifecycle-hooks).
 Library hosts opt in explicitly.
 
 ```rust
 use std::sync::Arc;
 use async_trait::async_trait;
-use verona_core::r#loop::AgentLoop;
+use verona_core::{api::EngineBuilder, r#loop::AgentLoop};
 use verona_hooks::{Event, Handler, Outcome, Point, Registry, Request};
 
 struct RequireReport;
@@ -29,10 +31,20 @@ impl Handler for RequireReport {
     }
 }
 
-async fn install(agent: &mut AgentLoop) -> Result<(), Box<dyn std::error::Error>> {
+fn hooks() -> Result<Registry, &'static str> {
     let mut hooks = Registry::default();
     hooks.register(Point::BeforeTool, "require-report", Arc::new(RequireReport))?;
-    agent.install_hooks(hooks).await?;
+    Ok(hooks)
+}
+
+// An `Engine` host hands the registry to the builder, as the CLI does.
+fn with_hooks(builder: EngineBuilder) -> Result<EngineBuilder, &'static str> {
+    Ok(builder.with_hooks(hooks()?))
+}
+
+// A host that drives one `AgentLoop` installs the registry on it.
+async fn install(agent: &mut AgentLoop) -> Result<(), Box<dyn std::error::Error>> {
+    agent.install_hooks(hooks()?).await?;
     Ok(())
 }
 ```
@@ -92,7 +104,15 @@ refusals and interruptions. Replay never resends a request.
 | `AfterTool` | A recorded tool outcome, including a refusal or failure, before the next preparation or stop |
 | `ScopeEnter` and `ScopeClose` | Each attempt opened or closed in a committed transition |
 | `Stop` | Each candidate turn ending or a terminal interruption, budget, iteration or provider stop |
-| `SessionEnd` | An explicit `agent.end_session().await?` before the journal is sealed |
+| `SessionEnd` | An explicit `agent.end_session().await?` before the journal is sealed, in a library host only |
+
+Only a library host that owns an `AgentLoop` delivers `SessionEnd`, by
+calling `end_session`. The `verona` CLI never calls it. Sessions under
+`verona run`, `verona serve` and `verona serve --acp` stay resumable, so
+their `SessionEnd` handlers, including imported Claude Code hooks, do not
+run until the engine can end a session
+([#399](https://github.com/plx/verona/issues/399)). `verona config validate`
+and `verona doctor` name such handlers in a warning.
 
 A turn can stop and another can begin in the same session. A host that
 disconnects temporarily can return the session with `agent.into_session()`.
@@ -116,6 +136,11 @@ At a natural end of turn a stop handler can return
 ends that handler chain and supplies the reason to the next model call as
 external context. An ordinary `Continue` advances to the next handler.
 An `AddContext` alone waits for a future run.
+
+A stop sequence is a natural end of turn too. The handler sees
+`Stop::EndTurn` for it, so stop checks and `VerifyUntilGreen` run and can
+require a continuation. `Stop::Provider` is reserved for a provider stop
+that cuts the turn short, such as the output limit or a refusal.
 
 To check work until a local command succeeds, install a trusted verifier
 before the first input. For example, this host permits at most two extra
@@ -159,7 +184,11 @@ the recorded result before treating the check as successful.
 
 Handlers run in registration order. A pre-tool handler may replace the
 argument object with `ModifyInput`. Later handlers see the replacement.
-Verona evaluates the final arguments under its normal permission rules.
+When Verona checked the model's arguments against the tool's input schema,
+it checks the final arguments again without repairing them. If they no
+longer match, it refuses the call and names the last handler that changed
+them. Verona evaluates the final arguments under its normal permission
+rules.
 A `Block` ends that chain, records a failed tool result with the supplied
 reason and leaves the tool unexecuted. No outcome grants permission.
 

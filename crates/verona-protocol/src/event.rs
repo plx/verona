@@ -90,63 +90,6 @@ use verona_model::scope::ClosureDisposition;
 
 use crate::command::{CommandId, Control, Effort, InputPart};
 
-/// Defines a string newtype for an id the protocol carries but does not
-/// generate, such as one a client or a provider chose.
-macro_rules! string_id {
-    ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
-        #[cfg_attr(test, derive(ts_rs::TS))]
-        #[derive(
-            Debug,
-            Clone,
-            PartialEq,
-            Eq,
-            PartialOrd,
-            Ord,
-            Hash,
-            ::serde::Serialize,
-            ::serde::Deserialize,
-            ::schemars::JsonSchema,
-        )]
-        #[serde(transparent)]
-        pub struct $name(String);
-
-        impl $name {
-            /// An id with the given text.
-            #[must_use]
-            pub fn new(id: impl Into<String>) -> Self {
-                Self(id.into())
-            }
-
-            /// The id's text.
-            #[must_use]
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl ::std::fmt::Display for $name {
-            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                f.write_str(&self.0)
-            }
-        }
-
-        impl From<&str> for $name {
-            fn from(id: &str) -> Self {
-                Self::new(id)
-            }
-        }
-
-        impl From<String> for $name {
-            fn from(id: String) -> Self {
-                Self(id)
-            }
-        }
-    };
-}
-
-pub(crate) use string_id;
-
 /// JSON Schemas for the `verona-model` types that appear on the wire.
 ///
 /// `verona-model` does no I/O and takes no schema dependency, so its types do
@@ -256,16 +199,20 @@ use model_schema::{
     OutcomeIdSchema, ScopeIdSchema, SeqSchema, SessionIdSchema,
 };
 
-string_id!(
+verona_types::string_id! {
     /// The provider's id for one tool call, such as `toolu_01A…`. The model
     /// uses it to match a result to its call.
-    ToolCallId
-);
+    #[cfg_attr(test, derive(ts_rs::TS))]
+    #[derive(JsonSchema)]
+    pub struct ToolCallId(String);
+}
 
-string_id!(
+verona_types::string_id! {
     /// Identifies one approval request. The answer names the same id.
-    ApprovalId
-);
+    #[cfg_attr(test, derive(ts_rs::TS))]
+    #[derive(JsonSchema)]
+    pub struct ApprovalId(String);
+}
 
 /// One event a client receives: durable, ephemeral, or a rejected command.
 ///
@@ -1335,7 +1282,7 @@ pub(crate) mod testing {
 mod tests {
     use std::collections::BTreeSet;
 
-    use serde_json::{Value, json};
+    use serde_json::json;
     use verona_model::id::{IdGen, SequentialIdGen};
 
     use super::testing::{assert_valid_and_round_trips, schema_tags};

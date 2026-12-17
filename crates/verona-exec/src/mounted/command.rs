@@ -16,13 +16,13 @@ use crate::{
 /// Creation and removal have their own output caps and deadlines. The guest
 /// command keeps the caller's stdin, capture mode, limit, deadline and grace.
 pub(super) struct Commands {
-    pub name: String,
-    pub create: CommandSpec,
-    pub execute: CommandSpec,
-    pub remove: CommandSpec,
-    pub list_guest: Option<CommandSpec>,
+    pub(super) name: String,
+    pub(super) create: CommandSpec,
+    pub(super) execute: CommandSpec,
+    pub(super) remove: CommandSpec,
+    pub(super) list_guest: Option<CommandSpec>,
     // No runtime config or providers from the invoking user's home.
-    _home: TempDir,
+    pub(super) _home: TempDir,
 }
 
 impl Commands {
