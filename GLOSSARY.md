@@ -73,9 +73,11 @@ own.
   [verona-provider glossary](crates/verona-provider/GLOSSARY.md)). For the
   adapters the CLI registers, the adapter id and the registration key are the
   same text (`SUPPORTED` in `crates/verona-cli/src/settings/providers.rs`).
-  Replay still reads a recorded invocation's format off this id
-  (`recorded_dialect` in `crates/verona-core/src/scope_tools/materialize.rs`)
-  until #839 records it, and #785 gives the id a type.
+  Replay takes a recorded invocation's format from
+  `InvocationInput.wire_dialect` and falls back to this id only for an
+  input recorded without one (`recorded_dialect` in
+  `crates/verona-core/src/scope_tools/materialize.rs`). #785 gives the id
+  a type.
 - **Binding namespace**: who may read provider-bound content (spec 4.5),
   `ProviderBinding.provider: String` (`crates/verona-content/src/block.rs`).
   A stream decoder fills it with its own provider name, as the OpenAI one
