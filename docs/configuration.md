@@ -850,7 +850,7 @@ agents = true
 | `codex` | User `AGENTS.override.md` or `AGENTS.md`, project `AGENTS.override.md`, user and project `.codex/config.toml` MCP configuration candidates, and legacy `.codex/skills` directories |
 | `agents` | User and project `.agents/skills` directories |
 
-Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The report reads MCP server names from Codex configuration and from Claude’s user and current-project settings. Other projects’ entries and configuration values stay out of the report. Discovery leaves project server startup to the MCP client and its approval flow.
+Run `verona doctor -C PROJECT --json` to see which paths exist, which compatibility instructions a new session would load, and which sources are disabled. The report lists valid skill manifests by name and path. An invalid manifest produces a path-specific diagnostic. The report reads MCP server names from Codex configuration and from Claude’s user and current-project settings. It reads Claude’s state file and the project `.mcp.json` with the same rules as session startup. The `.mcp.json` check reports a server with `"enabled": false` or `"disabled": true` as disabled. A declaration that startup would reject, such as one whose `enabled` value is not a boolean, fails the `.mcp.json` check and produces a warning for the state file. Other projects’ entries and configuration values stay out of the report. Discovery leaves project server startup to the MCP client and its approval flow.
 
 ### Structured question defaults
 

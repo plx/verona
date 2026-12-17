@@ -486,11 +486,10 @@ impl PromptModel {
         selection: &verona_roles::resolve::Resolution,
         chat: &settings::providers::chat::Clients,
     ) -> Self {
-        let family = match selection.provider.as_str() {
-            "openai" => "gpt",
-            "anthropic" => "claude",
-            _ => "generic",
-        };
+        use settings::providers::BuiltinProvider;
+        // A provider without a built-in transport uses the generic prompt.
+        let family = BuiltinProvider::from_id(selection.provider.as_str())
+            .map_or("generic", BuiltinProvider::prompt_family);
         Self {
             family,
             small_window: chat.small_window(selection),

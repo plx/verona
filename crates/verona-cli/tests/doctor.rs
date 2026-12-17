@@ -189,6 +189,65 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
 }
 
 #[test]
+fn project_manifest_enablement_follows_the_session_startup_rule() {
+    let setup = Setup::new();
+    let manifest = setup.0.join("project/.mcp.json");
+    let disabled = "Disabled in configuration.";
+    for trusted in [false, true] {
+        if trusted {
+            let decision = Command::new(env!("CARGO_BIN_EXE_verona"))
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", setup.0.join("home"))
+                .env("VERONA_HOME", setup.0.join("store"))
+                .arg("trust")
+                .arg("-C")
+                .arg(setup.0.join("project"))
+                .arg("--yes")
+                .output()
+                .expect("run trust");
+            assert!(decision.status.success(), "{decision:?}");
+        }
+        let enabled = if trusted {
+            ("ok", "Enabled. Connectivity is checked at session startup.")
+        } else {
+            ("warning", "Project server awaits checkout approval.")
+        };
+        for (declaration, exit, (status, message)) in [
+            (serde_json::json!({"command":"a"}), 0, enabled),
+            (
+                serde_json::json!({"command":"a","enabled":false}),
+                0,
+                ("ok", disabled),
+            ),
+            (
+                serde_json::json!({"command":"a","disabled":true}),
+                0,
+                ("ok", disabled),
+            ),
+            (
+                serde_json::json!({"command":"a","enabled":"no"}),
+                1,
+                ("failed", "The enabled or disabled flag is not a boolean."),
+            ),
+        ] {
+            fs::write(
+                &manifest,
+                serde_json::json!({"mcpServers":{"x":declaration}}).to_string(),
+            )
+            .expect("project MCP manifest");
+            let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), exit);
+            let server = check(&checks, "server.x");
+            assert_eq!(
+                (&server["status"], &server["message"]),
+                (&Value::from(status), &Value::from(message)),
+                "trusted={trusted} {declaration}"
+            );
+        }
+    }
+}
+
+#[test]
 fn broken_session_directories_and_catalog_are_reported_even_if_their_parent_is_writable() {
     let setup = Setup::new();
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
@@ -250,11 +309,26 @@ fn openai_only_install_has_healthy_roles_and_marks_anthropic_optional() {
         setup
             .doctor()
             .env("OPENAI_API_KEY", "fixture-key")
-            .env("OPENAI_BASE_URL", "file:///fixture"),
+            .env("OPENAI_BASE_URL", "file:///fixture")
+            .env("GEMINI_BASE_URL", "file:///fixture"),
         1,
     );
     assert_eq!(check(&bad, "transport.openai")["status"], "failed");
     assert_eq!(check(&bad, "role.main")["status"], "failed");
+    for (transport, variable) in [
+        ("transport.openai", "OPENAI_BASE_URL"),
+        ("transport.google", "GEMINI_BASE_URL"),
+    ] {
+        let transport = check(&bad, transport);
+        assert_eq!(transport["status"], "failed");
+        let fix = transport["fix"].as_str().expect("fix");
+        assert!(fix.contains(variable), "{fix}");
+    }
+    let fix = check(&bad, "transport.google")["fix"]
+        .as_str()
+        .expect("fix");
+    assert!(!fix.contains("GOOGLE_BASE_URL"), "{fix}");
+    assert!(!bad.iter().any(|c| c["name"] == "transport.anthropic"));
 }
 
 #[test]
@@ -333,6 +407,58 @@ fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_co
                 && !serialized.contains("private skill body")
         );
     }
+}
+
+#[test]
+fn claude_state_declarations_are_read_with_the_session_startup_rules() {
+    let setup = Setup::new();
+    fs::create_dir_all(setup.0.join("home")).unwrap();
+    for (servers, status, message) in [
+        (
+            serde_json::json!({"off":{"command":"a","enabled":false},"on":{"command":"a"}}),
+            "ok",
+            "declared servers: off, on",
+        ),
+        (
+            serde_json::json!({"bad":{"command":"a","enabled":"private-value"}}),
+            "warning",
+            "flag is not a boolean",
+        ),
+        (
+            serde_json::json!({"bad":"private-value"}),
+            "warning",
+            "declaration is not an object",
+        ),
+    ] {
+        fs::write(
+            setup.0.join("home/.claude.json"),
+            serde_json::json!({"mcpServers":servers}).to_string(),
+        )
+        .unwrap();
+        let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+        let state = check(&checks, "layouts.claude.mcp");
+        assert_eq!(state["status"], status);
+        assert!(
+            state["message"].as_str().unwrap().contains(message),
+            "{state}"
+        );
+        assert!(
+            !serde_json::to_string(&checks)
+                .unwrap()
+                .contains("private-value")
+        );
+    }
+    fs::write(setup.0.join("home/.claude.json"), b"{\"mcpServers\":\xff}").unwrap();
+    let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
+    let state = check(&checks, "layouts.claude.mcp");
+    assert_eq!(state["status"], "warning");
+    assert!(
+        state["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read configuration as UTF-8"),
+        "{state}"
+    );
 }
 
 #[test]
