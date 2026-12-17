@@ -222,12 +222,14 @@ impl std::fmt::Debug for LoopSetup {
 /// Why a run stopped without an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoopStop {
-    /// The model ended its turn.
+    /// The model ended its turn, or generated a stop sequence, with a final
+    /// answer.
     EndTurn,
     /// The client interrupted this run. Any accepted calls have results.
     Interrupted,
     /// The model stopped for another reason, such as its output limit or a
-    /// refusal, and made no tool call.
+    /// refusal, and made no tool call. It never holds a reason that ends the
+    /// turn ([`StopReason::ends_turn`]): those return [`Self::EndTurn`].
     Stopped(StopReason),
     /// The iteration guard was reached. The context is still valid: every
     /// tool call made has its result.
@@ -851,10 +853,8 @@ impl AgentLoop {
             if let Some(reason) = self.check_budgets()? {
                 return Ok(LoopStop::BudgetLimit(reason));
             }
-            if matches!(
-                response.stop,
-                Some(StopReason::EndTurn | StopReason::StopSequence { .. })
-            ) && let Some(schema) = &self.output_schema
+            if response.stop.as_ref().is_some_and(StopReason::ends_turn)
+                && let Some(schema) = &self.output_schema
             {
                 if pending {
                     continue;
@@ -869,9 +869,11 @@ impl AgentLoop {
                     Err(error) => return Err(error.into()),
                 }
             }
+            // A stop sequence ends the turn as `EndTurn` does, so queued user
+            // input, stop hooks and the stop-check shadow all see it.
             match response.stop {
-                Some(StopReason::EndTurn) if pending => {}
-                Some(StopReason::EndTurn) => {
+                Some(reason) if reason.ends_turn() && pending => {}
+                Some(reason) if reason.ends_turn() => {
                     let left = limit - invocations.len();
                     if let Some(stop) = self
                         .end_turn(stops, invocation_id, accepted.at, left, structured_output)
@@ -1091,7 +1093,7 @@ impl AgentLoop {
                 })?;
             let selection =
                 pending.selection(self, &input, &provider.adapter.info(), catalog_model)?;
-            let prepared = crate::prepare::freeze_selection(
+            let prepared = freeze_selection(
                 &input,
                 selection,
                 &crate::prepare::NoHooks,
@@ -1532,7 +1534,6 @@ mod tests {
     use verona_model::id::{Seq, SequentialIdGen, SessionId};
     use verona_model::operation::OperationState;
     use verona_model::session::SessionRenamed;
-    use verona_model::state::SessionState;
     use verona_provider::error::ErrorDetail;
     use verona_provider::request::{Preamble, SystemBlock, ToolDefinition};
     use verona_store::journal::SqliteJournal;
@@ -2152,7 +2153,7 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter_map(|event| match event {
-                verona_protocol::event::ClientEvent::Durable(e) => match e.event {
+                ClientEvent::Durable(e) => match e.event {
                     verona_protocol::event::Durable::Notice(n) => Some(n.text),
                     _ => None,
                 },
@@ -2511,59 +2512,69 @@ mod tests {
 
     #[tokio::test]
     async fn steering_receives_now_and_presents_in_order_after_the_turn() {
-        let script = Script::new()
-            .turn(
-                Turn::new()
-                    .text("First answer")
-                    .delay(std::time::Duration::from_millis(80)),
-            )
-            .turn(
-                Turn::new()
-                    .expect(Matcher::contains_text("Revise the plan"))
-                    .text("Revised."),
-            );
-        let mut h = Harness::new(script, 4);
-        let steering = h.agent.steering();
-        let env = h.env.clone();
-        let session = h.agent.session.id();
-        let (run, message) = tokio::join!(h.agent.run(), async {
-            let id = steering
-                .send(
-                    Item::text(Role::User, "Revise the plan"),
-                    Some("revision".into()),
+        // A stop sequence ends the turn as `EndTurn` does, so a message
+        // queued during either continues the same run.
+        for stop in [
+            StopReason::EndTurn,
+            StopReason::StopSequence {
+                sequence: Some("</answer>".into()),
+            },
+        ] {
+            let script = Script::new()
+                .turn(
+                    Turn::new()
+                        .text("First answer")
+                        .stop(stop)
+                        .delay(std::time::Duration::from_millis(80)),
                 )
-                .await
+                .turn(
+                    Turn::new()
+                        .expect(Matcher::contains_text("Revise the plan"))
+                        .text("Revised."),
+                );
+            let mut h = Harness::new(script, 4);
+            let steering = h.agent.steering();
+            let env = h.env.clone();
+            let session = h.agent.session.id();
+            let (run, message) = tokio::join!(h.agent.run(), async {
+                let id = steering
+                    .send(
+                        Item::text(Role::User, "Revise the plan"),
+                        Some("revision".into()),
+                    )
+                    .await
+                    .unwrap();
+                let observing = Session::open(env, session).unwrap();
+                let queued = observing.state().inbox.get(id).unwrap();
+                assert_eq!(queued.presented_in, []);
+                assert!(queued.handled.is_none());
+                assert!(
+                    observing
+                        .state()
+                        .invocations
+                        .records()
+                        .any(|r| is_active(r.status))
+                );
+                id
+            });
+            let outcome = run.unwrap();
+            assert_eq!(outcome.stop, LoopStop::EndTurn);
+            assert_eq!(outcome.invocations.len(), 2);
+            let message = h.state().inbox.get(message).unwrap();
+            assert_eq!(message.presented_in, outcome.invocations[1..]);
+            assert!(message.handled.is_none());
+            let row = h
+                .env
+                .journal
+                .read_events(&session, Seq::ZERO)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == message.received_by.event_id)
                 .unwrap();
-            let observing = Session::open(env, session).unwrap();
-            let queued = observing.state().inbox.get(id).unwrap();
-            assert_eq!(queued.presented_in, []);
-            assert!(queued.handled.is_none());
-            assert!(
-                observing
-                    .state()
-                    .invocations
-                    .records()
-                    .any(|r| is_active(r.status))
-            );
-            id
-        });
-        let outcome = run.unwrap();
-        assert_eq!(outcome.stop, LoopStop::EndTurn);
-        assert_eq!(outcome.invocations.len(), 2);
-        let message = h.state().inbox.get(message).unwrap();
-        assert_eq!(message.presented_in, outcome.invocations[1..]);
-        assert!(message.handled.is_none());
-        let row = h
-            .env
-            .journal
-            .read_events(&session, Seq::ZERO)
-            .unwrap()
-            .into_iter()
-            .find(|r| r.id == message.received_by.event_id)
-            .unwrap();
-        assert!(row.command_id.is_some());
-        assert_eq!(row.unknown_fields["client_command_id"], "revision");
-        h.provider.assert_finished();
+            assert!(row.command_id.is_some());
+            assert_eq!(row.unknown_fields["client_command_id"], "revision");
+            h.provider.assert_finished();
+        }
     }
 
     #[tokio::test]
@@ -2734,6 +2745,25 @@ mod tests {
         let outcome = h.agent.run().await.expect("run");
         assert_eq!(outcome.stop, LoopStop::Stopped(StopReason::MaxOutputTokens));
         assert_eq!(h.live().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_stop_sequence_ends_the_turn_and_keeps_its_sequence() {
+        let stop = StopReason::StopSequence {
+            sequence: Some("</answer>".into()),
+        };
+        let mut h = Harness::new(
+            Script::new().turn(Turn::new().text("Both say hello.").stop(stop.clone())),
+            10,
+        );
+        let outcome = h.agent.run().await.expect("run");
+        assert_eq!(outcome.stop, LoopStop::EndTurn);
+        assert_eq!(outcome.invocations.len(), 1);
+        h.provider.assert_finished();
+        let record = h.state().invocations.get(outcome.invocations[0]).unwrap();
+        let output: DecodedResponse =
+            read_object(h.agent.session(), record.output_ref.unwrap()).unwrap();
+        assert_eq!(output.stop, Some(stop));
     }
 
     #[tokio::test]

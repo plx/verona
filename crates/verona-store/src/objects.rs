@@ -35,6 +35,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use verona_model::id::ObjectRef;
 use verona_types::Blake3Digest;
 
+use crate::layout::staging_dir;
+
 /// The media type of an object, such as `text/plain; charset=utf-8`.
 ///
 /// A valid media type has a non-empty type and subtype separated by `/`,
@@ -403,7 +405,7 @@ impl FsObjectStore {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
         let created = !root.try_exists()?;
-        fs::create_dir_all(root.join("tmp"))?;
+        fs::create_dir_all(staging_dir(&root))?;
         if created && let Some(parent) = root.parent().filter(|p| !p.as_os_str().is_empty()) {
             sync_dir(parent)?;
         }
@@ -449,9 +451,7 @@ impl FsObjectStore {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        self.root
-            .join("tmp")
-            .join(format!("{}-{nanos}-{n}.tmp", std::process::id()))
+        staging_dir(&self.root).join(format!("{}-{nanos}-{n}.tmp", std::process::id()))
     }
 
     /// Opens an object file and parses its header, leaving the reader at the
@@ -546,7 +546,10 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 
 /// Directories cannot be opened for syncing on this platform.
 #[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "keeps the signature of the Unix version"
+)]
 fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
@@ -603,7 +606,7 @@ impl ObjectStore for FsObjectStore {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, reason = "a test fails on an unexpected error")]
 
     use super::*;
 
@@ -793,7 +796,7 @@ mod tests {
         let path = store.object_path(&digest.unwrap());
         let shard = path.parent().unwrap();
         assert_eq!(fs::read_dir(shard).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
     }
 
     #[test]
@@ -829,6 +832,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::exit,
+        reason = "the test reruns itself as a child process that exits to simulate a crash"
+    )]
     fn interrupted_large_write_can_be_reopened_and_retried() {
         use std::process::{Command, exit};
 
@@ -1028,7 +1035,7 @@ mod tests {
             assert_eq!(outcomes.iter().filter(|o| o.created).count(), 1);
             let stored = store.meta(&Blake3Digest::of(b"contested")).unwrap();
             assert!(outcomes.iter().all(|o| o.meta == stored));
-            assert_eq!(fs::read_dir(dir.0.join("tmp")).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(staging_dir(&dir.0)).unwrap().count(), 0);
         }
     }
 

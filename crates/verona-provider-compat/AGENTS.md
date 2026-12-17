@@ -16,10 +16,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - An error keeps only the status, request id, retry hint and recognized
   codes, never the provider's message, the endpoint or a header value. Each
   new error path gets a test that a private string does not leak.
-- Chat Completions maps an error payload with one function on the HTTP and
-  stream paths. Today `Decoder::decode`
-  (`crates/verona-provider-compat/src/chat/decode.rs`) makes every error
-  frame a retryable `Server` error and drops the cause (#741).
+- Chat Completions maps an error payload with one function
+  (`chat::classify`) on the HTTP and stream paths.
 - Status fallbacks come from `verona-provider`. Today `chat::http_error` and
   `gemini::error::response` keep their own tables (#748).
 - A change in lowered bytes bumps that adapter's version, including

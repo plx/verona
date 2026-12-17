@@ -36,7 +36,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- `LineEnding` here is the line-ending type; #746 deletes the patch copy.
+- `LineEnding` here is the one line-ending type; the patch tool uses it.
   `FileSnapshot.digest` is a `verona_types::Blake3Digest`, and paths are
   `PathBuf` until #771.
 
