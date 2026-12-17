@@ -1,6 +1,6 @@
 # Language-server client
 
-`verona_lsp::client::Client` starts a host-configured language server over stdio. Supply its command and arguments, workspace folders, settings and request deadline. The client answers server configuration, workspace-folder and work-progress requests while other requests are pending. Headless sessions decline server-initiated workspace edits.
+`verona_lsp::client::Client` starts a host-configured language server over stdio. Supply its command, built with `verona_exec::process::long_lived_command`, and its workspace folders, settings and request deadline. The server runs in its own process group, and dropping the client kills the group, including any process the server started. The client answers server configuration, workspace-folder and work-progress requests while other requests are pending. Headless sessions decline server-initiated workspace edits.
 
 Use `open`, `replace` and `close` to synchronize a document. Full-sync servers receive the full text. Incremental servers receive a range covering the previous text in UTF-16 positions. Typed requests use `verona_lsp::protocol`. Dropping a pending request future or reaching its deadline sends a cancellation for that request’s ID. Graceful shutdown sends the protocol’s shutdown request and exit notification and waits for the process.
 
@@ -23,9 +23,9 @@ args = ["--stdio"]
 languages = { python = ["py", "pyi"] }
 ```
 
-Construct a `Registry` from the layered Verona config and pass it with the workspace directories to `Manager::new`. The first document or client lookup starts the server under the closest containing root. Files in that root using the same server share its process. After a disconnect the next lookup starts a fresh process, repeats initialization, and reopens the current in-memory text of each open document. Closed buffers stay closed. An interrupted request returns its error to the caller.
+Construct a `Registry` from the layered Verona config and pass it with the workspace directories to `Manager::new`. The first document or client lookup starts the server under the closest containing root. Files in that root using the same server share its process. After a disconnect the next lookup kills what is left of the old server's process group, starts a fresh process, repeats initialization, and reopens the current in-memory text of each open document. Closed buffers stay closed. An interrupted request returns its error to the caller.
 
-Executables are located by absolute path or by name in absolute host PATH directories. Project and checkout-local server commands require an explicit trust decision for that checkout. If a binary is missing, a host can provide an `install` array of program and arguments and explicitly enable `with_installation(true)` on its manager. A successful installer must leave the configured binary discoverable. Ordinary lookups use preinstalled binaries by default.
+Executables are located by absolute path or by name in absolute host PATH directories. Project and checkout-local server commands require an explicit trust decision for that checkout. If a binary is missing, a host can provide an `install` array of program and arguments and explicitly enable `with_installation(true)` on its manager. The installer runs without a terminal, with its output discarded, and the manager's timeout stops it together with every process it started. A successful installer must leave the configured binary discoverable. Ordinary lookups use preinstalled binaries by default.
 
 ## Symbol queries
 

@@ -23,6 +23,7 @@ model catalog, its bundled snapshot and its cache.
   under the `refresh.lock` lease, and a failure leaves the old cache. Today it
   does that file work inline in an `async fn`, because the crate has no runtime
   to hand it to (#793).
-- A cost is `None` when a count or price it needs is missing, never zero, and
-  every rate is finite and non-negative (`Pricing::token_cost_usd`, `validate`
-  in `src/refresh.rs`). Today money is a bare `f64` (#787).
+- A cost is `None` when a count or price it needs is missing, never zero
+  (`Pricing::token_cost_usd`). Every rate is a `UsdPerMTok`, so a catalog
+  with a negative or non-finite price fails to load, and money stays typed
+  as `Usd` until a report or wire field needs the `f64`.

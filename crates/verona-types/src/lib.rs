@@ -64,8 +64,19 @@
 //! into its routing prefix, platform prefix, base id and suffix, and a Claude
 //! id's name into its model line, version and date ([`ClaudeParts`]). Code
 //! that needs a part of a model id calls it rather than slicing the text.
+//!
+//! # Money
+//!
+//! [`Usd`] is an amount of US dollars and [`UsdPerMTok`] a price in US
+//! dollars per million tokens. Each holds an `f64` that is finite and not
+//! negative, checked wherever one is built or read, and serializes as the
+//! bare number. [`MicroUsd`] is a whole number of millionths of a US dollar,
+//! the unit budgets count in. [`UsdPerMTok::cost`] prices a token count and
+//! [`Usd::floor_micro_usd`] rounds an amount down to [`MicroUsd`].
 
 mod model_id;
+mod money;
 mod newtype;
 
 pub use model_id::{ClaudeParts, ModelIdParts};
+pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
