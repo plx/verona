@@ -277,7 +277,7 @@ The spec defines these. Their ids are in `verona_model::id`.
 
 ### Paths
 
-All of these are `PathBuf` or `&Path` today.
+Given and resolved paths are `PathBuf` or `&Path`.
 
 - **Given path**: the path as a tool argument or a user wrote it, relative
   or absolute.
@@ -287,16 +287,21 @@ All of these are `PathBuf` or `&Path` today.
   inside one of the roots. Nothing touches the file system.
 - **Physical or canonical path**: where the path leads with symlinks resolved.
   `Environment::physical_path` returns it before a mutation, and
-  `PathPolicy::check` returns it as `CheckedPath.canonical`
+  `PathPolicy::check` returns it as `CheckedPath::canonical`
   (`crates/verona-permissions/src/paths.rs`). For a path that does not exist
   yet, the deepest existing ancestor is canonical. `CheckedPath`'s fields are
-  public, so any code can build one; #771 makes authorized paths impossible to
-  forge.
-- **Display path**: the path shown to the model, relative to the primary root
-  when it lies under it. The two `display_path` helpers disagree: the one in
-  `crates/verona-tools-fs/src/read.rs` shows the root itself as an absolute
-  path and keeps the platform's separators; the one in
-  `crates/verona-tools-fs/src/glob.rs` shows `.` and uses `/`. #771 plans one.
+  private, so only `PathPolicy::check` and `check_after_unlink` make one. The
+  patch tool holds a physical target as `Physical`
+  (`crates/verona-tools-patch/src/lib.rs`), so it cannot take a given path's
+  place.
+- **Display path**: the path shown to the model, from `Roots::display`
+  (`crates/verona-exec/src/env.rs`). A path under the primary root is shown
+  relative to it with `/` separators, the root itself as `.`, and any other
+  path absolute. Every tool that names a workspace path uses it.
+- **Checkpoint path**: `CheckpointPath`
+  (`crates/verona-checkpoint/src/snapshot.rs`), a workspace-relative path
+  that a file checkpoint stores: plain names only, and no `.git` component in
+  any letter case. A stored snapshot is checked the same way when it is read.
 - **Config root and working directory**: the config root is the enclosing git
   root, or the working directory when there is none (`config_root(cwd)`,
   `crates/verona-cli/src/settings.rs`). Project configuration and commands are
