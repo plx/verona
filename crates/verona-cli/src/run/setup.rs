@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::SystemTime,
 };
 use verona_commands::agent::ModelPin;
@@ -32,7 +32,7 @@ use verona_model::{
     session::{ProjectBasis, SessionProjectAssigned},
 };
 use verona_prompt::system::{
-    self, EnvironmentFacts, GitState, ModelFamily, SystemPromptInput, ToolGuidance,
+    self, EnvironmentFacts, GitFacts, GitState, ModelFamily, SystemPromptInput, ToolGuidance,
 };
 use verona_protocol::command::{Control, PermissionMode};
 use verona_provider::request::SystemBlock;
@@ -156,7 +156,7 @@ impl Configured {
         let project = ProjectIdentity::resolve(&cwd)?;
         let (mut config, host) = settings::load(&cwd, &layout, &args.config)?;
         crate::trust::before_run(&cwd, &layout, &mut config, &host, &args)?;
-        let paths = layout.project_data(&project);
+        let paths = layout.project_data(&project)?;
         let recorded = existing.map(|id| Recorded::open(id, &paths)).transpose()?;
         let chat = settings::providers::chat::Clients::load(&host)?;
         let catalog = catalog(&layout, &paths, recorded.as_ref(), &chat)?;
@@ -510,18 +510,27 @@ fn trace_sessions(builder: EngineBuilder, logging: &LoggingArgs) -> Result<Engin
     Ok(builder.telemetry(exporter))
 }
 
+/// The redactor of the log subscriber this process installed. A process can
+/// install only one, and `verona serve` builds its engine again after a
+/// failed build, so a later build adds its credentials to this list instead.
+static LOG_REDACTOR: OnceLock<Arc<SecretList>> = OnceLock::new();
+
 fn provider_logging(
     providers: &settings::providers::HeadlessProviders,
     logging: &LoggingArgs,
 ) -> Result<Arc<SecretList>> {
-    let secrets = Arc::new(SecretList::new());
+    let installed = LOG_REDACTOR.get().cloned();
+    let secrets = installed.clone().unwrap_or_default();
     providers
         .secret_env
         .visit_values(&verona_credentials::resolve::ProcessEnv, |value| {
             secrets.add_credential(value);
         });
     providers.registry.register_secrets(&secrets);
-    install_logging(logging, secrets.clone())?;
+    if installed.is_none() {
+        install_logging(logging, secrets.clone())?;
+        LOG_REDACTOR.get_or_init(|| secrets.clone());
+    }
     Ok(secrets)
 }
 
@@ -563,6 +572,10 @@ impl Recorded {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#752 takes the log filter from verona-telemetry, the one reader of the log variables"
+)]
 fn install_logging(args: &LoggingArgs, secrets: Arc<SecretList>) -> Result<()> {
     let format = match args.log_format {
         args::LogFormat::Text => LogFormat::Human,
@@ -769,11 +782,26 @@ fn preamble(
     Ok(preamble)
 }
 
-fn git_state(cwd: &Path) -> Option<GitState> {
-    let state = verona_checkpoint::git::inspect(cwd).ok()?;
+/// The Git facts for the system prompt. Only a completed search that found
+/// no repository says so; any other failure is logged and reported to the
+/// model as unavailable.
+fn git_state(cwd: &Path) -> GitFacts {
+    let state = match verona_checkpoint::git::inspect(cwd) {
+        Ok(Some(state)) => state,
+        Ok(None) => return GitFacts::NoRepository,
+        Err(error) => {
+            let error = format!("{error:#}");
+            tracing::warn!(
+                cwd = %cwd.display(),
+                %error,
+                "could not read the Git state of the working directory"
+            );
+            return GitFacts::Unavailable;
+        }
+    };
     let uncommitted_changes = !state.is_clean();
     let diff_summary = uncommitted_changes.then(|| state.to_string());
-    Some(GitState {
+    GitFacts::Repository(GitState {
         branch: state.branch,
         commit: state.commit,
         uncommitted_changes,

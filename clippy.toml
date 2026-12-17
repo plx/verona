@@ -15,7 +15,12 @@ doc-valid-idents = ["OpenAI", "OpenRouter", ".."]
 # Exceptions. A call that is allowed to stay carries
 #   #[expect(clippy::disallowed_methods, reason = "...")]
 # on the smallest item that contains it. The reason says why the call stays,
-# or names the issue that removes it. Use expect, never allow: once the call
+# or names the issue that removes it. When one item holds a call that stays
+# and one that an issue removes, the call that stays takes its expect on its
+# own statement. A call that only some platforms compile takes
+#   #[cfg_attr(<those platforms>, expect(clippy::disallowed_methods, ...))]
+# because a platform that compiles the call out would find the expectation
+# unfulfilled. Use expect, never allow: once the call
 # is gone, the unfulfilled expectation fails the build. Never put the
 # exception on a whole crate of product code, and never give a crate its own
 # clippy.toml: Clippy reads the first clippy.toml it finds walking up from the
@@ -53,4 +58,18 @@ disallowed-methods = [
     { path = "reqwest::blocking::Client::builder", reason = "build HTTP clients through verona_provider::http::HttpClient" },
     { path = "reqwest::blocking::ClientBuilder::new", reason = "build HTTP clients through verona_provider::http::HttpClient" },
     { path = "reqwest::blocking::get", reason = "build HTTP clients through verona_provider::http::HttpClient" },
+
+    # The process environment. verona-config and verona-credentials resolve
+    # environment variables and pass the values in, so the rest of the
+    # workspace reads none itself.
+    { path = "std::env::var", reason = "resolve the value in verona-config or verona-credentials and pass it in" },
+    { path = "std::env::var_os", reason = "resolve the value in verona-config or verona-credentials and pass it in" },
+    { path = "std::env::vars", reason = "resolve the values in verona-config or verona-credentials and pass them in" },
+    { path = "std::env::vars_os", reason = "resolve the values in verona-config or verona-credentials and pass them in" },
+    { path = "std::env::home_dir", reason = "resolve the home directory in verona-config and pass it in" },
+
+    # Child processes. verona-exec kills the whole process tree and enforces
+    # timeouts, which a bare Command does not.
+    { path = "std::process::Command::new", reason = "spawn child processes through verona-exec, which kills the process tree and enforces timeouts" },
+    { path = "tokio::process::Command::new", reason = "spawn child processes through verona-exec, which kills the process tree and enforces timeouts" },
 ]

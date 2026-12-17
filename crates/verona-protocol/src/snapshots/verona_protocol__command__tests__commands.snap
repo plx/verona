@@ -56,6 +56,14 @@ expression: samples()
         {
           "kind": "attachment_path",
           "path": "/work/notes#L12"
+        },
+        {
+          "kind": "attachment_path",
+          "path": "/work/src/lib.rs",
+          "lines": {
+            "start": 2,
+            "end": 7
+          }
         }
       ]
     }
