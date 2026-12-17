@@ -26,3 +26,31 @@ crate::string_id! {
     /// model up takes a [`ProviderId`] as well.
     pub struct ModelId(String);
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::{ModelId, ProviderId};
+
+    #[test]
+    fn the_ids_keep_the_bare_string_form() {
+        let provider = ProviderId::new("anthropic");
+        let model = ModelId::new("claude-opus-5-5");
+        assert_eq!(
+            serde_json::to_string(&(&provider, &model)).unwrap(),
+            r#"["anthropic","claude-opus-5-5"]"#
+        );
+        let back: (ProviderId, ModelId) =
+            serde_json::from_str(r#"["anthropic","claude-opus-5-5"]"#).unwrap();
+        assert_eq!(back, (provider, model));
+    }
+
+    #[test]
+    fn a_map_keyed_by_an_id_is_found_by_str() {
+        let models = BTreeMap::from([(ModelId::new("claude-opus-5-5"), 1)]);
+        assert_eq!(models.get("claude-opus-5-5"), Some(&1));
+        let providers = BTreeMap::from([(ProviderId::new("openai"), 2)]);
+        assert_eq!(providers.get("openai"), Some(&2));
+    }
+}
