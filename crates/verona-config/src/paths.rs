@@ -106,6 +106,10 @@ const PROJECT_KEY_NAME_MAX: usize = 32;
 /// `HOME`, or an empty home directory in the user database, gives `None`
 /// rather than a path that would resolve against the working directory.
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "verona-config is where the home directory is resolved"
+)]
 pub fn home_dir() -> Option<PathBuf> {
     absolute_home(std::env::home_dir())
 }
@@ -999,6 +1003,10 @@ mod tests {
     /// `from_env` read a real environment without mutating this process's.
     #[cfg(unix)]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself with HOME set in the child's environment"
+    )]
     fn home_dir_and_platform_roots_refuse_a_relative_home() {
         const CHILD: &str = "VERONA_PATHS_TEST_HOME_CHILD";
         if let Some(expected) = std::env::var_os(CHILD) {
