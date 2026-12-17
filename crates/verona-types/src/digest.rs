@@ -15,6 +15,18 @@
 //!
 //! Both parsers accept only lowercase digits, so each digest has exactly one
 //! spelling in each form.
+//!
+//! # Rules
+//!
+//! - Keep `Display`, `FromStr` and serde in the bare form. Stored object
+//!   paths and decision hashes are written in it.
+//! - Offer the prefixed form only by name: [`Blake3Digest::to_prefixed`],
+//!   [`Blake3Digest::parse_prefixed`] and [`prefixed`].
+//! - Both parsers accept only 64 lowercase hex digits.
+//! - A change to either form, or to what the parsers accept, shows that
+//!   stored values still read.
+//! - `ObjectRef` is named by the spec, so it stays in `verona_model::id` and
+//!   wraps a [`Blake3Digest`] from this crate.
 
 use std::borrow::Cow;
 use std::fmt;

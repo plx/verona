@@ -51,7 +51,11 @@ its tracked paths and repository-specific ignore rules.
 
 Put the first two files at the workspace root. Both use Git ignore pattern
 syntax. For example, include `build/` in `.worktreeinclude` and exclude
-`build/cache/` in `.veronaignore`. Set
+`build/cache/` in `.veronaignore`. Checkpoints read only these root files.
+The file tools also honor `.veronaignore` files in subdirectories and above
+the workspace, but a checkpoint's coverage decides what a later restore
+leaves alone, so it comes from the checkout alone. A file that only a nested
+`.veronaignore` excludes is still captured. Set
 `store.with_untracked_limit(bytes)` to change the default 10,000,000-byte
 limit for each untracked file. Larger untracked files appear in `skipped`.
 Compare those paths separately when reporting the coverage of a tree diff.

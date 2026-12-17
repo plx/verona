@@ -143,6 +143,41 @@ jobs:
       - name: Type-check a client against the generated protocol
         run: npm exec --yes --package=typescript@6.0.3 -- tsc --strict --noEmit crates/verona-protocol/tests/typescript/client.ts
 
+  # Stable rustdoc ignores the error code after `compile_fail`, so a doctest
+  # that fails for another reason still passes there. Nightly rustdoc checks
+  # the code.
+  compile-fail-codes:
+    name: compile_fail error codes
+    runs-on: ubuntu-latest
+    env:
+      # A doc comment line that opens a compile_fail fence (\x60 is a backtick).
+      FENCE: '^\s*//[/!]\s*\x60{3}[^\x60]*compile_fail'
+    steps:
+      - uses: actions/checkout@v6
+      # This pin and the fuzz job's (.github/workflows/parser-fuzz.yml and
+      # crates/verona-testkit/tests/fuzz-parsers.sh) move together.
+      - run: rustup toolchain install nightly-2026-12-09 --profile minimal
+      - name: Fail on a compile_fail fence that names no error code
+        run: |
+          missing=$(grep -rnP "$FENCE" crates/*/src | grep -vP '\x60{3}[^\x60]*\bE\d{4}\b' || true)
+          if [ -n "$missing" ]; then
+            echo "::error::Name the expected error code in each compile_fail fence, as in compile_fail,E0308"
+            echo "$missing"
+            exit 1
+          fi
+      # --all-features also runs doctests behind a cargo feature, such as
+      # the vertex example in verona-provider-cloud.
+      - name: Run the doctests of each crate that has a compile_fail doctest
+        run: |
+          mapfile -t crates < <(grep -rlP "$FENCE" crates/*/src | cut -d/ -f2 | sort -u)
+          if [ "${#crates[@]}" -eq 0 ]; then
+            echo "::error::Found no compile_fail doctest under crates/*/src"
+            exit 1
+          fi
+          for crate in "${crates[@]}"; do
+            cargo +nightly-2026-12-09 test --locked --doc --all-features -p "$crate"
+          done
+
   hk:
     name: hk checks
     runs-on: ubuntu-latest

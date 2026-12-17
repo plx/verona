@@ -143,7 +143,19 @@ pub struct RoleCandidates {
 pub struct RoleProviders {
     providers: BTreeMap<ProviderId, (RoleProvider, health::Health)>,
     oauth: BTreeMap<ProviderId, verona_credentials::oauth::OAuthAccount>,
+    bindings: BTreeMap<ProviderId, CatalogBinding>,
+    /// Replace it through [`Self::set_catalog`], which keeps bound adapters in step.
     pub(crate) catalog: Arc<Catalog>,
+}
+
+/// Rebuilds an adapter for a model catalog. See [`RoleProviders::bind_catalog`].
+#[derive(Clone)]
+struct CatalogBinding(Arc<dyn Fn(Arc<Catalog>) -> Arc<dyn ProviderAdapter> + Send + Sync>);
+
+impl std::fmt::Debug for CatalogBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CatalogBinding")
+    }
 }
 
 impl RoleProviders {
@@ -153,8 +165,37 @@ impl RoleProviders {
         Self {
             providers: BTreeMap::new(),
             oauth: BTreeMap::new(),
+            bindings: BTreeMap::new(),
             catalog: Arc::new(catalog),
         }
+    }
+
+    /// Rebuilds the adapter registered under `id` whenever the engine
+    /// replaces this registry's catalog, as it does when a resumed session
+    /// restores the catalog it recorded. Use this for an adapter that reads
+    /// model capabilities from a catalog while lowering, so that lowering
+    /// agrees with role resolution. `bind` returns the adapter to use with
+    /// the given catalog. The registration keeps its credentials and health.
+    ///
+    /// Bind after registering `id`, with an adapter that already reads this
+    /// registry's catalog. Registering or removing `id` drops the binding.
+    pub fn bind_catalog(
+        &mut self,
+        id: impl Into<ProviderId>,
+        bind: impl Fn(Arc<Catalog>) -> Arc<dyn ProviderAdapter> + Send + Sync + 'static,
+    ) {
+        self.bindings
+            .insert(id.into(), CatalogBinding(Arc::new(bind)));
+    }
+
+    /// Replaces the catalog and rebuilds each bound adapter for it.
+    pub(crate) fn set_catalog(&mut self, catalog: Arc<Catalog>) {
+        for (id, binding) in &self.bindings {
+            if let Some((transport, _)) = self.providers.get_mut(id) {
+                transport.adapter = (binding.0)(Arc::clone(&catalog));
+            }
+        }
+        self.catalog = catalog;
     }
 
     /// Registers every transport credential for output and diagnostic redaction.
@@ -182,6 +223,7 @@ impl RoleProviders {
     ) -> Option<RoleProvider> {
         let id = id.into();
         self.oauth.remove(&id);
+        self.bindings.remove(&id);
         self.providers
             .insert(
                 id,
@@ -243,11 +285,13 @@ impl RoleProviders {
             Err(CredentialError::NotFound { .. }) => {
                 self.providers.remove(&id);
                 self.oauth.remove(&id);
+                self.bindings.remove(&id);
                 Ok(false)
             }
             Err(error) => {
                 self.providers.remove(&id);
                 self.oauth.remove(&id);
+                self.bindings.remove(&id);
                 Err(error)
             }
         }
@@ -730,15 +774,19 @@ mod tests {
 
     #[test]
     fn only_transports_with_resolved_keys_enter_the_registry() {
-        use verona_credentials::resolve::CredentialsConfig;
+        use verona_credentials::resolve::{CredentialsConfig, default_env_vars};
         let mut providers = RoleProviders::new(Catalog::default());
         let adapter = scripted("keyed");
         let config = CredentialsConfig::default();
+        let [name] = default_env_vars("anthropic") else {
+            panic!("anthropic has one default key variable");
+        };
         let available = CredentialResolver::with_env(
             config.clone(),
-            BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), "test-only".to_owned())]),
+            BTreeMap::from([((*name).to_owned(), "test-only".to_owned())]),
+            None,
         );
-        let missing = CredentialResolver::with_env(config, BTreeMap::new());
+        let missing = CredentialResolver::with_env(config, BTreeMap::new(), None);
         assert!(
             providers
                 .register_api_key("anthropic", adapter.clone(), &available)

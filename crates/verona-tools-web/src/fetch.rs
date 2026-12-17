@@ -23,6 +23,7 @@ use verona_tools::{
     result::{ToolError, ToolResult},
     tool::Tool,
 };
+use verona_types::ByteSize;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_BODY: usize = 1024 * 1024;
@@ -231,9 +232,9 @@ impl Tool for WebFetch {
                 .as_str()
                 .filter(|s| !s.trim().is_empty() && s.chars().count() <= MAX_PROMPT)
                 .ok_or_else(|| {
-                    ToolError::invalid_arguments(
-                        "Expected a nonempty prompt of up to 2048 characters.",
-                    )
+                    ToolError::invalid_arguments(format!(
+                        "Expected a nonempty prompt of up to {MAX_PROMPT} characters."
+                    ))
                 })?;
             let input = ctx.environment_as::<SummaryInput>().map_err(|_| {
                 ToolError::invalid_arguments(
@@ -263,7 +264,10 @@ impl Tool for WebFetch {
 }
 
 fn too_large() -> ToolError {
-    ToolError::failed("Web response exceeds the 1 MiB download limit.")
+    ToolError::failed(format!(
+        "Web response exceeds the {} download limit.",
+        ByteSize::from_len(MAX_BODY)
+    ))
 }
 
 fn conversion_error() -> ToolError {
