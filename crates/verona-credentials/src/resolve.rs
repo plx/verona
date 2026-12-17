@@ -42,6 +42,7 @@ use crate::{
     secret::ApiKey,
 };
 use verona_config::paths::{PathsError, StorageLayout};
+use verona_config::schema::{CREDENTIALS, Section, SectionSpec};
 
 /// Default environment variable names, by provider id.
 ///
@@ -87,6 +88,11 @@ pub fn default_env_vars(provider: &str) -> &'static [&'static str] {
 pub struct CredentialsConfig {
     /// Settings for each provider, keyed by provider id such as `anthropic`.
     pub providers: BTreeMap<String, ProviderCredentials>,
+}
+
+/// The host's `[credentials]` section.
+impl Section for CredentialsConfig {
+    const SPEC: &'static SectionSpec = &CREDENTIALS;
 }
 
 impl CredentialsConfig {
@@ -969,6 +975,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks that the helper was killed long before it would exit"
+    )]
     fn helper_timeout_kills_the_helper() {
         let settings = ProviderCredentials {
             helper: Some(sh("sleep 5")),
@@ -1021,6 +1031,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks that the helper timed out and its grandchild exited in real time"
+    )]
     fn helper_timeout_leaves_no_grandchild_running() {
         let dir =
             std::env::temp_dir().join(format!("verona-credentials-sleeper-{}", std::process::id()));

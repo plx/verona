@@ -42,7 +42,7 @@ fn missing_sessions_and_invalid_positions_leave_storage_untouched() {
                 .contains("no event at sequence")
         );
     }
-    assert_eq!(store.head(&s.id().to_string()).unwrap(), head);
+    assert_eq!(store.head(&s.id()).unwrap(), head);
 }
 
 #[test]
@@ -61,9 +61,9 @@ fn a_damaged_later_event_does_not_affect_the_selected_prefix() {
         .pop()
         .unwrap();
     let mut damaged = NewEvent::from_stored(&last.to_stored().unwrap());
-    damaged.id = s.next_id::<EventId>().to_string();
+    damaged.id = s.next_id::<EventId>();
     damaged.payload = b"PRIVATE_BAD_PAYLOAD".to_vec();
-    store.append(&id, s.head(), &[damaged]).unwrap();
+    store.append(&s.id(), s.head(), &[damaged]).unwrap();
     drop(s);
 
     let failed = fixture.run(&["decisions", "--session", &id, "--json"]);
@@ -171,7 +171,7 @@ fn an_escalation_and_its_later_verdict_need_no_object_contents_or_live_writer() 
             assert!(!text.contains(hidden));
         }
     }
-    assert_eq!(store.head(&session_id.to_string()).unwrap(), head);
+    assert_eq!(store.head(&session_id).unwrap(), head);
     assert_eq!(store.read_events(&session_id, Seq::ZERO).unwrap(), events);
     assert!(!objects.exists());
 }

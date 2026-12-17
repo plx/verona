@@ -4,8 +4,9 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tokio::time::Instant;
 use verona_process::{RunError, run};
 
 /// `sh -c script` with null stdin and both output streams piped.

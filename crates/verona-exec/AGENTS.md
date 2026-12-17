@@ -1,0 +1,58 @@
+# Agent notes: verona-exec
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns the `Environment` trait and its backend contract (module doc of
+  `crates/verona-exec/src/env.rs`), `Roots`, the local and mounted
+  backends, the process manager (`process::run`, `CommandSpec`), the login
+  environment capture and the `shell` tool.
+- Owns spawning child processes; other crates call it. The process tree
+  is `verona-process`'s (`verona_process::wrap`), and crates below this
+  one call `verona_process::run`. Today MCP stdio and LSP servers spawn
+  their own (#750).
+- The `FileType` to `FileKind` mapping is this crate's `From` impl, and
+  lexical normalization has the one home #757 picks. Today `normalize`
+  (`crates/verona-permissions/src/matcher.rs`) copies
+  `normalize_lexically` (#757).
+- Takes the user's environment from its caller. Today `LocalEnvironment`
+  reads `SHELL` itself (#752). Copying named parent variables into a
+  cleared child (`crates/verona-exec/src/login.rs`) is allowed.
+
+## Rules
+
+- A change to a backend rule changes the contract doc and its tests in the
+  same PR. Resolve and check roots before any I/O.
+- Never swap the `(resolved, real)` pair from `LocalEnvironment::locate`.
+  Today it is positional (#771).
+- A command's whole tree dies on exit, timeout, cancellation or drop
+  (`verona_process::wrap`); keep `background_jobs_do_not_outlive_the_command` and
+  `dropping_the_run_kills_the_tree` passing.
+- Credential variables are removed last, after the spec's and the login
+  capture's own changes, in every way a child's environment is built.
+- `LoginSnapshot` is journaled and holds only names and a digest; values
+  stay in the owner-only store keyed in
+  `crates/verona-exec/src/login/private.rs`. Do not change that key. Today
+  a failure records no cause (#791 files the follow-up).
+
+## Types
+
+- Paths are `PathBuf` until #771, the operation and session ids are `&str`
+  (`ShellEgress::open`, `Environment::session_login`) until #779, the
+  `LoginSnapshot` digest is a hex `String` until #761, and variable names
+  are strings until #769.
+
+## Tests
+
+- Unit tests sit in `src/`.
+- `cargo test -p verona-exec`
+- `cargo clippy -p verona-exec --all-targets -- -D warnings`
+- The mounted backend runs for real only in
+  `cargo test -p verona-tools-fs --test mounted -- --ignored --exact docker`,
+  with the `VERONA_TEST_DOCKER*` variables CI's Linux job sets. No CI job
+  runs the `microsandbox` test.
+- A change to `ConfinedShell` also passes
+  `bash crates/verona-sandbox/tests/check.sh`.
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md).

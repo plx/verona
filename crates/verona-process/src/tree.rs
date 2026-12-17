@@ -109,7 +109,10 @@ pub fn main_process(mut child: &mut dyn ChildWrapper) -> &mut dyn ChildWrapper {
 ///
 /// Returns the error from the final kill, for example when every process in
 /// the tree has already exited.
-#[cfg_attr(not(unix), allow(clippy::unused_async))]
+#[cfg_attr(
+    not(unix),
+    allow(clippy::unused_async, reason = "only the Unix version awaits")
+)]
 pub async fn terminate(child: &mut dyn ChildWrapper, grace: Duration) -> io::Result<()> {
     #[cfg(unix)]
     if !grace.is_zero() && child.signal(SIGTERM).is_ok() {

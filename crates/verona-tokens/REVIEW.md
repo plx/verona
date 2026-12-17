@@ -1,0 +1,28 @@
+# Review notes: verona-tokens
+
+Apply the [root checklist](../../REVIEW.md) first. These items cover the
+token estimators, the count cache and calibration.
+
+- An estimator whose count changes for any text gets a new
+  `TokenizerFamily` id, because the id keys `CountCache` and calibration.
+  The ids embed the `ctok-rs` and `tiktoken-rs` versions pinned in the root
+  `Cargo.toml` (`FAMILIES` in `src/ctok.rs`, `ENCODINGS` in
+  `src/tiktoken.rs`), so bumping a pin renames them. A change to Claude
+  counts is checked with the live drift test, which CI runs only on an
+  opt-in schedule ([token drift](../../docs/testing/token-drift.md)).
+- No code compares, adds or subtracts a baseline count and an estimated,
+  reported or budget count without `InputEstimate::at_baseline`. Today all of
+  them are `u64` (#773). ([GLOSSARY.md](../../GLOSSARY.md#tokens))
+- `InputEstimate` and `Reconciliation` (`src/endpoint.rs`) keep a serde
+  form that older journals can read. verona-core stores them in each
+  `TransportAttempt`, and `TransportAttempt::reconciliation_from` drops
+  what it cannot parse, so a rename silently loses calibration
+  (`crates/verona-core/src/retry.rs`).
+- Every estimator counts the empty string as zero, which `fit_to_budget`
+  assumes. `HeuristicEstimator` over-counts and never counts a longer text
+  as fewer tokens. `Precision` stays ordered from least to most trusted,
+  as its derived `Ord` promises.
+- A tokenizer is chosen from a typed provider value and the model, not by
+  comparing a string with `"anthropic"` or `"openai"`. Today
+  `EstimatorRegistry::family_for` does, and verona-core passes the adapter id,
+  so Bedrock, Vertex and Azure fall back to the heuristic (#785).

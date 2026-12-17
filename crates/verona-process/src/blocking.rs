@@ -112,6 +112,10 @@ impl std::error::Error for RunError {
 /// [`RunError::Spawn`] if the command cannot be started, [`RunError::Io`] if
 /// waiting for it or reading its output fails, and [`RunError::TimedOut`],
 /// with what it wrote, if `timeout` passes first.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 decides: a blocking run's deadline and drain grace, such as a credential helper's"
+)]
 pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunError> {
     let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
 
@@ -154,6 +158,10 @@ pub fn run(command: Command, timeout: Option<Duration>) -> Result<Output, RunErr
 
 /// Wait for `main` to exit until `deadline`, or without a limit. Returns
 /// `None` if the deadline passed first.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 decides: the time left before a blocking run's deadline"
+)]
 fn wait_until(
     main: &mut dyn ChildWrapper,
     deadline: Option<Instant>,
@@ -261,6 +269,10 @@ impl Capture {
 
     /// What the pipe delivered, once it closes or at `until`, whichever is
     /// first. A missing pipe delivered nothing.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: the time left of a blocking run's drain grace"
+    )]
     fn finish(capture: Option<Self>, until: Instant) -> io::Result<Vec<u8>> {
         let Some(capture) = capture else {
             return Ok(Vec::new());

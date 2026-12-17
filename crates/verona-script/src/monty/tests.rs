@@ -4,7 +4,6 @@ use super::*;
 use monty_pool::ResumeValue;
 use proptest::prelude::*;
 use serde_json::json;
-use std::time::Duration;
 
 fn paused() -> Paused {
     let runtime = MontyRuntime {
@@ -150,7 +149,7 @@ fn the_version_probe_accepts_only_the_pinned_version() {
 #[test]
 fn the_version_probe_stops_a_worker_that_does_not_answer() {
     let worker = fake_worker("silent", r#"(sleep 1; touch "$0.survived") & sleep 30"#);
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let Err(RuntimeError::Script(message)) = check_version(&worker, Duration::from_millis(300))
     else {
         panic!("a silent worker should fail the probe");
