@@ -1031,6 +1031,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks that the helper timed out and its grandchild exited in real time"
+    )]
     fn helper_timeout_leaves_no_grandchild_running() {
         let dir =
             std::env::temp_dir().join(format!("verona-credentials-sleeper-{}", std::process::id()));
