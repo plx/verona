@@ -143,8 +143,8 @@ fn claude_groups_only_select_their_event_and_matching_verona_tool() {
         names(&r, &proposal("list_dir")),
         ["claude.project.PreToolUse.1.0"]
     );
-    assert_eq!(names(&r, &proposal("prefix_list_dir")), [] as [&str; 0]);
-    assert_eq!(names(&r, &Event::SessionStart), [] as [&str; 0]);
+    assert_eq!(names(&r, &proposal("prefix_list_dir")), Vec::<&str>::new());
+    assert_eq!(names(&r, &Event::SessionStart), Vec::<&str>::new());
     assert_eq!(
         names(&r, &Event::SessionEnd),
         ["claude.project.SessionEnd.0.0"]

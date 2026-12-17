@@ -6,7 +6,7 @@
 //! manager in [`crate::process`] (added by #84).
 
 use std::ffi::OsString;
-use std::fs::{FileType, Permissions};
+use std::fs::Permissions;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -243,18 +243,6 @@ fn canonical_root(root: &Path) -> EnvResult<(PathBuf, PathBuf)> {
     Ok((given, canonical))
 }
 
-fn file_kind(file_type: FileType) -> FileKind {
-    if file_type.is_symlink() {
-        FileKind::Symlink
-    } else if file_type.is_dir() {
-        FileKind::Dir
-    } else if file_type.is_file() {
-        FileKind::File
-    } else {
-        FileKind::Other
-    }
-}
-
 /// Whether an error means nothing is at the path.
 fn means_absent(kind: ErrorKind) -> bool {
     matches!(kind, ErrorKind::NotFound | ErrorKind::NotADirectory)
@@ -396,7 +384,7 @@ impl Environment for LocalEnvironment {
             .file_type()
             .is_symlink();
         Ok(Metadata {
-            kind: file_kind(meta.file_type()),
+            kind: FileKind::from(meta.file_type()),
             len: meta.len(),
             modified: meta.modified().ok(),
             readonly: meta.permissions().readonly(),
@@ -420,7 +408,7 @@ impl Environment for LocalEnvironment {
                 break;
             }
             let name = entry.file_name();
-            let kind = file_kind(entry.file_type().await.map_err(io_err)?);
+            let kind = FileKind::from(entry.file_type().await.map_err(io_err)?);
             entries.push(DirEntry {
                 path: resolved.join(&name),
                 name,

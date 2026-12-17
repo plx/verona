@@ -119,7 +119,10 @@ impl Config {
             shadow: Option<Settings>,
         }
         let host = config.host_settings()?;
-        let Some(settings) = host.section::<Section>("decision")?.and_then(|s| s.shadow) else {
+        let Some(settings) = host
+            .section::<Section>(&verona_config::schema::DECISION)?
+            .and_then(|s| s.shadow)
+        else {
             return Ok(None);
         };
         let backend = Backend::Portable(Arc::new(RulesBackend::from_config(&host)?));

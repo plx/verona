@@ -91,7 +91,7 @@ async fn sends_one_ordered_batch_and_reports_elapsed_time_and_charge_once() {
     let backend: &dyn DecisionBackend = &client;
     assert_eq!(backend.name(), format!("openrouter/{MODEL}"));
     let result = backend.answer(&state, &questions).await.unwrap();
-    assert_eq!(result.usage.cost_usd, Some(7.56e-6));
+    assert_eq!(result.usage.cost_usd.map(Usd::get), Some(7.56e-6));
     assert!(result.usage.latency >= delay);
     let [choice, binary] = result.answers.as_slice() else {
         panic!("incomplete batch")

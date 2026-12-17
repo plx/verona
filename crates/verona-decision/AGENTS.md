@@ -29,13 +29,14 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Build a backend that resolves a credential outside async code. Never copy
   a key into a `String`. Today `crates/verona-decision/src/subq.rs` and
   `jev.rs` copy the `ApiKey` into a provider `Secret` (#755).
-- Test-only API sits behind a `test-support` feature. Today
-  `ScriptedBackend::then_fail` is public (#798).
+- Test-only API, such as `ScriptedBackend::then_fail`, sits behind the
+  `test-support` feature.
 
 ## Types
 
 - `DecisionPointKey` and `Threshold` validate; `eval` thresholds are raw
-  `f64` until #775, and `DecisionUsage.cost_usd` is `f64` until #787.
+  `f64` until #775. Costs are `Usd`; a wire struct keeps its `f64` and
+  converts with `Usd::new` where it is decoded.
 - A `timeout_ms` setting is a `verona_types::Millis` whose bounds are its
   range. `SubqTimeout` also types `verona decision-eval --timeout-ms`.
 

@@ -8,10 +8,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `crates/verona-tools-patch/src/lib.rs`), the `apply_patch` tool
   (`PatchTool`) and the edit-tool choice (`EditPolicy`, `EditStyle`,
   `crates/verona-tools-patch/src/selection.rs`).
-- Reuses `verona-tools-fs` for read records and text handling. Today
-  `SourceFile::parse` (`crates/verona-tools-patch/src/text_file.rs`) keeps
-  a private `LineEnding` and takes the file's first line ending, not
-  `LineEndingCounts::dominant` (#746).
+- Reuses `verona-tools-fs` for read records and text handling, including
+  `LineEndingCounts::dominant` for inserted lines.
 - The crate is Apache-2.0 only (`license` in its `Cargo.toml`), because
   most of `src/` is adapted from Codex.
 
@@ -38,7 +36,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Line endings are `verona_tools_fs::text::LineEnding` (#746). The paths
+- Line endings are `verona_tools_fs::text::LineEnding`. The paths
   `Patch::apply` passes to `allows(given, physical)` are `PathBuf`s told
   apart only by position until #771.
 
