@@ -177,6 +177,10 @@ pub trait Clock: Send + Sync + fmt::Debug {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "SystemClock is the one sanctioned wall-clock read that the injected clock (#762) wraps"
+    )]
     fn now(&self) -> Timestamp {
         Timestamp::from(SystemTime::now())
     }

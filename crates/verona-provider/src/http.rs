@@ -283,6 +283,10 @@ impl HttpClient {
     ///
     /// Returns [`HttpError::Config`] if reqwest rejects the configuration,
     /// for example an unparsable proxy URL or user agent.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn new(config: HttpConfig) -> Result<Self, HttpError> {
         Self::build(config, reqwest::Client::builder())
     }
@@ -292,6 +296,10 @@ impl HttpClient {
     ///
     /// # Errors
     /// As for [`Self::new`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "HttpClient is where reqwest clients are built; it applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn single_request(config: HttpConfig) -> Result<Self, HttpError> {
         Self::single_request_with(config, reqwest::Client::builder())
     }

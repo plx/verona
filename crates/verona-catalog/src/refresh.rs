@@ -259,26 +259,11 @@ fn validate(bytes: &[u8]) -> Result<Catalog, RefreshError> {
     if catalog.is_empty() {
         return Err(CatalogError::Shape("no supported models in catalog".into()).into());
     }
+    // Reading the feed has already refused a negative or non-finite price:
+    // each rate is a `UsdPerMTok`.
     for model in catalog.models() {
         if model.provider.as_str().is_empty() || model.id.as_str().is_empty() {
             return Err(CatalogError::Shape("missing model or provider identifier".into()).into());
-        }
-        if let Some(prices) = model.pricing
-            && [
-                Some(prices.input),
-                Some(prices.output),
-                prices.cache_read,
-                prices.cache_write,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|rate| !rate.is_finite() || rate < 0.0)
-        {
-            return Err(CatalogError::Shape(format!(
-                "invalid prices for {}/{}",
-                model.provider, model.id
-            ))
-            .into());
         }
     }
     // Some upstream chat placeholders advertise zero context or output
@@ -302,12 +287,18 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use serde_json::{Value, json};
-    use std::sync::Arc;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
     fn feed(input: u32) -> Value {
         json!({"example":{"models":{"one":{"limit":{"context":1000,"output":90},
             "cost":{"input":input,"output":2},"aliases":["latest"]}}}})
+    }
+
+    /// [`feed`] with `rate` as the price of output.
+    fn priced(rate: &Value) -> Value {
+        let mut feed = feed(1);
+        feed["example"]["models"]["one"]["cost"]["output"] = rate.clone();
+        feed
     }
 
     struct Temp(PathBuf);
@@ -372,6 +363,7 @@ mod tests {
             ResponseTemplate::new(200).set_body_string("{"),
             ResponseTemplate::new(200).set_body_json(json!({})),
             ResponseTemplate::new(200).set_body_json(json!({"bad":{"models":{"broken":{}}}})),
+            ResponseTemplate::new(200).set_body_json(priced(&json!(-1))),
         ] {
             Mock::given(method("GET"))
                 .respond_with(response)
@@ -458,6 +450,71 @@ mod tests {
         assert_eq!(cache.load().unwrap().source, Source::Bundled);
         first.await.unwrap();
         assert_eq!(cache.load().unwrap().source, Source::Cached);
+    }
+
+    #[test]
+    fn a_feed_with_a_negative_price_is_refused() {
+        assert!(validate(&serde_json::to_vec(&priced(&json!(0))).unwrap()).is_ok());
+        for rate in [json!(-1), json!(-0.000_001)] {
+            let error = validate(&serde_json::to_vec(&priced(&rate)).unwrap()).unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    RefreshError::Invalid(CatalogError::InvalidModel { provider, model, .. })
+                        if provider == "example" && model == "one"
+                ),
+                "{error:?}"
+            );
+        }
+        // The price is read before the loader skips a model that is not a
+        // language model.
+        let mut feed = priced(&json!(2));
+        feed["example"]["models"]["embed"] = json!({"type":"embedding","limit":{"context":10,"output":1},"cost":{"input":-1,"output":0}});
+        assert!(validate(&serde_json::to_vec(&feed).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_stored_catalog_with_a_negative_price_fails_to_thaw() {
+        let bytes = snapshot::from_models_dev_value(feed(1), None)
+            .unwrap()
+            .freeze()
+            .unwrap();
+        let mut stored: Value = serde_json::from_slice(&bytes).unwrap();
+        stored["models"][0]["pricing"]["output"] = json!(-2);
+        let error = Catalog::thaw(&serde_json::to_vec(&stored).unwrap()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("US dollars per million tokens, not -2"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn frozen_prices_keep_their_bytes() {
+        let mut feed = feed(3);
+        feed["example"]["models"]["one"]["cost"] =
+            json!({"input": 3, "output": 15.0, "cache_read": 0.3});
+        let bytes = snapshot::from_models_dev_value(feed, None)
+            .unwrap()
+            .freeze()
+            .unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(
+            text.contains(
+                r#""pricing":{"input":3.0,"output":15.0,"cache_read":0.3,"cache_write":null}"#
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_bundled_snapshot_loads_freezes_and_thaws_unchanged() {
+        let bundled = snapshot::bundled().unwrap();
+        let bytes = bundled.freeze().unwrap();
+        let thawed = Catalog::thaw(&bytes).unwrap();
+        assert_eq!(thawed, bundled);
+        assert_eq!(thawed.freeze().unwrap(), bytes);
     }
 
     proptest! {

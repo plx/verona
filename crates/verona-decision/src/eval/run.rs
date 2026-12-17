@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
+use verona_types::Usd;
 use verona_types::time::Timestamp;
 
 use super::policy::{Policy, Strategy};
@@ -320,7 +321,7 @@ pub struct Observation {
     /// Provider-reported usage.
     pub tokens: Option<(u32, u32)>,
     /// Reference-price estimate, separate from observed charges.
-    pub estimated_usd: Option<f64>,
+    pub estimated_usd: Option<Usd>,
     /// Sanitized wire answer with explicit provider confidence when supplied.
     pub wire: Option<serde_json::Value>,
 }
@@ -350,6 +351,10 @@ impl Job {
 impl Observation {
     /// Run any decision backend against explicit questions and retain only
     /// validated, typed evidence. The caller owns deadlines and correlation.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: the query's elapsed time"
+    )]
     pub async fn query(
         id: &str,
         backend: &dyn DecisionBackend,
@@ -431,14 +436,11 @@ impl Observation {
 }
 
 pub(super) fn fits(response: &DecisionResponse, questions: &[DecisionQuestion]) -> bool {
+    // A reported cost is a `Usd`, so it is already finite and not negative.
     response.answers.len() == questions.len()
         && response
             .answers
             .iter()
             .zip(questions)
             .all(|(a, q)| a.check_fits(q).is_ok())
-        && response
-            .usage
-            .cost_usd
-            .is_none_or(|cost| cost.is_finite() && cost >= 0.0)
 }

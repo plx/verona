@@ -27,11 +27,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   under `refresh.lock`, and measures the cache's age by its `Clock`
   (`CatalogCache::with_clock`). Today it does the file work inline in its
   `async fn` (#793) and caps the body with its own loop (#749).
-- A cost is `None` when a count or price is missing, never zero. Today money
-  is a bare `f64` (#787).
+- A cost is `None` when a count or price is missing, never zero.
 
 ## Types
 
+- `Pricing` holds `UsdPerMTok` rates, and costs are `Usd`
+  (`verona-types`). Price tokens with `UsdPerMTok::cost`.
 - `ProviderId` and `ModelId` live here until #759 moves them to
   `verona-types`; `Catalog::get` takes both as `&str` until then.
 - `ModelKind` has a twin, `verona-roles`' `RoleKind` (#777). `ModelFamily`

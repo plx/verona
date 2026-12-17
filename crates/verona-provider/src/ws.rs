@@ -154,6 +154,10 @@ impl WsClient {
     ///
     /// # Errors
     /// Fails if the HTTP client rejects the configuration.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the builder goes straight into HttpClient, which applies the connect timeout, user agent and proxy settings"
+    )]
     pub fn new(config: HttpConfig) -> std::result::Result<Self, HttpError> {
         let http =
             HttpClient::single_request_with(config, reqwest::Client::builder().http1_only())?;
