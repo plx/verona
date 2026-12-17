@@ -73,6 +73,11 @@
 //! family with the baseline. The baseline's format does not depend on which
 //! rules exist.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "VERONA_UPDATE_CONVENTIONS_BASELINE rewrites the checked-in baseline"
+)]
+
 mod baseline;
 mod load;
 mod rules;

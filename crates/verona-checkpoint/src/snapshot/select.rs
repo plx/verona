@@ -3,18 +3,18 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use anyhow::{Result, ensure};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
-use super::{GitCheckpoints, metadata, tree};
+use super::{CheckpointPath, GitCheckpoints, metadata, tree};
 
 pub(super) struct Selection {
-    pub(super) files: BTreeMap<PathBuf, u32>,
-    pub(super) skipped: Vec<PathBuf>,
-    pub(super) excluded: BTreeSet<PathBuf>,
+    pub(super) files: BTreeMap<CheckpointPath, u32>,
+    pub(super) skipped: Vec<CheckpointPath>,
+    pub(super) excluded: BTreeSet<CheckpointPath>,
 }
 
 impl GitCheckpoints {
@@ -77,7 +77,7 @@ impl GitCheckpoints {
         Ok(selected)
     }
 
-    fn paths(&self, checkout: bool, flags: &[&str]) -> Result<BTreeSet<PathBuf>> {
+    fn paths(&self, checkout: bool, flags: &[&str]) -> Result<BTreeSet<CheckpointPath>> {
         let mut command = tree::git(&self.root);
         if !checkout {
             // Don't discover a containing checkout when the supplied root

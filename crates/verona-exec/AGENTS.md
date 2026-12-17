@@ -24,8 +24,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - A change to a backend rule changes the contract doc and its tests in the
   same PR. Resolve and check roots before any I/O.
-- Never swap the `(resolved, real)` pair from `LocalEnvironment::locate`.
-  Today it is positional (#771).
+- Use the field of `LocalEnvironment::locate`'s `Located` that an operation
+  needs: `real` for the file a link leads to, `resolved` for the link itself.
 - A command's whole tree dies on exit, timeout, cancellation or drop
   (`verona_process::wrap`); keep `background_jobs_do_not_outlive_the_command` and
   `dropping_the_run_kills_the_tree` passing.
@@ -38,7 +38,7 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Types
 
-- Paths are `PathBuf` until #771, the operation and session ids are `&str`
+- Paths are `PathBuf`, the operation and session ids are `&str`
   (`ShellEgress::open`, `Environment::session_login`) until #779, the
   `LoginSnapshot` digest is a hex `String` until #761, and variable names
   are strings until #769.

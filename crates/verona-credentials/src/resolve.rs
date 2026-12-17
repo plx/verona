@@ -153,6 +153,10 @@ pub trait EnvSource {
 pub struct ProcessEnv;
 
 impl EnvSource for ProcessEnv {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ProcessEnv is how verona-credentials reads the credential variables"
+    )]
     fn var(&self, name: &str) -> Option<String> {
         std::env::var(name).ok()
     }
@@ -540,6 +544,10 @@ impl<E: EnvSource> CredentialResolver<E> {
     /// credentials; call [`CredentialResolver::resolve`] to see why. Like
     /// `resolve`, this may read a file or run a helper command.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the CredentialCheck impl forwards here, so callers need not import the trait"
+    )]
     pub fn has_credentials(&self, provider: &str) -> bool {
         self.resolve(provider).is_ok()
     }
@@ -584,6 +592,10 @@ fn non_blank(mut raw: String) -> Option<ApiKey> {
 /// The helper runs in a process tree of its own (see [`verona_process::run`]):
 /// when it exits or `timeout` passes, every process it started that is still
 /// in the tree is killed.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#762 decides: the credential helper's deadline. #751 spawns the helper through the shared process-tree primitive"
+)]
 fn run_helper(
     provider: &str,
     program: &str,

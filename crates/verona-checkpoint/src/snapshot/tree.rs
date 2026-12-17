@@ -4,14 +4,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Seek, Write},
-    path::{Component, Path, PathBuf},
+    path::Path,
     process::Command,
 };
 
 use anyhow::{Context, Result, ensure};
 use gix::{ObjectId, bstr::ByteSlice};
 
-use super::{Entry, Files, GitCheckpoints, Snapshot, metadata};
+use super::{CheckpointPath, Entry, Files, GitCheckpoints, Snapshot, metadata};
 pub(super) use crate::git::command as git;
 
 pub(super) const REGULAR: u32 = 0o100_644;
@@ -63,23 +63,16 @@ pub(super) fn open(database: &Path) -> Result<gix::Repository> {
         .context("opening checkpoint objects")
 }
 
-pub(super) fn relative(bytes: &[u8]) -> Result<PathBuf> {
-    let path = gix::path::from_bstr(bytes.as_bstr())?.into_owned();
-    ensure!(
-        !bytes.is_empty()
-            && path.components().all(|c| {
-                matches!(c, Component::Normal(name) if !name.eq_ignore_ascii_case(".git"))
-            }),
-        "invalid checkpoint path"
-    );
-    Ok(path)
+/// The checkpoint path for a name Git reported as bytes.
+pub(super) fn relative(bytes: &[u8]) -> Result<CheckpointPath> {
+    CheckpointPath::new(gix::path::from_bstr(bytes.as_bstr())?.into_owned())
 }
 
 impl GitCheckpoints {
     // Save effective exclusions, not copies of rule files. A rule may come
     // from outside the workspace or exclude itself. A later index can also
     // start tracking an ignored file. Only the covered tree counts for drift.
-    pub(super) fn write_exclusions(&self, excluded: &BTreeSet<PathBuf>) -> Result<String> {
+    pub(super) fn write_exclusions(&self, excluded: &BTreeSet<CheckpointPath>) -> Result<String> {
         let repo = open(&self.database)?;
         let mut bytes = Vec::new();
         for path in excluded {
@@ -89,7 +82,7 @@ impl GitCheckpoints {
         Ok(repo.write_blob(bytes)?.to_string())
     }
 
-    pub(super) fn read_exclusions(&self, snapshot: &Snapshot) -> Result<BTreeSet<PathBuf>> {
+    pub(super) fn read_exclusions(&self, snapshot: &Snapshot) -> Result<BTreeSet<CheckpointPath>> {
         let repo = open(&self.database)?;
         let id = ObjectId::from_hex(snapshot.exclusions.as_bytes())?;
         let blob = repo.find_blob(id)?;
@@ -106,7 +99,7 @@ impl GitCheckpoints {
         Ok(paths)
     }
 
-    pub(super) fn write_tree(&self, files: &BTreeMap<PathBuf, u32>) -> Result<String> {
+    pub(super) fn write_tree(&self, files: &BTreeMap<CheckpointPath, u32>) -> Result<String> {
         let repo = open(&self.database)?;
         let temp = tempfile::tempdir_in(&self.database)?;
         let index = temp.path().join("index");
