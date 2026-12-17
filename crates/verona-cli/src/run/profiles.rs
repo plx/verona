@@ -1,5 +1,6 @@
 //! Resolve native and compatibility child profiles for the headless host (#238).
 
+use crate::settings::providers::BuiltinProvider;
 use std::{collections::BTreeMap, path::Path};
 use verona_catalog::model::Catalog;
 use verona_commands::{
@@ -11,16 +12,18 @@ use verona_config::paths::StorageLayout;
 use verona_instructions::layouts::HarnessHomes;
 use verona_tools::registry::ToolRegistry;
 
+// Claude subagent profiles name Anthropic models by alias.
 pub(super) fn aliases(catalog: &Catalog) -> BTreeMap<String, ModelPin> {
+    let anthropic = BuiltinProvider::Anthropic.id();
     catalog
         .models()
-        .filter(|m| m.provider.as_str() == "anthropic")
+        .filter(|m| m.provider.as_str() == anthropic)
         .flat_map(|model| {
             model.aliases.iter().map(|name| {
                 (
                     name.clone(),
                     ModelPin {
-                        provider: "anthropic".into(),
+                        provider: anthropic.into(),
                         model: model.id.as_str().into(),
                     },
                 )

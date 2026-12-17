@@ -129,6 +129,35 @@ async fn notification_invalidates_fresh_pages_and_failed_refresh_preserves_the_s
     }
 }
 
+// The fixture writes the change notification and the call's result in one
+// write. On a single worker, Tokio polls the task awaiting the result before
+// the other tasks that reading those frames woke, so a change recorded only
+// by another task would still be missing when the call returns (#897).
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_change_sent_before_a_result_is_pending_when_the_call_returns() {
+    for mode in ["public", "legacy"] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = connect(dir.path(), mode).await;
+        let origin = ToolOrigin::mcp("notes");
+        let mut registry = ToolRegistry::new();
+        registry
+            .attach_source(origin.clone(), SourceTrust::Untrusted, source.clone())
+            .await
+            .unwrap();
+        let pending = tokio::spawn(async move {
+            registry
+                .try_call("mcp__notes__change", &ToolContext::new("change"), json!({}))
+                .await
+                .unwrap();
+            registry.pending_snapshots().next().cloned()
+        })
+        .await
+        .unwrap();
+        assert_eq!(pending, Some(origin), "{mode}");
+        source.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn large_servers_each_keep_their_own_deterministic_prefix() {
     let dir = tempfile::tempdir().unwrap();

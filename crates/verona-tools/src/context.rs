@@ -13,7 +13,6 @@
 
 use std::any::Any;
 use std::fmt;
-use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -466,7 +465,6 @@ pub fn test_operation_id(n: u64) -> OperationId {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::Mutex;
     use std::task::Wake;
     use std::thread::{self, Thread};
     use std::time::Duration;

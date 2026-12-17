@@ -1,4 +1,4 @@
-//! Imports Claude Code settings and skill tool allowances into Verona's rule model (#186).
+//! Imports Claude Code settings and skill tool allowances into Verona's rule model (#186, #744).
 //!
 //! Import is atomic. A list containing an unsupported selector, specifier or
 //! exception yields diagnostics instead of an incomplete permission policy.
@@ -6,6 +6,32 @@
 use std::fmt;
 
 use crate::rule::{ArgPattern, Effect, PathAnchor, PathPattern, Rule, ToolSelector};
+
+// These groups are the one place that spells out which Verona tools a Claude
+// tool or rule stands for. They name Verona's tool registrations as strings
+// because this crate cannot depend on the tool crates that define them.
+
+/// The Verona tools behind Claude Code's `Edit` tool. `Edit` in a subagent's
+/// `tools` or `disallowedTools` covers these. `apply_patch` makes the same
+/// edits through Verona's other editing interface, which Claude Code lacks,
+/// so disallowing `Edit` removes it too. `Write` remains a separate tool.
+pub const EDIT_TOOLS: &[&str] = &["edit", "multi_edit", "apply_patch"];
+
+/// The Verona tools that a Claude Code `Edit` permission rule covers, bare
+/// or with a path, in settings arrays and in a command's or skill's
+/// `allowed-tools`. Claude Code applies `Edit` rules to every built-in tool
+/// that edits files, so the group adds `write` to [`EDIT_TOOLS`].
+pub const EDIT_RULE_TOOLS: &[&str] = &["edit", "multi_edit", "write", "apply_patch"];
+
+/// The Verona tools behind Claude Code's `Read` tool, which also returns
+/// images. A bare `Read` rule, a `Read(path)` allow rule and `Read` in a
+/// subagent's `tools` or `disallowedTools` cover these.
+pub const READ_TOOLS: &[&str] = &["read", "view_image"];
+
+/// The Verona tools that a Claude Code `Read(path)` ask rule covers. Claude
+/// Code also asks before its search tools reach a matching path, so the
+/// group adds `grep`, `glob` and `list` to [`READ_TOOLS`].
+pub const READ_ASK_TOOLS: &[&str] = &["read", "view_image", "grep", "glob", "list"];
 
 /// Source of a Claude Code permissions array. It determines what a single
 /// leading slash in a path specifier means.
@@ -57,7 +83,8 @@ impl std::error::Error for ImportError {}
 
 /// Translates a Claude `allow`, `ask` or `deny` list. Native paths use the
 /// workspace and home supplied to Verona's matcher. Tool names name Verona's
-/// actual registrations, such as `shell` for `Bash`.
+/// actual registrations, such as `shell` for `Bash`. `Edit` and `Read` rules
+/// cover the groups defined in this module.
 ///
 /// # Errors
 ///
@@ -68,10 +95,23 @@ pub fn import_rules<'a>(
     source: SettingsSource,
     inputs: impl IntoIterator<Item = &'a str>,
 ) -> Result<Vec<Rule>, ImportError> {
+    import(effect, source, inputs, false)
+}
+
+fn import<'a>(
+    effect: Effect,
+    source: SettingsSource,
+    inputs: impl IntoIterator<Item = &'a str>,
+    native: bool,
+) -> Result<Vec<Rule>, ImportError> {
     let mut rules = Vec::new();
     let mut diagnostics = Vec::new();
     for (index, input) in inputs.into_iter().enumerate() {
-        match translate(effect, source, input) {
+        let translated = match native_name(input) {
+            Some(tool) if native => Ok(vec![Rule::new(effect, ToolSelector::name(tool))]),
+            _ => translate(effect, source, input),
+        };
+        match translated {
             Ok(converted) => rules.extend(converted),
             Err(reason) => diagnostics.push(RuleDiagnostic {
                 index,
@@ -124,18 +164,25 @@ fn translate(
         }
         return Ok(vec![Rule::new(effect, mcp_selector(effect, name)?)]);
     }
-    let tool = builtin_name(name)
+    let tools = rule_tools(name)
         .ok_or("no corresponding Verona built-in or supported tool-name pattern")?;
-    let bare = || Rule::new(effect, ToolSelector::name(tool));
+    let rule = |tool: &str, arg: Option<ArgPattern>| {
+        let rule = Rule::new(effect, ToolSelector::name(tool));
+        match arg {
+            Some(arg) => rule.with_arg(arg),
+            None => rule,
+        }
+    };
     let Some(spec) = spec else {
-        return Ok(vec![bare()]);
+        return Ok(tools.iter().map(|tool| rule(tool, None)).collect());
     };
     if name == "Bash" {
-        if spec == "*" {
-            return Ok(vec![bare()]);
-        }
-        let pattern = shell_pattern(spec)?;
-        return Ok(vec![bare().with_arg(ArgPattern::command(pattern))]);
+        let arg = if spec == "*" {
+            None
+        } else {
+            Some(ArgPattern::command(shell_pattern(spec)?))
+        };
+        return Ok(tools.iter().map(|tool| rule(tool, arg.clone())).collect());
     }
     if !matches!(name, "Read" | "Edit") {
         return Err("path or parameter specifier is unsupported for this tool");
@@ -149,35 +196,58 @@ fn translate(
         return Err("a file tool's (*) rule depends on Claude working-directory settings");
     }
     let paths = path_patterns(effect, source, spec)?;
-    let names: &[&str] = match (name, effect) {
-        ("Edit", _) => &["edit", "multi_edit", "write", "apply_patch"],
-        ("Read", Effect::Ask) => &["read", "grep", "glob", "list"],
-        _ => &["read"],
+    let tools = if name == "Read" && effect == Effect::Ask {
+        READ_ASK_TOOLS
+    } else {
+        tools
     };
-    Ok(names
+    Ok(tools
         .iter()
-        .flat_map(|name| {
-            paths.iter().map(move |path| {
-                Rule::new(effect, ToolSelector::name(*name))
-                    .with_arg(ArgPattern::Path(path.clone()))
-            })
+        .flat_map(|tool| {
+            paths
+                .iter()
+                .map(|path| rule(tool, Some(ArgPattern::Path(path.clone()))))
         })
         .collect())
 }
 
-/// Maps a Claude file or shell tool name to its Verona registration.
+/// Maps a Claude file or shell tool name to the Verona tools that provide
+/// it, for tool lists such as a subagent's `tools` and `disallowedTools`.
+/// A permission rule naming the tool can cover more; see [`rule_tools`].
 #[must_use]
-pub fn builtin_name(name: &str) -> Option<&'static str> {
+pub fn builtin_tools(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "Bash" => &["shell"],
+        "Read" => READ_TOOLS,
+        "Edit" => EDIT_TOOLS,
+        "MultiEdit" => &["multi_edit"],
+        "Write" => &["write"],
+        "Glob" => &["glob"],
+        "Grep" => &["grep"],
+        _ => return None,
+    })
+}
+
+/// Maps the tool name in a Claude permission rule to the Verona tools the
+/// rule covers. Settings arrays and a command's or skill's `allowed-tools`
+/// hold such rules. An `Edit` rule covers [`EDIT_RULE_TOOLS`]; other names
+/// cover the tools that [`builtin_tools`] returns.
+#[must_use]
+pub fn rule_tools(name: &str) -> Option<&'static [&'static str]> {
     match name {
-        "Bash" => Some("shell"),
-        "Read" => Some("read"),
-        "Edit" => Some("edit"),
-        "MultiEdit" => Some("multi_edit"),
-        "Write" => Some("write"),
-        "Glob" => Some("glob"),
-        "Grep" => Some("grep"),
-        _ => None,
+        "Edit" => Some(EDIT_RULE_TOOLS),
+        _ => builtin_tools(name),
     }
+}
+
+/// A Verona tool name that an Agent Skills manifest may list in place of a
+/// Claude rule. It covers only the named tool.
+fn native_name(input: &str) -> Option<&str> {
+    matches!(
+        input,
+        "read" | "write" | "edit" | "multi_edit" | "grep" | "glob" | "shell"
+    )
+    .then_some(input)
 }
 
 fn mcp_selector(effect: Effect, name: &str) -> Result<ToolSelector, Unsupported> {
@@ -341,7 +411,8 @@ fn path_patterns(
 /// Parses the space- or comma-separated form of a skill's `allowed-tools`
 /// field. Quotes, whitespace and commas inside a specifier remain part of it.
 /// Bare native names such as `read` and `grep` in Agent Skills manifests are
-/// also accepted. For a Claude YAML list, pass its strings to [`import_rules`].
+/// also accepted, and each covers only the named tool. For a Claude YAML
+/// list, pass its strings to [`import_rules`].
 ///
 /// # Errors
 ///
@@ -366,17 +437,8 @@ pub fn skill_allowances(input: &str) -> Result<Vec<Rule>, ImportError> {
         } else {
             end
         };
-        pieces.push(match &rest[..end] {
-            "read" => "Read",
-            "write" => "Write",
-            "edit" => "Edit",
-            "multi_edit" => "MultiEdit",
-            "grep" => "Grep",
-            "glob" => "Glob",
-            "shell" => "Bash",
-            tool => tool,
-        });
+        pieces.push(&rest[..end]);
         rest = rest[end..].trim_start_matches(delimiter);
     }
-    import_rules(Effect::Allow, SettingsSource::Workspace, pieces)
+    import(Effect::Allow, SettingsSource::Workspace, pieces, true)
 }

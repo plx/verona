@@ -155,6 +155,10 @@ async fn resource(web: &MockServer, revoked: Arc<AtomicBool>, rejected: Arc<Atom
     }).mount(web).await;
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain blocking client plays the browser"
+)]
 fn browser(prompts: Arc<AtomicUsize>) -> impl Fn(&Url) -> Result<(), OAuthError> {
     move |url| {
         prompts.fetch_add(1, Ordering::SeqCst);

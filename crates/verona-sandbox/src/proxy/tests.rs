@@ -3,7 +3,7 @@
 use super::*;
 use crate::{NetworkRule, Sandbox};
 use serde_json::json;
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,

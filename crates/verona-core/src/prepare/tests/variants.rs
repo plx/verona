@@ -9,7 +9,6 @@ use std::sync::{
 use verona_tools::{
     context::{ToolContext, test_operation_id},
     meta::ToolMeta,
-    registry::ToolOrigin,
     result::{ToolError, ToolResult},
     tool::Tool,
 };
