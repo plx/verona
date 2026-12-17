@@ -186,6 +186,61 @@ async fn provider_stop_cannot_rerun_verification_or_return_superseded_output() {
         std::fs::read_to_string(dir.path().join("attempts")).unwrap(),
         "1"
     );
+    // The handler still observes the output limit, as a provider stop.
+    assert_eq!(stop_checks(&agent), [Stop::EndTurn, Stop::Provider]);
+}
+
+fn stop_checks(agent: &AgentLoop) -> Vec<Stop> {
+    let session = agent.session();
+    session
+        .state()
+        .operations
+        .records()
+        .map(|operation| {
+            let request: Request = read_object(session, operation.request_ref).unwrap();
+            let Event::Stop { reason, .. } = request.event else {
+                panic!("expected a stop check");
+            };
+            reason
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_stop_sequence_is_a_natural_end_that_a_check_can_continue() {
+    let dir = tempfile::tempdir().unwrap();
+    let stop = StopReason::StopSequence {
+        sequence: Some("</answer>".into()),
+    };
+    let script = Script::new()
+        .turn(Turn::new().text("1").stop(stop.clone()))
+        .turn(
+            Turn::new()
+                .expect(Matcher::contains_text("Please revise the fixture."))
+                .text("2")
+                .stop(stop),
+        );
+    let mut agent = configured(script, check(dir.path(), 1, 3), 5).await;
+    let run = agent.run().await.unwrap();
+    assert_eq!(run.stop, LoopStop::EndTurn);
+    assert_eq!(run.invocations.len(), 2);
+    assert_eq!(run.structured_output, Some(json!(2)));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("attempts")).unwrap(),
+        "2"
+    );
+    assert_eq!(stop_checks(&agent), [Stop::EndTurn, Stop::EndTurn]);
+    let replies: Vec<Outcome> = agent
+        .session()
+        .state()
+        .operations
+        .records()
+        .map(|operation| read_object(agent.session(), operation.result_ref.unwrap()).unwrap())
+        .collect();
+    assert!(matches!(
+        replies[..],
+        [Outcome::RequireContinuation { .. }, Outcome::Continue {}]
+    ));
 }
 
 #[tokio::test]

@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn top_level_fields_match_the_builtin_sections() {
-        let rendered = toml::Table::try_from(TopLevel::default()).expect("serializes");
+        let rendered = Table::try_from(TopLevel::default()).expect("serializes");
         let mut fields: Vec<&str> = rendered.keys().map(String::as_str).collect();
         let mut sections: Vec<&str> = BUILTIN_SECTIONS.iter().map(|s| s.name).collect();
         fields.sort_unstable();

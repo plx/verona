@@ -420,3 +420,73 @@ fn harness_home_overrides_select_the_matching_configuration_and_instruction_file
         );
     }
 }
+
+// The CLI accepts these handlers but cannot end a session to run them (#795).
+#[test]
+fn session_end_hooks_are_a_warning_and_invalid_hook_settings_still_fail() {
+    let setup = Setup::new();
+    let handler = |name: &str, point: &str| {
+        format!(
+            "[[hooks.handlers]]\nname='{name}'\npoint='{point}'\ntype='command'\n\
+             command='/bin/true'\ntimeout_secs=5\n"
+        )
+    };
+    let doctor = || {
+        let mut command = setup.doctor();
+        command.env("ANTHROPIC_API_KEY", "fixture");
+        command
+    };
+    setup.user_file(&handler("prompt-log", "user_message"));
+    let checks = report(&mut doctor(), 0);
+    assert!(!checks.iter().any(|c| c["name"] == "hooks"), "{checks:?}");
+
+    setup.user_file(&format!(
+        "{}{}",
+        handler("prompt-log", "user_message"),
+        handler("cleanup", "session_end")
+    ));
+    let checks = report(&mut doctor(), 0);
+    let hooks = check(&checks, "hooks");
+    assert_eq!(hooks["status"], "warning");
+    let message = hooks["message"].as_str().expect("message");
+    for expected in ["session_end", "`cleanup`", "verona CLI", "issues/399"] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert!(!message.contains("prompt-log"), "{message}");
+    let text = doctor().output().expect("text doctor");
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).expect("UTF-8 output");
+    assert!(
+        text.contains(&format!("[warning] hooks: {message}\n")),
+        "{text}"
+    );
+
+    setup.user_file("");
+    fs::create_dir_all(setup.0.join("home/.claude")).expect("create Claude home");
+    fs::write(
+        setup.0.join("home/.claude/settings.json"),
+        serde_json::json!({"hooks":{
+            "SessionEnd":[{"hooks":[{"type":"command","command":"echo done"}]}]
+        }})
+        .to_string(),
+    )
+    .expect("write Claude settings");
+    let checks = report(&mut doctor(), 0);
+    let hooks = check(&checks, "hooks");
+    assert_eq!(hooks["status"], "warning");
+    let message = hooks["message"].as_str().expect("message");
+    assert!(
+        message.contains("`claude.user.SessionEnd.0.0`"),
+        "{message}"
+    );
+    assert!(!message.contains("echo"), "{message}");
+
+    setup.user_file(&format!(
+        "{}failure_policy='block'\n",
+        handler("cleanup", "session_end")
+    ));
+    let checks = report(&mut doctor(), 1);
+    let failures: Vec<_> = checks.iter().filter(|c| c["name"] == "hooks").collect();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0]["status"], "failed");
+}

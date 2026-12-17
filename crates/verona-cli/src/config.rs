@@ -11,6 +11,7 @@ use verona_config::{
     schema::EDITING,
 };
 use verona_credentials::resolve::CredentialsConfig;
+use verona_hooks::{Point, Registry};
 use verona_permissions::matcher::{Matcher, PathBases};
 use verona_roles::config::load_roles;
 
@@ -111,7 +112,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
         View::Validate => {
             settings::providers::chat::Clients::load(&host)?;
             settings::instruction_settings(&config, &host)?;
-            settings::hooks(&config, &host, &cwd)?;
+            let hooks = settings::hooks(&config, &host, &cwd)?;
             config.section::<verona_tools_patch::selection::EditPolicy>(&EDITING)?;
             let roles = load_roles(&config)?;
             verona_core::decisions::validate_config(&config)?;
@@ -136,6 +137,7 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
                     .iter()
                     .map(|w| format!("Suspicious role setting at {}.", w.key)),
             );
+            warnings.extend(unreachable_end_hooks(&hooks));
             if args.json {
                 write_json(out, &json!({"valid":true, "warnings":warnings}))
             } else {
@@ -147,6 +149,23 @@ fn inspect(args: &ConfigArgs, out: &mut impl Write) -> Result<()> {
             }
         }
     }
+}
+
+/// Name the accepted `session_end` handlers that no CLI session reaches.
+/// Only an explicit end of the session delivers that point, and `run`,
+/// `serve` and `sessions resume` leave every session resumable (#399).
+pub(crate) fn unreachable_end_hooks(hooks: &Registry) -> Option<String> {
+    let names: Vec<_> = hooks
+        .matching(Point::SessionEnd)
+        .map(|(name, _)| format!("`{name}`"))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Hook handlers at session_end will not run under the verona CLI, which cannot end \
+             a session yet (https://github.com/plx/verona/issues/399): {}.",
+            names.join(", ")
+        )
+    })
 }
 
 fn source_label(source: &Source) -> String {
