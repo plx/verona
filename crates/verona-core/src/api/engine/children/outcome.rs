@@ -62,9 +62,7 @@ fn status(run: &Result<Option<RunOutcome>, ErrorInfo>) -> (ChildStatus, Option<S
             Some("Writer restarted before reporting its outcome.".into()),
         ),
         Ok(Some(run)) => match &run.stop {
-            LoopStop::EndTurn | LoopStop::Stopped(StopReason::StopSequence { .. }) => {
-                (ChildStatus::Completed, None)
-            }
+            LoopStop::EndTurn => (ChildStatus::Completed, None),
             LoopStop::Interrupted => (ChildStatus::Interrupted, None),
             LoopStop::IterationLimit => (
                 ChildStatus::Stopped,
@@ -99,10 +97,7 @@ pub(super) fn recorded(
 // policy distinguishes an internal handoff from a child named "compaction".
 fn public_text(output: DecodedResponse, policy: Option<&PolicyId>) -> String {
     if policy.is_some_and(|id| *id == verona_context::compaction::policy())
-        || !matches!(
-            output.stop,
-            Some(StopReason::EndTurn | StopReason::StopSequence { .. })
-        )
+        || !output.stop.as_ref().is_some_and(StopReason::ends_turn)
     {
         return String::new();
     }
