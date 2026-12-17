@@ -104,8 +104,10 @@ only shrinks, and every `ALLOWED` entry needs a reason.
   `lib.rs` (or `main.rs` for `verona-cli`), and the MVP-route crates already
   declare the dependencies their issues name, so most changes need no edit to
   `lib.rs`, a manifest, or `Cargo.lock`.
-- The cargo lints `unused_dependencies` and `unused_workspace_dependencies`
-  are off while the scaffold's dependencies wait for their code.
+- Cargo's `unused_dependencies` lint is `deny`, so a crate declares a
+  dependency only once its code uses it, and one that only tests use goes
+  under `[dev-dependencies]`. `workspace_layout.rs` checks that a member uses
+  every `[workspace.dependencies]` entry it does not list as an exception.
 
 ## Crate notes
 
