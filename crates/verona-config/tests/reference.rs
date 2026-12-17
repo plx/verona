@@ -1,6 +1,11 @@
 //! The configuration reference lists the built-in names, owners and
 //! descriptions from the same registry used by the loader (#147).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "VERONA_UPDATE_CONFIG_REFERENCE rewrites the checked-in reference"
+)]
+
 use std::fmt::Write;
 use std::path::Path;
 

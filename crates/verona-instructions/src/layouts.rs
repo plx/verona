@@ -85,6 +85,10 @@ impl HarnessHomes {
     /// Discover an absolute user home and the optional host-provided
     /// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` directory overrides.
     #[must_use]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#752 removes from_env: the caller passes in the home and the CLAUDE_CONFIG_DIR and CODEX_HOME overrides"
+    )]
     pub fn from_env() -> Self {
         let mut homes = env::home_dir()
             .filter(|p| p.is_absolute())

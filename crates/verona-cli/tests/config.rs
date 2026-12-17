@@ -1,5 +1,10 @@
 //! Layer precedence, value inspection and offline validation through the CLI (#193).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests run the verona binary as a child process, with the parent's PATH"
+)]
+
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
 use verona_model::id::{IdGen, SessionId, SystemIdGen};

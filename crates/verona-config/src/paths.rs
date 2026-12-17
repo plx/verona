@@ -136,6 +136,7 @@ impl StorageLayout {
     /// Returns [`PathsError::RelativeHome`] if `VERONA_HOME` is relative, and
     /// [`PathsError::NoHomeDir`] if it is unset and the home directory cannot
     /// be found.
+    #[expect(clippy::disallowed_methods, reason = "verona-config owns VERONA_HOME")]
     pub fn from_env() -> Result<Self, PathsError> {
         let verona_home = std::env::var_os(HOME_ENV);
         Self::resolve(verona_home.as_deref(), BaseDirs::native)
@@ -918,6 +919,10 @@ mod tests {
     /// Runs this test binary again with `VERONA_HOME` set, so that
     /// `from_env` reads a real environment without mutating this process's.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reruns itself with VERONA_HOME set in the child's environment"
+    )]
     fn from_env_reads_verona_home() {
         const CHILD: &str = "VERONA_PATHS_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() {

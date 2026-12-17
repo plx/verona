@@ -206,6 +206,13 @@ const MAX_LINK_HOPS: usize = 40;
 const POSIX_SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash"];
 
 /// The user's shell on this machine.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::disallowed_methods,
+        reason = "#752 has the caller pass in the user's shell"
+    )
+)]
 fn user_shell() -> Shell {
     #[cfg(windows)]
     {

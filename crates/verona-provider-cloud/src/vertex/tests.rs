@@ -283,6 +283,10 @@ fn credentials_file(origin: &str) -> String {
 // A fresh process isolates ADC discovery without modifying global environment
 // variables in the test runner. Both OAuth and the inference URL are loopback.
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reruns itself in a child process to isolate ADC discovery"
+)]
 async fn sdk_application_default_credentials() {
     const CHILD: &str = "VERONA_VERTEX_TEST_PORT";
     const FILE: &str = "GOOGLE_APPLICATION_CREDENTIALS";

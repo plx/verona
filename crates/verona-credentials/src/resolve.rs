@@ -156,6 +156,10 @@ pub trait EnvSource {
 pub struct ProcessEnv;
 
 impl EnvSource for ProcessEnv {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ProcessEnv is how verona-credentials reads the credential variables"
+    )]
     fn var(&self, name: &str) -> Option<String> {
         std::env::var(name).ok()
     }
@@ -589,7 +593,7 @@ fn non_blank(mut raw: String) -> Option<ApiKey> {
 /// Runs a helper and returns its standard output.
 #[expect(
     clippy::disallowed_methods,
-    reason = "#762 decides: the credential helper's deadline"
+    reason = "#762 decides: the credential helper's deadline. #751 spawns the helper through the shared process-tree primitive"
 )]
 fn run_helper(
     provider: &str,
@@ -676,6 +680,10 @@ fn run_helper(
 
 /// Kills the helper's whole process group, then the helper itself in case
 /// the group kill could not run, and reaps it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#751 kills the helper's process group without running kill"
+)]
 fn kill(child: &mut std::process::Child) {
     let _ = Command::new("kill")
         .args(["-s", "KILL", "--", &format!("-{}", child.id())])

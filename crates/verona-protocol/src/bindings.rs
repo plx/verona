@@ -132,6 +132,10 @@ impl TypeVisitor for Declarations {
 mod typescript;
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "VERONA_UPDATE_PROTOCOL_BINDINGS rewrites the checked-in bindings"
+)]
 fn checked_in_client_bindings_match_the_protocol() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("bindings");
     let generated = [
