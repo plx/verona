@@ -388,6 +388,11 @@ impl fmt::Display for Rule {
 #[serde(rename_all = "kebab-case")]
 pub enum Layer {
     /// Policy set by an administrator. The [`Ceiling`] belongs to this layer.
+    ///
+    /// The `verona` CLI has no managed settings source and never produces
+    /// this layer. Managed rules apply only when a host that embeds Verona
+    /// adds them to the [`RuleSet`] it passes through
+    /// `SchedulerConfig::rules`. Managed policy is tracked in #138.
     Managed,
     /// Rules given on the command line for one run.
     Flags,
@@ -446,6 +451,12 @@ impl fmt::Display for Layer {
 ///
 /// Only managed configuration should set the ceiling. Lower layers can
 /// still add deny and ask rules, because those only tighten.
+///
+/// The `verona` CLI has no managed settings source and never sets a
+/// ceiling. A ceiling applies only when a host that embeds Verona sets it
+/// with [`RuleSet::set_ceiling`] or [`RuleSet::with_ceiling`] and passes the
+/// rule set through `SchedulerConfig::rules`. Managed policy is tracked in
+/// #138.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct Ceiling {
     /// Treat [`verona_types::PermissionMode::Bypass`] as

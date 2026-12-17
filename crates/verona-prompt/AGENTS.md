@@ -15,6 +15,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   its own, with no connect timeout or user agent (#749).
 - A notice's file change is `verona_tools_fs::watch::FileChange`. Define
   no other; `notices::FileChange` is a deprecated alias.
+- A directory attachment marks each entry with
+  `verona_tools_fs::list::kind_suffix`, as the list tool does.
 
 ## Rules
 

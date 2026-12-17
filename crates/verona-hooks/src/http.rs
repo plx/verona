@@ -45,6 +45,10 @@ impl HttpHook {
     /// # Errors
     /// Rejects zero or unrepresentable timeouts, invalid URLs, URL
     /// credentials and fragments, and HTTP client configuration failures.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 decides: this only checks that the timeout fits in an Instant"
+    )]
     pub fn new(
         endpoint: &str,
         timeout: Duration,

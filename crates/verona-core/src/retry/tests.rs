@@ -107,6 +107,10 @@ fn attempts(session: &Session, invocation: InvocationId) -> Vec<TransportAttempt
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test checks that the server's retry delay really elapsed"
+)]
 async fn overload_then_success_reuses_exact_bytes_and_journals_the_server_delay() {
     let delay = Duration::from_millis(12);
     let mut h = harness(

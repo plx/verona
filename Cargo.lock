@@ -7456,6 +7456,7 @@ dependencies = [
  "tokio",
  "verona-model",
  "verona-provider",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7599,9 +7600,12 @@ dependencies = [
  "base64 0.23.1",
  "futures",
  "opentelemetry_sdk",
+ "proc-macro2",
  "proptest",
+ "quote",
  "serde",
  "serde_json",
+ "syn 3.0.10",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -7688,6 +7692,7 @@ dependencies = [
  "verona-provider",
  "verona-testkit",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7762,6 +7767,7 @@ dependencies = [
  "url",
  "verona-config",
  "verona-credentials",
+ "verona-exec",
  "verona-permissions",
  "verona-tools",
 ]
@@ -7788,6 +7794,7 @@ dependencies = [
  "verona-commands",
  "verona-config",
  "verona-credentials",
+ "verona-exec",
  "verona-roles",
  "verona-tools",
  "verona-tools-session",

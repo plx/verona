@@ -91,7 +91,7 @@ use crate::scheduler::{ScheduleError, SchedulerConfig};
 use crate::session::{EventDraft, Session, SessionError};
 use crate::stream::{self, InvocationEvents};
 use crate::structured::{OutputContract, OutputError};
-use verona_tools::validate::CompiledSchema;
+use verona_tools::validate::{CompiledSchema, SchemaCache};
 
 /// The frozen intent being sent, including the tool or compaction policy
 /// that owns any auxiliary response. A role alone cannot identify its audience.
@@ -503,6 +503,8 @@ pub struct AgentLoop {
     pub(crate) family: crate::budgets::family::Family,
     state: LoopState,
     output_schema: Option<CompiledSchema>,
+    /// Compiled tool input schemas for checking tool call arguments (#796).
+    pub(crate) argument_schemas: SchemaCache,
     cache_plan: Option<(
         verona_roles::prefs::ProviderId,
         verona_roles::prefs::ModelId,
@@ -657,6 +659,7 @@ impl AgentLoop {
             providers,
             state: LoopState::Idle,
             output_schema,
+            argument_schemas: SchemaCache::new(),
             cache_plan: None,
             events: InvocationEvents::new(),
             scheduler,
@@ -1708,7 +1711,7 @@ mod tests {
         fn journal_head(&self) -> Seq {
             self.env
                 .journal
-                .head(&self.agent.session().id().to_string())
+                .head(&self.agent.session().id())
                 .expect("head")
         }
 
@@ -2308,6 +2311,7 @@ mod tests {
     async fn session_usage_prices_recorded_responses_and_partial_failures_once() {
         use verona_catalog::snapshot::from_models_dev_value;
         use verona_provider::event::Usage;
+        use verona_types::Usd;
         let counts = Usage {
             input_tokens: Some(250_000),
             cache_read_tokens: Some(500_000),
@@ -2352,7 +2356,7 @@ mod tests {
             ("main", "scripted", "served")
         );
         assert_eq!(first.usage.output_tokens, Some(125_000));
-        assert_eq!(usage.total(&catalog).cost_usd, Some(3.5));
+        assert_eq!(usage.total(&catalog).cost_usd.map(Usd::get), Some(3.5));
         h.agent.submit(&Item::text(Role::User, "again")).unwrap();
         let LoopError::Invocation {
             invocation: failed, ..
@@ -2361,14 +2365,20 @@ mod tests {
             panic!("expected a recorded partial failure")
         };
         let usage = reader.usage().unwrap();
-        assert_eq!(usage.invocations[&failed].cost_usd(&catalog), Some(2.0));
-        assert_eq!(usage.total(&catalog).cost_usd, Some(5.5));
+        assert_eq!(
+            usage.invocations[&failed].cost_usd(&catalog).map(Usd::get),
+            Some(2.0)
+        );
+        assert_eq!(usage.total(&catalog).cost_usd.map(Usd::get), Some(5.5));
         h.agent.submit(&Item::text(Role::User, "one more")).unwrap();
         let c = h.agent.run().await.unwrap();
         let usage = reader.usage().unwrap();
         assert_eq!(usage.invocations[&c.invocations[0]].model, "unlisted");
         assert_eq!(
-            usage.for_invocations(&catalog, &a.invocations).cost_usd,
+            usage
+                .for_invocations(&catalog, &a.invocations)
+                .cost_usd
+                .map(Usd::get),
             Some(3.5)
         );
         assert_eq!(usage.by_role(&catalog)["main"].cost_usd, None);
