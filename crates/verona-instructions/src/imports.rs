@@ -127,6 +127,10 @@ struct Reader {
 }
 
 impl Reader {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#752 passes in the home that ~ expands to"
+    )]
     fn visit(
         &mut self,
         file: Candidate,

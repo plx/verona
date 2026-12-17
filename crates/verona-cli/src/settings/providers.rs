@@ -83,6 +83,10 @@ impl BuiltinProvider {
     }
 
     /// The API root from this provider's base-URL variable, if it is set.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#752 reads the base URLs from verona-config's environment snapshot"
+    )]
     fn base_url(self) -> Result<Option<String>> {
         let var = self.base_url_var();
         std::env::var_os(var)

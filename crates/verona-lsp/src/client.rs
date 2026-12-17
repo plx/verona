@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::io::BufReader;
 use tokio::sync::watch;
-use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
+use tokio_util::task::AbortOnDropHandle;
 use verona_exec::process::{ChildWrapper, CommandWrap};
 
 use crate::transport::{Connection, read_frame, write_frames};
@@ -77,7 +77,8 @@ pub struct Client {
     connection: Arc<Connection>,
     activity: watch::Sender<Activity>,
     child: Box<dyn ChildWrapper>,
-    tasks: [JoinHandle<()>; 2],
+    // Held so that dropping the client aborts the reader and writer.
+    _tasks: [AbortOnDropHandle<()>; 2],
     limit: Duration,
     capabilities: ServerCapabilities,
     documents: HashMap<Uri, String>,
@@ -141,7 +142,10 @@ impl Client {
             connection,
             activity,
             child,
-            tasks: [reader, writer],
+            _tasks: [
+                AbortOnDropHandle::new(reader),
+                AbortOnDropHandle::new(writer),
+            ],
             limit: options.timeout,
             capabilities: ServerCapabilities::default(),
             documents: HashMap::new(),
@@ -436,14 +440,6 @@ impl Client {
             return Err(Error::Protocol("language server exited unsuccessfully"));
         }
         Ok(())
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        for task in &self.tasks {
-            task.abort();
-        }
     }
 }
 
