@@ -431,11 +431,11 @@ mod tests {
         let dir = tempfile::tempdir()?;
         fs::write(
             dir.path().join("corpus"),
-            include_str!("../../../verona-testkit/tests/decision-evaluation/seed-v1.json"),
+            include_str!("../../verona-testkit/tests/decision-evaluation/seed-v1.json"),
         )?;
         fs::write(
             dir.path().join("plan"),
-            include_str!("../../../verona-testkit/tests/decision-evaluation/smoke-plan.json"),
+            include_str!("../../verona-testkit/tests/decision-evaluation/smoke-plan.json"),
         )?;
         let mut args = parse(&["--stop-unix", "1797072600"])?;
         args.corpus = dir.path().join("corpus");
