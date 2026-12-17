@@ -775,15 +775,19 @@ mod tests {
 
     #[test]
     fn only_transports_with_resolved_keys_enter_the_registry() {
-        use verona_credentials::resolve::CredentialsConfig;
+        use verona_credentials::resolve::{CredentialsConfig, default_env_vars};
         let mut providers = RoleProviders::new(Catalog::default());
         let adapter = scripted("keyed");
         let config = CredentialsConfig::default();
+        let [name] = default_env_vars("anthropic") else {
+            panic!("anthropic has one default key variable");
+        };
         let available = CredentialResolver::with_env(
             config.clone(),
-            BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), "test-only".to_owned())]),
+            BTreeMap::from([((*name).to_owned(), "test-only".to_owned())]),
+            None,
         );
-        let missing = CredentialResolver::with_env(config, BTreeMap::new());
+        let missing = CredentialResolver::with_env(config, BTreeMap::new(), None);
         assert!(
             providers
                 .register_api_key("anthropic", adapter.clone(), &available)

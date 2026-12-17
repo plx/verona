@@ -380,14 +380,19 @@ fn validation_warns_when_a_checkout_file_sets_a_host_only_section() {
 fn home_anchored_permission_validation_uses_the_headless_runtime_home() {
     let project = Project::new();
     project.write("home/config/config.toml", "[[permissions.rules]]\neffect='deny'\ntool={name='read'}\nargs=[{path={anchor='home',glob='private/**'}}]\n");
-    let missing = report(project.run(&["validate"]).env_remove("HOME"), 1);
-    assert_eq!(missing["valid"], false);
+    // A relative HOME gives no home directory, so the rule cannot be checked.
+    let relative = report(project.run(&["validate"]).env("HOME", "relative/home"), 1);
+    assert_eq!(relative["valid"], false);
     assert!(
-        missing["error"]
+        relative["error"]
             .as_str()
             .unwrap()
             .contains("home directory")
     );
+    // Without HOME, validation and runs both fall back to the account's home
+    // directory, as the storage roots do.
+    let unset = report(project.run(&["validate"]).env_remove("HOME"), 0);
+    assert_eq!(unset["valid"], true);
     let present = report(&mut project.run(&["validate"]), 0);
     assert_eq!(present["valid"], true);
 }

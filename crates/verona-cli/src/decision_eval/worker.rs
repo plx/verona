@@ -37,7 +37,7 @@ impl<'a> Worker<'a> {
         if !limits.live || limits.expired(clock.now()) || !needs_model || !log.fits(&limits) {
             return Ok(Self { snap: None, clock });
         }
-        let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv)
+        let key = CredentialResolver::with_env(CredentialsConfig::default(), ProcessEnv, None)
             .resolve("subq")
             .context("missing Snap credentials")?
             .key;
