@@ -65,6 +65,10 @@ async fn resource_server(issuer: &str) -> MockServer {
     server
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain blocking client reads the fixture server's metadata"
+)]
 fn advertised_target(base: &str) -> Target {
     let metadata: serde_json::Value =
         reqwest::blocking::get(format!("{base}/.well-known/oauth-protected-resource"))
@@ -78,6 +82,10 @@ fn advertised_target(base: &str) -> Target {
     .unwrap()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain blocking client plays the browser"
+)]
 fn callback(url: &Url, expected_client: &str, issuer: Option<&str>) -> thread::JoinHandle<u16> {
     let args = form(url.query().unwrap().as_bytes());
     assert_eq!(args["client_id"], expected_client);
@@ -97,6 +105,10 @@ fn callback(url: &Url, expected_client: &str, issuer: Option<&str>) -> thread::J
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain blocking client calls the fixture resource with the stored token"
+)]
 async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
     let web = MockServer::start().await;
     Mock::given(method("POST"))
@@ -140,9 +152,10 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
         let alias = advertised_target(&servers[1]);
         let other_resource = Target::new(&server.issuer, "https://service.example/other").unwrap();
         let other_issuer = Target::new(&format!("{}/", server.issuer), AUDIENCE).unwrap();
+        let active = || true;
         let mut browser = None;
         store
-            .sign_in(&original, &server, &client, &[], |url| {
+            .sign_in_while(&original, &server, &client, &[], active, |url| {
                 browser = Some(callback(url, DOCUMENT, Some(&server.issuer)));
                 Ok(())
             })
@@ -185,7 +198,7 @@ async fn server_aliases_share_only_the_same_issuer_and_resource_grant() {
         assert!(reopened.access_token(&other_resource).unwrap().is_none());
         assert_eq!(OAuthAccount::names(&native).unwrap(), []);
         assert!(matches!(
-            store.sign_in(&other_issuer, &server, &client, &[], |_| panic!(
+            store.sign_in_while(&other_issuer, &server, &client, &[], active, |_| panic!(
                 "wrong issuer"
             )),
             Err(McpError::Issuer)
@@ -278,11 +291,12 @@ async fn issuer_mismatch_or_missing_required_issuer_prevents_code_exchange() {
     let metadata = metadata(&web.uri(), true);
     tokio::task::spawn_blocking(move || {
         let target = Target::new(&metadata.issuer, AUDIENCE).unwrap();
+        let active = || true;
         for (value, required) in [(Some("https://other.example"), false), (None, true)] {
             let mut server = metadata.clone();
             server.authorization_response_iss_parameter_supported = required;
             let mut browser = None;
-            let result = store.sign_in(&target, &server, &client, &[], |url| {
+            let result = store.sign_in_while(&target, &server, &client, &[], active, |url| {
                 browser = Some(callback(url, DOCUMENT, value));
                 Ok(())
             });

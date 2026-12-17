@@ -162,28 +162,15 @@ impl TokenStore {
         Ok(self.account(target).remove()?)
     }
 
-    /// Obtains the client identifier and signs in to this resource with browser PKCE.
-    /// A present callback issuer is checked before exchanging the authorization code.
-    /// The host presents the browser URL on a blocking worker as for ordinary OAuth.
+    /// Obtains the client identifier and signs in to this resource with browser PKCE
+    /// while a host request remains active. A present callback issuer is checked before
+    /// exchanging the authorization code. The host presents the browser URL on a
+    /// blocking worker as for ordinary OAuth. Cancelling the request stops the loopback
+    /// listener and prevents a later callback from replacing the stored grant.
     ///
     /// # Errors
-    /// Reports issuer mismatches, registration, authorization or native storage failures.
-    pub fn sign_in(
-        &self,
-        target: &Target,
-        server: &ServerMetadata,
-        metadata: &ClientMetadata,
-        scopes: &[String],
-        present: impl FnOnce(&Url) -> Result<(), OAuthError>,
-    ) -> Result<(), McpError> {
-        self.sign_in_while(target, server, metadata, scopes, || true, present)
-    }
-
-    /// Signs in while a host request remains active. Cancelling the request stops the
-    /// loopback listener and prevents a later callback from replacing the stored grant.
-    ///
-    /// # Errors
-    /// Returns a cancellation, authorization or storage error.
+    /// Reports cancellation, issuer mismatches, registration, authorization or native
+    /// storage failures.
     pub fn sign_in_while(
         &self,
         target: &Target,

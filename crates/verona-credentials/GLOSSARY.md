@@ -17,8 +17,8 @@ are in the [root glossary](../../GLOSSARY.md).
 - **Credentials section**: `CredentialsConfig`, the `[credentials]` table, one
   `ProviderCredentials` (`env`, `file`, `helper`, `helper_timeout_secs`) per
   registration key. `DEFAULT_ENV_VARS` holds the default variable names, such
-  as `GEMINI_API_KEY` for `google`. The CLI reads the section but it is not
-  registered; #732 registers it.
+  as `GEMINI_API_KEY` for `google`. It is a registered section, which the CLI
+  reads from host settings with `Config::get_section`.
 - **Helper**: a program whose standard output is the key, run without a shell,
   in its own process group, and killed at its timeout (`run_helper`). #751
   runs it on the process-tree primitive it shares with `verona-exec`.

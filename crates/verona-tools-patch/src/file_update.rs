@@ -4,7 +4,7 @@ use crate::parser::UpdateFileChunk;
 use crate::seek_sequence;
 use crate::text_file::{Replacement, SourceFile};
 
-/// Apply parsed update chunks to already verified UTF-8 contents.
+/// Apply parsed update chunks to a file's decoded text.
 pub(crate) fn updated_text(
     path: &str,
     contents: &str,
@@ -23,7 +23,7 @@ fn compute_replacements(
     original_lines: &[String],
     path: &str,
     chunks: &[UpdateFileChunk],
-) -> std::result::Result<Vec<Replacement>, String> {
+) -> Result<Vec<Replacement>, String> {
     let mut replacements: Vec<Replacement> = Vec::new();
     let mut line_index: usize = 0;
 
