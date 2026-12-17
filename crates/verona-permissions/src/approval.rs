@@ -108,7 +108,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use verona_config::{layer::KeyPath, load::Config};
+use verona_config::{load::Config, schema::PERMISSIONS};
 
 use crate::matcher::{Decision, Matcher, Reason, ToolInfo};
 use crate::rule::{
@@ -387,7 +387,7 @@ impl ApprovalConfig {
     /// Returns [`ApprovalConfigError::Timeout`] unless [`TIMEOUT_KEY`] is a
     /// whole number from 1 through [`MAX_TIMEOUT_MS`].
     pub fn from_config(config: &Config) -> Result<Self, ApprovalConfigError> {
-        let Some(value) = config.get(&KeyPath::new(["permissions", TIMEOUT_KEY])) else {
+        let Some(value) = config.get(&PERMISSIONS.key([TIMEOUT_KEY])) else {
             return Ok(Self::default());
         };
         value
