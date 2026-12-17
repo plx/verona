@@ -6,8 +6,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 - Owns the journal, the object store, projections, the catalog, archive
   search, bundles, and the names inside a project directory
-  (`ProjectStore`, `crates/verona-store/src/layout.rs`). Today
-  `crates/verona-config/src/paths.rs` names those files again (#753).
+  (`ProjectStore`, `crates/verona-store/src/layout.rs`). Create owner-only
+  directories with `verona_config::paths::create_private_dir`; never copy
+  it.
 
 ## Rules
 
