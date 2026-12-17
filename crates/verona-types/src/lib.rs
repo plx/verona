@@ -58,15 +58,26 @@
 //! for secrets: both derive `Debug`, and both display the value. The
 //! workspace's secret type arrives with #755.
 //!
-//! # Types
+//! # Money
 //!
-//! - [`LineNumber`], a line number that counts from 1, and [`LineRange`], an
-//!   inclusive range of them that never ends before it starts. Both are
-//!   numeric: a line number serializes as a plain integer, and a range as
-//!   `start` and `end`. A count of lines or of results to skip is not a line
-//!   number and stays an integer.
+//! [`Usd`] is an amount of US dollars and [`UsdPerMTok`] a price in US
+//! dollars per million tokens. Each holds an `f64` that is finite and not
+//! negative, checked wherever one is built or read, and serializes as the
+//! bare number. [`MicroUsd`] is a whole number of millionths of a US dollar,
+//! the unit budgets count in. [`UsdPerMTok::cost`] prices a token count and
+//! [`Usd::floor_micro_usd`] rounds an amount down to [`MicroUsd`].
+//!
+//! # Line numbers
+//!
+//! [`LineNumber`] is a line number that counts from 1, and [`LineRange`] an
+//! inclusive range of them that never ends before it starts. Both are
+//! numeric: a line number serializes as a plain integer, and a range as
+//! `start` and `end`. A count of lines or of results to skip is not a line
+//! number and stays an integer.
 
 mod line;
+mod money;
 mod newtype;
 
 pub use line::{LineNumber, LineRange, ReversedLineRange, ZeroLineNumber};
+pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};

@@ -2,10 +2,10 @@
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use verona_content::block::{ContentBlock, DocumentBlock, ImageBlock, MediaSource};
-use verona_exec::env::{DirectoryPage, FileKind};
+use verona_exec::env::DirectoryPage;
 use verona_tools_fs::{
     detect::{self, BinaryCategory, Classification},
-    text,
+    list, text,
 };
 
 use super::{AttachmentError, AttachmentLimits, Mention};
@@ -36,12 +36,11 @@ pub(super) fn directory(
             .name
             .to_str()
             .ok_or_else(|| AttachmentError::Path(entry.path.clone()))?;
-        let marker = match entry.kind {
-            FileKind::Dir => "/",
-            FileKind::Symlink => "@",
-            _ => "",
-        };
-        let line = format!("{}{marker}\n", serde_json::Value::String(name.into()));
+        let line = format!(
+            "{}{}\n",
+            serde_json::Value::String(name.into()),
+            list::kind_suffix(entry.kind)
+        );
         if line.len() > limits.text_bytes.saturating_sub(lines.len()) {
             break;
         }

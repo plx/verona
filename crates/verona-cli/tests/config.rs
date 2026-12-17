@@ -144,6 +144,51 @@ fn explain_a_key_or_subtree_across_files_env_and_flags() {
 }
 
 #[test]
+fn overrides_and_explain_accept_quoted_key_segments() {
+    let p = Project::new();
+    p.write(
+        "work/.verona/config.toml",
+        "[roles.\"my role\"]\nmodel = \"file\"\n",
+    );
+    let key = r#"roles."my role".model"#;
+    let data = report(
+        &mut p.run(&["explain", key, "-c", r#"roles."my role".model=x"#]),
+        0,
+    );
+    assert_eq!(data["key"], key);
+    let leaves = data["values"].as_array().unwrap();
+    assert_eq!(leaves.len(), 1);
+    assert_eq!(leaves[0]["key"], key);
+    assert_eq!(leaves[0]["value"], "x");
+    assert_eq!(leaves[0]["effective"]["layer"], "flags");
+    assert_eq!(leaves[0]["overridden"][0]["layer"], "project");
+    assert_eq!(leaves[0]["overridden"][0]["line"], 2);
+
+    // A diagnostic names the override with the key as the user wrote it,
+    // trimmed, rather than as the key path displays it.
+    p.write(
+        "work/.verona/config.toml",
+        "[roles.\"my role\"]\ndescription = \"d\"\n",
+    );
+    let flag = "providers.anthropic.roles.'my role'.effort=extreme";
+    let spaced = flag.replace("'.effort=", "'.effort =");
+    let invalid = report(&mut p.run(&["validate", "-c", &format!(" {spaced}")]), 1);
+    let error = invalid["error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!("command-line override `{flag}`")),
+        "{error}"
+    );
+
+    for args in [&["explain", "a b"][..], &["explain", "a..b"]] {
+        let out = p.run(args).output().expect("execute CLI");
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        assert_eq!(out.stdout, b"", "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(stderr.contains("invalid key `"), "{args:?} {stderr}");
+    }
+}
+
+#[test]
 fn merged_toml_and_json_preserve_arrays_dates_special_floats_and_empty_tables() {
     let p = Project::new();
     p.write(
@@ -202,6 +247,34 @@ fn offline_validation_reports_warnings_and_rejects_runtime_configuration_errors(
             .unwrap()
             .contains("config.toml:1:")
     );
+}
+
+#[test]
+fn host_only_sections_validate_without_unknown_key_warnings() {
+    const HOST: &str = "home/config/config.toml";
+    let p = Project::new();
+    let sections =
+        "[sandbox]\nenabled = false\n\n[credentials.anthropic]\nenv = ['WORK_ANTHROPIC_KEY']\n";
+    p.write(HOST, sections);
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["warnings"], json!([]));
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert!(!text.contains("Warning"), "{text}");
+
+    // A misspelled section still warns, in both formats.
+    p.write(HOST, &format!("{sections}\n[sandboxx]\nenabled = true\n"));
+    let warnings = report(&mut p.run(&["validate"]), 0)["warnings"].clone();
+    let warnings = warnings.as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .expect("text")
+            .ends_with("unknown configuration key `sandboxx`"),
+        "{warnings:?}"
+    );
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert_eq!(text.matches("Warning:").count(), 1, "{text}");
+    assert!(text.contains("`sandboxx`"), "{text}");
 }
 
 #[test]
@@ -394,4 +467,64 @@ fn validate_claude_rule_lists_in_their_source_layer() {
     ] {
         assert!(error.contains(expected), "{error}");
     }
+}
+
+// The CLI accepts these handlers but cannot end a session to run them (#795).
+#[test]
+fn validation_warns_about_session_end_hooks_the_cli_never_runs() {
+    let p = Project::new();
+    let handler = |name: &str, point: &str| {
+        format!(
+            "[[hooks.handlers]]\nname='{name}'\npoint='{point}'\ntype='command'\n\
+             command='/bin/true'\ntimeout_secs=5\n"
+        )
+    };
+    p.write(
+        "home/config/config.toml",
+        &handler("prompt-log", "user_message"),
+    );
+    assert_eq!(report(&mut p.run(&["validate"]), 0)["warnings"], json!([]));
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert!(!text.contains("Warning"), "{text}");
+
+    p.write(
+        "home/config/config.toml",
+        &format!(
+            "{}{}",
+            handler("prompt-log", "user_message"),
+            handler("cleanup", "session_end")
+        ),
+    );
+    let result = report(&mut p.run(&["validate"]), 0);
+    assert_eq!(result["valid"], true);
+    let warnings = result["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = warnings[0].as_str().expect("warning text");
+    for expected in ["session_end", "`cleanup`", "verona CLI", "issues/399"] {
+        assert!(warning.contains(expected), "{warning}");
+    }
+    assert!(!warning.contains("prompt-log"), "{warning}");
+    let text = output(&mut p.run(&["validate"]), 0);
+    assert!(text.contains(&format!("Warning: {warning}\n")), "{text}");
+    assert!(text.ends_with("Configuration is valid.\n"), "{text}");
+
+    p.write("home/config/config.toml", "");
+    fs::create_dir_all(p.0.join(".claude")).expect("create Claude home");
+    let claude = json!({"hooks":{
+        "SessionEnd":[{"hooks":[{"type":"command","command":"echo done"}]}],
+        "Stop":[{"hooks":[{"type":"command","command":"echo stopped"}]}]
+    }});
+    p.write(".claude/settings.json", &claude.to_string());
+    let warnings = report(&mut p.run(&["validate"]), 0)["warnings"].clone();
+    assert_eq!(warnings.as_array().map(Vec::len), Some(1), "{warnings}");
+    let warning = warnings[0].as_str().expect("warning text");
+    assert!(warning.contains("session_end"), "{warning}");
+    assert!(
+        warning.contains("`claude.user.SessionEnd.0.0`"),
+        "{warning}"
+    );
+    assert!(
+        !warning.contains("Stop") && !warning.contains("echo"),
+        "{warning}"
+    );
 }

@@ -1,6 +1,56 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-dbg-in-tests = true
+# Tests may print; print_stdout and print_stderr cover the rest.
+allow-print-in-tests = true
 # Product names that rustdoc prose uses without backticks. `..` keeps the
 # default list.
 doc-valid-idents = ["OpenAI", "OpenRouter", ".."]
+
+# Banned calls (#725). Each entry below fires clippy::disallowed_methods,
+# which `-D warnings` makes fatal. Clippy matches the resolved definition, not
+# the name, so a workspace type's own `Command::new`, or
+# `tokio::time::Instant::now`, does not fire.
+#
+# Exceptions. A call that is allowed to stay carries
+#   #[expect(clippy::disallowed_methods, reason = "...")]
+# on the smallest item that contains it. The reason says why the call stays,
+# or names the issue that removes it. Use expect, never allow: once the call
+# is gone, the unfulfilled expectation fails the build. Never put the
+# exception on a whole crate of product code, and never give a crate its own
+# clippy.toml: Clippy reads the first clippy.toml it finds walking up from the
+# crate and does not merge files, so a crate-level file silently drops every
+# ban here. Clippy cannot exempt tests from this lint either, so a unit-test
+# module or test function with hits takes its own expect, and an
+# integration-test crate with hits takes one at its root.
+#
+# No entry sets `replacement`. Clippy offers a replacement as a
+# machine-applicable fix, so `cargo clippy --fix` (`just clippy-fix` and the
+# hk fix step) would rewrite the call even where the replacement is not a
+# drop-in, such as std's Instant in a test that must measure real time.
+#
+# A path that stops resolving, after a rename say, only makes Clippy warn
+# "`<path>` does not refer to a reachable function", and `-D warnings` does
+# not make that fatal. `just clippy`, the CI Clippy job and the hk clippy step
+# fail on the message instead, so a ban cannot lapse silently. Set
+# `allow-invalid = true` only on an entry for a workspace item that exists
+# under cfg(test) alone, which the other builds cannot resolve.
+disallowed-methods = [
+    # Clocks. Wall-clock reads go through the injected clock (#762) so tests
+    # and replay can fix the time. Elapsed time is measured with
+    # tokio::time::Instant, which follows tokio's paused test clock.
+    { path = "std::time::SystemTime::now", reason = "read the wall clock through the injected clock (#762), which tests can fix" },
+    { path = "std::time::SystemTime::elapsed", reason = "reads the wall clock: compare with a time from the injected clock (#762)" },
+    { path = "std::time::Instant::now", reason = "use tokio::time::Instant, which follows tokio's paused test clock, or the injected clock (#762)" },
+
+    # HTTP clients. HttpClient applies the connect timeout, user agent and
+    # proxy settings that a bare reqwest client lacks.
+    { path = "reqwest::Client::new", reason = "build HTTP clients through verona_provider::http::HttpClient" },
+    { path = "reqwest::Client::builder", reason = "build HTTP clients through verona_provider::http::HttpClient" },
+    { path = "reqwest::ClientBuilder::new", reason = "build HTTP clients through verona_provider::http::HttpClient" },
+    { path = "reqwest::get", reason = "build HTTP clients through verona_provider::http::HttpClient" },
+    { path = "reqwest::blocking::Client::new", reason = "build HTTP clients through verona_provider::http::HttpClient" },
+    { path = "reqwest::blocking::Client::builder", reason = "build HTTP clients through verona_provider::http::HttpClient" },
+    { path = "reqwest::blocking::ClientBuilder::new", reason = "build HTTP clients through verona_provider::http::HttpClient" },
+    { path = "reqwest::blocking::get", reason = "build HTTP clients through verona_provider::http::HttpClient" },
+]

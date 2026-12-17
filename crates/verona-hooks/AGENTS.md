@@ -30,8 +30,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `&'static str` (#790), and `load` drops the section error's key, file and
   line (#791).
 - Every point and stop reason in `README.md` comes from a production path.
-  Today the CLI never fires `session_end` (#795), and a stop sequence
-  reaches stop hooks as `Stop::Provider` (#754).
+  Today only a library host fires `session_end`, as `README.md` says: the
+  CLI cannot end a session (#399).
 
 ## Types
 
