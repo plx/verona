@@ -160,7 +160,7 @@ impl<'a> RevisionDiff<'a> {
         session: SessionId,
         before: &'a SessionState,
         after: &'a SessionState,
-        methods: &BTreeMap<EntryId, verona_model::rebuild::Method>,
+        methods: &BTreeMap<EntryId, Method>,
     ) -> Result<Self> {
         let old = before
             .context
