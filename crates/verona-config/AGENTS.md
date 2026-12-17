@@ -12,8 +12,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   cleared (checkpoint Git, exec login capture). `verona-instructions`
   takes its values from its caller. Today four crates resolve the home four
   ways, and no snapshot exists yet (#752).
-- `verona-store` owns the names inside a project directory. Today
-  `crates/verona-config/src/paths.rs` also defines them (#753).
+- `verona-store` owns the names inside a project directory
+  (`crates/verona-store/src/layout.rs`); name none of them here.
 
 ## Rules
 

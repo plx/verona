@@ -1,11 +1,9 @@
 //! Approval evidence across command and model scope boundaries (#644).
 
 use super::*;
-use crate::session::EventDraft;
 use verona_commands::command::Command;
 use verona_decision::eval::{EvidenceKind, Input, Route, Source};
 use verona_model::control::{ApprovalMode, ControlChange, DecisionKind};
-use verona_model::refs::ActorRef;
 
 fn command(script: Script, goal: &str) -> AgentLoop {
     let (mut session, setup) = loop_fixture(

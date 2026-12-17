@@ -2,7 +2,7 @@
 
 use super::local::LocalServer;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Value, error::Category, json};
 use verona_content::block::{ContentBlock, ToolCallBlock};
 use verona_provider::{
     error::{ErrorDetail, EventSequenceError, ProviderError},
@@ -16,7 +16,6 @@ struct Chunk {
     model: Option<String>,
     choices: Vec<Choice>,
     usage: Option<Counts>,
-    error: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -117,6 +116,25 @@ impl Decoder {
         ProviderError::Server(ErrorDetail {
             request_id: self.request_id.clone(),
             ..ErrorDetail::new(reason)
+        })
+    }
+
+    // A data error's text can quote values from the chunk, which can echo
+    // private input. Keep only the error's category and position.
+    fn unparsed(&self, error: &serde_json::Error) -> ProviderError {
+        let category = match error.classify() {
+            Category::Io => "I/O",
+            Category::Syntax => "syntax",
+            Category::Data => "data",
+            Category::Eof => "EOF",
+        };
+        ProviderError::Server(ErrorDetail {
+            request_id: self.request_id.clone(),
+            ..ErrorDetail::new(format!(
+                "invalid Chat Completions chunk: {category} error at line {} column {}",
+                error.line(),
+                error.column()
+            ))
         })
     }
 
@@ -316,11 +334,32 @@ impl SseDecoder for Decoder {
             self.done = true;
             return Ok(vec![Event::Stop { reason }]);
         }
-        let chunk: Chunk = serde_json::from_str(&frame.data)
-            .map_err(|_| self.invalid("invalid Chat Completions chunk"))?;
-        if chunk.error.is_some() || frame.event == "error" {
-            return Err(self.invalid("Chat Completions stream failed"));
+        // An error frame need not have the shape of a chunk, so look for an
+        // error before reading one. `"error": null` is not an error.
+        let value = serde_json::from_str::<Value>(&frame.data);
+        let error = value
+            .as_ref()
+            .ok()
+            .and_then(|value| value.get("error"))
+            .filter(|error| !error.is_null());
+        if error.is_some() || frame.event == "error" {
+            // Without an `error` member, an `error` event's whole payload is
+            // the error. One that is not JSON has nothing to classify.
+            let payload = error.or(value.as_ref().ok()).unwrap_or(&Value::Null);
+            return Err(super::classify(
+                payload,
+                None,
+                self.request_id.clone(),
+                None,
+            ));
         }
+        let value = value.map_err(|error| self.unparsed(&error))?;
+        let chunk: Chunk = serde_json::from_value(value).map_err(|error| {
+            // A `Value` has no positions. Read the text again to locate the
+            // failure.
+            let located = serde_json::from_str::<Chunk>(&frame.data).err();
+            self.unparsed(located.as_ref().unwrap_or(&error))
+        })?;
         let mut events = vec![];
         if !self.started {
             self.started = true;

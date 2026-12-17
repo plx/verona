@@ -516,7 +516,7 @@ impl ProtocolRules for ScopeCutRules<'_> {
             drop(prefix);
             let ack = entries
                 .get(i + 1)
-                .filter(|e| verona_model::cut::protocol_group(e) == Some(group));
+                .filter(|e| protocol_group(e) == Some(group));
             let answered = if let Some(ack) = ack {
                 self.materialized(&[ack])?
                     .items

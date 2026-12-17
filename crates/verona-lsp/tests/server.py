@@ -41,6 +41,9 @@ while (msg := receive()) is not None:
         send(id="settings", method="workspace/configuration", params={"items": [{"section": "editor.theme"}, {"section": "missing"}]})
         send(id="folders", method="workspace/workspaceFolders")
         send(id="unknown", method="verona/unknown", params={})
+    elif "--never-publish" in sys.argv and method in ("textDocument/didOpen", "textDocument/didChange"):
+        # Accept the document without ever publishing its diagnostics.
+        notifications.append([method, params])
     elif "--edit-diagnostics" in sys.argv and method in ("textDocument/didOpen", "textDocument/didChange"):
         doc = params["textDocument"]
         text = doc.get("text") if method.endswith("didOpen") else params["contentChanges"][-1]["text"]
