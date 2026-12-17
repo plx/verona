@@ -293,7 +293,7 @@ async fn inspects_exact_request_revisions_and_closed_nested_attempt() {
     finish(&mut session, inner);
     let head = session.head();
     // Reading objects must work without (re)initializing a writable store.
-    let tmp = store.objects().root().join("tmp");
+    let tmp = verona_store::layout::objects_staging_dir(store.dir());
     fs::remove_dir(&tmp).expect("empty writer temp directory");
 
     let input = fixture.json(&["invocation", &invocation]);

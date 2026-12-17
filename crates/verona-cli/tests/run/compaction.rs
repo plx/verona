@@ -1,6 +1,6 @@
 //! Context pressure in a real headless session with deterministic local role responses.
 use super::*;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -344,7 +344,7 @@ async fn assert_history(f: &Fixture, url: &str, id: SessionId) {
     assert_eq!(replaced["after"], json!([summary.entry]));
 }
 
-fn assert_invocations(store: &ProjectStore, events: &[verona_model::event::RawEvent]) {
+fn assert_invocations(store: &ProjectStore, events: &[RawEvent]) {
     let roles: Vec<_> = events
         .iter()
         .filter(|e| e.kind.as_str() == "invocation.prepared")

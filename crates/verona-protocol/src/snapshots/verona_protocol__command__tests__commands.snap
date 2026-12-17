@@ -52,6 +52,10 @@ expression: samples()
         {
           "kind": "attachment",
           "reference": "image.png"
+        },
+        {
+          "kind": "attachment_path",
+          "path": "/work/notes#L12"
         }
       ]
     }

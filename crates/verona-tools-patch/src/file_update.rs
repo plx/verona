@@ -23,7 +23,7 @@ fn compute_replacements(
     original_lines: &[String],
     path: &str,
     chunks: &[UpdateFileChunk],
-) -> std::result::Result<Vec<Replacement>, String> {
+) -> Result<Vec<Replacement>, String> {
     let mut replacements: Vec<Replacement> = Vec::new();
     let mut line_index: usize = 0;
 

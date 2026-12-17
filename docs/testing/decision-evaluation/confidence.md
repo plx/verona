@@ -73,7 +73,7 @@ why those cutoffs often flagged the same answers.
 This is an observation about the stored `subq-snap-1.3` replies.
 The API reference does not specify the expression as a guarantee.
 Another provider or revision could give different results. The
-[policy](../../../crates/verona-decision/src/eval/policy/mod.rs)
+[policy](../../../crates/verona-decision/src/eval/policy.rs)
 still compares the two values separately. This diagnostic changes no
 threshold or approval rule and supplies no evidence about real-world
 error rates.

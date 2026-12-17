@@ -488,6 +488,24 @@ expression: command_schema()
           "type": "object"
         },
         {
+          "description": "A file or directory named by a literal path. It resolves in the session\nenvironment like a plain path mention in an `attachment` reference, but\nis never read as mention syntax, so `#L12`, a leading `@` and `://` are\npart of the name.",
+          "properties": {
+            "kind": {
+              "const": "attachment_path",
+              "type": "string"
+            },
+            "path": {
+              "description": "The path, for example `/work/notes#L12`. A relative path is\nresolved against the environment's primary root, normally the\nproject directory.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
           "description": "An image.",
           "properties": {
             "data": {

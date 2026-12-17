@@ -1,0 +1,47 @@
+# Glossary: verona-checkpoint
+
+Shared terms and the Types table are in the
+[root glossary](../../GLOSSARY.md); this file adds this crate's words.
+
+## Terms
+
+- **File checkpoint and snapshot**: a capture of workspace files, not a
+  context checkpoint (see
+  [Checkpoint](../../GLOSSARY.md#other-words-with-more-than-one-meaning)).
+  `CheckpointStore::snapshot` returns a `Snapshot`, the reference to keep
+  whole: `tree`, `skipped` and `exclusions`
+  (`crates/verona-checkpoint/src/snapshot.rs`). Capturing, comparing and
+  restoring are separate calls, and nothing restores files implicitly.
+- **Checkpoint database**: `file-checkpoints.git`, a private Git object
+  database in the project data directory, outside the workspace
+  (`GitCheckpoints::open`, `crates/verona-checkpoint/src/snapshot.rs`). A
+  capture uses a temporary index and leaves the working repository's index,
+  objects, commits and branches alone.
+- **Tree**: `Snapshot.tree`, the full Git object id of a tree in the
+  checkpoint database, held as a `String`. `WorkspaceRef.reference`
+  (`crates/verona-model/src/workspace.rs`) carries it, with `kind` set to
+  `git_tree`. #783 adds a Git object id type.
+- **Covered, skipped and excluded**: a covered file is in the tree. A
+  skipped file is untracked and larger than the untracked limit,
+  `DEFAULT_UNTRACKED_LIMIT` (10,000,000 bytes); `skipped` lists its
+  workspace-relative path. An excluded file matched `.veronaignore` at the
+  workspace root, or Git's ignore rules without a `.worktreeinclude` match
+  (`GitCheckpoints::select`,
+  `crates/verona-checkpoint/src/snapshot/select.rs`); the private blob that
+  `exclusions` names lists it. A restore leaves skipped and excluded files
+  alone.
+- **Workspace evidence**: `Evidence`
+  (`crates/verona-checkpoint/src/journal.rs`) implements the model's
+  `Workspace` trait: it takes a snapshot, stores the `Snapshot` as a JSON
+  descriptor object, and returns a `WorkspaceRef`. Its `capture` returns
+  `None` on any failure, and a skipped path that is not UTF-8 makes every
+  capture fail (#737).
+- **Session worktree**: a detached Git worktree for one session, at
+  `session-worktrees/<session_id>` in the project data directory
+  (`worktree::create_session`, `crates/verona-checkpoint/src/worktree.rs`).
+  Its absolute path is journaled as the session's working directory.
+- **Git summary**: `GitSummary` (`crates/verona-checkpoint/src/git.rs`), the
+  branch, commit and change counts of one checkout. `inspect` fails both
+  outside a working tree and when Git metadata cannot be read, and the CLI
+  treats any failure as no repository (`git_state`,
+  `crates/verona-cli/src/run/setup.rs`); #740 tells them apart.
