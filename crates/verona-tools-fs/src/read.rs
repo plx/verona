@@ -196,7 +196,7 @@ fn describe(limits: &ReadLimits, ignore: &IgnoreOptions) -> String {
         max_line_chars = limits.max_line_chars,
     );
     if let Some(note) = ignore.agent_ignore_note("read") {
-        write!(description, "\n- {note}").ok();
+        let _ = write!(description, "\n- {note}");
     }
     description
 }
@@ -1517,7 +1517,7 @@ mod tests {
 
         // View image takes the same path.
         fx.dir.write("secrets/shot.png", b"\x89PNG\r\n\x1a\n");
-        let view = crate::image::ViewImageTool::new(Arc::clone(fx.tool.tracker()));
+        let view = image::ViewImageTool::new(Arc::clone(fx.tool.tracker()));
         let error = view
             .call(&fx.ctx, json!({"path": "secrets/shot.png"}))
             .await
