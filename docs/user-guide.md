@@ -975,10 +975,11 @@ The same metadata appears in text logs. These events exclude prompts,
 model responses, arguments, results and raw errors. Resuming a session
 logs new work only. Local logs work without a collector.
 
-Library hosts can install a scoped tracing subscriber around
-`Engine::open`. That writer keeps its subscriber when work moves to a
-different thread. Sessions opened outside the scope use their own
-thread's subscriber, if any.
+Library hosts can install a scoped tracing subscriber while they await
+`Engine::open`, for example with `tracing::instrument::WithSubscriber`.
+The open and that session's writer keep the subscriber when their work
+moves to a different thread. Sessions opened outside the scope
+use their own thread's subscriber, if any.
 
 ## Export session traces
 

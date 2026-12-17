@@ -1,4 +1,4 @@
-//! Project engine, session command dispatch and the active writer (#116, #631, #693).
+//! Project engine, session command dispatch and the active writer (#116, #631, #693, #793).
 
 mod child_tools;
 mod children;
@@ -208,6 +208,7 @@ impl EngineBuilder {
         Engine {
             builder: Arc::new(self),
             sessions: Arc::default(),
+            opening: Arc::default(),
             stopping: Arc::default(),
         }
     }
@@ -218,7 +219,11 @@ impl EngineBuilder {
 #[derive(Debug, Clone)]
 pub struct Engine {
     builder: Arc<EngineBuilder>,
+    // Held only briefly, also by async callers.
     sessions: Arc<Mutex<BTreeMap<SessionId, Weak<Active>>>>,
+    // Runs opens one at a time. Their blocking part holds it on a blocking
+    // thread, so a caller waiting for it does not hold a runtime worker.
+    opening: Arc<tokio::sync::Mutex<()>>,
     stopping: Arc<AtomicBool>,
 }
 
@@ -226,6 +231,14 @@ impl Engine {
     /// Creates or resumes a session, returning a handle to its single writer.
     /// A repeated start command returns its original session, even after the
     /// engine is restarted. Use `SessionHandle::submit` for other commands.
+    ///
+    /// The open waits for other processes that are starting a session in
+    /// this project, searches the journals for a repeated start, and replays
+    /// and recovers the session. That work runs on a blocking thread, under
+    /// the caller's tracing subscriber and span, so a slow open does not hold
+    /// a runtime worker. Opens on one engine run one at a time. If the
+    /// caller stops waiting, the open still finishes, and a retried command
+    /// finds its session.
     ///
     /// # Errors
     ///
@@ -236,9 +249,47 @@ impl Engine {
         clippy::same_name_method,
         reason = "the in-process API; the WireEngine impl in engine/wire.rs forwards to it"
     )]
-    pub fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
-        self.open_inner(&command, None)
-            .map_err(|error| Rejection::new(command.id, command.command.session(), error))
+    pub async fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
+        self.open_with(command, None).await
+    }
+
+    async fn open_with(
+        &self,
+        command: ClientCommand,
+        client: Option<LoopSetup>,
+    ) -> Result<SessionHandle, Rejection> {
+        let (id, session) = (command.id.clone(), command.command.session());
+        self.offload(move |engine| engine.open_inner(&command, client))
+            .await
+            .map_err(|error| Rejection::new(id, session, error))
+    }
+
+    /// Runs the blocking part of an open on a blocking thread. It holds the
+    /// open gate until it ends, even if the caller stops waiting.
+    async fn offload<T: Send + 'static>(
+        &self,
+        open: impl FnOnce(&Self) -> Result<T, ErrorInfo> + Send + 'static,
+    ) -> Result<T, ErrorInfo> {
+        let gate = Arc::clone(&self.opening).lock_owned().await;
+        let engine = self.clone();
+        // A library host can scope its subscriber to the open (see
+        // `docs/user-guide.md`). The new session span must see it.
+        let dispatch = tracing::dispatcher::get_default(tracing::Dispatch::clone);
+        let span = tracing::Span::current();
+        let work = tokio::task::spawn_blocking(move || {
+            let _gate = gate;
+            tracing::dispatcher::with_default(&dispatch, || span.in_scope(|| open(&engine)))
+        });
+        match work.await {
+            Ok(result) => result,
+            Err(error) => match error.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(error) => Err(ErrorInfo::new(
+                    ErrorKind::Internal,
+                    format!("the session open did not finish: {error}"),
+                )),
+            },
+        }
     }
 
     /// Stops accepting work and interrupts all active turns, including children.
@@ -250,6 +301,9 @@ impl Engine {
     /// Returns an error if a writer cannot commit the interrupt or finish its turn.
     pub async fn suspend(&self) -> Result<(), ErrorInfo> {
         let handles: Vec<_> = {
+            // An open in progress finishes first. Its session is then among
+            // these handles, and later opens see the stop.
+            let _opening = self.opening.lock().await;
             let sessions = lock(&self.sessions);
             self.stopping.store(true, Ordering::Release);
             sessions
@@ -270,20 +324,28 @@ impl Engine {
         }
     }
 
+    fn active(&self, id: SessionId) -> Option<SessionHandle> {
+        lock(&self.sessions)
+            .get(&id)
+            .and_then(Weak::upgrade)
+            .map(|inner| SessionHandle { inner })
+    }
+
+    /// The blocking part of an open. The caller holds the open gate.
     fn open_inner(
         &self,
         command: &ClientCommand,
         client: Option<LoopSetup>,
     ) -> Result<SessionHandle, ErrorInfo> {
-        let mut sessions = lock(&self.sessions);
+        super::assert_blocking_allowed();
         self.ensure_running()?;
-        sessions.retain(|_, weak| weak.strong_count() != 0);
         let store = &self.builder.store;
         let env = SessionEnv::for_project(store);
         let id = match &command.command {
             Command::StartSession { .. } => {
                 // Protect lookup + creation across engines using this project.
                 // The catalog is a recoverable projection, so scan journal IDs.
+                // Waiting for another process's start is why opens block.
                 let file = std::fs::OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -316,17 +378,16 @@ impl Engine {
                     id
                 } else {
                     let (agent, lease) = self.create(&env, command, None, client)?;
-                    return Ok(self.attach(&mut sessions, agent, lease));
+                    return Ok(self.attach(agent, lease));
                 }
             }
             Command::ResumeSession { session } => *session,
             _ => return Err(invalid("expected start_session or resume_session")),
         };
-        if let Some(inner) = sessions.get(&id).and_then(Weak::upgrade) {
+        if let Some(handle) = self.active(id) {
             if client.is_some() {
                 return Err(invalid("cannot replace client tools on an active session"));
             }
-            let handle = SessionHandle { inner };
             if matches!(command.command, Command::ResumeSession { .. }) {
                 handle.resume(&command.id)?;
             }
@@ -360,7 +421,7 @@ impl Engine {
         if resume {
             record_resume(agent.session_mut(), &command.id)?;
         }
-        Ok(self.attach(&mut sessions, agent, lease))
+        Ok(self.attach(agent, lease))
     }
 
     fn lease(&self, id: SessionId) -> Result<EngineLock, ErrorInfo> {
@@ -495,12 +556,7 @@ impl Engine {
         Ok(agent)
     }
 
-    fn attach(
-        &self,
-        sessions: &mut BTreeMap<SessionId, Weak<Active>>,
-        agent: AgentLoop,
-        lease: EngineLock,
-    ) -> SessionHandle {
+    fn attach(&self, agent: AgentLoop, lease: EngineLock) -> SessionHandle {
         // On unwind, drop the agent before the lease parameter.
         let mut agent = agent;
         agent.family.directory = Some(self.builder.store.dir().to_path_buf());
@@ -545,6 +601,8 @@ impl Engine {
             received: Mutex::default(),
             _lease: lease,
         });
+        let mut sessions = lock(&self.sessions);
+        sessions.retain(|_, weak| weak.strong_count() != 0);
         sessions.insert(inner.reader.id(), Arc::downgrade(&inner));
         SessionHandle { inner }
     }
