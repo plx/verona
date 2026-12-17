@@ -654,11 +654,7 @@ impl Page {
             let last = self.first + self.count - 1;
             let mut notice = format!("Showing lines {}-{last} of {total}", self.first);
             if self.stopped_at_bytes {
-                let _ = write!(
-                    notice,
-                    "; output stopped at the {} limit",
-                    limits.max_bytes
-                );
+                let _ = write!(notice, "; output stopped at the {} limit", limits.max_bytes);
             } else if last < total && request.limit == limits.max_lines {
                 // The line cap ended the page: either no `limit` was given,
                 // or a larger one was lowered to the cap.
