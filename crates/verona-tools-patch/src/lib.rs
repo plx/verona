@@ -3,6 +3,12 @@
 //! Parse a patch before authorizing its paths, including rename destinations.
 //! Application rechecks the current target and the session's read record before
 //! each mutation. Completed operations survive later errors, as in Codex.
+//!
+//! Every path also goes through the agent ignore check the other file tools
+//! make ([`IgnoreOptions::refuse_agent_ignored`]), at every hop of its
+//! symbolic-link resolution. A patch that would add, change, move or delete
+//! an excluded path is refused before any file changes, and the host's
+//! authorization cannot lift that (#745).
 
 use std::{
     collections::BTreeSet,
@@ -11,6 +17,7 @@ use std::{
 
 use verona_exec::env::{EnvError, Environment, FileKind};
 use verona_tools_fs::{
+    ignore::{AgentAccess, IgnoreOptions},
     state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck},
     text::{self, DecodeError, Decoded, EncodeError},
 };
@@ -169,7 +176,9 @@ impl Patch {
     /// physical target. All paths are authorized before starting, then checked
     /// again when used. Existing files must match the last recorded read.
     /// A whole-file overwrite or deletion requires a full read. A contextual
-    /// update preserves the extent of a partial read.
+    /// update preserves the extent of a partial read. A path that the default
+    /// agent ignore file ([`IgnoreOptions::default`]) excludes is refused; use
+    /// [`apply_with_ignore`](Self::apply_with_ignore) for other options.
     ///
     /// An update decodes the file as the edit tool does and writes it back in
     /// the same encoding and byte order mark, including when it moves the
@@ -186,9 +195,28 @@ impl Patch {
         files: &FileStateTracker,
         allows: impl Fn(&Path, &Physical) -> bool,
     ) -> Result<Vec<Change>, Failure> {
+        self.apply_with_ignore(env, files, &IgnoreOptions::default(), allows)
+            .await
+    }
+
+    /// [`apply`](Self::apply), refusing the paths that the agent ignore file
+    /// in `ignore` excludes, the way the other file tools do.
+    ///
+    /// # Errors
+    /// As for [`apply`](Self::apply). An excluded path stops the patch before
+    /// any file changes, since every path is checked before the first
+    /// mutation.
+    pub async fn apply_with_ignore(
+        &self,
+        env: &dyn Environment,
+        files: &FileStateTracker,
+        ignore: &IgnoreOptions,
+        allows: impl Fn(&Path, &Physical) -> bool,
+    ) -> Result<Vec<Change>, Failure> {
         let mut apply = Applier {
             env,
             files,
+            ignore,
             allows,
             completed: Vec::new(),
         };
@@ -214,13 +242,30 @@ struct Current {
 struct Applier<'a, F> {
     env: &'a dyn Environment,
     files: &'a FileStateTracker,
+    ignore: &'a IgnoreOptions,
     allows: F,
     completed: Vec<Change>,
 }
 
 impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
+    /// Refuses `path`, the resolved spelling of `given`, when the agent
+    /// ignore file excludes it or the file it leads to.
+    async fn refuse_agent_ignored(&self, given: &Path, path: &Path) -> Result<(), String> {
+        self.ignore
+            .refuse_agent_ignored(
+                self.env,
+                path,
+                false,
+                &given.display().to_string(),
+                AgentAccess::Write,
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     async fn resolve(&self, given: &Path) -> Result<(PathBuf, Physical), String> {
         let path = self.env.resolve(given).map_err(|e| e.to_string())?;
+        self.refuse_agent_ignored(given, &path).await?;
         let physical = Physical::of(self.env, &path)
             .await
             .map_err(|e| e.to_string())?;
@@ -351,6 +396,9 @@ impl<F: Fn(&Path, &Physical) -> bool> Applier<'_, F> {
                 .map_err(|e| e.to_string())?;
             let suffix = path.strip_prefix(parent).map_err(|e| e.to_string())?;
             let projected = Physical(physical_parent.0.join(suffix));
+            self.refuse_agent_ignored(given, path).await?;
+            self.refuse_agent_ignored(given, projected.as_path())
+                .await?;
             if !(self.allows)(given, &projected) {
                 return Err(format!("Permission denied for {}", given.display()));
             }

@@ -22,6 +22,7 @@ use verona_tools::{
 };
 
 use crate::{
+    ignore::IgnoreOptions,
     read::ReadTool,
     state::{FileSnapshot, FileStateTracker, ReadRange},
 };
@@ -224,6 +225,14 @@ impl ViewImageTool {
         Self {
             read: ReadTool::new(tracker),
         }
+    }
+
+    /// Honors the agent ignore file in these options, as
+    /// [`ReadTool::with_ignore`] does.
+    #[must_use]
+    pub fn with_ignore(mut self, ignore: IgnoreOptions) -> Self {
+        self.read = self.read.with_ignore(ignore);
+        self
     }
 }
 

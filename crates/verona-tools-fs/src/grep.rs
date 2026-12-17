@@ -57,7 +57,7 @@ use verona_tools::result::{ToolError, ToolResult};
 use verona_tools::tool::Tool;
 
 use crate::detect::{self, DEFAULT_MAX_TEXT_BYTES};
-use crate::ignore::{IgnoreMatcher, IgnoreOptions, IgnoreStatus};
+use crate::ignore::{AgentAccess, IgnoreMatcher, IgnoreOptions, IgnoreStatus};
 use crate::structural::Dialect;
 use crate::text::{self, DecodeError};
 
@@ -379,6 +379,15 @@ impl Tool for GrepTool {
             }
         };
 
+        // The walker applies agent rules below the path, but not rules that
+        // exclude the path itself or a directory above it, nor where a
+        // symbolic link leads, so the path goes through the check every
+        // path-taking tool makes.
+        self.config
+            .ignore
+            .refuse_agent_ignored(env.as_ref(), &target, is_dir, requested, AgentAccess::Read)
+            .await?;
+
         let roots = env.roots().clone();
         let mut search = Search::new(&self.config, &args, target, is_dir, roots)?;
         search.read_filter = ctx.read_filter();
@@ -498,7 +507,7 @@ impl Search {
 
     /// Runs the search and formats the result.
     fn run(self, cancel: &CancellationToken) -> Result<ToolResult, ToolError> {
-        let mut agent = self.check_agent_ignore()?;
+        let mut agent = self.agent_matcher();
         let mut run = Run {
             search: &self,
             collector: Collector::new(&self),
@@ -547,34 +556,17 @@ impl Search {
         Ok(run.finish())
     }
 
-    /// Refuses a search path that the agent ignore file excludes, and
-    /// returns the matcher for checking the files under it.
-    ///
-    /// The walker applies agent rules below the path, but not rules that
-    /// exclude the path itself or a directory above it, and a `glob` match
-    /// overrides them, so the agent rules are checked on their own as well.
-    fn check_agent_ignore(&self) -> Result<Option<IgnoreMatcher>, ToolError> {
-        let Some(root) = self
+    /// The matcher for checking the files under the search path against
+    /// the agent rules on their own, since a `glob` match overrides them in
+    /// the walker. The search path itself was checked before the search.
+    fn agent_matcher(&self) -> Option<IgnoreMatcher> {
+        self.ignore.agent_ignore_file.as_ref()?;
+        let root = self
             .roots
             .iter()
             .filter(|root| self.target.starts_with(root))
-            .max_by_key(|root| root.components().count())
-        else {
-            return Ok(None);
-        };
-        let mut matcher = self.ignore.matcher(root.to_path_buf());
-        if matcher.check(&self.target, self.is_dir) == IgnoreStatus::AgentIgnored {
-            let file = self
-                .ignore
-                .agent_ignore_file
-                .as_deref()
-                .unwrap_or("agent ignore");
-            return Err(ToolError::permission_denied(format!(
-                "`{}` is excluded by the {file} file, so the agent may not read it.",
-                self.roots.display(&self.target)
-            )));
-        }
-        Ok(Some(matcher))
+            .max_by_key(|root| root.components().count())?;
+        Some(self.ignore.matcher(root.to_path_buf()))
     }
 
     /// The walker for a directory search.
@@ -1772,7 +1764,16 @@ mod tests {
         repo.write(".veronaignore", "secrets/\n*.md\n");
         let out = text(&tool(), &repo, json!({"pattern": "add", "glob": "*.md"})).await;
         assert_eq!(out, "No matches found.");
-        for path in ["secrets", "secrets/key.txt"] {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("secrets", repo.0.join("door")).expect("link");
+            std::os::unix::fs::symlink("secrets/key.txt", repo.0.join("alias")).expect("link");
+        }
+        let mut refused = vec!["secrets", "secrets/key.txt", "src/../secrets/key.txt"];
+        if cfg!(unix) {
+            refused.extend(["door", "door/key.txt", "alias"]);
+        }
+        for path in refused {
             let result = run(&tool(), &repo, json!({"pattern": "add", "path": path})).await;
             assert!(result.is_error, "{path}");
             assert!(

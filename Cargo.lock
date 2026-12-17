@@ -7464,6 +7464,7 @@ dependencies = [
  "tempfile",
  "verona-model",
  "verona-store",
+ "verona-tools-fs",
 ]
 
 [[package]]
