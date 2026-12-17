@@ -61,9 +61,12 @@ impl FromStr for GcpProject {
 /// region such as `us-central1`.
 ///
 /// A location has at most 52 lowercase ASCII letters, digits and hyphens,
-/// starts with a letter and does not end with a hyphen, so a regional
-/// host name stays one DNS label. The location selects the Google host;
-/// it does not establish that a model is available there.
+/// starts with a letter, does not end with a hyphen, and does not have
+/// hyphens in both its third and fourth places, so a regional host name
+/// stays one plain DNS label. DNS reserves that third-and-fourth pattern
+/// for encoded labels such as `xn--`, which a URL parser decodes or
+/// rejects. The location selects the Google host; it does not establish
+/// that a model is available there.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Location(String);
 
@@ -155,6 +158,8 @@ impl Publisher {
 fn label(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_lowercase())
         && !s.ends_with('-')
+        // RFC 5891 reserves labels with "--" in the third and fourth places.
+        && s.get(2..4) != Some("--")
         && s.bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
