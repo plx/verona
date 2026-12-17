@@ -9,6 +9,7 @@ use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
+use crate::client::Error as ClientError;
 use crate::manager::{Error, Manager};
 use crate::registry::Registry;
 
@@ -77,6 +78,33 @@ impl Report {
     }
 }
 
+/// Why the diagnostics for one side of an edit could not be collected.
+///
+/// A file that no configured server handles, a path that is not a regular
+/// file, and a file over 2 MiB or not valid UTF-8 are not failures. For those,
+/// [`EditDiagnostics::before`] and [`EditDiagnostics::after`] return `Ok(None)`.
+#[derive(Debug, thiserror::Error)]
+pub enum CollectionError {
+    /// The file's metadata could not be read.
+    #[error("could not read the file's metadata")]
+    Metadata(#[source] std::io::Error),
+    /// The file could not be opened or read.
+    #[error("could not read the file")]
+    Read(#[source] std::io::Error),
+    /// The language server could not be started or did not accept the document.
+    #[error("could not synchronize the document with its language server")]
+    Synchronize(#[source] Error),
+    /// The language server was gone after the document was synchronized.
+    #[error("could not reach the language server after synchronizing the document")]
+    Client(#[source] Error),
+    /// The server disconnected or did not settle a publication for the document.
+    #[error("did not receive settled diagnostics from the language server")]
+    Wait(#[source] ClientError),
+    /// The collection did not finish within the configured deadline.
+    #[error("diagnostic collection exceeded its deadline of {} ms", .0.as_millis())]
+    Timeout(Duration),
+}
+
 /// Baseline the scheduler obtains after authorization and before performing an edit.
 #[derive(Debug)]
 pub struct Baseline {
@@ -105,67 +133,98 @@ impl EditDiagnostics {
         Ok(Self { manager, settings })
     }
 
-    /// Obtain the settled baseline. A newly created file starts with an empty
-    /// baseline. Unsupported files or unavailable servers produce no observation.
-    pub async fn before(&mut self, path: PathBuf) -> Option<Baseline> {
+    /// Obtain the settled baseline. A file that does not exist yet starts with
+    /// an empty baseline.
+    ///
+    /// # Errors
+    /// Reports why a file that expects a report has no baseline: an unreadable
+    /// file, a server that could not start, accept the document or publish its
+    /// diagnostics, or the configured deadline. `Ok(None)` means no report is
+    /// expected; [`CollectionError`] lists those cases.
+    pub async fn before(&mut self, path: PathBuf) -> Result<Option<Baseline>, CollectionError> {
         if !self.manager.handles(&path) {
-            return None;
+            return Ok(None);
         }
-        let diagnostics =
-            tokio::time::timeout(self.settings.deadline(), self.snapshot(&path, true))
-                .await
-                .ok()??;
-        Some(Baseline { path, diagnostics })
+        let diagnostics = self.bounded(&path, true).await?;
+        Ok(diagnostics.map(|diagnostics| Baseline { path, diagnostics }))
     }
 
     /// Return the new diagnostics introduced by a successful edit. A successful
-    /// clean edit returns an empty report so a host can clear its previous report.
-    pub async fn after(&mut self, baseline: Baseline) -> Option<Report> {
-        let current = tokio::time::timeout(
-            self.settings.deadline(),
-            self.snapshot(&baseline.path, false),
-        )
-        .await
-        .ok()??;
-        Some(difference(
-            baseline.path,
-            &baseline.diagnostics,
-            current,
-            self.settings.limit.get(),
-        ))
+    /// clean edit returns an empty report so a host can clear its previous
+    /// report. An edit that removed the file expects no report.
+    ///
+    /// # Errors
+    /// Reports the same failures as [`Self::before`].
+    pub async fn after(&mut self, baseline: Baseline) -> Result<Option<Report>, CollectionError> {
+        let current = self.bounded(&baseline.path, false).await?;
+        Ok(current.map(|current| {
+            difference(
+                baseline.path,
+                &baseline.diagnostics,
+                current,
+                self.settings.limit.get(),
+            )
+        }))
     }
 
-    async fn snapshot(&mut self, path: &Path, missing_is_empty: bool) -> Option<Vec<Diagnostic>> {
+    async fn bounded(
+        &mut self,
+        path: &Path,
+        before_edit: bool,
+    ) -> Result<Option<Vec<Diagnostic>>, CollectionError> {
+        let deadline = self.settings.deadline();
+        tokio::time::timeout(deadline, self.snapshot(path, before_edit))
+            .await
+            .map_err(|_| CollectionError::Timeout(deadline))?
+    }
+
+    async fn snapshot(
+        &mut self,
+        path: &Path,
+        before_edit: bool,
+    ) -> Result<Option<Vec<Diagnostic>>, CollectionError> {
         const MAX_BYTES: u64 = 2 * 1024 * 1024;
         let meta = match tokio::fs::metadata(path).await {
             Ok(meta) => meta,
-            Err(error) if missing_is_empty && error.kind() == std::io::ErrorKind::NotFound => {
-                return Some(Vec::new());
+            // An edit can create the file, so its baseline is empty. An edit
+            // can also delete or move it, which leaves nothing to report.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(before_edit.then(Vec::new));
             }
-            Err(_) => return None,
+            Err(error) => return Err(CollectionError::Metadata(error)),
         };
         if !meta.is_file() || meta.len() > MAX_BYTES {
-            return None;
+            return Ok(None);
         }
-        let file = tokio::fs::File::open(path).await.ok()?;
-        let mut text = String::new();
-        file.take(MAX_BYTES + 1)
-            .read_to_string(&mut text)
+        let file = tokio::fs::File::open(path)
             .await
-            .ok()?;
-        if u64::try_from(text.len()).ok()? > MAX_BYTES {
-            return None;
+            .map_err(CollectionError::Read)?;
+        let mut text = String::new();
+        match file.take(MAX_BYTES + 1).read_to_string(&mut text).await {
+            Ok(_) => {}
+            // Servers receive UTF-8 text, so other encodings are out of scope,
+            // like oversized files.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => return Ok(None),
+            Err(error) => return Err(CollectionError::Read(error)),
         }
-        let uri = self.manager.synchronize(path, text).await.ok()?;
+        // The file may have grown since its metadata was read.
+        if u64::try_from(text.len()).map_or(true, |len| len > MAX_BYTES) {
+            return Ok(None);
+        }
+        let uri = self
+            .manager
+            .synchronize(path, text)
+            .await
+            .map_err(CollectionError::Synchronize)?;
         let publication = self
             .manager
             .client(path)
             .await
-            .ok()?
+            .map_err(CollectionError::Client)?
             .wait_for_diagnostics(&uri, Duration::from_millis(self.settings.quiet_ms))
             .await
-            .ok()?;
-        Some(publication.diagnostics)
+            .map_err(CollectionError::Wait)?;
+        Ok(Some(publication.diagnostics))
     }
 }
 

@@ -8,6 +8,7 @@ use verona_instructions::{
     InstructionScope, InstructionSnapshot,
     layouts::{Harness, HarnessHomes, LayoutKind, LayoutPath, LayoutReport},
 };
+use verona_mcp::config::{Enablement, MAX_MANIFEST_BYTES, ManifestError};
 use verona_skills::discover;
 
 pub(super) fn check(
@@ -136,40 +137,53 @@ fn usage(
 // A foreign config can contain provider credentials or commands. Inspect only
 // server names at the applicable scopes and omit parser input from diagnostics.
 fn mcp_names(item: &LayoutPath, project: &Path) -> Result<BTreeSet<String>, &'static str> {
-    const MAX_BYTES: u64 = 1024 * 1024;
+    if item.source == Harness::Codex {
+        return codex_mcp_names(&item.path);
+    }
+    // Read Claude's state file with the rules session startup applies.
+    let servers = match verona_mcp::config::inspect_claude_state(&item.path, project) {
+        Ok(Some(servers)) => servers,
+        Ok(None)
+        | Err(
+            ManifestError::Inaccessible(_)
+            | ManifestError::NotAFile
+            | ManifestError::Read(_)
+            | ManifestError::NotUtf8,
+        ) => {
+            return Err("cannot read configuration as UTF-8");
+        }
+        Err(ManifestError::TooLarge) => return Err("MCP discovery file exceeds 1 MiB"),
+        Err(ManifestError::InvalidJson) => return Err("invalid Claude configuration JSON"),
+        Err(ManifestError::MissingServers | ManifestError::InvalidServers) => {
+            return Err("mcpServers must be an object");
+        }
+        Err(ManifestError::InvalidDeclaration) => {
+            return Err("an MCP server declaration is not an object");
+        }
+    };
+    if servers.iter().any(|s| s.enablement == Enablement::Invalid) {
+        return Err("an MCP server's enabled or disabled flag is not a boolean");
+    }
+    Ok(servers.into_iter().map(|server| server.name).collect())
+}
+
+// Verona does not load Codex MCP servers, so only their names are listed.
+fn codex_mcp_names(path: &Path) -> Result<BTreeSet<String>, &'static str> {
     let mut text = String::new();
-    File::open(&item.path)
-        .and_then(|f| f.take(MAX_BYTES + 1).read_to_string(&mut text))
+    File::open(path)
+        .and_then(|f| f.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut text))
         .map_err(|_| "cannot read configuration as UTF-8")?;
-    if text.len() as u64 > MAX_BYTES {
+    if text.len() as u64 > MAX_MANIFEST_BYTES {
         return Err("MCP discovery file exceeds 1 MiB");
     }
-    if item.source == Harness::Codex {
-        let config = text
-            .parse::<toml::Table>()
-            .map_err(|_| "invalid Codex configuration TOML")?;
-        let Some(servers) = config.get("mcp_servers") else {
-            return Ok(BTreeSet::new());
-        };
-        return servers
-            .as_table()
-            .map(|table| table.keys().cloned().collect())
-            .ok_or("mcp_servers must be a table");
-    }
-    let config = serde_json::from_str::<serde_json::Value>(&text)
-        .map_err(|_| "invalid Claude configuration JSON")?;
-    let local = project
-        .to_str()
-        .and_then(|project| config.get("projects")?.get(project)?.get("mcpServers"));
-    let mut names = BTreeSet::new();
-    for servers in [config.get("mcpServers"), local].into_iter().flatten() {
-        names.extend(
-            servers
-                .as_object()
-                .ok_or("mcpServers must be an object")?
-                .keys()
-                .cloned(),
-        );
-    }
-    Ok(names)
+    let config = text
+        .parse::<toml::Table>()
+        .map_err(|_| "invalid Codex configuration TOML")?;
+    let Some(servers) = config.get("mcp_servers") else {
+        return Ok(BTreeSet::new());
+    };
+    servers
+        .as_table()
+        .map(|table| table.keys().cloned().collect())
+        .ok_or("mcp_servers must be a table")
 }
