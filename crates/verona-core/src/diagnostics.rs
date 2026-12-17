@@ -215,7 +215,7 @@ impl Tool for DiagnosticsTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{num::NonZeroUsize, sync::PoisonError, time::Duration};
+    use std::{num::NonZeroUsize, time::Duration};
     use verona_lsp::diagnostics::Settings;
     use verona_model::id::{IdGen, SequentialIdGen};
     use verona_telemetry::{LogConfig, init::LogFormat};
