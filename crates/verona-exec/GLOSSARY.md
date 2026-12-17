@@ -29,9 +29,10 @@ the Types table are in the [root glossary](../../GLOSSARY.md).
 - **Process tree**: the command and everything it starts, in a new session on
   Unix or a job object on Windows. A timeout, a cancellation or dropping the
   future kills the tree; with a nonzero kill grace, a timeout or cancellation
-  sends `SIGTERM` first. Several crates spawn processes another way; #750
-  routes MCP and LSP servers through this crate, and #751 shares its tree
-  primitive with the synchronous callers.
+  sends `SIGTERM` first. `verona_process::wrap` builds the tree, and the
+  synchronous callers below this crate use `verona_process::run`. Several
+  crates spawn processes another way; #750 routes MCP and LSP servers through
+  this crate.
 - **Outcome and exit**: `Outcome` says why the command ended (`Completed`,
   `TimedOut`, `Cancelled`); `ProcessExit` says how the main process ended
   (a code, a signal, or unknown). `ProcessOutput::success` needs both.

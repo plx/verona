@@ -16,7 +16,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Start every Git child from `git::command`. Keep its cleared environment
   (only `PATH`, `HOME`, `XDG_CONFIG_HOME` and `SystemRoot` pass) and its
   macOS launch through `/usr/bin/env`, which avoids a `fork` crash
-  (PR #710). #751 moves it onto a shared process-tree primitive.
+  (PR #710). Run it with `git::output`, which kills its process group
+  through `verona_process::run`.
 - Never change the working repository's index, objects or refs, and never
   restore with a Git checkout or reset.
 - Join a stored path to the workspace only after `tree::relative` accepts

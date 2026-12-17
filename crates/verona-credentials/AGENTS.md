@@ -7,10 +7,10 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Owns key resolution (`CredentialResolver`), the credential variable
   names (`DEFAULT_ENV_VARS`), the credential store and keychain, OAuth
   grants, and `SecretEnvironment`. Other crates get keys from it.
-- Depends only on `verona-config`, and `verona-exec` depends on it, so it
-  cannot call `verona-exec`. Today `run_helper`
-  (`crates/verona-credentials/src/resolve.rs`) kills helpers by hand and
-  builds only on Unix (#751).
+- Depends only on `verona-config` and `verona-process`, and `verona-exec`
+  depends on it, so it cannot call `verona-exec`. Run child processes with
+  `verona_process::run`, as `run_helper`
+  (`crates/verona-credentials/src/resolve.rs`) does.
 - The home directory is `verona-config`'s. Today `expand_home` reads `HOME`
   itself (#752).
 - One secret scrubber. Today `Redactor` and `redact`
