@@ -1,0 +1,56 @@
+# Glossary: verona-prompt
+
+Shared terms, including [model family](../../GLOSSARY.md#model-id-and-model-family)
+and the template [digest](../../GLOSSARY.md#digests), and the Types table
+are in the [root glossary](../../GLOSSARY.md); this file adds this crate's
+words.
+
+## Terms
+
+- **Template id and template reference**: a template id is a relative
+  registry path such as `system/base.md` (`validate_id`,
+  `crates/verona-prompt/src/template.rs`). A `TemplateRef` pairs it with
+  the `TemplateDigest` of the exact source text, so the journal records
+  which text produced an entry and a replay can tell when it changed.
+- **Template registry and override**: `TemplateRegistry`
+  (`crates/verona-prompt/src/registry.rs`) maps ids to source text: the
+  defaults compiled into the binary, then files in an override directory
+  at the id's relative path (`TemplateRegistry::load_overrides`).
+  `TemplateOrigin` says which. `render` returns a `Rendered`: the text, its
+  `TemplateRef`, and the `dependencies` pulled in through `include`,
+  `extends` or `import`.
+- **System prompt and system block**: `assemble`
+  (`crates/verona-prompt/src/system.rs`) renders a `SystemPrompt`, whose
+  `SystemBlock`s come in `SystemBlockKind` order: instructions, tools,
+  environment, most stable first so the prefix caches well. It is not
+  `verona_provider::request::SystemBlock`, one block of a canonical
+  request's system instructions with its source reference and cache
+  breakpoint.
+- **Section and family variant**: each block has a section, `base`,
+  `tools` or `environment`. Its template is `system/<family>/<section>.md`
+  when the registry holds one, else `system/<section>.md`; a variant may
+  `extends` the default.
+- **Environment facts**: `EnvironmentFacts`
+  (`crates/verona-prompt/src/system.rs`), the working directory, platform,
+  date and `GitState` that the caller gathers. Assembly reads no clock,
+  environment, file or git. `git: None` means not in a git repository; see
+  Git summary in the
+  [verona-checkpoint glossary](../verona-checkpoint/GLOSSARY.md) for how
+  the CLI fills it.
+- **Notice**: `Notice` (`crates/verona-prompt/src/notices.rs`), a fact the
+  harness tells the model, such as a changed file or date. It renders to a
+  `RenderedNotice`: a user-role `Item` that starts with `AUTHORITY_LABEL`
+  (`Source: Verona harness`), authored by the harness, with session
+  retention. `Notice::at_tail` returns it only when no invocation is in
+  flight and no tool call awaits its result. Its `FileChange` is not the
+  one in `crates/verona-tools-fs/src/watch.rs`.
+- **Mention and attachment**: a `Mention`
+  (`crates/verona-prompt/src/attachments.rs`) is a path, a line selection
+  (`path#L2-L7` or `path#L2`, lines from 1, inclusive) or an HTTP(S) URL, with
+  an optional leading `@`. `AttachmentResolver` turns it into an `Attachment`:
+  the mention, its `Origin` (environment id and resolved path, or the final
+  URL), whether a limit cut it, and the content blocks. `AttachmentLimits`
+  caps source bytes and model-facing text, 5 MiB and 100 KiB by default. A
+  literal path that contains `#L` and a digit parses as a selection; #734
+  carries literal paths apart. `Attachment.source_digest` is BLAKE3 as a hex
+  `String`; #761 types it.

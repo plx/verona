@@ -64,7 +64,7 @@ fn transitions_need_no_content_objects_and_do_not_change_the_journal() {
         assert!(!view.to_string().contains(private));
     }
     assert!(!objects.exists());
-    assert_eq!(store.head(&id).unwrap(), head);
+    assert_eq!(store.head(&s.id()).unwrap(), head);
     assert_eq!(store.read_events(&s.id(), Seq::ZERO).unwrap(), events);
 }
 

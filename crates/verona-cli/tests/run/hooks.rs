@@ -51,6 +51,10 @@ async fn resume(f: &Fixture, url: &str, id: &str) {
     assert_eq!(result["session"], id);
 }
 
+// A hook runs in a cleared environment, so `python3` resolves through the
+// default search path. On macOS that is the `/usr/bin/python3` shim, which can
+// take seconds to start on a busy runner and outlasted a 10-second timeout
+// there (#897). The run waits for every hook, so this bound only stops a hang.
 fn claude_command(label: &str) -> Value {
     json!({
         "type": "command", "command": "python3",
@@ -62,7 +66,7 @@ assert "ANTHROPIC_API_KEY" not in os.environ
 with open("events", "a") as out:
     print(sys.argv[2], request["hook_event_name"], file=out)
 "#, "${CLAUDE_PROJECT_DIR}", label],
-        "timeout": 10
+        "timeout": 120
     })
 }
 

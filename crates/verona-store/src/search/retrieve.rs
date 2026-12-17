@@ -62,7 +62,7 @@ impl ProjectStore {
         offset: u64,
     ) -> Result<Option<ArchivePage>, SearchError> {
         let key = session.to_string();
-        if handle.event.session_id != session || self.head(&key)? == Seq::ZERO {
+        if handle.event.session_id != session || self.head(&session)? == Seq::ZERO {
             return Ok(None);
         }
         let start = offset

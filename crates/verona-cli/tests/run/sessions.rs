@@ -145,7 +145,7 @@ fn archive_with_stale_catalog(f: &Fixture, archived: &str) -> (PathBuf, Vec<u8>)
     let named = store
         .rename_session(
             id,
-            store.head(archived).expect("session archive fixture"),
+            store.head(&id).expect("session archive fixture"),
             "Release Notes".into(),
         )
         .expect("session archive fixture");

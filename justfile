@@ -2,6 +2,10 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# The jscpd release that `dupes` and `dupes-report` run. Keep it in step with
+# JSCPD_VERSION in the `dupes` job of .github/workflows/ci.yml.
+jscpd_version := "5.4.3"
+
 # List available recipes.
 default:
     @just --list
@@ -53,6 +57,10 @@ config-reference:
 protocol-bindings:
     VERONA_UPDATE_PROTOCOL_BINDINGS=1 cargo test --locked -p verona-protocol --lib bindings::checked_in_client_bindings_match_the_protocol
 
+# Print every finding of the conventions test, including the measured-only rules.
+conventions-report:
+    cargo test --locked -p verona-core --test conventions -- --ignored --exact report --nocapture
+
 # Compare Agent Skills fixture acceptance with the isolated upstream validator.
 skill-conformance:
     python3 crates/verona-skills/tests/reference/check.py
@@ -68,6 +76,24 @@ doc *args:
 # Check the locked dependency graph against the license, advisory and ban policy.
 audit:
     cargo deny --locked check advisories bans licenses
+
+# jscpd scans each crate's `src` with the settings in .jscpd.json, scans the
+# tree at `base` the same way, and fails on any cross-crate clone of at least
+# 50 tokens and 5 lines that `base` does not have. Fetch `base` first. The
+# `dupes` CI job runs the same command against a pull request's base branch.
+#
+# Move copied code to one home instead. A copy that has to stay is wrapped in
+# `// jscpd:ignore-start <reason, #issue>` and `// jscpd:ignore-end`.
+#
+# `just ci` and the hk hooks leave this out: it needs Node, network access for
+# the first `npm exec`, and a base ref, which a pre-commit hook does not have.
+[doc("Fail if the working tree adds a copy of code that another crate already has.")]
+dupes base="origin/main":
+    npm exec --yes --package=jscpd@{{ jscpd_version }} -- jscpd crates/*/src --config .jscpd.json --baseline-from-ref "{{ base }}" --fail-on-new-clones
+
+# Print every cross-crate clone in the tree and write them to target/jscpd/jscpd-report.json.
+dupes-report:
+    npm exec --yes --package=jscpd@{{ jscpd_version }} -- jscpd crates/*/src --config .jscpd.json --reporters console,json --output target/jscpd
 
 # Build and open the docs in a browser.
 doc-open:

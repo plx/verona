@@ -37,8 +37,9 @@
 //! Loading fails with the file and line on invalid TOML, and when a known
 //! section is not a table. Unknown top-level keys only warn
 //! ([`Config::warnings`]) and stay in [`Config::values`]. A section's
-//! contents are checked when its owner reads it with [`Config::section`],
-//! whose errors also name the file and line of the offending key.
+//! contents are checked when its owner reads it with [`Config::section`] or
+//! [`Config::get_section`], whose errors also name the file and line of the
+//! offending key.
 //!
 //! Per the spec, the session receives configuration as recorded events; this
 //! module only loads and merges. [`Config::layers`] keeps each layer's own
@@ -53,7 +54,7 @@ use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
 use crate::layer::{KeyPath, Layer, LayerData, Origin, Source, key_at_offset};
-use crate::schema::{Schema, Section, TopLevel};
+use crate::schema::{Schema, Section, SectionSpec, TopLevel};
 
 /// Selects the named profile when neither the loader nor a flag selected one.
 pub const PROFILE_ENV: &str = "VERONA_PROFILE";
@@ -461,7 +462,7 @@ impl Config {
             warnings,
         };
         for spec in config.schema.sections() {
-            let key = KeyPath::new([spec.name]);
+            let key = spec.path();
             if let Some(value) = config.values.get(spec.name)
                 && !value.is_table()
             {
@@ -590,17 +591,24 @@ impl Config {
             .map(|layer| layer.source_of(key))
     }
 
-    /// Reads the section `name` as `T`. Returns `None` when no layer sets the
+    /// Reads the section `spec` as `T`. Returns `None` when no layer sets the
     /// section.
+    ///
+    /// The section is named by its [`SectionSpec`], such as
+    /// [`crate::schema::SANDBOX`], rather than by a string, so that every
+    /// section read is one the schema can know.
     ///
     /// # Errors
     ///
     /// [`ConfigError::Invalid`] when the section does not deserialize as
     /// `T`, naming the innermost key at fault and the file and line that set
     /// it.
-    pub fn section<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, ConfigError> {
-        let key = KeyPath::new([name]);
-        match self.values.get(name) {
+    pub fn section<T: DeserializeOwned>(
+        &self,
+        spec: &'static SectionSpec,
+    ) -> Result<Option<T>, ConfigError> {
+        let key = spec.path();
+        match self.values.get(spec.name) {
             None => Ok(None),
             Some(Value::Table(table)) => self.deserialize_at(&key, table).map(Some),
             Some(other) => Err(ConfigError::Invalid {
@@ -617,7 +625,7 @@ impl Config {
     ///
     /// As for [`Config::section`].
     pub fn get_section<S: Section>(&self) -> Result<Option<S>, ConfigError> {
-        self.section(S::NAME)
+        self.section(S::SPEC)
     }
 
     /// The typed top level. Keys outside the built-in sections are left out.

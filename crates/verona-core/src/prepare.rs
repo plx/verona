@@ -771,9 +771,8 @@ pub const DEFAULT_SOFT_PERCENT: u8 = 80;
 /// [`MEDIA_TOKENS`]. Provider-bound blocks are counted even on copies, where
 /// the adapter will omit them, so the estimate errs high.
 ///
-/// Unlike `verona_context::accounting::PathAccount`, which counts content
-/// objects, this counts the built request, so scope results and
-/// capabilities are charged as they are materialized.
+/// It counts the built request rather than the stored content objects, so
+/// scope results and capabilities are charged as they are materialized.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestCosts {
     entries: BTreeMap<EntryId, u64>,
@@ -988,16 +987,6 @@ impl<'a> ContextFit<'a> {
 }
 
 impl<'a, H> ContextFit<'a, H> {
-    /// Starts the soft tier at `percent` of the budget, for thresholds that
-    /// come from the catalog. Fixed thresholds are unchanged.
-    #[must_use]
-    pub fn with_soft_percent(mut self, percent: u8) -> Self {
-        if let ThresholdSource::Catalog { soft_percent, .. } = &mut self.thresholds {
-            *soft_percent = percent;
-        }
-        self
-    }
-
     /// Wraps `inner`, which places cache breakpoints and may add its own
     /// fit check.
     #[must_use]

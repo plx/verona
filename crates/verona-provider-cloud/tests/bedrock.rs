@@ -68,6 +68,10 @@ fn response(events: &[Value]) -> ResponseTemplate {
 }
 
 fn response_with_failure(events: &[Value], failure: Option<&str>) -> ResponseTemplate {
+    response_with_exception(events, failure.map(|kind| (kind, "fixture-private")))
+}
+
+fn response_with_exception(events: &[Value], failure: Option<(&str, &str)>) -> ResponseTemplate {
     let mut body = Vec::new();
     for event in events {
         let payload = serde_json::to_vec_pretty(event).expect("encode message");
@@ -80,8 +84,8 @@ fn response_with_failure(events: &[Value], failure: Option<&str>) -> ResponseTem
         .add_header(header(":content-type", "application/json"));
         write_message_to(&message, &mut body).expect("encode AWS frame");
     }
-    if let Some(failure) = failure {
-        let message = Message::new(br#"{"message":"fixture-private"}"#.to_vec())
+    if let Some((failure, text)) = failure {
+        let message = Message::new(json!({ "message": text }).to_string().into_bytes())
             .add_header(header(":message-type", "exception"))
             .add_header(header(":exception-type", failure))
             .add_header(header(":content-type", "application/json"));
@@ -230,6 +234,46 @@ async fn service_failures_are_classified_once_without_leaking_signed_requests() 
             503 => assert!(matches!(failure, ProviderError::Overloaded { .. })),
             _ => unreachable!(),
         }
+    }
+}
+
+#[tokio::test]
+async fn only_a_validation_exception_saying_the_prompt_is_too_long_is_context_too_long() {
+    let events = fixture();
+    let partial = &events["events"].as_array().unwrap()[..3];
+    for (text, context) in [
+        ("Prompt is too long: 1000001 tokens > 1000000 maximum", true),
+        ("prompt is too long", true),
+        ("messages: roles must alternate", false),
+    ] {
+        let expected = |failure: &ProviderError| match failure {
+            ProviderError::ContextTooLong(_) => context,
+            ProviderError::InvalidRequest(_) => !context,
+            _ => false,
+        };
+
+        // Rejected before the stream opens.
+        let reply = ResponseTemplate::new(400)
+            .insert_header("x-amzn-requestid", "failed-1")
+            .insert_header("x-amzn-errortype", "ValidationException")
+            .set_body_json(json!({ "message": text }));
+        let rejecting = server(reply).await;
+        let mut frames = stream(&client(&rejecting.uri()), CancelToken::new());
+        let failure = frames.next().await.unwrap().unwrap_err();
+        assert!(expected(&failure), "{text}: {failure:?}");
+
+        // Reported as an exception part way through the stream.
+        let reply = response_with_exception(partial, Some(("validationException", text)));
+        let interrupting = server(reply).await;
+        let mut frames = stream(&client(&interrupting.uri()), CancelToken::new());
+        let mut cause = None;
+        while let Some(frame) = frames.next().await {
+            if let Err(ProviderError::StreamInterrupted { cause: inner, .. }) = frame {
+                cause = Some(*inner);
+            }
+        }
+        let cause = cause.expect("an exception after the first delta");
+        assert!(expected(&cause), "mid-stream {text}: {cause:?}");
     }
 }
 
