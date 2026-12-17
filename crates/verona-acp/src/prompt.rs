@@ -342,6 +342,7 @@ mod tests {
         end: tokio::sync::Mutex<Option<oneshot::Receiver<()>>>,
     }
 
+    #[async_trait]
     impl WireEngine for Host {
         type Session = Session;
 
@@ -349,7 +350,7 @@ mod tests {
             true
         }
 
-        fn open(&self, command: ClientCommand) -> std::result::Result<Session, Rejection> {
+        async fn open(&self, command: ClientCommand) -> std::result::Result<Session, Rejection> {
             Err(Rejection {
                 command: command.id,
                 session: None,
