@@ -173,7 +173,7 @@ async fn policy_checks_move_destinations_and_workspace_confinement_before_writin
             [Path::new("first"), Path::new("src"), Path::new(dest)]
         );
         let err = change
-            .apply(&env, &tracker, |_, p| !p.ends_with("private"))
+            .apply(&env, &tracker, |_, p| !p.as_path().ends_with("private"))
             .await
             .unwrap_err();
         assert_eq!(err.completed, []);
@@ -230,7 +230,7 @@ async fn local_symlinks_obey_the_target_policy_and_deletion_unlinks_only_the_ent
     let update = patch("*** Update File: alias\n@@\n-old\n+new");
     assert!(
         update
-            .apply(&env, &tracker, |_, t| t != target)
+            .apply(&env, &tracker, |_, t| t.as_path() != target)
             .await
             .is_err()
     );
@@ -327,7 +327,9 @@ async fn an_unlinked_file_can_be_replaced_with_an_authorized_directory_tree() {
             seed(&env, &tracker, "a", b"old\n", ReadRange::Full).await;
             let leaf = env.resolve(Path::new("a/nested/child")).unwrap();
             let outcome = patch(&format!("{first}\n*** Add File: a/nested/child\n+child"))
-                .apply(&env, &tracker, |_, physical| allowed || physical != leaf)
+                .apply(&env, &tracker, |_, physical| {
+                    allowed || physical.as_path() != leaf
+                })
                 .await;
             if allowed {
                 outcome.unwrap();
@@ -355,7 +357,7 @@ async fn replacing_a_symlink_resolves_the_new_directory_from_its_physical_parent
     let change = patch("*** Delete File: alias\n*** Add File: alias/new\n+new");
     let projected = alias.join("new");
     let denied = change
-        .apply(&env, &tracker, |_, actual| actual != projected)
+        .apply(&env, &tracker, |_, actual| actual.as_path() != projected)
         .await
         .unwrap_err();
     assert_eq!(denied.completed, []);

@@ -230,6 +230,10 @@ impl Engine {
     /// Returns a correlated rejection if the command is invalid, the session
     /// is sealed, missing or owned by another writer, or its journal or
     /// configuration cannot be used.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireEngine impl in engine/wire.rs forwards to it"
+    )]
     pub fn open(&self, command: ClientCommand) -> Result<SessionHandle, Rejection> {
         self.open_inner(&command, None)
             .map_err(|error| Rejection::new(command.id, command.command.session(), error))
@@ -273,7 +277,7 @@ impl Engine {
         self.ensure_running()?;
         sessions.retain(|_, weak| weak.strong_count() != 0);
         let store = &self.builder.store;
-        let env = SessionEnv::new(store.clone(), store.objects().clone());
+        let env = SessionEnv::for_project(store);
         let id = match &command.command {
             Command::StartSession { .. } => {
                 // Protect lookup + creation across engines using this project.
@@ -542,7 +546,7 @@ impl Engine {
             reader,
             approvals,
             phase: watch::channel(RunState::Idle(Ok(None))).0,
-            submissions: Mutex::default(),
+            submissions: Arc::default(),
             received: Mutex::default(),
             _lease: lease,
         });
@@ -644,7 +648,7 @@ struct Active {
     approvals: Arc<Approvals>,
     questions: Arc<crate::questions::Broker>,
     phase: watch::Sender<RunState>,
-    submissions: Mutex<BTreeMap<CommandId, Vec<oneshot::Sender<CommandResult>>>>,
+    submissions: Arc<Submissions>,
     received: Mutex<Receipts>,
     // Drop last so the writer stays exclusive through cleanup.
     _lease: EngineLock,
@@ -660,6 +664,10 @@ pub struct SessionHandle {
 impl SessionHandle {
     /// The durable session ID used in subsequent commands.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireSession impl in engine/wire.rs forwards to it"
+    )]
     pub fn id(&self) -> SessionId {
         self.inner.reader.id()
     }
@@ -682,6 +690,10 @@ impl SessionHandle {
     /// enables interactive questions for this session. Drops and reconnects
     /// observe the current outstanding list until the configured deadline.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireSession impl in engine/wire.rs turns this receiver into the wire stream"
+    )]
     pub fn questions(&self) -> watch::Receiver<Vec<verona_protocol::wire::PendingQuestion>> {
         self.inner.questions.subscribe()
     }
@@ -749,6 +761,10 @@ impl SessionHandle {
     /// The submitting client receives a correlated rejection for invalid,
     /// unsupported or uncommitted commands. Shutdown semantics are tracked
     /// in issue #399.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the in-process API; the WireSession impl in engine/wire.rs forwards to it"
+    )]
     pub async fn submit(&self, command: ClientCommand) -> Result<(), Rejection> {
         let id = command.id.clone();
         let session = command.command.session();
@@ -762,26 +778,16 @@ impl SessionHandle {
 
     async fn submit_once(&self, command: ClientCommand) -> CommandResult {
         let (reply, rx) = oneshot::channel();
-        {
-            let mut submissions = lock(&self.inner.submissions);
-            if let Some(waiters) = submissions.get_mut(&command.id) {
-                waiters.push(reply);
-            } else {
-                submissions.insert(command.id.clone(), vec![reply]);
-                // The driver owns the dispatch once submitted. A disconnected
-                // client can retry the ID and obtain the same receipt.
-                let handle = self.clone();
-                tokio::spawn(async move {
-                    let id = command.id.clone();
-                    let result = handle.apply(command).await;
-                    for waiter in lock(&handle.inner.submissions)
-                        .remove(&id)
-                        .unwrap_or_default()
-                    {
-                        let _ = waiter.send(result.clone());
-                    }
-                });
-            }
+        if self.inner.submissions.wait(&command.id, reply) {
+            // The driver owns the dispatch once submitted. A disconnected
+            // client can retry the ID and obtain the same receipt. The guard
+            // answers every waiter however the driver ends.
+            let guard = SubmitGuard::new(self.inner.submissions.clone(), command.id.clone());
+            let handle = self.clone();
+            tokio::spawn(async move {
+                let result = handle.apply(command).await;
+                guard.answer(&result);
+            });
         }
         rx.await.map_err(|_| invalid("command driver closed"))?
     }
@@ -1023,9 +1029,152 @@ impl SessionHandle {
     }
 }
 
+/// The callers waiting on each command a session is applying, by command
+/// ID. A retry of a command that is still being applied waits for the same
+/// answer instead of starting a second driver.
+#[derive(Debug, Default)]
+struct Submissions(Mutex<BTreeMap<CommandId, Vec<oneshot::Sender<CommandResult>>>>);
+
+impl Submissions {
+    /// Add `reply` to the callers waiting on `id`. Returns true if no driver
+    /// is applying `id` yet, in which case the caller must start one.
+    fn wait(&self, id: &CommandId, reply: oneshot::Sender<CommandResult>) -> bool {
+        let mut waiting = lock(&self.0);
+        if let Some(replies) = waiting.get_mut(id) {
+            replies.push(reply);
+            false
+        } else {
+            waiting.insert(id.clone(), vec![reply]);
+            true
+        }
+    }
+
+    /// Send `result` to every caller waiting on `id`. A later submission of
+    /// `id` starts a new driver.
+    fn answer(&self, id: &CommandId, result: &CommandResult) {
+        let replies = lock(&self.0).remove(id).unwrap_or_default();
+        for reply in replies {
+            let _ = reply.send(result.clone());
+        }
+    }
+}
+
+/// Answers the callers waiting on one command, however its driver ends. If
+/// the guard is dropped without [`answer`](Self::answer), because applying
+/// the command panicked or the driver task was dropped, it answers them with
+/// an internal error, as [`SessionHandle::launch`] does for a writer that
+/// panics. Otherwise the submitter and every retry would wait forever.
+#[derive(Debug)]
+struct SubmitGuard {
+    submissions: Arc<Submissions>,
+    // Taken once the waiters are answered.
+    id: Option<CommandId>,
+}
+
+impl SubmitGuard {
+    fn new(submissions: Arc<Submissions>, id: CommandId) -> Self {
+        Self {
+            submissions,
+            id: Some(id),
+        }
+    }
+
+    /// Send `result` to every caller waiting on the command and disarm the
+    /// guard.
+    fn answer(mut self, result: &CommandResult) {
+        if let Some(id) = self.id.take() {
+            self.submissions.answer(&id, result);
+        }
+    }
+}
+
+impl Drop for SubmitGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let error = ErrorInfo::new(
+                ErrorKind::Internal,
+                "command driver stopped before answering",
+            );
+            self.submissions.answer(&id, &Err(error));
+        }
+    }
+}
+
 enum Action {
     Command(Box<crate::commands::Prepared>),
     Message(Arc<Incoming>),
     Control(verona_protocol::command::Control),
     Interrupt,
+}
+
+#[cfg(test)]
+mod submit_guard_tests {
+    use super::*;
+
+    fn internal(result: Result<CommandResult, oneshot::error::TryRecvError>) {
+        let error = result
+            .expect("the waiter was answered")
+            .expect_err("the answer is an error");
+        assert_eq!(error.kind, ErrorKind::Internal);
+    }
+
+    #[test]
+    fn a_dropped_guard_answers_every_waiter_with_an_internal_error() {
+        let submissions = Arc::new(Submissions::default());
+        let id = CommandId::from("command/1");
+        let (first, mut first_rx) = oneshot::channel();
+        assert!(submissions.wait(&id, first));
+        let guard = SubmitGuard::new(submissions.clone(), id.clone());
+        let (retry, mut retry_rx) = oneshot::channel();
+        assert!(
+            !submissions.wait(&id, retry),
+            "a retry waits on the running driver"
+        );
+
+        drop(guard);
+
+        internal(first_rx.try_recv());
+        internal(retry_rx.try_recv());
+        let (next, _next_rx) = oneshot::channel();
+        assert!(
+            submissions.wait(&id, next),
+            "a later retry starts a new driver"
+        );
+    }
+
+    #[test]
+    fn an_answered_guard_sends_the_result_to_every_waiter() {
+        let submissions = Arc::new(Submissions::default());
+        let id = CommandId::from("command/1");
+        let (first, mut first_rx) = oneshot::channel();
+        assert!(submissions.wait(&id, first));
+        let guard = SubmitGuard::new(submissions.clone(), id.clone());
+        let (retry, mut retry_rx) = oneshot::channel();
+        assert!(!submissions.wait(&id, retry));
+
+        guard.answer(&Ok(()));
+
+        assert_eq!(first_rx.try_recv(), Ok(Ok(())));
+        assert_eq!(retry_rx.try_recv(), Ok(Ok(())));
+        let (next, _next_rx) = oneshot::channel();
+        assert!(submissions.wait(&id, next));
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_panics_answers_its_waiters() {
+        let submissions = Arc::new(Submissions::default());
+        let id = CommandId::from("command/1");
+        let (first, mut first_rx) = oneshot::channel();
+        assert!(submissions.wait(&id, first));
+        let guard = SubmitGuard::new(submissions, id);
+
+        let driver = tokio::spawn(async move {
+            let _guard = guard;
+            // Unwind without the panic hook, which would print to stderr.
+            std::panic::resume_unwind(Box::new("apply panicked"));
+        });
+
+        assert!(driver.await.expect_err("the driver panics").is_panic());
+        internal(first_rx.try_recv());
+    }
 }

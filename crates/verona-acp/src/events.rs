@@ -131,15 +131,7 @@ impl Events {
                 content
                     .iter()
                     .filter_map(|part| {
-                        let block = match part {
-                            InputPart::Text { text } => text_block(text),
-                            InputPart::Image { media_type, data } => image(data, media_type),
-                            InputPart::Attachment { reference } => text_block(reference),
-                            InputPart::AttachmentPath { path } => text_block(path),
-                            // A new input kind is left out of the replayed
-                            // message until it is mapped here.
-                            _ => return None,
-                        };
+                        let block = user_block(part)?;
                         Some(json!({"sessionUpdate":"user_message_chunk","content":block}))
                     })
                     .collect()
@@ -214,6 +206,24 @@ impl Events {
             _ => vec![],
         }
     }
+}
+
+/// A recorded message part as the ACP content block that replays it.
+fn user_block(part: &InputPart) -> Option<Value> {
+    Some(match part {
+        InputPart::Text { text } => text_block(text),
+        InputPart::Image { media_type, data } => image(data, media_type),
+        InputPart::Attachment { reference } => text_block(reference),
+        InputPart::AttachmentPath { path, lines: None } => text_block(path),
+        // Shown like the attachment's source label.
+        InputPart::AttachmentPath {
+            path,
+            lines: Some(lines),
+        } => text_block(&format!("{path}#L{}-L{}", lines.start(), lines.end())),
+        // A new input kind is left out of the replayed message until it is
+        // mapped here.
+        _ => return None,
+    })
 }
 
 pub(super) fn text_block(text: &str) -> Value {
@@ -312,6 +322,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_protocol::command::LineRange;
     use verona_protocol::event::{
         DurableEvent, EphemeralEvent, ErrorKind, FileDiff, InvocationOutcome, StopReason, Usage,
     };
@@ -480,6 +491,11 @@ mod tests {
                 },
                 InputPart::AttachmentPath {
                     path: "/w/notes#L12".into(),
+                    lines: None,
+                },
+                InputPart::AttachmentPath {
+                    path: "/w/a.rs".into(),
+                    lines: LineRange::new(10, 20),
                 },
             ],
         };
@@ -491,7 +507,15 @@ mod tests {
                 update["content"]["text"].as_str().unwrap().to_owned()
             })
             .collect();
-        assert_eq!(shown, ["Compare these.", "notes#L1", "/w/notes#L12"]);
+        assert_eq!(
+            shown,
+            [
+                "Compare these.",
+                "notes#L1",
+                "/w/notes#L12",
+                "/w/a.rs#L10-L20"
+            ]
+        );
     }
 
     #[test]
