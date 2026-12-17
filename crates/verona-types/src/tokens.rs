@@ -1,9 +1,50 @@
 //! The two kinds of token count: [`BaselineTokens`], counted offline by
-//! Verona, and [`BilledTokens`], in the provider's own units. The crate
-//! documentation describes how they relate and how one converts to the
-//! other.
+//! Verona, and [`BilledTokens`], in the provider's own units.
 //!
-//! Owned by #773: Distinguish estimated, provider-counted and billed tokens.
+//! Owned by #773: Separate baseline and billed token counts.
+//!
+//! - A [`BaselineTokens`] is what a `verona-tokens` estimator gives for
+//!   Verona's view of a request, offline and before calibration.
+//! - A [`BilledTokens`] is in the provider's own units: what it reports in
+//!   usage, what it bills, and what its limits are stated in.
+//!
+//! Both wrap a `u64` and serialize as a bare number. Neither implements
+//! `Add` or `Sub`, so each sum and difference names its overflow rule:
+//! `saturating_add`, `saturating_sub` and `abs_diff`, and a `Sum` that
+//! saturates. No operation takes one kind and returns the other except the
+//! conversions below. The Tokens section of the root `GLOSSARY.md` names
+//! the counts of each kind.
+//!
+//! # Calibration
+//!
+//! `verona_tokens::endpoint::InputEstimate` holds one count of each kind for
+//! a request: `baseline`, the offline count, and `estimated`, the
+//! prediction after calibration, in billed units. Calibration is an additive
+//! residual. The private `adjusted` in `verona_tokens::endpoint` adds the
+//! last observed overhead (the reported input less that request's baseline)
+//! to a new baseline, and `InputEstimate::at_baseline` applies the same
+//! overhead to another whole request.
+//!
+//! # Conversions
+//!
+//! - A whole request: `InputEstimate::at_baseline`, which applies the
+//!   calibrated overhead.
+//! - A whole request with no prior observation:
+//!   [`BaselineTokens::as_uncalibrated_billed`].
+//! - A difference, such as the room left under a budget or the cost of one
+//!   added item: [`BaselineTokens::as_marginal_billed`] and
+//!   [`BilledTokens::as_marginal_baseline`]. Under the additive model a
+//!   token added to or removed from a request moves both of its counts by
+//!   the same amount, so a difference is the same number in either kind. A
+//!   whole request is not a difference: it also carries the overhead.
+//!
+//! # Rules
+//!
+//! - Keep the two kinds apart: give them no `Add`, `Sub` or `From` between
+//!   them, and no operation that takes one kind and returns the other
+//!   beyond the conversions above.
+//! - Name the overflow rule of each sum and difference, as
+//!   `saturating_add`, `saturating_sub`, `abs_diff` and `Sum` do.
 
 use std::fmt;
 use std::iter::Sum;
@@ -90,8 +131,7 @@ token_count! {
     /// `TokenEstimate.tokens`, `InputEstimate.baseline`, the counts of
     /// `RequestCosts` and the budget of `fit_to_budget` are baseline
     /// counts. A provider neither reports nor bills them, so a baseline
-    /// count meets a [`BilledTokens`] only through a conversion that the
-    /// [crate documentation](crate#conversions) lists:
+    /// count meets a [`BilledTokens`] only through one of these conversions:
     /// `InputEstimate::at_baseline` for a whole request,
     /// [`as_uncalibrated_billed`](Self::as_uncalibrated_billed) for a whole
     /// request with no prior observation, and
@@ -130,8 +170,7 @@ token_count! {
     /// `InputEstimate.estimated`, the prediction after calibration, is a
     /// billed count, as are the reported input, absolute error and margin
     /// of `Reconciliation`. A billed count meets a [`BaselineTokens`] only
-    /// through a conversion that the
-    /// [crate documentation](crate#conversions) lists: the baseline side's
+    /// through one of these conversions: the baseline side's
     /// `InputEstimate::at_baseline` or
     /// [`BaselineTokens::as_uncalibrated_billed`] for a whole request, and
     /// [`as_marginal_baseline`](Self::as_marginal_baseline) for a

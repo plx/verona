@@ -73,7 +73,7 @@ fn estimate(
     // still covers it. Marks are recorded in request order.
     let materializer = StoreMaterializer::new(s.store())
         .with_state(state)
-        .with_dialect(recorded_dialect(&input.adapter_id));
+        .with_dialect(recorded_dialect(input));
     let copies = copied_entries(s, &prefix, tx, materializer)?;
     let marks = input.cache_marks.as_deref().unwrap_or_default();
     if copies.is_empty() && marks.is_empty() {

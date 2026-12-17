@@ -6,7 +6,9 @@
 //! - [`Timestamp`] is a moment, in milliseconds since the Unix epoch (spec
 //!   3.2). Its helpers convert from [`SystemTime`] and to and from whole
 //!   seconds, and add and subtract [`Duration`]s, each with a stated rule
-//!   for values past the range of `i64` milliseconds.
+//!   for values past the range of `i64` milliseconds. Because the spec
+//!   names it, `verona_model::refs::Timestamp` names it too; it lives here
+//!   so that every crate can reach it.
 //! - [`Clock`] is where code gets the current time. Code that stamps or
 //!   compares wall-clock times takes a `&dyn Clock` or `Arc<dyn Clock>` from
 //!   its caller, so that a test or a replay can fix the times it sees.
@@ -25,6 +27,11 @@
 //! `Instant`, not this module.
 //!
 //! [`SystemTime`]: std::time::SystemTime
+//!
+//! # Rules
+//!
+//! - Document what each [`Timestamp`] helper does at the ends of the `i64`
+//!   range, and test it there and before the epoch.
 
 use std::fmt;
 use std::sync::atomic::{AtomicI64, Ordering};

@@ -1637,6 +1637,11 @@ pub(crate) fn freeze_selection(
         control_revision_ref: *input.control_revision_ref,
         adapter_id: lowered.adapter.id.clone(),
         adapter_version: lowered.adapter.version.clone(),
+        // Replay chooses this invocation's conversation rules by the format
+        // it was lowered in, which its adapter id does not name (13.1).
+        wire_dialect: Some(crate::scope_tools::materialize::to_recorded(
+            adapter.dialect(&request.model),
+        )),
         model_config_ref,
         request_ref,
         source_map_ref: Some(source_map_ref),

@@ -82,39 +82,45 @@ impl BuiltinProvider {
         Self::ALL.into_iter().find(|provider| provider.id() == id)
     }
 
-    /// Build this provider's transport, honoring its base-URL variable.
+    /// The API root from this provider's base-URL variable, if it is set.
     #[expect(
         clippy::disallowed_methods,
         reason = "#752 reads the base URLs from verona-config's environment snapshot"
     )]
-    pub(crate) fn adapter(self) -> Result<Arc<dyn ProviderAdapter>> {
+    fn base_url(self) -> Result<Option<String>> {
         let var = self.base_url_var();
-        let base = std::env::var_os(var)
+        std::env::var_os(var)
             .map(|base| {
                 base.into_string()
                     .map_err(|_| anyhow!("{var} must be UTF-8"))
             })
-            .transpose()?;
-        let base = base.as_deref();
+            .transpose()
+    }
+
+    /// Build this provider's transport, honoring its base-URL variable.
+    ///
+    /// An adapter that checks model capabilities while lowering, such as
+    /// OpenAI's reasoning support, reads them from `catalog`: the session's
+    /// effective catalog, after `verona models refresh` or as a resumed
+    /// session recorded it. `None` keeps the adapter's bundled snapshot,
+    /// which only suits checking that the transport can be built.
+    pub(crate) fn adapter(
+        self,
+        catalog: Option<&Arc<Catalog>>,
+    ) -> Result<Arc<dyn ProviderAdapter>> {
         Ok(match self {
             Self::Anthropic => {
                 let mut client = AnthropicClient::new()?;
-                if let Some(base) = base {
-                    client = client.with_base_url(base)?;
+                if let Some(base) = self.base_url()? {
+                    client = client.with_base_url(&base)?;
                 }
                 Arc::new(client)
             }
-            Self::OpenAi => {
-                let mut client = OpenAiClient::new()?;
-                if let Some(base) = base {
-                    client = client.with_base_url(base)?;
-                }
-                Arc::new(client)
-            }
+            Self::OpenAi => Arc::new(openai(catalog)?),
             Self::Google => {
                 let mut client = GeminiClient::new()?;
-                if let Some(base) = base {
-                    client = client.with_base_url(base)?;
+                if let Some(base) = self.base_url()? {
+                    client = client.with_base_url(&base)?;
                 }
                 Arc::new(client)
             }
@@ -133,10 +139,28 @@ pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
     ids
 };
 
-pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
+/// The headless transport for `provider`, lowering against `catalog` as
+/// [`BuiltinProvider::adapter`] does.
+pub(crate) fn adapter(
+    provider: &str,
+    catalog: Option<&Arc<Catalog>>,
+) -> Result<Arc<dyn ProviderAdapter>> {
     BuiltinProvider::from_id(provider)
         .context("no headless transport registered for this provider")?
-        .adapter()
+        .adapter(catalog)
+}
+
+/// The OpenAI client, honoring its base-URL variable and lowering against
+/// `catalog` when one is given.
+fn openai(catalog: Option<&Arc<Catalog>>) -> Result<OpenAiClient> {
+    let mut client = OpenAiClient::new()?;
+    if let Some(catalog) = catalog {
+        client = client.with_catalog(Arc::clone(catalog));
+    }
+    if let Some(base) = BuiltinProvider::OpenAi.base_url()? {
+        client = client.with_base_url(&base)?;
+    }
+    Ok(client)
 }
 
 /// A single resolution snapshot. A credential helper is evaluated at most once per provider.
@@ -155,12 +179,20 @@ impl HeadlessProviders {
         let secret_env =
             verona_credentials::environment::SecretEnvironment::from_config(&credentials);
         let resolver = CredentialResolver::new(credentials);
+        // Lowering and role resolution must agree on what each model supports.
+        let shared = Arc::new(catalog.clone());
         let mut registry = RoleProviders::new(catalog);
         let mut unavailable = BTreeMap::new();
+        let mut bound = None;
         for provider in SUPPORTED.into_iter().chain(chat.names()) {
             let transport: Arc<dyn ProviderAdapter> = if let Some(client) = chat.client(provider) {
                 client
-            } else if let Ok(adapter) = adapter(provider) {
+            } else if provider == verona_provider_openai::lower::PROVIDER
+                && let Ok(client) = openai(Some(&shared))
+            {
+                bound = Some(client.clone());
+                Arc::new(client)
+            } else if let Ok(adapter) = adapter(provider, Some(&shared)) {
                 adapter
             } else {
                 unavailable.insert(
@@ -185,6 +217,14 @@ impl HeadlessProviders {
                 }
             };
             registry.register_resolved(provider, transport, key);
+        }
+        // A server builds these transports once. A session it resumes swaps
+        // in the catalog it recorded, and the OpenAI client follows. Clones
+        // share one connection pool.
+        if let Some(client) = bound {
+            registry.bind_catalog(verona_provider_openai::lower::PROVIDER, move |catalog| {
+                Arc::new(client.clone().with_catalog(catalog))
+            });
         }
         Ok(Self {
             registry,
