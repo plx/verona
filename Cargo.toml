@@ -150,7 +150,8 @@ allow_attributes = "warn"
 derive_partial_eq_without_eq = "warn"
 same_name_method = "warn"
 # Ratchet batch 4, measured with clippy 0.1.100 (toolchain 1.100.1) on
-# 2026-12-16 as hits in all targets / in library and binary targets:
+# 2026-12-16 on the head of #847 (fbf4fbc), as hits in all targets / in
+# library and binary targets:
 # unwrap_in_result 39 / 15, renamed_function_params 28 / 25,
 # str_to_string 92 / 13, error_impl_error 18 / 18 (19 / 19 with
 # verona-provider-cloud's optional transports).
