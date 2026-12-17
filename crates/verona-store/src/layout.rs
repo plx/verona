@@ -515,7 +515,7 @@ fn create_dir(dir: &Path) -> Result<(), LayoutError> {
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use verona_model::id::{IdGen, SequentialIdGen};
+    use verona_model::id::SequentialIdGen;
 
     use verona_model::refs::Timestamp;
 
