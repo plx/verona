@@ -4,13 +4,12 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 
 ## Ownership
 
-- Owns shared vocabulary that the data-model spec does not name, the
+- Owns shared vocabulary that the data-model spec does not name, and the
   `string_id!` and `validated_string!` macros
-  (`crates/verona-types/src/newtype.rs`), money: `Usd`, `UsdPerMTok`
-  and `MicroUsd` (`crates/verona-types/src/money.rs`), and byte sizes:
-  `ByteSize` (`crates/verona-types/src/byte_size.rs`).
-- Owns wall-clock time (`crates/verona-types/src/time.rs`): `Timestamp`,
-  `Clock`, `SystemClock` and `ManualClock`.
+  (`crates/verona-types/src/newtype.rs`).
+- Each module's doc comment says what the module owns and, under
+  `# Rules`, the rules for changing it. Read it before you change the
+  module. This file holds only the rules for the whole crate.
 - The ids of spec section 2 stay in `verona_model::id`. A spec-named type
   that moves here keeps its `verona_model` path, as `Timestamp` keeps
   `verona_model::refs::Timestamp`.
@@ -20,6 +19,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - A new dependency joins `TYPES_ALLOWED` in
   `crates/verona-core/tests/workspace_layout.rs`. That test checks the
   list, not whether the dependency does I/O.
+- `crates/verona-types/src/lib.rs` holds the crate docs, one `mod` line
+  per module and one `pub use` line per module that re-exports. rustfmt
+  sorts both lists.
 - A macro change reaches every generated type, in `verona-roles` and
   `verona-protocol` too. Keep the shapes the crate docs define
   (`crates/verona-types/src/lib.rs`): a bare-string serde form, no
@@ -30,23 +32,13 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   looser comparison as a named method.
 - `SystemClock` is the crate's only I/O. Add no other, and keep it out of
   `verona-model` and `verona-content`, which the layout test checks.
-- Each `Timestamp` helper documents its rule at the ends of the `i64`
-  range, with unit tests there and before the epoch.
 - Neither macro is for secrets: both derive `Debug` and display the value.
   A secret type here shows its value through neither `Debug` nor
   `Display` (#755).
-- Money serializes as the bare number it replaced. `Usd` and `UsdPerMTok`
-  refuse a negative or non-finite `f64` in every constructor and on
-  deserializing, and their arithmetic returns `None` on overflow.
-- Keep `ByteSize`'s `Display` exact. Tool descriptions print it and are
-  frozen into session preambles, so a changed rule changes stored text.
-  Offer a rounded form only as a named method, like `approximate`.
 
 ## Tests
 
-- Unit tests and doctests: `crates/verona-types/src/newtype.rs`,
-  `crates/verona-types/src/money.rs`, `crates/verona-types/src/time.rs` and
-  `crates/verona-types/src/byte_size.rs`.
+- Each module carries its own unit tests and doctests.
 - `cargo test -p verona-types`
 - `cargo clippy -p verona-types --all-targets -- -D warnings`
 - After a macro change, `just protocol-bindings` must leave no diff.
