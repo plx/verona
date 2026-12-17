@@ -23,6 +23,13 @@
 //! assert_eq!(given.as_str(), "Image/PNG; name=chart.png");
 //! # Ok::<(), verona_types::InvalidMediaType>(())
 //! ```
+//!
+//! # Rules
+//!
+//! - Keep `Eq` and `Hash` exact, as `Borrow<str>` requires. Compare
+//!   loosely only through [`MediaType::is`].
+//! - Never tighten [`MediaType::new`]: the object store validates stored
+//!   headers and bundle imports with it, so stored data must keep passing.
 
 use std::borrow::{Borrow, Cow};
 use std::fmt;

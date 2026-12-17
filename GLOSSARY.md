@@ -18,12 +18,12 @@ session model; this file points to it instead of repeating it.
 - An entry says what the code does today. Where that is not the intended
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
-- Shared vocabulary types belong in `verona-types`. It defines the time
-  types (`Timestamp` and `Clock`), `MediaType`, the [money](#money) types
-  and two macros: `string_id!` for a tagging name and `validated_string!`
-  for a validated string. Its crate documentation
-  (`crates/verona-types/src/lib.rs`) defines both shapes. The issues in the
-  Planned change column move more types there.
+- Shared vocabulary types belong in `verona-types`. Each one's row in the
+  [Types](#types) table names its file. The crate documentation
+  (`crates/verona-types/src/lib.rs`) defines the two shapes of string
+  newtype, which `string_id!` (a tagging name) and `validated_string!` (a
+  validated string) generate. The issues in the Planned change column move
+  types there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
   `verona_model::id` and stay there.
 - When a concept is missing, and it crosses crates or shares a word with
@@ -74,9 +74,11 @@ own.
   [verona-provider glossary](crates/verona-provider/GLOSSARY.md)). For the
   adapters the CLI registers, the adapter id and the registration key are the
   same text (`SUPPORTED` in `crates/verona-cli/src/settings/providers.rs`).
-  Replay still reads a recorded invocation's format off this id
-  (`recorded_dialect` in `crates/verona-core/src/scope_tools/materialize.rs`)
-  until #839 records it, and #785 gives the id a type.
+  Replay takes a recorded invocation's format from
+  `InvocationInput.wire_dialect` and falls back to this id only for an
+  input recorded without one (`recorded_dialect` in
+  `crates/verona-core/src/scope_tools/materialize.rs`). #785 gives the id
+  a type.
 - **Binding namespace**: who may read provider-bound content (spec 4.5),
   `ProviderBinding.provider: String` (`crates/verona-content/src/block.rs`).
   A stream decoder fills it with its own provider name, as the OpenAI one
@@ -268,13 +270,31 @@ The spec defines these. Their ids are in `verona_model::id`.
   this (`crates/verona-context/src/archive.rs`). `tool_search` checks bytes
   against a `maxLength` of the same number
   (`crates/verona-context/src/tool_search.rs`), which #738 fixes.
-- Most model-facing limits name their unit, such as `DEFAULT_MAX_BYTES`,
-  `DEFAULT_MAX_LINES` and `DEFAULT_MAX_LINE_CHARS`
-  (`crates/verona-tools-fs/src/read.rs`). Some do not: `MAX_NAME_LEN`
+- **Byte size**: `ByteSize` (`crates/verona-types/src/byte_size.rs`), a
+  count of bytes in a `u64`. Its `Display` is exact, in the largest unit
+  that divides it: `32 KiB`, `1 MiB`, `1500 bytes`. A measured size, such
+  as a file's length, may be written to one decimal through
+  `ByteSize::approximate` (`1.5 KiB`); a limit never is. A buffer length
+  comes from `ByteSize::to_usize`, which fails when the count does not fit.
+  The file tools' limits are `ByteSize` (`ReadLimits`, `GrepConfig`,
+  `FileLimits`). A limit kept as a `usize` buffer length, such as
+  `MAX_BYTES` (`crates/verona-tools-patch/src/lib.rs`), is written through
+  `ByteSize::from_len`. A message formats a limit from the value it
+  enforces, never from a literal.
+- A limit names its unit: a byte limit ends in `_BYTES` and a character
+  limit in `_CHARS`, such as `DEFAULT_MAX_BYTES` and
+  `DEFAULT_MAX_LINE_CHARS` (`crates/verona-tools-fs/src/read.rs`),
+  `MAX_TEXT_BYTES` (`crates/verona-tools-fs/src/documents/pdf.rs`) and
+  `MAX_TEXT_CHARS` (`crates/verona-tools-session/src/plan.rs`). A parameter
+  does too: `Environment::read_prefix` takes `max_bytes` and
+  `Environment::read_dir_prefix` takes `max_entries`
+  (`crates/verona-exec/src/env.rs`). Some names do not: `MAX_NAME_LEN`
   (`crates/verona-tools/src/registry.rs`) counts bytes and `SUMMARY_LIMIT`
-  (`crates/verona-permissions/src/approval.rs`) counts characters. Sizes are
-  `usize` or `u64`. #774 adds a byte-size type and names character limits
-  apart from byte limits.
+  (`crates/verona-permissions/src/approval.rs`) counts characters. Byte
+  limits outside the file tools, such as `SpillLimits.max_bytes`
+  (`crates/verona-context/src/spill.rs`) and `AttachmentLimits`
+  (`crates/verona-prompt/src/attachments.rs`), are still `usize` or
+  `u64`.
 
 ### Paths
 
@@ -347,17 +367,14 @@ forms, and keeps stored forms byte-identical.
   helpers convert from `SystemTime` and to and from whole Unix seconds,
   add a `Duration` and measure the `Duration` between two instants, each
   with a stated rule at the ends of its range. Use them instead of
-  arithmetic on milliseconds. Today some instants are still raw integers
-  (#762):
-  - in milliseconds, such as `started_ms: u64`
-    (`crates/verona-decision/src/eval/run.rs`) and
-    `DurableEvent.recorded_at_ms: i64`
-    (`crates/verona-protocol/src/event.rs`);
-  - in seconds, such as the OAuth record's `expires_at`
-    (`crates/verona-credentials/src/oauth.rs`). Two private
-    `fn now() -> u64` helpers return seconds
-    (`crates/verona-credentials/src/oauth.rs`) and milliseconds
-    (`crates/verona-cli/src/decision_eval/mod.rs`).
+  arithmetic on milliseconds. A field named for its unit, such as
+  `DurableEvent.recorded_at_ms` (`crates/verona-protocol/src/event.rs`)
+  and the decision observation's `started_ms`
+  (`crates/verona-decision/src/eval/run.rs`), holds a `Timestamp` and
+  keeps its name and its number. A value stored in whole seconds, such as
+  the OAuth record's `expires_at` (`crates/verona-credentials/src/oauth.rs`)
+  and `--stop-unix` (`crates/verona-cli/src/decision_eval/mod.rs`), stays
+  seconds where it is stored and becomes a `Timestamp` where it is read.
 - **Clock**: the `Clock` trait (`crates/verona-types/src/time.rs`). Code
   that records or compares instants takes a `&dyn Clock` or
   `Arc<dyn Clock>` from its caller. `SystemClock` reads the system's wall
@@ -366,10 +383,11 @@ forms, and keeps stored forms byte-identical.
   never name it. `ManualClock`, beside it, returns what it was set to, for
   tests in any crate; `TestClock` (`crates/verona-testkit/src/golden.rs`)
   is the fixture clock. A `SessionEnv` and a `ProjectStore` each hold one,
-  and `SessionEnv::for_project` shares the store's. Today some leaf crates
-  still read the wall clock directly, such as `parse_retry_after`
-  (`crates/verona-provider/src/http.rs`) and OAuth freshness
-  (`crates/verona-credentials/src/oauth.rs`) (#762).
+  and `SessionEnv::for_project` shares the store's. So do the leaf types
+  that read the time, each defaulting to `SystemClock`: `HttpClient` for
+  `retry-after` dates and rate-limit resets, `OAuthAccount` and the MCP
+  `TokenStore` for token freshness, and `CatalogCache` for the cached
+  catalog's age.
 - Until #762's final slice, the paths from before it still compile:
   `verona_store::journal::UnixMillis` and `verona_core::session::SystemClock`
   are deprecated aliases, and `verona_core::session::Clock` is a plain
@@ -381,9 +399,10 @@ forms, and keeps stored forms byte-identical.
   the Claude hook setting `timeout` holds seconds as an `f64`
   (`crates/verona-hooks/src/config/claude.rs`).
 - Timestamps never decide order; `Seq` does (spec 2).
-- #762 also moves the remaining raw instants to `Timestamp` and the leaf
-  crates' clock reads to an injected `Clock`. #774 reads durations at
-  configuration and tool boundaries into bounded `Duration` values.
+- #762 also moves monotonic reads to `tokio::time::Instant` where they
+  run on a runtime, so they follow a paused test clock. #774 reads
+  durations at configuration and tool boundaries into bounded `Duration`
+  values.
 
 ### Money
 
@@ -584,8 +603,8 @@ forms, and keeps stored forms byte-identical.
 
 A crate with words of its own defines them in `crates/<crate>/GLOSSARY.md`.
 Each one links back here and does not redefine a term from this file.
-`verona-types` and `verona-syntax` have none: the first defines the two
-macros above and types whose rows are below, and the second's few terms are
+`verona-types` and `verona-syntax` have none: the first's words are
+shared vocabulary, defined in this file, and the second's few terms are
 defined once, in its module docs.
 
 - [`verona-model`](crates/verona-model/GLOSSARY.md): event forms, reducer,
@@ -646,8 +665,8 @@ defined once, in its module docs.
   environment handle, tool timeouts, validation and repair, inline limit.
 - [`verona-tools-fs`](crates/verona-tools-fs/GLOSSARY.md): file state
   tracker, read before write, file snapshot, text format, dominant line
-  ending, binary, agent-ignored, near match, structural pattern, file watch,
-  byte caps in KiB.
+  ending, binary, agent-ignored, near match, structural pattern, file
+  watch.
 - [`verona-tools-patch`](crates/verona-tools-patch/GLOSSARY.md): patch,
   hunk, environment ID line, planned path, patch access, change and
   failure, context match, preferred line ending, edit style.
@@ -741,7 +760,7 @@ by line, so every row keeps this format:
      `&str` row, the issues that give the concept its own type or name.
 - A type that a macro generates counts as defined in the file that invokes
   the macro. A `string_id!` call spells out `pub struct Name(String);`, but
-  `define_id!` takes the name as its first argument, so a text search for
+  `define_id!` takes each id's bare name, so a text search for
   `struct SessionId` finds nothing. A `pub use` re-export is not a
   definition and is not listed.
 - Two rows share a type name only when they are different concepts, as the
@@ -794,6 +813,7 @@ by line, so every row keeps this format:
 | Credential secret in verona-credentials | `ApiKey` | `crates/verona-credentials/src/secret.rs` |  | never the value; `Display` prints `[REDACTED]` | #755 |
 | Credential secret in a request's credentials | `Secret` | `crates/verona-provider/src/adapter.rs` |  | never the value; no `Display` | #755 |
 | Media type | `MediaType` | `crates/verona-types/src/media_type.rs` |  | `type/subtype` with optional parameters, kept as given | #772 |
+| Count of bytes, for a size or a limit | `ByteSize` | `crates/verona-types/src/byte_size.rs` |  | by `Display` exactly, such as `32 KiB` or `1500 bytes`; no serde form |  |
 | Offline and calibrated input token estimates | `InputEstimate` | `crates/verona-tokens/src/endpoint.rs` |  |  |  |
 | Billed token counts for one response | `Usage` | `crates/verona-provider/src/event.rs` | `crates/verona-protocol/src/event.rs` (the client protocol's form); `crates/verona-provider-anthropic/src/wire.rs` (the Anthropic API's wire form) |  |  |
 | An amount of US dollars, finite and not negative | `Usd` | `crates/verona-types/src/money.rs` |  | a bare number, such as `0.75` |  |

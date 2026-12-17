@@ -56,9 +56,13 @@ impl HarnessSources {
 }
 
 /// Host-supplied locations. The default has no user-level sources.
+///
+/// The host resolves the user's home directory and passes it in; this crate
+/// never reads `HOME` itself.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HarnessHomes {
-    /// User home containing `.claude.json` and `.agents/skills`.
+    /// The user's home directory. It contains `.claude.json` and
+    /// `.agents/skills`, and a leading `~` in an `@` import expands to it.
     pub home: Option<PathBuf>,
     /// Claude's user configuration directory, ordinarily `~/.claude`.
     pub claude: Option<PathBuf>,
@@ -82,17 +86,17 @@ impl HarnessHomes {
         }
     }
 
-    /// Discover an absolute user home and the optional host-provided
-    /// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` directory overrides.
+    /// Use the conventional directories below `home`, the user's home
+    /// directory as the host resolved it, then apply the optional
+    /// `CLAUDE_CONFIG_DIR` and `CODEX_HOME` directory overrides from the
+    /// process environment. With no home, only the overrides are set.
     #[must_use]
     #[expect(
         clippy::disallowed_methods,
-        reason = "#752 removes from_env: the caller passes in the home and the CLAUDE_CONFIG_DIR and CODEX_HOME overrides"
+        reason = "#752 removes from_env: the caller passes in the CLAUDE_CONFIG_DIR and CODEX_HOME overrides"
     )]
-    pub fn from_env() -> Self {
-        let mut homes = env::home_dir()
-            .filter(|p| p.is_absolute())
-            .map_or_default(Self::under);
+    pub fn from_env(home: Option<PathBuf>) -> Self {
+        let mut homes = home.map_or_default(Self::under);
         if let Some(path) = env::var_os("CLAUDE_CONFIG_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())

@@ -14,10 +14,11 @@ use verona_model::{
 };
 use verona_types::MediaType;
 
+use super::ArchiveRecordKind;
 use crate::{
-    journal::SqlText,
+    journal::{SqlText, seq_from_sql, seq_to_sql},
     objects::{Digest, Object, ObjectError, ObjectStore},
-    projections::{ProjectionError, from_sql_seq, read_events, to_sql_seq},
+    projections::{ProjectionError, read_events},
 };
 
 mod lineage;
@@ -97,22 +98,27 @@ pub(crate) fn update(
             .query_map([&key], |r| r.get::<_, i64>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         for seq in pending {
-            let after = from_sql_seq(seq - 1, "pending archive sequence")?;
-            for event in read_events(conn, &session, after, seq)? {
+            let seq = seq_from_sql(seq, "pending archive sequence")?;
+            let after = seq
+                .get()
+                .checked_sub(1)
+                .map(Seq::new)
+                .ok_or(ProjectionError::OutOfRange("pending archive sequence"))?;
+            for event in read_events(conn, &session, after, Some(seq))? {
                 index_event(conn, objects, &key, &event, inbox)?;
             }
         }
     }
-    let after = from_sql_seq(after, "archive frontier")?;
+    let after = seq_from_sql(after, "archive frontier")?;
     if after < previous_head {
-        for event in read_events(conn, &session, after, to_sql_seq(previous_head)?)? {
+        for event in read_events(conn, &session, after, Some(previous_head))? {
             index_event(conn, objects, &key, &event, inbox)?;
         }
     }
     for event in fresh {
         index_event(conn, objects, &key, event, inbox)?;
     }
-    let head = to_sql_seq(fresh.last().map_or(previous_head, |e| match e {
+    let head = seq_to_sql(fresh.last().map_or(previous_head, |e| match e {
         JournalEvent::Raw(e) => e.seq,
         JournalEvent::Known(e) => e.seq,
     }))?;
@@ -131,7 +137,7 @@ enum Format {
 }
 
 struct Record {
-    kind: &'static str,
+    kind: ArchiveRecordKind,
     id: String,
     attempt: Option<AttemptId>,
     label: String,
@@ -139,7 +145,7 @@ struct Record {
 }
 
 impl Record {
-    fn new(kind: &'static str, id: impl Id, attempt: Option<AttemptId>) -> Self {
+    fn new(kind: ArchiveRecordKind, id: impl Id, attempt: Option<AttemptId>) -> Self {
         Self {
             kind,
             id: id.to_string(),
@@ -150,14 +156,14 @@ impl Record {
     }
 
     fn export(export: &ExportRef, attempt: Option<AttemptId>) -> Self {
-        let mut record = Self::new("export", export.id, attempt);
+        let mut record = Self::new(ArchiveRecordKind::Export, export.id, attempt);
         record.label.clone_from(&export.kind);
         record.parts.push((export.descriptor_ref, Format::Text));
         record
     }
 
     fn message(
-        kind: &'static str,
+        kind: ArchiveRecordKind,
         id: impl Id,
         attempt: Option<AttemptId>,
         reference: ObjectRef,
@@ -202,16 +208,16 @@ impl Record {
              VALUES (?1,?2,?3,?4,?5,?6)",
             params![
                 key,
-                self.kind,
+                self.kind.as_str(),
                 self.id,
                 event.id.to_string(),
-                to_sql_seq(event.seq)?,
+                seq_to_sql(event.seq)?,
                 event.recorded_at.as_millis()
             ],
         )?;
         let rowid: i64 = conn.query_row(
             "SELECT rowid FROM archive_records WHERE session=?1 AND kind=?2 AND id=?3",
-            params![key, self.kind, self.id],
+            params![key, self.kind.as_str(), self.id],
             |r| r.get(0),
         )?;
         conn.execute("DELETE FROM archive_text WHERE rowid=?1", [rowid])?;
@@ -229,13 +235,13 @@ impl Record {
 fn owner(
     conn: &Connection,
     key: &str,
-    kind: &str,
+    kind: ArchiveRecordKind,
     id: &str,
     attempt: AttemptId,
 ) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO archive_owners(session,kind,id,attempt) VALUES (?1,?2,?3,?4)",
-        params![key, kind, id, attempt.to_string()],
+        params![key, kind.as_str(), id, attempt.to_string()],
     )?;
     Ok(())
 }
@@ -254,19 +260,19 @@ fn index_event(
     let mut records = Vec::new();
     match &event.data {
         Payload::MessageReceived(message) => records.push(Record::message(
-            "message_received",
+            ArchiveRecordKind::MessageReceived,
             message.message_id,
             message.target_attempt_id.or(attributed),
             message.content_ref,
         )),
         Payload::MessageSent(message) => records.push(Record::message(
-            "message_sent",
+            ArchiveRecordKind::MessageSent,
             message.message_id,
             attributed,
             message.content_ref,
         )),
         Payload::NoteRecorded(note) => {
-            let mut rec = Record::new("note", note.id, attributed);
+            let mut rec = Record::new(ArchiveRecordKind::Note, note.id, attributed);
             rec.parts.push((note.text_ref, Format::Text));
             if let Some(metadata) = &note.metadata {
                 rec.label = Value::Object(metadata.clone()).to_string();
@@ -291,7 +297,11 @@ fn index_event(
                 }
             }
             for outcome in &transition.outcomes {
-                let mut record = Record::new("outcome", outcome.id, Some(outcome.attempt_id));
+                let mut record = Record::new(
+                    ArchiveRecordKind::Outcome,
+                    outcome.id,
+                    Some(outcome.attempt_id),
+                );
                 record.parts.extend(
                     outcome
                         .narrative_ref
@@ -312,7 +322,7 @@ fn index_event(
                         owner(
                             conn,
                             key,
-                            "note",
+                            ArchiveRecordKind::Note,
                             &note.note_id.to_string(),
                             outcome.attempt_id,
                         )?;
@@ -335,12 +345,12 @@ fn index_event(
     if complete {
         conn.execute(
             "DELETE FROM archive_pending WHERE session=?1 AND seq=?2",
-            params![key, to_sql_seq(event.seq)?],
+            params![key, seq_to_sql(event.seq)?],
         )?;
     } else {
         conn.execute(
             "INSERT OR IGNORE INTO archive_pending(session,seq) VALUES (?1,?2)",
-            params![key, to_sql_seq(event.seq)?],
+            params![key, seq_to_sql(event.seq)?],
         )?;
     }
     Ok(())

@@ -215,8 +215,8 @@ impl Environment for MountedEnvironment {
         self.files.read(path).await
     }
 
-    async fn read_prefix(&self, path: &Path, limit: usize) -> EnvResult<Vec<u8>> {
-        self.files.read_prefix(path, limit).await
+    async fn read_prefix(&self, path: &Path, max_bytes: usize) -> EnvResult<Vec<u8>> {
+        self.files.read_prefix(path, max_bytes).await
     }
 
     async fn write_atomic(&self, path: &Path, contents: &[u8]) -> EnvResult<()> {
@@ -225,6 +225,10 @@ impl Environment for MountedEnvironment {
 
     async fn physical_path(&self, path: &Path) -> EnvResult<PathBuf> {
         self.files.physical_path(path).await
+    }
+
+    async fn read_link(&self, path: &Path) -> EnvResult<Option<PathBuf>> {
+        self.files.read_link(path).await
     }
 
     async fn remove_file(&self, path: &Path) -> EnvResult<()> {
@@ -239,8 +243,8 @@ impl Environment for MountedEnvironment {
         self.files.read_dir(path).await
     }
 
-    async fn read_dir_prefix(&self, path: &Path, limit: usize) -> EnvResult<DirectoryPage> {
-        self.files.read_dir_prefix(path, limit).await
+    async fn read_dir_prefix(&self, path: &Path, max_entries: usize) -> EnvResult<DirectoryPage> {
+        self.files.read_dir_prefix(path, max_entries).await
     }
 
     async fn exists(&self, path: &Path) -> EnvResult<bool> {

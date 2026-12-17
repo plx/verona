@@ -87,10 +87,13 @@ async fn prompted_fetch_requires_a_fresh_host_handoff_and_withholds_the_page() {
         SummaryInput::default(),
     ));
     for invalid in [json!(false), json!(" "), json!("x".repeat(MAX_PROMPT + 1))] {
-        assert!(
-            tool.call(&ctx, json!({"url":server.uri(),"prompt":invalid}))
-                .await
-                .is_err()
+        let error = tool
+            .call(&ctx, json!({"url":server.uri(),"prompt":invalid}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invalid arguments: Expected a nonempty prompt of up to 2048 characters."
         );
     }
     let result = tool.call(&ctx, args).await.expect("capture page");

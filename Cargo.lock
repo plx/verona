@@ -7464,6 +7464,7 @@ dependencies = [
  "tempfile",
  "verona-model",
  "verona-store",
+ "verona-tools-fs",
  "verona-types",
 ]
 
@@ -7477,8 +7478,8 @@ dependencies = [
  "blake3",
  "clap",
  "futures",
- "httpdate",
  "insta",
+ "jiff 1.1.1",
  "lopdf",
  "proptest",
  "rpassword",
@@ -7660,6 +7661,7 @@ dependencies = [
  "toml",
  "url",
  "verona-config",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7892,6 +7894,7 @@ dependencies = [
  "tracing",
  "verona-content",
  "verona-tokens",
+ "verona-types",
  "wiremock",
 ]
 
@@ -8209,6 +8212,7 @@ dependencies = [
  "verona-exec",
  "verona-syntax",
  "verona-tools",
+ "verona-types",
 ]
 
 [[package]]
@@ -8226,6 +8230,7 @@ dependencies = [
  "verona-exec",
  "verona-tools",
  "verona-tools-fs",
+ "verona-types",
 ]
 
 [[package]]
