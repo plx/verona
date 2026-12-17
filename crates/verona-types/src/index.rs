@@ -22,11 +22,6 @@
 //! decoder keeps it as a plain integer, calls it a wire index, and assigns
 //! the block index itself.
 
-use std::fmt;
-use std::num::TryFromIntError;
-
-use serde::{Deserialize, Serialize};
-
 // `position` widens a `u32` to a `usize`, which loses nothing on any target
 // whose pointers are at least 32 bits wide.
 const _: () = assert!(u32::BITS <= usize::BITS, "a u32 must fit in a usize");
@@ -37,7 +32,16 @@ macro_rules! index_type {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(
-            Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+            ::core::clone::Clone,
+            ::core::marker::Copy,
+            ::core::default::Default,
+            ::core::cmp::PartialEq,
+            ::core::cmp::Eq,
+            ::core::cmp::PartialOrd,
+            ::core::cmp::Ord,
+            ::core::hash::Hash,
+            ::serde::Serialize,
+            ::serde::Deserialize,
         )]
         #[serde(transparent)]
         pub struct $name(u32);
@@ -68,28 +72,28 @@ macro_rules! index_type {
             /// Every index in order, from [`FIRST`](Self::FIRST) to
             /// `u32::MAX`. Zip it with a slice to number the slice's
             /// elements.
-            pub fn all() -> impl Iterator<Item = Self> {
+            pub fn all() -> impl ::core::iter::Iterator<Item = Self> {
                 (0..=u32::MAX).map(Self)
             }
 
             /// The index after this one, or `None` if this one is
             /// `u32::MAX`.
             #[must_use]
-            pub const fn checked_next(self) -> Option<Self> {
+            pub const fn checked_next(self) -> ::core::option::Option<Self> {
                 match self.0.checked_add(1) {
-                    Some(next) => Some(Self(next)),
-                    None => None,
+                    ::core::option::Option::Some(next) => ::core::option::Option::Some(Self(next)),
+                    ::core::option::Option::None => ::core::option::Option::None,
                 }
             }
         }
 
-        impl From<u32> for $name {
+        impl ::core::convert::From<u32> for $name {
             fn from(index: u32) -> Self {
                 Self(index)
             }
         }
 
-        impl From<$name> for u32 {
+        impl ::core::convert::From<$name> for u32 {
             fn from(index: $name) -> Self {
                 index.0
             }
@@ -97,25 +101,25 @@ macro_rules! index_type {
 
         /// The index at a position in a slice. Fails when the position is
         /// beyond `u32::MAX`.
-        impl TryFrom<usize> for $name {
-            type Error = TryFromIntError;
+        impl ::core::convert::TryFrom<usize> for $name {
+            type Error = ::core::num::TryFromIntError;
 
-            fn try_from(position: usize) -> Result<Self, Self::Error> {
-                u32::try_from(position).map(Self)
+            fn try_from(position: usize) -> ::core::result::Result<Self, Self::Error> {
+                <u32 as ::core::convert::TryFrom<usize>>::try_from(position).map(Self)
             }
         }
 
         /// The bare number, as for `std::num::NonZero`, so a list of
         /// indices in a message reads `[0, 2]`.
-        impl fmt::Debug for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                fmt::Debug::fmt(&self.0, f)
+        impl ::core::fmt::Debug for $name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Debug::fmt(&self.0, f)
             }
         }
 
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                fmt::Display::fmt(&self.0, f)
+        impl ::core::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                ::core::fmt::Display::fmt(&self.0, f)
             }
         }
     };
