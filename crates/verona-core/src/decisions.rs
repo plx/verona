@@ -35,9 +35,8 @@ use verona_model::{
     refs::EventRef,
 };
 use verona_provider::adapter::CancelToken;
-use verona_roles::role::RoleId;
 use verona_store::objects::Digest;
-use verona_types::time::Clock;
+use verona_types::{RoleId, time::Clock};
 
 use crate::{
     roles::RoleProviders,
