@@ -178,6 +178,68 @@ enabled = true
 }
 
 #[test]
+fn host_only_sections_in_checkout_files_are_reported_with_their_file() {
+    let setup = Setup::new();
+    setup.user_file("[credentials.anthropic]\nenv = ['FIXTURE_PROVIDER_TOKEN']\n");
+    fs::write(
+        setup.0.join("project/.verona/config.toml"),
+        "[sandbox]\nenabled = true\n",
+    )
+    .expect("project config");
+    fs::write(
+        setup.0.join("project/.verona/config.local.toml"),
+        "[credentials.anthropic]\nenv = ['CHECKOUT_TOKEN']\n",
+    )
+    .expect("checkout-local config");
+    let doctor = || {
+        let mut command = setup.doctor();
+        command
+            .env("FIXTURE_PROVIDER_TOKEN", "fixture")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:1");
+        command
+    };
+    let checks = report(&mut doctor(), 0);
+    let host_only: Vec<(&str, &str)> = checks
+        .iter()
+        .filter(|c| c["name"] == "config" && c["status"] == "warning")
+        .map(|c| {
+            (
+                c["message"].as_str().expect("message"),
+                c["fix"].as_str().expect("fix"),
+            )
+        })
+        .collect();
+    assert_eq!(host_only.len(), 2, "{checks:?}");
+    let (sandbox, fix) = host_only[0];
+    assert!(
+        sandbox.starts_with("Host-only section [sandbox] is ignored in ")
+            && sandbox.ends_with("/.verona/config.toml:1:2 (project layer)."),
+        "{sandbox}"
+    );
+    assert_eq!(
+        fix,
+        "Move [sandbox] to the user or personal configuration file."
+    );
+    let (credentials, _) = host_only[1];
+    assert!(
+        credentials.starts_with("Host-only section [credentials] is ignored in ")
+            && credentials.ends_with("/.verona/config.local.toml:1:2 (local layer)."),
+        "{credentials}"
+    );
+    // The checkout's key source is not used.
+    assert_eq!(check(&checks, "credentials.anthropic")["status"], "ok");
+
+    let output = doctor().output().expect("run text doctor");
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8 output");
+    assert_eq!(text.matches("Host-only section").count(), 2, "{text}");
+    assert!(
+        text.contains("Move [credentials] to the user or personal configuration file."),
+        "{text}"
+    );
+}
+
+#[test]
 fn config_errors_report_location_and_independent_storage_failures_with_json_exit_one() {
     let setup = Setup::new();
     setup.user_file("[roles.bad\npassword = 'secret-settings-value'\n");
