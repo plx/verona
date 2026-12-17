@@ -27,9 +27,10 @@ to `verona-model`.
 - Nothing here reads the file system, the environment, a process or the
   clock, and a new dependency joins `PURE_ALLOWED` in
   `crates/verona-core/tests/workspace_layout.rs`. That test checks
-  dependencies, not uses of `std::fs`, `std::env` or `SystemTime`. The one
-  clock read is `SystemIdGen`; code that needs new ids takes an `IdGen`,
-  as `fold` does. `apply` reads only the event and the state, and checks
+  dependencies and that no file names `SystemClock`, not uses of
+  `std::fs`, `std::env` or `SystemTime`. The one clock read is
+  `SystemIdGen`; code that needs new ids takes an `IdGen`, as `fold` does,
+  and code that needs the time takes a `Clock`. `apply` reads only the event and the state, and checks
   everything before it changes anything, so a refused event leaves the
   state as it was.
   ([spec 3.5](../../docs/spec/data-model.md#35-reconstruction-is-pure),

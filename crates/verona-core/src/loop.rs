@@ -346,7 +346,7 @@ impl LoopError {
 }
 
 /// Why a model response could not be accepted.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvocationFailure {
     /// The operation that requested this invocation exhausted its execution allowance.
     #[error("the tool execution deadline elapsed")]
@@ -373,7 +373,7 @@ impl InvocationFailure {
 }
 
 /// The object an `invocation.failed` event's `error_ref` names.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailureRecord {
     /// The failure, as text.
     pub message: String,

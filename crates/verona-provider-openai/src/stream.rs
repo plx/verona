@@ -157,6 +157,10 @@ impl StreamDecoder {
     /// Whether the response reached a terminal frame. Call [`Self::finish`]
     /// for its outcome after processing the frame’s last events.
     #[must_use]
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn is_finished(&self) -> bool {
         self.phase == Phase::Ended || self.terminal_failure.is_some()
     }
@@ -167,6 +171,10 @@ impl StreamDecoder {
     ///
     /// Returns a provider failure or a protocol error if a known frame cannot
     /// be applied. A failed decoder cannot be reused for a later response.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn decode(&mut self, frame: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
         let result = self.frame(frame);
         if result.is_err() {
@@ -180,6 +188,10 @@ impl StreamDecoder {
     /// # Errors
     ///
     /// Returns a network error if a terminal Responses frame never arrived.
+    #[expect(
+        clippy::same_name_method,
+        reason = "the SseDecoder impl forwards here, so callers that drive the decoder frame by frame need not import the trait"
+    )]
     pub fn finish(&mut self) -> Result<(), ProviderError> {
         if let Some(cause) = self.terminal_failure.as_ref() {
             return Err(cause.clone());
