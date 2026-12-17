@@ -36,11 +36,11 @@ use verona_model::{
 };
 use verona_provider::adapter::CancelToken;
 use verona_store::objects::Digest;
-use verona_types::RoleId;
+use verona_types::{RoleId, time::Clock};
 
 use crate::{
     roles::RoleProviders,
-    session::{Clock, Session, SessionError},
+    session::{Session, SessionError},
 };
 use roles::{Binding, Call};
 
