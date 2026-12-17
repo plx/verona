@@ -45,7 +45,7 @@ fn scopes_write_the_selected_layer_and_preserve_existing_metadata() {
     for (scope, path) in [
         (RememberScope::Project, layout.personal_file(&project)),
         (RememberScope::SharedProject, project_file),
-        (RememberScope::User, layout.config_dir().join("config.toml")),
+        (RememberScope::User, layout.user_file()),
     ] {
         let rule = allow("notes", scope);
         files.persist(&rule).unwrap();
@@ -71,7 +71,7 @@ fn a_running_host_rechecks_only_its_own_current_personal_or_user_grants() {
     files.clone().include_recent(&mut current).unwrap();
     assert_eq!(current.layer(Layer::User), &[personal.rule]);
     assert_eq!(current.layer(Layer::Project), []);
-    let path = layout.config_dir().join("config.toml");
+    let path = layout.user_file();
     fs::write(
         &path,
         "# revoked
@@ -117,7 +117,7 @@ fn running_hosts_recheck_shared_grants_against_checkout_trust_and_the_file() {
 fn profile_overrides_receive_scoped_grants_and_are_rechecked_after_removal() {
     use verona_config::{layer::KeyPath, load::Loader};
     let (_dir, layout, _, files) = fixture();
-    let path = layout.config_dir().join("config.toml");
+    let path = layout.user_file();
     fs::create_dir_all(layout.config_dir()).unwrap();
     let original = "# base rule\n[permissions]\nrules=[{effect='allow',tool={name='base'}}]\n[profiles.'team.one'.permissions]\nrules=[] # profile rules\n[profiles.empty]\n";
     fs::write(&path, original).unwrap();
@@ -207,7 +207,7 @@ fn existing_inline_and_array_table_syntax_and_comments_survive() {
 fn invalid_existing_rules_are_reported_without_replacing_the_file() {
     let (_dir, layout, _, files) = fixture();
     fs::create_dir_all(layout.config_dir()).unwrap();
-    let path = layout.config_dir().join("config.toml");
+    let path = layout.user_file();
     let approved = allow("notes", RememberScope::User);
     for invalid in [
         "invalid =",
@@ -239,7 +239,7 @@ fn concurrent_and_repeated_writes_do_not_lose_other_grants() {
             });
         }
     });
-    let rules = stored(&layout.config_dir().join("config.toml"));
+    let rules = stored(&layout.user_file());
     assert_eq!(rules.len(), 6);
     for i in 0..6 {
         assert!(rules.contains(&allow(&format!("notes-{i}"), RememberScope::User).rule));
@@ -252,7 +252,7 @@ fn atomic_edit_keeps_file_mode_and_shared_writes_stay_in_the_checkout() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let (_dir, layout, project, files) = fixture();
-    let user = layout.config_dir().join("config.toml");
+    let user = layout.user_file();
     fs::create_dir_all(layout.config_dir()).unwrap();
     fs::write(&user, "# keep private\n").unwrap();
     fs::set_permissions(&user, fs::Permissions::from_mode(0o640)).unwrap();
