@@ -359,13 +359,13 @@ fn assert_plan_history(child: &SessionHandle) {
     let before = reader
         .settings_at(Seq::new(task.get() - 1))
         .expect("before the task");
-    assert_eq!(before.permission_mode, PermissionMode::Default);
-    assert!(before.ambient.is_empty());
+    assert_eq!(before.permission_mode(), PermissionMode::Default);
+    assert!(before.ambient().is_empty());
     for at in [task, reader.head().expect("child head")] {
         let settings = reader.settings_at(at).expect("parent-limited settings");
-        assert_eq!(settings.permission_mode, PermissionMode::Plan);
+        assert_eq!(settings.permission_mode(), PermissionMode::Plan);
         assert_eq!(
-            settings.ambient["permissions"]["default_mode"].as_str(),
+            settings.ambient()["permissions"]["default_mode"].as_str(),
             Some("plan")
         );
     }
@@ -895,10 +895,10 @@ async fn agent_role_can_replace_one_inherited_pin_or_opt_out_of_inheritance() {
         child.join().await.unwrap();
         let reader = child.handle().reader();
         let settings = reader.settings_at(reader.head().unwrap()).unwrap();
-        assert_eq!(settings.role, "reviewer");
+        assert_eq!(settings.role(), "reviewer");
         assert_eq!(
             settings
-                .overrides
+                .overrides()
                 .get("reviewer")
                 .map(|pin| pin.model.as_str()),
             inherit.then_some(expected)

@@ -427,6 +427,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
+    use verona_types::Usd;
+
     use super::*;
     use crate::backend::test_support::block_on;
     use crate::backend::{DecisionResponse, ScriptedBackend};
@@ -571,7 +573,7 @@ mod tests {
     #[test]
     fn consult_uses_a_confident_answer_and_reports_usage() {
         let usage = DecisionUsage {
-            cost_usd: Some(0.0001),
+            cost_usd: Usd::new(0.0001),
             latency: Duration::from_millis(30),
         };
         let answer = DecisionAnswer::yes_no(0.97).unwrap();

@@ -74,6 +74,10 @@ pub(crate) fn run(args: &CommandsArgs, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "discovery problems go to stderr, which keeps them out of the output on stdout"
+)]
 pub(crate) fn registry(layout: &StorageLayout, cwd: &Path, claude: bool) -> Registry {
     let homes = HarnessHomes::from_env();
     let sources = Sources::default();

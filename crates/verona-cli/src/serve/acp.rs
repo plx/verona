@@ -36,7 +36,7 @@ impl Host {
             "client MCP server conflicts with Verona configuration"
         );
         let credentials = host
-            .section::<CredentialsConfig>("credentials")
+            .get_section::<CredentialsConfig>()
             .map_err(|_| anyhow::anyhow!("invalid host credential settings"))?
             .unwrap_or_default();
         Ok(SecretEnvironment::from_config(&credentials))
@@ -140,9 +140,6 @@ impl SessionHost for Host {
             ) => StopReason::MaxTokens,
             LoopStop::Stopped(ProviderStop::Refusal { .. } | ProviderStop::ContentFilter) => {
                 StopReason::Refusal
-            }
-            LoopStop::Stopped(ProviderStop::StopSequence { .. } | ProviderStop::EndTurn) => {
-                StopReason::EndTurn
             }
             LoopStop::Stopped(other) => {
                 return Err(ErrorInfo::new(
