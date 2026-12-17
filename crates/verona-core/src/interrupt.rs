@@ -7,8 +7,6 @@
 #[cfg(test)]
 mod retirement;
 
-use std::future::Future;
-
 use tokio::sync::{mpsc, oneshot};
 use verona_content::item::Item;
 use verona_model::apply::Payload;

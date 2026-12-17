@@ -12,13 +12,17 @@
 //! | `models` | #198 |
 //! | `doctor` | #293 |
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use clap::builder::TypedValueParser;
+use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use verona_config::layer::{KeyPath, parse_override};
 use verona_config::load::ConfigError;
+use verona_telemetry::export::OtlpEndpoint;
 
 /// Top-level arguments for the `verona` binary.
 #[derive(Debug, Parser)]
@@ -129,8 +133,8 @@ pub(crate) struct LoggingArgs {
     pub(crate) log_file: Option<PathBuf>,
 
     /// Export live session metadata to this full OTLP/HTTP traces endpoint.
-    #[arg(long, global = true, value_name = "URL")]
-    pub(crate) otel_traces_endpoint: Option<String>,
+    #[arg(long, global = true, value_name = "URL", value_parser = OtlpEndpointParser)]
+    pub(crate) otel_traces_endpoint: Option<OtlpEndpoint>,
 }
 
 impl LoggingArgs {
@@ -151,6 +155,39 @@ impl LoggingArgs {
             2 => LogLevel::Debug,
             _ => LogLevel::Trace,
         }
+    }
+}
+
+/// Parses `--otel-traces-endpoint` into an [`OtlpEndpoint`].
+///
+/// Clap's error for a failed value parser repeats the rejected value, and a
+/// URL can carry a password. This parser's error names the flag and the rule
+/// only, so the value never reaches standard error.
+#[derive(Debug, Clone, Copy)]
+struct OtlpEndpointParser;
+
+impl TypedValueParser for OtlpEndpointParser {
+    type Value = OtlpEndpoint;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<OtlpEndpoint, clap::Error> {
+        value
+            .to_str()
+            .ok_or(verona_telemetry::export::Error::Endpoint)
+            .and_then(str::parse)
+            .map_err(|rule| {
+                let message = match arg {
+                    Some(arg) => format!("invalid value for '{arg}': {rule}"),
+                    None => format!("invalid value: {rule}"),
+                };
+                // `Command::error` adds clap's usage line and help hint. It
+                // takes `&mut self`, so it formats a copy of the command.
+                cmd.clone().error(ErrorKind::ValueValidation, message)
+            })
     }
 }
 
@@ -370,7 +407,6 @@ pub(crate) struct DoctorArgs {
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
-    use clap::error::ErrorKind;
 
     use super::*;
 
@@ -631,6 +667,35 @@ mod tests {
         assert_eq!(cli.logging.log_format, LogFormat::Json);
         assert_eq!(cli.logging.log_file, Some(PathBuf::from("verona.log")));
         assert_eq!(cli.command.name(), "run");
+    }
+
+    #[test]
+    fn otel_traces_endpoint_is_checked_while_parsing() {
+        let url = "http://127.0.0.1:4318/v1/traces";
+        for args in [
+            &["--otel-traces-endpoint", url, "doctor"][..],
+            &["serve", "--otel-traces-endpoint", url],
+        ] {
+            let cli = parse(args).unwrap_or_else(|err| panic!("{args:?}: {err}"));
+            let endpoint = cli.logging.otel_traces_endpoint.expect("endpoint");
+            assert_eq!(endpoint.as_str(), url);
+        }
+        for value in [
+            "not-a-url",
+            "https://user:secret@collector.example/v1/traces",
+        ] {
+            let Err(err) = parse(&["run", "--otel-traces-endpoint", value, "hi"]) else {
+                panic!("{value} should not parse");
+            };
+            assert_eq!(err.kind(), ErrorKind::ValueValidation);
+            let message = err.render().to_string();
+            assert!(
+                message.contains("invalid value for '--otel-traces-endpoint <URL>': expected"),
+                "{message}"
+            );
+            assert!(!message.contains(value), "{message}");
+            assert!(!message.contains("secret"), "{message}");
+        }
     }
 
     #[test]

@@ -141,9 +141,6 @@ impl SessionHost for Host {
             LoopStop::Stopped(ProviderStop::Refusal { .. } | ProviderStop::ContentFilter) => {
                 StopReason::Refusal
             }
-            LoopStop::Stopped(ProviderStop::StopSequence { .. } | ProviderStop::EndTurn) => {
-                StopReason::EndTurn
-            }
             LoopStop::Stopped(other) => {
                 return Err(ErrorInfo::new(
                     ErrorKind::Provider,

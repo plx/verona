@@ -11,10 +11,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    mem::size_of,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 const ID: &str = "verona-test-pipeline";
 const VERSION: &str = "1";
