@@ -29,8 +29,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 - Build a backend that resolves a credential outside async code. Never copy
   a key into a `String`. Today `crates/verona-decision/src/subq.rs` and
   `jev.rs` copy the `ApiKey` into a provider `Secret` (#755).
-- Test-only API sits behind a `test-support` feature. Today
-  `ScriptedBackend::then_fail` is public (#798).
+- Test-only API, such as `ScriptedBackend::then_fail`, sits behind the
+  `test-support` feature.
 
 ## Types
 

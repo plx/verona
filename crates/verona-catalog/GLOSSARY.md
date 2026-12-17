@@ -7,7 +7,7 @@ Types table are in the [root glossary](../../GLOSSARY.md).
 
 - **Model entry**: `Model` (`crates/verona-catalog/src/model.rs`), one model
   of one provider, looked up by `Catalog::get(provider, model)`.
-  `Model::answers_to` matches the id or one of its `aliases`; `Catalog::get`
+  `Catalog::get` matches the id or one of the model's `aliases`, and
   prefers an id match over an alias.
 - **Model kind**: `ModelKind` (`crates/verona-catalog/src/model.rs`), `llm` or
   `decision`. `RoleKind` (`crates/verona-roles/src/role.rs`) has the same two
