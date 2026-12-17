@@ -1,10 +1,5 @@
 //! Stdio integration with an independent peer and a real language server (#148).
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "the tests start a Python peer and clangd as language servers"
-)]
-
 mod common;
 
 use std::time::Duration;
@@ -12,14 +7,20 @@ use std::time::Duration;
 use common::Probe;
 use lsp_types::{DocumentSymbolParams, Uri, WorkspaceFolder, request::DocumentSymbolRequest};
 use serde_json::json;
-use tokio::process::Command;
+use verona_credentials::environment::SecretEnvironment;
+use verona_exec::process::long_lived_command;
 use verona_lsp::client::{Client, ClientOptions, Error};
 
 async fn fixture() -> Client {
-    let mut command = Command::new("python3");
-    command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"));
+    let command = long_lived_command(
+        "python3",
+        |command| {
+            command.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/server.py"));
+        },
+        &SecretEnvironment::default(),
+    );
     Client::spawn(
-        &mut command,
+        command,
         ClientOptions {
             folders: vec![WorkspaceFolder {
                 uri: "file:///workspace".parse().expect("workspace URI"),
@@ -134,9 +135,14 @@ async fn request_ids_survive_out_of_order_replies_cancellation_timeout_and_disco
 #[tokio::test]
 #[ignore = "requires clangd on PATH; CI runs this test explicitly"]
 async fn clangd_reports_diagnostics_and_symbols_after_a_real_edit() {
-    let mut command = Command::new("clangd");
-    command.args(["--background-index=false", "--log=error"]);
-    let mut client = Client::spawn(&mut command, ClientOptions::default())
+    let command = long_lived_command(
+        "clangd",
+        |command| {
+            command.args(["--background-index=false", "--log=error"]);
+        },
+        &SecretEnvironment::default(),
+    );
+    let mut client = Client::spawn(command, ClientOptions::default())
         .await
         .unwrap();
     let uri: Uri = "file:///tmp/verona-clangd-fixture.c".parse().unwrap();
@@ -311,21 +317,24 @@ async fn real_clangd_reports_only_the_new_type_error_after_an_edit() {
     let before = feedback
         .before(file.clone())
         .await
+        .expect("collect before edit")
         .expect("clean publication before edit");
     fs::write(&file, "int value(void) { return missing_name; }\n").unwrap();
     let got = feedback
         .after(before)
         .await
+        .expect("collect after edit")
         .expect("publish diagnostics after edit");
     assert_eq!(got.messages.len(), 1);
     assert!(got.messages[0].contains("missing_name"), "{got:?}");
     let old = feedback
         .before(file.clone())
         .await
+        .expect("collect before edit")
         .expect("baseline with existing issue");
     fs::write(&file, "\nint value(void) { return missing_name; }\n").unwrap();
     assert_eq!(
-        feedback.after(old).await.unwrap().messages,
+        feedback.after(old).await.unwrap().unwrap().messages,
         Vec::<String>::new()
     );
     drop(feedback);

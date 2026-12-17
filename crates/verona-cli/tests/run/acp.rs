@@ -3,7 +3,10 @@
 mod compaction;
 #[path = "acp_mcp.rs"]
 mod mcp;
-use super::{Fixture, Mock, MockServer, ResponseTemplate, method, response, response_with};
+use super::{
+    Fixture, Mock, MockServer, ResponseTemplate, method, response, response_with,
+    stop_sequence_response,
+};
 use mcp::{assert_client_tools, mcp_fixture, trust};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
@@ -329,6 +332,36 @@ async fn pinned_official_editor() {
     for request in provider.received_requests().await.unwrap() {
         assert_client_tools(&request, true);
     }
+}
+
+#[tokio::test]
+async fn a_stop_sequence_ends_the_editor_turn() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(stop_sequence_response(), "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let fixture = Fixture::new();
+    let cwd = fixture.0.canonicalize().unwrap();
+    let mut editor = Editor::start(&fixture, &provider.uri());
+    editor.init().await;
+    let session = editor
+        .request(2, "session/new", json!({"cwd":cwd,"mcpServers":[]}))
+        .await["sessionId"]
+        .clone();
+    let reply = editor
+        .request(
+            3,
+            "session/prompt",
+            json!({"sessionId":session,"prompt":[{"type":"text","text":"Greet the fixture."}]}),
+        )
+        .await;
+    assert_eq!(reply["stopReason"], "end_turn");
+    assert_eq!(editor.text().matches("Hello.").count(), 1);
+    editor.close().await;
 }
 
 #[tokio::test]

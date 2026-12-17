@@ -82,14 +82,25 @@ impl Fixture {
         manuals: &[verona_model::capability::Manual],
         skills: Option<&verona_skills::discover::Discovery>,
     ) -> EngineBuilder {
-        let store = Arc::new(
-            ProjectStore::open(self.root.join("data"), Arc::new(ModelIndexer))
-                .expect("open project"),
-        );
         let mut tools = ToolRegistry::new();
         tools
             .register(ToolOrigin::Builtin, Arc::new(Change(self.root.clone())))
             .expect("register tool");
+        self.builder_with_tools(provider, tools, scope_tools, manuals, skills)
+    }
+
+    fn builder_with_tools(
+        &self,
+        provider: ScriptedProvider,
+        tools: ToolRegistry,
+        scope_tools: bool,
+        manuals: &[verona_model::capability::Manual],
+        skills: Option<&verona_skills::discover::Discovery>,
+    ) -> EngineBuilder {
+        let store = Arc::new(
+            ProjectStore::open(self.root.join("data"), Arc::new(ModelIndexer))
+                .expect("open project"),
+        );
         let mut preamble = RequestPreamble::assemble(&SystemPrompt { blocks: vec![] }, &tools);
         if !manuals.is_empty() {
             preamble

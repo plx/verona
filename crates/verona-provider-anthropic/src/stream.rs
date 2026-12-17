@@ -32,7 +32,7 @@
 //! | `message_delta` | [`Usage`](ProviderEvent::Usage); the stop reason is kept for `message_stop` |
 //! | `message_stop` | [`Stop`](ProviderEvent::Stop), with a refusal's `stop_details` |
 //! | `ping` | nothing |
-//! | `error` | a [`ProviderError`] by the error's `type` |
+//! | `error` | a [`ProviderError`], as for an error response (see [Failures](#failures)) |
 //! | any other event, block or delta type | [`Passthrough`](ProviderEvent::Passthrough) |
 //!
 //! Usage keeps the API's meanings: `input_tokens` counts input neither read
@@ -67,13 +67,13 @@
 //!
 //! # Failures
 //!
-//! An `error` event maps by its `type`: `overloaded_error` to
-//! [`Overloaded`](ProviderError::Overloaded), `rate_limit_error` to
-//! [`RateLimited`](ProviderError::RateLimited), the authentication,
-//! permission and billing errors to [`Auth`](ProviderError::Auth),
-//! `invalid_request_error`, `not_found_error` and `request_too_large` to
-//! [`InvalidRequest`](ProviderError::InvalidRequest), and anything else to
-//! [`Server`](ProviderError::Server). A stream that breaks the Messages
+//! An `error` event maps with the same table as an error response,
+//! described in [`crate::error`]: by its `type`, and for an
+//! `invalid_request_error`, by whether its message says the prompt is too
+//! long. The event has no HTTP status, so a type the table does not know is
+//! [`Server`](ProviderError::Server). Its [`ErrorDetail`] takes its code the
+//! same way too, and its request id from the event's own `request_id`
+//! ahead of the response headers. A stream that breaks the Messages
 //! protocol, such as a delta for a block that never started, fails as
 //! [`Server`](ProviderError::Server) with the code [`MALFORMED_STREAM`]. A
 //! stream that ends before `message_stop` fails as
@@ -138,6 +138,8 @@ use verona_provider::adapter::{CancelToken, ProviderStream};
 use verona_provider::error::{ErrorDetail, EventSequenceError, ProviderError};
 use verona_provider::event::{Delta, ProviderEvent, RawEvent, StopReason, Usage};
 use verona_provider::sse::{SseDecoder, SseEvent, decoded_stream};
+
+use crate::error::{AnthropicErrorType, classify, error_code};
 
 /// The provider name on passthrough events, bindings and native payloads.
 const PROVIDER: &str = "anthropic";
@@ -265,7 +267,8 @@ impl StreamDecoder {
     }
 
     /// Record the request id from the response headers, so that errors carry
-    /// it. An `error` event's own `request_id` takes precedence.
+    /// it. An `error` event's own `request_id` takes precedence when it is
+    /// not empty.
     #[must_use]
     pub fn with_request_id(mut self, request_id: Option<String>) -> Self {
         self.request_id = request_id;
@@ -285,10 +288,10 @@ impl StreamDecoder {
     ///
     /// # Errors
     ///
-    /// For an `error` event, a [`ProviderError`] chosen by the error's
-    /// `type`. For an event that breaks the Messages protocol, or any event
-    /// after `message_stop` or an earlier error, [`ProviderError::Server`]
-    /// with the code [`MALFORMED_STREAM`].
+    /// For an `error` event, the [`ProviderError`] it reports, mapped as
+    /// [Failures](self#failures) describes. For an event that breaks the
+    /// Messages protocol, or any event after `message_stop` or an earlier
+    /// error, [`ProviderError::Server`] with the code [`MALFORMED_STREAM`].
     pub fn decode(&mut self, event: &SseEvent) -> Result<Vec<ProviderEvent>, ProviderError> {
         let decoded = self.decode_event(event);
         if decoded.is_err() {
@@ -627,37 +630,29 @@ impl StreamDecoder {
         }
     }
 
-    /// The error an `error` event reports.
+    /// The error an `error` event reports, mapped and detailed as
+    /// [`map_status_error`](crate::error::map_status_error) does for an error
+    /// response, without a status. A missing message gets a placeholder.
     fn api_error(&self, data: &Value) -> ProviderError {
-        let error = data.get("error");
-        let kind = error
-            .and_then(|error| error.get("type"))
-            .and_then(Value::as_str);
-        let message = error
-            .and_then(|error| error.get("message"))
+        let field = |name: &str| data.get("error").and_then(|object| object.get(name));
+        let kind = field("type").and_then(Value::as_str);
+        let message = field("message")
             .and_then(Value::as_str)
             .unwrap_or("the stream reported an error without a message");
-        let mut detail = self.detail(message, kind.map(str::to_owned));
-        if let Some(request_id) = data.get("request_id").and_then(Value::as_str) {
-            detail.request_id = Some(request_id.to_owned());
-        }
-        match kind {
-            Some("overloaded_error") => ProviderError::Overloaded {
-                detail,
-                retry_after: None,
-            },
-            Some("rate_limit_error") => ProviderError::RateLimited {
-                detail,
-                retry_after: None,
-            },
-            Some("authentication_error" | "permission_error" | "billing_error") => {
-                ProviderError::Auth(detail)
-            }
-            Some("invalid_request_error" | "not_found_error" | "request_too_large") => {
-                ProviderError::InvalidRequest(detail)
-            }
-            _ => ProviderError::Server(detail),
-        }
+        let class = classify(kind.map(AnthropicErrorType::parse), None, message);
+        let request_id = data
+            .get("request_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.request_id.clone());
+        let detail = ErrorDetail {
+            message: message.to_owned(),
+            status: None,
+            code: error_code(kind, field("details")).map(str::to_owned),
+            request_id,
+        };
+        class.error(detail, None)
     }
 }
 
@@ -1729,31 +1724,58 @@ mod tests {
 
     #[test]
     fn an_error_event_maps_by_its_type() {
-        let cases: [(&str, Expect); 9] = [
-            ("overloaded_error", |e| {
+        let cases: [(&str, &str, Expect); 14] = [
+            ("overloaded_error", "nope", |e| {
                 matches!(e, ProviderError::Overloaded { .. })
             }),
-            ("rate_limit_error", |e| {
+            ("rate_limit_error", "nope", |e| {
                 matches!(e, ProviderError::RateLimited { .. })
             }),
-            ("authentication_error", |e| {
+            ("authentication_error", "nope", |e| {
                 matches!(e, ProviderError::Auth(_))
             }),
-            ("permission_error", |e| matches!(e, ProviderError::Auth(_))),
-            ("billing_error", |e| matches!(e, ProviderError::Auth(_))),
-            ("invalid_request_error", |e| {
+            ("permission_error", "nope", |e| {
+                matches!(e, ProviderError::Auth(_))
+            }),
+            ("billing_error", "nope", |e| {
+                matches!(e, ProviderError::Auth(_))
+            }),
+            ("invalid_request_error", "nope", |e| {
                 matches!(e, ProviderError::InvalidRequest(_))
             }),
-            ("request_too_large", |e| {
+            (
+                "invalid_request_error",
+                "Prompt is too long: 1000001 tokens > 1000000 maximum",
+                |e| matches!(e, ProviderError::ContextTooLong(_)),
+            ),
+            ("not_found_error", "nope", |e| {
                 matches!(e, ProviderError::InvalidRequest(_))
             }),
-            ("api_error", |e| matches!(e, ProviderError::Server(_))),
-            ("a_future_error", |e| matches!(e, ProviderError::Server(_))),
+            ("request_too_large", "nope", |e| {
+                matches!(e, ProviderError::InvalidRequest(_))
+            }),
+            ("conflict_error", "nope", |e| {
+                matches!(e, ProviderError::Server(_))
+            }),
+            ("api_error", "nope", |e| {
+                matches!(e, ProviderError::Server(_))
+            }),
+            ("timeout_error", "nope", |e| {
+                matches!(e, ProviderError::Server(_))
+            }),
+            ("a_future_error", "nope", |e| {
+                matches!(e, ProviderError::Server(_))
+            }),
+            // Without a status, an unknown type is a server error even when
+            // the message mentions the prompt's length.
+            ("a_future_error", "prompt is too long", |e| {
+                matches!(e, ProviderError::Server(_))
+            }),
         ];
-        for (kind, expected) in cases {
+        for (kind, message, expected) in cases {
             let event = format!(
                 "event: error\ndata: {}\n\n",
-                json!({"type": "error", "error": {"type": kind, "message": "nope"}})
+                json!({"type": "error", "error": {"type": kind, "message": message}})
             );
 
             // Before any event, the error comes alone.
@@ -1762,8 +1784,9 @@ mod tests {
             let error = error.expect("an error");
             assert!(expected(&error), "{kind}: {error:?}");
             let detail = error.detail().expect("a detail");
-            assert_eq!(detail.message, "nope");
+            assert_eq!(detail.message, message);
             assert_eq!(detail.code.as_deref(), Some(kind));
+            assert_eq!(detail.status, None);
 
             // After events, it interrupts them.
             let (events, error) = run_text(&format!("{STARTED}{event}"));
@@ -1775,6 +1798,20 @@ mod tests {
             assert_eq!(decoded.blocks, [ContentBlock::text("Hi")]);
             assert_eq!(decoded.incomplete, [0]);
         }
+    }
+
+    #[test]
+    fn an_error_event_without_a_message_or_type_still_fails() {
+        let error = run_text("event: error\ndata: {\"type\":\"error\"}\n\n")
+            .1
+            .expect("an error");
+        assert!(matches!(error, ProviderError::Server(_)), "{error:?}");
+        let detail = error.detail().expect("a detail");
+        assert_eq!(
+            detail.message,
+            "the stream reported an error without a message"
+        );
+        assert_eq!(detail.code, None);
     }
 
     #[test]
@@ -1796,6 +1833,16 @@ mod tests {
         assert_eq!(
             error.detail().and_then(|d| d.request_id.as_deref()),
             Some("req_event")
+        );
+        // An empty id in the event falls back to the header's.
+        let error = decode(concat!(
+            "event: error\n",
+            r#"data: {"type":"error","error":{"type":"api_error","message":"boom"},"request_id":""}"#,
+            "\n\n",
+        ));
+        assert_eq!(
+            error.detail().and_then(|d| d.request_id.as_deref()),
+            Some("req_header")
         );
         // A cut-short body reports the header's id.
         let error = decode(STARTED);

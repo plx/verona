@@ -1,4 +1,4 @@
-//! A scripted model delegates, steers and collects a detached task (#291).
+//! A scripted model delegates, steers and collects a detached task (#291, #744).
 use super::*;
 use std::sync::Mutex;
 use verona_commands::agent::Agent;
@@ -354,4 +354,150 @@ async fn cancelling_child_wait_releases_only_the_waiter_and_join_can_be_retried(
             .count(),
         1
     );
+}
+
+/// The parent's file tools, with both editing interfaces.
+fn file_tools() -> ToolRegistry {
+    use verona_tools_fs::{
+        edit::{EditTool, MultiEditTool},
+        read::ReadTool,
+        state::FileStateTracker,
+        write::WriteTool,
+    };
+    let files = Arc::new(FileStateTracker::new());
+    let mut tools = ToolRegistry::new();
+    let builtins: [Arc<dyn Tool>; 5] = [
+        Arc::new(ReadTool::new(files.clone())),
+        Arc::new(EditTool::new(files.clone())),
+        Arc::new(MultiEditTool::new(files.clone())),
+        Arc::new(WriteTool::new(files.clone())),
+        Arc::new(verona_tools_patch::tool::PatchTool::new(files)),
+    ];
+    for tool in builtins {
+        tools
+            .register(ToolOrigin::Builtin, tool)
+            .expect("register file tool");
+    }
+    tools
+}
+
+/// A Claude agent that disallows `Edit`, imported against the parent's tools.
+fn reviewer_without_edit(tools: &ToolRegistry) -> Agent {
+    use verona_commands::{
+        agent::ModelPin,
+        claude::{Sources, agent},
+    };
+    let mut sources = Sources {
+        tools: tools.names().map(str::to_owned).collect(),
+        ..Sources::default()
+    };
+    sources.models.insert(
+        "worker".into(),
+        ModelPin {
+            provider: "worker".into(),
+            model: "auditor-model".into(),
+        },
+    );
+    agent(
+        std::path::Path::new("reviewer.md"),
+        "---\nname: reviewer\ndescription: Reviews without editing.\nmodel: worker\ndisallowedTools: Edit\n---\nReport problems only.",
+        &sources,
+    )
+    .expect("import Claude agent")
+    .value
+}
+
+/// A child model that tries to add a file with `apply_patch` and reports the refusal.
+fn patching_worker() -> ScriptedProvider {
+    let patch = "*** Begin Patch\n*** Add File: notes.txt\n+patched\n*** End Patch";
+    ScriptedProvider::new(
+        Script::new()
+            .adapter_info(AdapterInfo::new("worker", "1"))
+            .turn(Turn::new().tool_call("patch", "apply_patch", json!({"patch":patch})))
+            .turn(
+                Turn::new()
+                    .expect(Matcher::new("apply_patch was refused", |request| {
+                        request
+                            .items
+                            .iter()
+                            .flat_map(|i| i.item.tool_results())
+                            .any(|r| r.call_id == "patch" && r.is_error)
+                    }))
+                    .expect(Matcher::contains_text("unknown tool apply_patch"))
+                    .text("I could not edit the file."),
+            ),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_claude_agent_without_edit_cannot_patch_files() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(&f.0).expect("create workspace");
+    let tools = file_tools();
+    let profile = reviewer_without_edit(&tools);
+    let allowed = profile.metadata.tools.clone().expect("frozen tool ceiling");
+    for removed in ["edit", "multi_edit", "apply_patch"] {
+        assert!(!allowed.contains(removed), "{removed} stays allowed");
+    }
+    assert!(allowed.contains("write") && allowed.contains("read"));
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let parent = ScriptedProvider::new(
+        Script::new()
+            .turn(Turn::new().tool_call(
+                "spawn",
+                "child_spawn",
+                json!({"task":"Review notes.txt.","agent":"reviewer"}),
+            ))
+            .turn(Turn::new().expect(ask_for_task(tx)).text("Started.")),
+    );
+    let worker = patching_worker();
+    let mut roles =
+        RoleProviders::new(verona_catalog::snapshot::bundled().expect("bundled catalog"));
+    roles.register("worker", Arc::new(worker.clone()), Credentials::None);
+    // Bypass mode would allow the patch, so only the tool ceiling can refuse it.
+    let config = verona_config::load::Loader::new()
+        .flag("permissions.default_mode=bypass")
+        .load()
+        .expect("host config");
+    let engine = f
+        .builder_with_tools(parent.clone(), tools, false, &[], None)
+        .config(config)
+        .roles(roles)
+        .with_child_tools([profile])
+        .build();
+    let handle = engine.open(start()).unwrap();
+    handle.submit(message(&handle)).await.unwrap();
+    let task = tokio::time::timeout(Duration::from_secs(15), rx)
+        .await
+        .unwrap()
+        .unwrap();
+    handle.wait_idle().await.unwrap();
+    parent.push(Turn::new().tool_call("await", "child_wait", json!({"task_id":task})));
+    parent.push(
+        Turn::new()
+            .expect(Matcher::contains_text("I could not edit the file."))
+            .text("The reviewer made no edits."),
+    );
+    handle
+        .submit(ClientCommand::new(
+            "collect",
+            Command::SendMessage {
+                session: handle.id(),
+                content: vec![InputPart::text("Collect the review.")],
+            },
+        ))
+        .await
+        .unwrap();
+    handle.wait_idle().await.unwrap();
+    parent.assert_finished();
+    worker.assert_finished();
+    let offered = worker.canonical_requests()[0]
+        .preamble
+        .tools
+        .iter()
+        .map(|t| t.spec.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(offered, ["read", "write"]);
+    assert!(!f.0.join("notes.txt").exists());
 }

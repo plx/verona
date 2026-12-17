@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use lsp_types::{Uri, WorkspaceFolder};
 use thiserror::Error;
-use tokio::{process::Command, time::timeout};
+use tokio::time::timeout;
 use url::Url;
+use verona_exec::process::{self, CommandSpec, ProcessError};
 
 use crate::client::{Client, ClientOptions, Error as ClientError};
 use crate::registry::{Definition, Registry, RegistryError, locate, search_path};
@@ -249,10 +249,6 @@ impl Manager {
         })
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#750 spawns language servers through verona-exec"
-    )]
     async fn instance(&mut self, key: Key) -> Result<&mut Instance, Error> {
         let def = &self.registry.definitions[&key.server];
         let root = key.root.clone();
@@ -268,11 +264,15 @@ impl Manager {
                 &self.registry.secret_env,
             )
             .await?;
-            let mut command = Command::new(executable);
-            self.registry.secret_env.scrub(command.as_std_mut());
-            command.current_dir(&root).args(&def.args);
+            let command = process::long_lived_command(
+                executable,
+                |command| {
+                    command.current_dir(&root).args(&def.args);
+                },
+                &self.registry.secret_env,
+            );
             let mut client = Client::spawn(
-                &mut command,
+                command,
                 ClientOptions {
                     folders: vec![WorkspaceFolder {
                         uri: file_uri(&root)?,
@@ -324,10 +324,6 @@ fn file_uri(path: &Path) -> Result<Uri, Error> {
         .ok_or_else(|| Error::Unmanaged(path.to_owned()))
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#750 runs the installer through verona-exec"
-)]
 async fn executable(
     def: &Definition,
     search: &[PathBuf],
@@ -341,22 +337,30 @@ async fn executable(
     if let Some((installer, args)) = def.install.split_first().filter(|_| allow_install) {
         let program = locate(Path::new(installer), search)
             .ok_or_else(|| RegistryError::Missing(installer.into()))?;
-        let mut command = Command::new(program);
-        secret_env.scrub(command.as_std_mut());
         #[expect(
             clippy::disallowed_methods,
             reason = "a host's installer runs in the system temporary directory, outside any checkout"
         )]
         let outside = std::env::temp_dir();
-        command
-            .args(args)
-            .current_dir(outside)
-            .stdin(Stdio::null())
-            .kill_on_drop(true);
-        let status = timeout(limit, command.status())
-            .await
-            .map_err(|_| Error::Install(installer.clone()))??;
-        if !status.success() {
+        // On timeout the process manager kills the installer's whole tree.
+        // It removes only the built-in credential names, so also remove the
+        // registry's, which include configured aliases.
+        let mut spec = CommandSpec::program(program, args)
+            .cwd(outside)
+            .timeout(limit);
+        for name in secret_env.names() {
+            spec = spec.env_remove(name);
+        }
+        let output =
+            process::run(&spec, std::future::pending())
+                .await
+                .map_err(|error| match error {
+                    ProcessError::Spawn { source, .. } | ProcessError::Wait(source) => {
+                        Error::Io(source)
+                    }
+                    ProcessError::Capture(error) => Error::Io(std::io::Error::other(error)),
+                })?;
+        if !output.success() {
             return Err(Error::Install(installer.clone()));
         }
     }
