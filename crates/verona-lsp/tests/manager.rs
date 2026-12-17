@@ -231,7 +231,7 @@ async fn a_timed_out_installer_leaves_no_process_behind() {
     let started = tokio::time::Instant::now();
     assert!(matches!(
         manager.client(&space.0.join("text.txt")).await,
-        Err(Error::Install(installer)) if installer == "/bin/sh"
+        Err(ManagerError::Install(installer)) if installer == "/bin/sh"
     ));
     assert!(started.elapsed() < Duration::from_secs(10));
     wait_for_pid(&pid).await;

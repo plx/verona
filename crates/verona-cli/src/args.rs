@@ -177,7 +177,7 @@ impl TypedValueParser for OtlpEndpointParser {
     ) -> Result<OtlpEndpoint, clap::Error> {
         value
             .to_str()
-            .ok_or(verona_telemetry::export::Error::Endpoint)
+            .ok_or(verona_telemetry::export::ExporterError::Endpoint)
             .and_then(str::parse)
             .map_err(|rule| {
                 let message = match arg {

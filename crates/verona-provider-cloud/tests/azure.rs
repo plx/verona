@@ -27,7 +27,7 @@ use verona_provider::{
     http::{HttpClient, HttpConfig, ProxyConfig},
     request::{CanonicalRequest, ModelId, Provenance, RequestItem},
 };
-use verona_provider_cloud::azure::{Azure, DeploymentName, Error, ResourceOrigin};
+use verona_provider_cloud::azure::{Azure, AzureError, DeploymentName, ResourceOrigin};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_bytes, header, method, path},
@@ -423,14 +423,14 @@ fn reject_invalid_targets_and_separate_resources_without_network_access() {
         "",
     ] {
         assert!(
-            matches!(ResourceOrigin::new(endpoint), Err(Error::Endpoint)),
+            matches!(ResourceOrigin::new(endpoint), Err(AzureError::Endpoint)),
             "{endpoint}"
         );
         assert!(endpoint.parse::<ResourceOrigin>().is_err());
     }
     for name in ["", "team chat", "a/other", "a?b", "a:b", "a@b", "tëam"] {
         assert!(
-            matches!(DeploymentName::new(name), Err(Error::Deployment)),
+            matches!(DeploymentName::new(name), Err(AzureError::Deployment)),
             "{name}"
         );
         assert!(name.parse::<DeploymentName>().is_err());
