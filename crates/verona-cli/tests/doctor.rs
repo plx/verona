@@ -238,18 +238,18 @@ fn project_helpers_and_servers_are_diagnosed_without_execution() {
 #[test]
 fn project_manifest_enablement_follows_the_session_startup_rule() {
     let setup = Setup::new();
-    let manifest = setup.0.join("project/.mcp.json");
+    let manifest = setup.root.join("project/.mcp.json");
     let disabled = "Disabled in configuration.";
     for trusted in [false, true] {
         if trusted {
             let decision = Command::new(env!("CARGO_BIN_EXE_verona"))
                 .env_clear()
                 .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-                .env("HOME", setup.0.join("home"))
-                .env("VERONA_HOME", setup.0.join("store"))
+                .env("HOME", setup.root.join("home"))
+                .env("VERONA_HOME", setup.root.join("store"))
                 .arg("trust")
                 .arg("-C")
-                .arg(setup.0.join("project"))
+                .arg(setup.root.join("project"))
                 .arg("--yes")
                 .output()
                 .expect("run trust");
@@ -459,7 +459,7 @@ fn layouts_report_loaded_disabled_and_discovery_only_sources_without_printing_co
 #[test]
 fn claude_state_declarations_are_read_with_the_session_startup_rules() {
     let setup = Setup::new();
-    fs::create_dir_all(setup.0.join("home")).unwrap();
+    fs::create_dir_all(setup.root.join("home")).unwrap();
     for (servers, status, message) in [
         (
             serde_json::json!({"off":{"command":"a","enabled":false},"on":{"command":"a"}}),
@@ -478,7 +478,7 @@ fn claude_state_declarations_are_read_with_the_session_startup_rules() {
         ),
     ] {
         fs::write(
-            setup.0.join("home/.claude.json"),
+            setup.root.join("home/.claude.json"),
             serde_json::json!({"mcpServers":servers}).to_string(),
         )
         .unwrap();
@@ -495,7 +495,11 @@ fn claude_state_declarations_are_read_with_the_session_startup_rules() {
                 .contains("private-value")
         );
     }
-    fs::write(setup.0.join("home/.claude.json"), b"{\"mcpServers\":\xff}").unwrap();
+    fs::write(
+        setup.root.join("home/.claude.json"),
+        b"{\"mcpServers\":\xff}",
+    )
+    .unwrap();
     let checks = report(setup.doctor().env("ANTHROPIC_API_KEY", "fixture"), 0);
     let state = check(&checks, "layouts.claude.mcp");
     assert_eq!(state["status"], "warning");
@@ -588,9 +592,9 @@ fn session_end_hooks_are_a_warning_and_invalid_hook_settings_still_fail() {
     );
 
     setup.user_file("");
-    fs::create_dir_all(setup.0.join("home/.claude")).expect("create Claude home");
+    fs::create_dir_all(setup.root.join("home/.claude")).expect("create Claude home");
     fs::write(
-        setup.0.join("home/.claude/settings.json"),
+        setup.root.join("home/.claude/settings.json"),
         serde_json::json!({"hooks":{
             "SessionEnd":[{"hooks":[{"type":"command","command":"echo done"}]}]
         }})

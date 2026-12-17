@@ -345,7 +345,7 @@ async fn a_stop_sequence_ends_the_editor_turn() {
         .mount(&provider)
         .await;
     let fixture = Fixture::new();
-    let cwd = fixture.0.canonicalize().unwrap();
+    let cwd = fixture.root.canonicalize().unwrap();
     let mut editor = Editor::start(&fixture, &provider.uri());
     editor.init().await;
     let session = editor

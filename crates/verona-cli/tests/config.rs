@@ -509,7 +509,7 @@ fn validation_warns_about_session_end_hooks_the_cli_never_runs() {
     assert!(text.ends_with("Configuration is valid.\n"), "{text}");
 
     p.write("home/config/config.toml", "");
-    fs::create_dir_all(p.0.join(".claude")).expect("create Claude home");
+    fs::create_dir_all(p.root.join(".claude")).expect("create Claude home");
     let claude = json!({"hooks":{
         "SessionEnd":[{"hooks":[{"type":"command","command":"echo done"}]}],
         "Stop":[{"hooks":[{"type":"command","command":"echo stopped"}]}]

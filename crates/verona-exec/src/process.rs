@@ -1029,8 +1029,8 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_long_lived_child_kills_its_tree() {
-        let dir = scratch("long-lived-drop");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let child = long_lived_shell(
             r#"(sleep 1; touch "$MARKER") & echo started; sleep 30"#,
             &marker,
@@ -1038,13 +1038,12 @@ mod tests {
         .await;
         drop(child);
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn dropping_an_exited_long_lived_child_kills_its_background_jobs() {
-        let dir = scratch("long-lived-exited");
-        let marker = dir.join("survived");
+        let dir = tempfile::tempdir().expect("create scratch dir");
+        let marker = dir.path().join("survived");
         let mut child = long_lived_shell(
             r#"(sleep 1; touch "$MARKER") >/dev/null & echo started"#,
             &marker,
@@ -1057,7 +1056,6 @@ mod tests {
         assert!(status.success());
         drop(child);
         assert_never_created(&marker, Duration::from_millis(1500)).await;
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

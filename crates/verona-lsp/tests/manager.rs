@@ -184,26 +184,26 @@ async fn dropping_the_manager_kills_the_servers_process_tree() {
         "languages": {"plaintext": ["txt"]}
     }))
     .expect("decode the server definition");
-    let mut manager = Manager::new(registry(def), [space.0.clone()])
+    let mut manager = Manager::new(registry(def), [space.root.clone()])
         .unwrap()
         .with_timeout(Duration::from_secs(4));
     manager
-        .open(&space.0.join("notes.txt"), "text".into())
+        .open(&space.root.join("notes.txt"), "text".into())
         .await
         .unwrap();
-    wait_for_pid(&space.0.join("grandchild")).await;
+    wait_for_pid(&space.root.join("grandchild")).await;
     drop(manager);
-    assert_no_survivor(&space.0.join("survived")).await;
+    assert_no_survivor(&space.root.join("survived")).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_timed_out_installer_leaves_no_process_behind() {
     let space = Workspace::new();
-    let marker = space.0.join("survived");
-    let pid = space.0.join("grandchild");
+    let marker = space.root.join("survived");
+    let pid = space.root.join("grandchild");
     let mut def = definition();
-    def.command = space.0.join("never-installed");
+    def.command = space.root.join("never-installed");
     // The installer runs in the system temporary directory, so its paths are
     // absolute.
     def.install = vec![
@@ -213,13 +213,13 @@ async fn a_timed_out_installer_leaves_no_process_behind() {
         marker.to_str().unwrap().into(),
         pid.to_str().unwrap().into(),
     ];
-    let mut manager = Manager::new(registry(def), [space.0.clone()])
+    let mut manager = Manager::new(registry(def), [space.root.clone()])
         .unwrap()
         .with_installation(true)
         .with_timeout(Duration::from_secs(1));
     let started = tokio::time::Instant::now();
     assert!(matches!(
-        manager.client(&space.0.join("text.txt")).await,
+        manager.client(&space.root.join("text.txt")).await,
         Err(Error::Install(installer)) if installer == "/bin/sh"
     ));
     assert!(started.elapsed() < Duration::from_secs(10));

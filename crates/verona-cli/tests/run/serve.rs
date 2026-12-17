@@ -236,8 +236,8 @@ async fn sigint_with_an_open_stdin_pipe_settles_an_active_turn_before_exit() {
 #[tokio::test]
 async fn sigterm_stops_the_server_while_the_first_open_waits_for_an_mcp_handshake() {
     let fixture = Fixture::new();
-    let started = fixture.0.join("mcp-started");
-    let config = fixture.0.join("home/config");
+    let started = fixture.root.join("mcp-started");
+    let config = fixture.root.join("home/config");
     std::fs::create_dir_all(&config).expect("host configuration directory");
     // The MCP server reads its input but never answers `initialize`.
     let silent = "import pathlib, sys; pathlib.Path(sys.argv[1]).touch(); sys.stdin.read()";
