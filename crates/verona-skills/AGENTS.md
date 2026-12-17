@@ -1,0 +1,47 @@
+# Agent notes: verona-skills
+
+The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
+
+## Ownership
+
+- Owns `SKILL.md` parsing, discovery within a root's boundary, the frozen
+  catalog `Snapshot`, `load_skill`, `ScopedSkill` and skill grants.
+- Front matter splitting has one home, shared with `verona-commands`. Today
+  `Skill::parse` (`crates/verona-skills/src/skill.rs`) copies `frontmatter`
+  (`crates/verona-commands/src/command.rs`) (#757).
+- Production skill roots come from `crates/verona-cli/src/skills.rs`, built
+  on `verona-instructions`' layouts. `standard_roots` has only test callers
+  and a different root order: do not treat it as production.
+
+## Rules
+
+- A skill only requests tools; the host grants them. Ceilings come from host
+  settings only, and a `Permit` intersects whole `Rule`s, never tool names.
+- Every file discovery or `resolve_resource` returns is canonical, a regular
+  file and inside its boundary. `crates/verona-commands/src/discover.rs`
+  copies this check: fix both.
+- `Permit`, `Activation` and `Snapshot` are stored: keep their JSON, and the
+  `verona_skill_activation` tag that `verona-core` reads them by.
+- Normalize a model-supplied name to NFKC before comparing it. Today
+  `Snapshot::package` and `ScopedSkill::resolve` compare raw text (#775).
+- Parsing follows the Agent Skills revision pinned in `README.md`.
+- Errors are typed. Today `resolve_resource` and `ScopedSkill::resolve`
+  return `String`, which the model sees verbatim (#790).
+
+## Types
+
+- Skill names are `String` until #775 adds `SkillName`; `skill_grants`
+  manifest paths are `PathBuf` until #770.
+
+## Tests
+
+- `crates/verona-skills/tests/` (discovery, resources, snapshot,
+  conformance corpus); grant tests sit in
+  `crates/verona-skills/src/grants/tests.rs`.
+- `cargo test -p verona-skills`
+- `cargo clippy -p verona-skills --all-targets -- -D warnings`
+- `just skill-conformance` after any parser change. It needs Python 3.11
+  or newer, and CI runs it as its own job, not in `just ci`.
+
+See also [REVIEW.md](REVIEW.md), [GLOSSARY.md](GLOSSARY.md),
+[README.md](README.md).

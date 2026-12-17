@@ -1,0 +1,22 @@
+[package]
+name = "verona-types"
+description = "Shared vocabulary types. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Every crate in the workspace may depend on this one, so it depends on
+# nothing in the workspace and only on what
+# `crates/verona-core/tests/workspace_layout.rs` allows (`TYPES_ALLOWED`).
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

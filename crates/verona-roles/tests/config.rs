@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use verona_config::layer::{KeyPath, Layer, Location, Origin};
+use verona_config::layer::{Layer, Location, Origin};
 use verona_config::load::{ConfigError, Loader, local_file, project_file};
+use verona_config::schema::{PROVIDERS, ROLES};
 use verona_roles::config::{RolesConfig, RolesConfigError, load_roles};
 use verona_roles::defaults::{BUILTIN_ROLES, builtin_table};
 use verona_roles::prefs::{Effort, ModelId, ParamValue, ProviderId};
@@ -273,10 +274,7 @@ fallback = "primary"
     };
     assert_eq!(from, &role("reviewer"));
     assert_eq!(fallback, &role("primary"));
-    assert_eq!(
-        err.key(),
-        Some(KeyPath::new(["roles", "reviewer", "fallback"]))
-    );
+    assert_eq!(err.key(), Some(ROLES.key(["reviewer", "fallback"])));
     let at = at.as_ref().expect("source is known");
     assert_eq!(at.layer, Layer::Project);
     assert_eq!(
@@ -307,10 +305,7 @@ fn fallback_cycle_across_layers_names_the_closing_key() {
         panic!("expected a cycle, got {err}");
     };
     assert_eq!(cycle, &[role("main"), role("summarizer"), role("utility")]);
-    assert_eq!(
-        err.key(),
-        Some(KeyPath::new(["roles", "utility", "fallback"]))
-    );
+    assert_eq!(err.key(), Some(ROLES.key(["utility", "fallback"])));
     assert_eq!(at.as_ref().map(|at| at.layer), Some(Layer::Default));
     assert!(
         err.to_string()
@@ -337,13 +332,7 @@ effort = "extreme"
     ));
     assert_eq!(
         err.key(),
-        Some(KeyPath::new([
-            "providers",
-            "anthropic",
-            "roles",
-            "main",
-            "effort"
-        ]))
+        Some(PROVIDERS.key(["anthropic", "roles", "main", "effort"]))
     );
     let at = err.location().expect("location is known");
     assert_eq!(at.layer, Layer::User);
@@ -355,7 +344,7 @@ fn unknown_role_field_is_an_error() {
     let dir = scratch("role-typo");
     write(&local_file(&dir), "[roles.main]\nbackup = \"utility\"\n");
     let err = load(&dir).expect_err("unknown field");
-    assert_eq!(err.key(), Some(KeyPath::new(["roles", "main", "backup"])));
+    assert_eq!(err.key(), Some(ROLES.key(["main", "backup"])));
     assert_eq!(err.location().map(|at| at.layer), Some(Layer::Local));
 }
 

@@ -99,6 +99,7 @@ impl Tool for Browse {
         })
     }
 
+    // jscpd:ignore-start read-only tools parse arguments alike under the Tool trait's names, #724
     fn meta(&self) -> ToolMeta {
         ToolMeta::read_only()
     }
@@ -113,6 +114,7 @@ impl Tool for Browse {
             .ok_or_else(|| ToolError::invalid_arguments("unknown script tool or origin"))?;
         Ok(ToolResult::text(page.to_string()))
     }
+    // jscpd:ignore-end
 }
 
 struct Run {

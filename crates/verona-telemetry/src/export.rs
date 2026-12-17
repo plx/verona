@@ -13,6 +13,8 @@ mod local_tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    fmt,
+    str::FromStr,
     time::Duration,
 };
 
@@ -41,15 +43,68 @@ use events::Change;
 #[derive(Debug, Clone)]
 pub struct Exporter(SdkTracerProvider);
 
-/// Initialization failed. The endpoint and any headers stay private.
+/// Parsing or initialization failed. The endpoint and any headers stay private.
 #[derive(Debug, thiserror::Error)]
 pub enum ExporterError {
-    /// The supplied URL is invalid or includes credentials.
+    /// [`OtlpEndpoint`] rejected the supplied URL: it is not a URL, is not
+    /// HTTP(S), has no host, or includes credentials, a query or a fragment.
     #[error("expected an HTTP(S) traces endpoint without credentials, a query or a fragment")]
     Endpoint,
     /// The SDK could not initialize its exporter.
     #[error("could not initialize the OpenTelemetry HTTP exporter")]
     Exporter,
+}
+
+/// A full OTLP/HTTP traces endpoint, such as
+/// `http://127.0.0.1:4318/v1/traces`.
+///
+/// It is an `http` or `https` URL with a host and no user name, password,
+/// query or fragment. Parse it with [`str::parse`] or [`TryFrom`]; an
+/// invalid value fails with [`ExporterError::Endpoint`], which never repeats it.
+/// [`as_str`](Self::as_str) returns the normalized URL.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OtlpEndpoint(Url);
+
+impl OtlpEndpoint {
+    /// The normalized URL, as the exporter sends requests to it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+// jscpd:ignore-start verona-provider-openai's endpoint() checks the same; HttpEndpoint replaces both, #768
+impl FromStr for OtlpEndpoint {
+    type Err = ExporterError;
+
+    fn from_str(endpoint: &str) -> Result<Self, ExporterError> {
+        let url = Url::parse(endpoint).map_err(|_| ExporterError::Endpoint)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(ExporterError::Endpoint);
+        }
+        Ok(Self(url))
+    }
+}
+// jscpd:ignore-end
+
+impl TryFrom<&str> for OtlpEndpoint {
+    type Error = ExporterError;
+
+    fn try_from(endpoint: &str) -> Result<Self, ExporterError> {
+        endpoint.parse()
+    }
+}
+
+impl fmt::Debug for OtlpEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("OtlpEndpoint").field(&self.as_str()).finish()
+    }
 }
 
 impl Exporter {
@@ -63,21 +118,12 @@ impl Exporter {
     /// The SDK's dedicated worker owns network I/O and drains on shutdown.
     ///
     /// # Errors
-    /// Returns an error for an invalid URL or SDK initialization failure.
-    pub fn otlp(endpoint: &str) -> Result<Self, ExporterError> {
-        let url = Url::parse(endpoint).map_err(|_| ExporterError::Endpoint)?;
-        if !matches!(url.scheme(), "http" | "https")
-            || url.host().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(ExporterError::Endpoint);
-        }
+    /// Returns [`ExporterError::Exporter`] when the SDK cannot initialize its
+    /// exporter. The endpoint was already checked when it was parsed.
+    pub fn otlp(endpoint: &OtlpEndpoint) -> Result<Self, ExporterError> {
         let exporter = opentelemetry_otlp::SpanExporter::builder()
             .with_http()
-            .with_endpoint(url.as_str())
+            .with_endpoint(endpoint.as_str())
             .with_timeout(Duration::from_secs(2))
             .build()
             .map_err(|_| ExporterError::Exporter)?;
@@ -383,4 +429,41 @@ fn end(cx: &Context, outcome: &'static str) {
     }
     span.set_attribute(KeyValue::new("verona.outcome", outcome));
     span.end();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExporterError, OtlpEndpoint};
+
+    #[test]
+    fn otlp_endpoint_accepts_http_and_https_urls_with_a_host() {
+        for url in [
+            "http://127.0.0.1:4318/v1/traces",
+            "https://collector.example/v1/traces",
+        ] {
+            let parsed: OtlpEndpoint = url.parse().expect(url);
+            assert_eq!(parsed.as_str(), url);
+            assert_eq!(OtlpEndpoint::try_from(url).expect(url), parsed);
+        }
+    }
+
+    #[test]
+    fn otlp_endpoint_rejects_other_urls_without_repeating_them() {
+        for url in [
+            "not-a-url",
+            "ftp://collector.example/v1/traces",
+            "https://user:private@collector.example/v1/traces",
+            "https://private@collector.example/v1/traces",
+            "https://collector.example/v1/traces?x=1",
+            "https://collector.example/v1/traces#frag",
+        ] {
+            let err = url.parse::<OtlpEndpoint>().expect_err(url);
+            assert!(matches!(err, ExporterError::Endpoint), "{url}: {err:?}");
+            assert!(matches!(
+                OtlpEndpoint::try_from(url),
+                Err(ExporterError::Endpoint)
+            ));
+            assert!(!err.to_string().contains("private"), "{url}: {err}");
+        }
+    }
 }

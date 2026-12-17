@@ -179,7 +179,8 @@ async fn empty_sources_reserve_their_origin_and_untrusted_sources_need_a_namespa
             .await,
         Err(SourceError::Attached(_))
     ));
-    assert_eq!(registry.remove_origin(&origin), 0);
+    assert!(registry.detach_source(&origin));
+    assert_eq!(registry.source_origins().count(), 0);
     registry
         .attach_source(origin, SourceTrust::Untrusted, source)
         .await

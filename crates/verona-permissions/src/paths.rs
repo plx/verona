@@ -454,12 +454,6 @@ impl PathPolicy {
         &self.workspace
     }
 
-    /// The protected patterns, in the order they were added.
-    #[must_use]
-    pub fn protected_paths(&self) -> &[ProtectedPath] {
-        &self.protected
-    }
-
     /// Checks whether `access` to `path` is allowed.
     ///
     /// A relative `path` is taken relative to the workspace root, not the

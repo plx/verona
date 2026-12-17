@@ -36,11 +36,24 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Both runs keep their output for the clippy.toml check below. The bash
+      # shell sets pipefail, so a clippy failure still fails the step.
+      - name: Lint the workspace
+        shell: bash
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/clippy.log"
       # No workspace crate enables the optional Azure, Bedrock and Vertex
       # transports, so the workspace run above never lints them.
       - name: Lint the optional cloud transports
-        run: cargo clippy -p verona-provider-cloud --all-features --all-targets --locked -- -D warnings
+        shell: bash
+        run: cargo clippy -p verona-provider-cloud --all-features --all-targets --locked -- -D warnings 2>&1 | tee -a "$RUNNER_TEMP/clippy.log"
+      # A clippy.toml path that no longer resolves is only a warning, even
+      # under -D warnings, and would quietly lift its ban.
+      - name: Fail if a clippy.toml path no longer resolves
+        run: |
+          if grep -F 'does not refer to a' "$RUNNER_TEMP/clippy.log"; then
+            echo "::error file=clippy.toml::a clippy.toml path no longer resolves; fix or remove the entry"
+            exit 1
+          fi
 
   test:
     name: Test (${{ matrix.os }})
@@ -165,3 +178,18 @@ jobs:
         run: cargo deny --config ../../../deny.toml --locked check advisories bans licenses
       - name: Verify policy rejects a disallowed license and a known advisory
         run: python3 .github/scripts/test-dependency-audit.py
+
+  dupes:
+    name: Duplicate code
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      # Keep in step with jscpd_version in the justfile.
+      JSCPD_VERSION: "5.4.3"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # --baseline-from-ref scans the base branch's tree, so fetch it.
+          fetch-depth: 0
+      - name: Fail on new copies of code across crates
+        run: npm exec --yes --package="jscpd@${JSCPD_VERSION}" -- jscpd crates/*/src --config .jscpd.json --baseline-from-ref "origin/${GITHUB_BASE_REF}" --fail-on-new-clones

@@ -35,7 +35,7 @@ impl ApprovalFiles {
     #[must_use]
     pub fn new(layout: &StorageLayout, checkout: ProjectIdentity) -> Self {
         Self {
-            user: layout.config_dir().join("config.toml"),
+            user: layout.user_file(),
             personal: layout.personal_file(&checkout),
             checkout,
             profile: None,

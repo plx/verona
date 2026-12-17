@@ -3,7 +3,8 @@
 use std::{collections::BTreeMap, io, sync::Arc};
 
 use futures::{
-    FutureExt, StreamExt, future,
+    FutureExt, StreamExt,
+    future::{self, BoxFuture},
     stream::{self, AbortHandle, BoxStream, FuturesUnordered, SelectAll},
 };
 use jsonrpsee::types::{ErrorCode, ErrorObjectOwned, Notification};
@@ -12,7 +13,10 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 use verona_model::id::SessionId;
 
-use super::{FeedItem, Initialized, MAX_FRAME_LEN, Subscribe, WireEngine, WireSession, rpc};
+use super::{
+    FeedItem, Initialized, MAX_FRAME_LEN, Subscribe, WireEngine, WireSession,
+    rpc::{self, Opened, Step},
+};
 
 pub(super) struct Connection<'a, E: WireEngine> {
     pub(super) engine: &'a E,
@@ -26,6 +30,47 @@ pub(super) struct Connection<'a, E: WireEngine> {
 
 fn note(method: &'static str, params: impl serde::Serialize) -> Value {
     json!(Notification::new(method.into(), params))
+}
+
+/// Frames that could not finish when they arrived.
+struct Parked<'a, E: WireEngine> {
+    /// Dispatched frames whose replies wait for a writer.
+    replies: FuturesUnordered<BoxFuture<'a, Option<Value>>>,
+    /// Frames whose remaining requests wait for a session to open.
+    opening: FuturesUnordered<BoxFuture<'a, Opened<'a, E::Session>>>,
+}
+
+impl<'a, E: WireEngine> Parked<'a, E> {
+    /// Advances a frame as far as it goes without waiting and parks the rest.
+    /// Returns the frame's reply if it is already complete.
+    fn advance(
+        &self,
+        connection: &mut Connection<'a, E>,
+        mut step: Step<'a, E::Session>,
+    ) -> Option<Value> {
+        loop {
+            match step {
+                Step::Reply(mut reply) => {
+                    // Complete ordinary synchronous requests in input order. Park
+                    // a receipt that needs more time and keep serving this client.
+                    return if let Some(frame) = reply.as_mut().now_or_never() {
+                        frame
+                    } else {
+                        self.replies.push(reply);
+                        None
+                    };
+                }
+                Step::Open(mut open) => {
+                    // An engine that is already built usually opens at once.
+                    let Some(opened) = open.as_mut().now_or_never() else {
+                        self.opening.push(open);
+                        return None;
+                    };
+                    step = connection.resume(opened);
+                }
+            }
+        }
+    }
 }
 
 impl<E: WireEngine> Connection<'_, E> {
@@ -92,8 +137,10 @@ impl<E: WireEngine> Connection<'_, E> {
     }
 }
 
-/// Serves JSON-RPC until the peer closes its input. Replies and event frames
-/// share one flushed writer. Dropping this future releases its subscriptions.
+/// Serves JSON-RPC until the peer closes its input, then finishes the opens
+/// still in flight so each gets its reply. Replies and event frames share one
+/// flushed writer. Dropping this future releases its subscriptions and
+/// cancels those opens.
 ///
 /// # Errors
 ///
@@ -113,13 +160,23 @@ pub async fn serve<E: WireEngine>(
         subscriptions: BTreeMap::new(),
         feeds: SelectAll::new(),
     };
-    let mut replies = FuturesUnordered::new();
+    let mut parked = Parked {
+        replies: FuturesUnordered::new(),
+        opening: FuturesUnordered::new(),
+    };
     let mut input = FramedRead::new(input, LinesCodec::new_with_max_length(MAX_FRAME_LEN));
     loop {
         let frame = tokio::select! {
             item = input.next() => match item {
                 None => {
-                    while let Some(Some(frame)) = replies.next().now_or_never() {
+                    // Each open the client sent still gets its reply.
+                    while let Some(opened) = parked.opening.next().await {
+                        let step = connection.resume(opened);
+                        if let Some(frame) = parked.advance(&mut connection, step) {
+                            write(&mut output, &frame).await?;
+                        }
+                    }
+                    while let Some(Some(frame)) = parked.replies.next().now_or_never() {
                         if let Some(frame) = frame {
                             write(&mut output, &frame).await?;
                         }
@@ -128,15 +185,8 @@ pub async fn serve<E: WireEngine>(
                 },
                 Some(Ok(line)) => match serde_json::from_str(&line) {
                     Ok(value) => {
-                        let mut response = connection.frame(value);
-                        // Complete ordinary synchronous requests in input order. Park
-                        // a receipt that needs more time and keep serving this client.
-                        if let Some(frame) = response.as_mut().now_or_never() {
-                            frame
-                        } else {
-                            replies.push(response);
-                            None
-                        }
+                        let step = connection.frame(value);
+                        parked.advance(&mut connection, step)
                     },
                     Err(_) => Some(rpc::failure(&Value::Null, &rpc::standard(ErrorCode::ParseError))),
                 },
@@ -150,7 +200,14 @@ pub async fn serve<E: WireEngine>(
                     return output.shutdown().await;
                 }
             },
-            frame = replies.next(), if !replies.is_empty() => frame.flatten(),
+            frame = parked.replies.next(), if !parked.replies.is_empty() => frame.flatten(),
+            opened = parked.opening.next(), if !parked.opening.is_empty() => match opened {
+                Some(opened) => {
+                    let step = connection.resume(opened);
+                    parked.advance(&mut connection, step)
+                }
+                None => None,
+            },
             item = connection.feeds.next(), if !connection.feeds.is_empty() => match item {
                 Some((_, Some(frame))) => Some(frame),
                 Some((session, None)) => {

@@ -1,6 +1,7 @@
 //! Losing the journal head between file replacement and settlement (#262).
 
 use super::*;
+use verona_model::event::EventKind;
 use verona_model::id::SessionId;
 use verona_store::journal::{Appended, JournalError, NewEvent, StoredEvent, WithinAppend};
 
@@ -11,11 +12,11 @@ struct ConcurrentWriter {
 }
 
 impl Journal for ConcurrentWriter {
-    fn head(&self, session: &str) -> Result<Seq, JournalError> {
+    fn head(&self, session: &SessionId) -> Result<Seq, JournalError> {
         self.db.head(session)
     }
 
-    fn read(&self, session: &str, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
+    fn read(&self, session: &SessionId, after: Seq) -> Result<Vec<StoredEvent>, JournalError> {
         self.db.read(session, after)
     }
 
@@ -25,15 +26,18 @@ impl Journal for ConcurrentWriter {
     )]
     fn append_with(
         &self,
-        session: &str,
+        session: &SessionId,
         expected_head: Seq,
         events: &[NewEvent],
         within: &mut WithinAppend<'_>,
     ) -> Result<Appended, JournalError> {
-        if events.iter().any(|e| e.kind == "operation.started") {
+        if events.iter().any(|e| e.kind == EventKind::OperationStarted) {
             assert_eq!(fs::read(&self.file).unwrap(), b"edited");
         }
-        if events.iter().any(|e| e.kind == "operation.completed") {
+        if events
+            .iter()
+            .any(|e| e.kind == EventKind::OperationCompleted)
+        {
             assert_eq!(fs::read(&self.file).unwrap(), b"original");
             let env = SessionEnv::new(self.db.clone(), self.db.objects().clone());
             let mut writer = Session::open(env, self.session_id).unwrap();

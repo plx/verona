@@ -450,8 +450,9 @@ impl LayerData {
         data
     }
 
-    /// The flags layer, from overrides of the form `key.path=value`, applied
-    /// in order so a later override of the same key wins.
+    /// The flags layer, from overrides of the form `key.path=value` (see
+    /// [`parse_override`]), applied in order so a later override of the same
+    /// key wins.
     ///
     /// # Errors
     ///
@@ -470,14 +471,7 @@ impl LayerData {
         );
         for flag in flags {
             let text = flag.as_ref();
-            let invalid = |message: String| ConfigError::InvalidOverride {
-                text: text.to_owned(),
-                message,
-            };
-            let (key, raw) = text
-                .split_once('=')
-                .ok_or_else(|| invalid("expected `key=value`".to_owned()))?;
-            let key = KeyPath::parse(key).map_err(|err| invalid(err.to_string()))?;
+            let (key, raw) = parse_override(text)?;
             data.set(
                 key,
                 parse_override_value(raw),
@@ -655,6 +649,42 @@ impl LayerData {
             origin: origin.clone(),
         }
     }
+}
+
+/// Splits a command-line override, `key.path=value`, into its key and its
+/// value text.
+///
+/// The key is everything before the first `=`, parsed with
+/// [`KeyPath::parse`]. A quoted segment can hold spaces or dots, as in
+/// `roles."my role".model=fast`, but not `=`. The value is everything after
+/// the first `=`, as written and untrimmed. [`LayerData::from_flags`] reads
+/// each override with this function, and then interprets the value as the
+/// module documentation describes.
+///
+/// ```
+/// use verona_config::layer::{KeyPath, parse_override};
+///
+/// let (key, value) = parse_override(r#"roles."my role".model= fast"#)?;
+/// assert_eq!(key, KeyPath::new(["roles", "my role", "model"]));
+/// assert_eq!(value, " fast");
+/// assert!(parse_override("roles.main.model").is_err());
+/// # Ok::<(), verona_config::load::ConfigError>(())
+/// ```
+///
+/// # Errors
+///
+/// [`ConfigError::InvalidOverride`] when `text` has no `=` or its key is not
+/// a TOML dotted key.
+pub fn parse_override(text: &str) -> Result<(KeyPath, &str), ConfigError> {
+    let invalid = |message: String| ConfigError::InvalidOverride {
+        text: text.to_owned(),
+        message,
+    };
+    let (key, raw) = text
+        .split_once('=')
+        .ok_or_else(|| invalid("expected `key=value`".to_owned()))?;
+    let key = KeyPath::parse(key).map_err(|err| invalid(err.to_string()))?;
+    Ok((key, raw))
 }
 
 pub(crate) fn read_text(path: &Path) -> Result<Option<String>, ConfigError> {
@@ -849,6 +879,31 @@ mod tests {
         );
         assert!(LayerData::from_flags(["no-equals"]).is_err());
         assert!(LayerData::from_flags(["a..b=1"]).is_err());
+    }
+
+    #[test]
+    fn overrides_split_at_the_first_equals_and_parse_the_key() {
+        let (key, value) = parse_override(r#" roles."my role".model = a=b "#).expect("valid");
+        assert_eq!(key.segments(), ["roles", "my role", "model"]);
+        assert_eq!(value, " a=b ");
+        let (key, value) = parse_override("a.'b.c'=").expect("an empty value is allowed");
+        assert_eq!(key.segments(), ["a", "b.c"]);
+        assert_eq!(value, "");
+
+        let message = |text: &str| match parse_override(text) {
+            Err(ConfigError::InvalidOverride { text: t, message }) if t == text => message,
+            other => panic!("{text}: unexpected result {other:?}"),
+        };
+        assert_eq!(message("no-equals"), "expected `key=value`");
+        for text in ["a b=x", " =x", "=x", "a..b=1", r#"a."b=c".d=1"#] {
+            assert!(message(text).starts_with("invalid key `"), "{text}");
+        }
+        assert_eq!(
+            LayerData::from_flags(["a b=x"])
+                .expect_err("invalid flag")
+                .to_string(),
+            parse_override("a b=x").expect_err("invalid").to_string()
+        );
     }
 
     #[test]

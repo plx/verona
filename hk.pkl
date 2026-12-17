@@ -15,11 +15,28 @@ local fmt: Step = new {
   fix = "cargo fmt --all"
 }
 
+// A clippy.toml path that no longer resolves is only a warning, even under
+// -D warnings, so the clippy check also fails on that message.
+local clippy_check = """
+  log="$(mktemp)"
+  trap 'rm -f "$log"' EXIT
+  cargo clippy --workspace --all-targets --quiet -- -D warnings 2>&1 | tee "$log"
+  if grep -qF 'does not refer to a' "$log"; then
+    echo 'error: a clippy.toml path no longer resolves; fix or remove the entry' >&2
+    exit 1
+  fi
+  """
+
 local clippy: Step = new {
   glob = rust_inputs
-  check = "cargo clippy --workspace --all-targets --quiet -- -D warnings"
+  // pipefail keeps a clippy failure from being hidden by tee.
+  shell = "bash -o errexit -o pipefail -c"
+  check = clippy_check
   // Apply clippy's automatic fixes, then fail on anything it could not fix.
-  fix = "cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged --quiet && cargo clippy --workspace --all-targets --quiet -- -D warnings"
+  fix = """
+    cargo clippy --workspace --all-targets --fix --allow-dirty --allow-staged --quiet
+    \(clippy_check)
+    """
 }
 
 // Top-level steps define the check, fix and pre-commit hooks. pre-commit

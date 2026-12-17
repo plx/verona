@@ -273,7 +273,7 @@ fn failed_journal_creation_rolls_back_and_duplicate_session_keeps_its_checkout()
         source: None,
     });
     assert!(create_session(&store, &f.checkout, id, start).is_err());
-    assert_eq!(store.head(&id.to_string()).unwrap(), Seq::ZERO);
+    assert_eq!(store.head(&id).unwrap(), Seq::ZERO);
     assert_eq!(f.worktrees(), worktrees);
     let root = f.create(&store, id);
     assert!(create_session(&store, &f.checkout, id, f.start()).is_err());
@@ -311,5 +311,5 @@ fn unborn_and_occupied_destinations_never_record_a_session() {
     fs::write(occupied.join("note"), "keep").unwrap();
     assert!(create_session(&store, &f.checkout, id, f.start()).is_err());
     assert_eq!(fs::read_to_string(occupied.join("note")).unwrap(), "keep");
-    assert_eq!(store.head(&id.to_string()).unwrap(), Seq::ZERO);
+    assert_eq!(store.head(&id).unwrap(), Seq::ZERO);
 }

@@ -1,6 +1,10 @@
 //! Mock-server tests for the HTTP client and retry policy (#53).
 
 #![cfg(test)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "rate_limit_honors_retry_after checks that the server's delay really elapsed"
+)]
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

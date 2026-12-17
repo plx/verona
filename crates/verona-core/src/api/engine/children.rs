@@ -608,7 +608,7 @@ impl Engine {
         );
         let mut sessions = lock(&self.sessions);
         self.ensure_running()?;
-        if env.journal.head(&id.to_string()).map_err(storage)? != Seq::ZERO {
+        if env.journal.head(&id).map_err(storage)? != Seq::ZERO {
             let state = SessionReader::open(&env, id)
                 .and_then(|r| r.state())
                 .map_err(storage)?;

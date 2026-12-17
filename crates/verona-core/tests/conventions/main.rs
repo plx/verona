@@ -1,0 +1,299 @@
+//! Checks source conventions that clippy cannot see, because they span
+//! crates or depend on names (#726).
+//!
+//! The test parses every Rust file under `crates/` with `syn` and walks each
+//! crate's module tree from its roots ([`load`]). Code that only `tests/`,
+//! `benches/` or `examples/` reach, code under `#[cfg(test)]`, and `#[test]`
+//! functions are test code. A rule applies to production code only, unless
+//! it says otherwise.
+//!
+//! # Rules
+//!
+//! Each rule's module states it, what it deliberately ignores, and what its
+//! findings' subject and key are.
+//!
+//! - R0 ([`load`]): every `.rs` file under `crates/` parses and is reached
+//!   from a crate root, and every separate project under `crates/` is on
+//!   [`load::OUTSIDE_WORKSPACE`]. R0 has no baseline.
+//! - R5 ([`rules::r5`]): no id type, `macro_rules!` macro, or string
+//!   constant with the same value is defined in two crates, and only
+//!   `verona-testkit` defines a `TempDir`, in test code too.
+//! - R7 ([`rules::r7`]): an environment variable or a well-known file name
+//!   is spelled as a string literal in one crate only.
+//! - `glossary` ([`rules::glossary`]): a public type with a row in the Types
+//!   table of the root `GLOSSARY.md` is defined only in that row's files,
+//!   and the table matches the code.
+//!
+//! A rule whose code starts with `~` is measured but never enforced,
+//! because too many of its hits are false positives. The `report` test
+//! prints every finding, those included:
+//!
+//! ```sh
+//! just conventions-report
+//! ```
+//!
+//! Each finding prints as `rule path:line: message`, with a `fix:` hint.
+//!
+//! # What every rule ignores
+//!
+//! - The separate projects on [`load::OUTSIDE_WORKSPACE`] and the Rust
+//!   files that tests read as text, on [`load::SOURCE_DATA`]. They are not
+//!   scanned.
+//! - Test code, except where a rule says otherwise.
+//! - Meaning. The rules match names and literals, not resolved types: a
+//!   `pub use` re-export is not a definition, and two types with different
+//!   names for one concept are not found.
+//! - A `#[deprecated]` item, which is the deprecation ledger's alias at a
+//!   type's old path, not a definition.
+//! - Literals in attributes (doc comments, serde renames, error messages)
+//!   and inside `env!`, `option_env!`, `concat!` and `include_*`.
+//!
+//! # Exceptions and the baseline
+//!
+//! Fix a finding rather than recording it. An exception that is meant to
+//! stay goes in [`ALLOWED`] with its reason. Debt that predates a rule is
+//! listed in `conventions.baseline`, next to this file, which may only
+//! shrink ([`baseline`]): a new finding fails, and so does a baseline line
+//! whose debt has been paid. After paying debt, rewrite the baseline with
+//!
+//! ```sh
+//! VERONA_UPDATE_CONVENTIONS_BASELINE=1 cargo test -p verona-core --test conventions
+//! ```
+//!
+//! The update only lowers or removes lines. It records every finding only
+//! when the file is missing, so new debt enters the baseline only by a hand
+//! edit that review sees.
+//!
+//! # Adding a rule
+//!
+//! A rule is a module under `rules/`, called from [`rules::run`]. It reads
+//! the facts that [`scan::file`] gathers from each parsed file, and its
+//! tests run it on in-memory sources. Its code is `<family>.<rule>`, and
+//! its family is on [`FAMILIES`] with a test below that compares the
+//! family with the baseline. The baseline's format does not depend on which
+//! rules exist.
+
+#![cfg(test)]
+
+mod baseline;
+mod load;
+mod rules;
+mod scan;
+
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+use crate::load::Workspace;
+use crate::rules::glossary::{self, Row};
+use crate::rules::{Finding, family};
+
+/// The enforced rule families. Each has a test below, and every baseline
+/// line belongs to one. R0 has no baseline, so it is not here.
+const FAMILIES: &[&str] = &["R5", "R7", "glossary"];
+
+/// Exceptions that are meant to stay: the rule, the subject (the file for
+/// `R5.tempdir`, otherwise the name or the literal), and why. Extend this
+/// list deliberately.
+const ALLOWED: &[(&str, &str, &str)] = &[(
+    "R7.env",
+    "XDG_CONFIG_HOME",
+    "an operating-system variable that sandboxed commands pass through by name",
+)];
+
+/// The workspace, parsed once for every test in this file.
+fn workspace() -> &'static Workspace {
+    static WORKSPACE: OnceLock<Workspace> = OnceLock::new();
+    WORKSPACE.get_or_init(load::workspace)
+}
+
+/// The glossary's Types table, or why it does not parse.
+fn glossary_rows() -> &'static Result<Vec<Row>, Vec<String>> {
+    static ROWS: OnceLock<Result<Vec<Row>, Vec<String>>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        let path = load::workspace_root().join(glossary::PATH);
+        let text = std::fs::read_to_string(&path).expect("read GLOSSARY.md");
+        glossary::parse(&text)
+    })
+}
+
+/// Every finding of every rule but R0. The glossary rule runs only when its
+/// table parses.
+fn findings() -> &'static [Finding] {
+    static FINDINGS: OnceLock<Vec<Finding>> = OnceLock::new();
+    FINDINGS.get_or_init(|| {
+        let rows = glossary_rows().as_ref().ok().map(Vec::as_slice);
+        rules::run(&workspace().facts, rows)
+    })
+}
+
+/// The baseline. With the update variable set, the first test to ask
+/// rewrites the file and every test compares with the rewritten baseline,
+/// so a new finding still fails.
+fn baseline() -> &'static Result<baseline::Counts, String> {
+    static BASELINE: OnceLock<Result<baseline::Counts, String>> = OnceLock::new();
+    BASELINE.get_or_init(|| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(baseline::FILE);
+        let old = match std::fs::read_to_string(&path) {
+            Ok(text) => Some(baseline::parse(&text, FAMILIES).map_err(|e| e.join("\n"))?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("cannot read {}: {e}", baseline::FILE)),
+        };
+        if std::env::var_os(baseline::UPDATE_ENV).is_none() {
+            return old.ok_or_else(|| {
+                format!(
+                    "{} is missing; run with {}=1 to record the current findings",
+                    baseline::FILE,
+                    baseline::UPDATE_ENV
+                )
+            });
+        }
+        // A file that does not parse, or a table that does not, would drop
+        // its debt from the rewritten baseline.
+        if !workspace().problems.is_empty() {
+            return Err("fix the R0 findings before updating the baseline".to_owned());
+        }
+        if let Err(errors) = glossary_rows() {
+            return Err(format!(
+                "fix the glossary before updating the baseline:\n{}",
+                errors.join("\n")
+            ));
+        }
+        let new = baseline::shrink(&baseline::current(findings(), FAMILIES), old.as_ref());
+        std::fs::write(&path, baseline::render(&new)).expect("write the baseline");
+        Ok(new)
+    })
+}
+
+/// Fails on a family's findings beyond the baseline, and on its baseline
+/// lines whose debt has been paid.
+fn check(family: &str) {
+    let baseline = baseline().as_ref().unwrap_or_else(|e| panic!("{e}"));
+    if let Err(message) = baseline::compare(family, findings(), baseline) {
+        panic!("{message}");
+    }
+}
+
+#[test]
+fn every_source_file_parses_and_is_reached() {
+    let problems = &workspace().problems;
+    let shown: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    assert!(problems.is_empty(), "{}", shown.join("\n"));
+    assert!(
+        workspace().files > 600,
+        "expected the whole workspace, found {} files",
+        workspace().files
+    );
+}
+
+#[test]
+fn definitions_are_not_repeated_across_crates() {
+    check("R5");
+}
+
+#[test]
+fn shared_names_are_spelled_out_in_one_crate() {
+    check("R7");
+}
+
+#[test]
+fn glossary_types_are_defined_in_their_rows_files() {
+    check("glossary");
+}
+
+#[test]
+fn the_glossary_types_table_matches_the_code() {
+    let rows = glossary_rows()
+        .as_ref()
+        .unwrap_or_else(|errors| panic!("the Types table does not parse:\n{}", errors.join("\n")));
+    let root = load::workspace_root();
+    let problems = glossary::stale(rows, &workspace().facts, |path| root.join(path).is_file());
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[test]
+fn every_rule_belongs_to_an_enforced_family() {
+    let unchecked: BTreeSet<&str> = findings()
+        .iter()
+        .filter(|f| !f.rule.starts_with('~') && !FAMILIES.contains(&f.family()))
+        .map(|f| f.rule)
+        .collect();
+    assert!(
+        unchecked.is_empty(),
+        "no test checks {unchecked:?}; add the family to FAMILIES with a test"
+    );
+}
+
+#[test]
+fn every_allowed_entry_excuses_a_finding() {
+    for (rule, subject, reason) in ALLOWED {
+        assert!(
+            !reason.is_empty(),
+            "ALLOWED {rule} {subject} needs a reason"
+        );
+        assert!(
+            FAMILIES.contains(&family(rule)),
+            "ALLOWED names {rule}, which is not an enforced rule"
+        );
+        assert!(
+            findings()
+                .iter()
+                .any(|f| f.rule == *rule && f.subject == *subject && f.allowed.is_some()),
+            "ALLOWED {rule} {subject} excuses nothing; remove it"
+        );
+    }
+}
+
+/// Prints every finding, including those in test code, those that
+/// [`ALLOWED`] excuses, and the measured `~` rules.
+#[test]
+#[ignore = "prints a report instead of checking"]
+fn report() {
+    let workspace = workspace();
+    println!(
+        "{} files, {} lines, {} R0 findings",
+        workspace.files,
+        workspace.lines,
+        workspace.problems.len()
+    );
+    for problem in &workspace.problems {
+        println!("{problem}");
+    }
+    if let Err(errors) = glossary_rows() {
+        println!("the glossary's Types table does not parse:");
+        for error in errors {
+            println!("  {error}");
+        }
+    }
+    let mut per_rule: std::collections::BTreeMap<&str, [usize; 3]> =
+        std::collections::BTreeMap::new();
+    for finding in findings() {
+        let column = if finding.allowed.is_some() {
+            2
+        } else {
+            usize::from(finding.test)
+        };
+        per_rule.entry(finding.rule).or_default()[column] += 1;
+    }
+    println!("rule: production, test, allowed");
+    for (rule, [production, test, allowed]) in &per_rule {
+        println!("  {rule}: {production}, {test}, {allowed}");
+    }
+    let lines = baseline::current(findings(), FAMILIES).len();
+    println!("baseline lines for the current findings: {lines}");
+    for finding in findings() {
+        let mut notes = Vec::new();
+        if finding.test {
+            notes.push("test code".to_owned());
+        }
+        if let Some(reason) = finding.allowed {
+            notes.push(format!("allowed: {reason}"));
+        }
+        let notes = if notes.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", notes.join("; "))
+        };
+        println!("{finding}{notes}");
+        println!("    subject: {} key: {}", finding.subject, finding.key);
+    }
+}
