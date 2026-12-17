@@ -293,10 +293,10 @@ async fn only_a_trusted_checkout_can_start_its_language_server() {
     let path = space.0.join("example.fixture");
     fs::write(&path, "sample").unwrap();
     let untrusted = Registry::from_config(&config).unwrap();
-    assert!(!untrusted.tools);
+    assert!(!untrusted.tools());
     assert!(untrusted.detect(&path).is_none());
     config.set_workspace_trusted(true);
-    assert!(!Registry::from_config(&config).unwrap().tools);
+    assert!(!Registry::from_config(&config).unwrap().tools());
     let mut manager =
         Manager::new(Registry::from_config(&config).unwrap(), [space.0.clone()]).unwrap();
     manager.open(&path, "sample".into()).await.unwrap();

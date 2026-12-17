@@ -17,7 +17,7 @@ use tokio::{sync::watch, task::JoinHandle};
 use verona_tools::result::ToolError;
 
 pub(super) use transport::request_failed;
-use transport::{ClientTransport, startup_failed};
+use transport::{ClientTransport, Kind, startup_failed};
 
 use crate::{
     Endpoint, Lifecycle, failed,
@@ -45,7 +45,7 @@ pub(super) struct Connection {
     monitor: JoinHandle<()>,
 }
 
-impl ClientTransport {
+impl Kind {
     fn new(
         endpoint: &Endpoint,
         child_env: &std::collections::BTreeMap<String, String>,
@@ -105,8 +105,8 @@ impl Connection {
         legacy: Arc<LegacyOptions>,
         timeout: Duration,
     ) -> Result<Self, ToolError> {
-        let handler = Handler::new(changes.clone(), legacy, timeout);
-        let transport = ClientTransport::new(endpoint, child_env)?;
+        let handler = Handler::new(legacy, timeout);
+        let transport = ClientTransport::new(Kind::new(endpoint, child_env)?, changes.clone());
         let service = handler
             .serve_with_lifecycle(transport, mode.into())
             .await
@@ -145,9 +145,9 @@ impl Connection {
         let monitor = tokio::spawn(async move {
             let notifications = async {
                 if let Some(mut subscription) = subscription {
-                    while let Ok(Some(_)) = subscription.next().await {
-                        changes.send_replace(());
-                    }
+                    // The transport recorded each change as it read it.
+                    // Drain the stream so its buffer never fills.
+                    while let Ok(Some(_)) = subscription.next().await {}
                 } else {
                     std::future::pending::<()>().await;
                 }
@@ -196,6 +196,10 @@ impl Drop for Connection {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "#749 builds the Streamable HTTP client through HttpClient"
+)]
 fn http_client() -> Result<reqwest::Client, ToolError> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())

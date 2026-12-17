@@ -36,7 +36,6 @@
 //! (for example `node` under `npx`) stops with it.
 
 use std::ffi::{OsStr, OsString};
-use std::future::Future;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -578,7 +577,7 @@ impl Drop for AbortOnDrop {
 #[cfg(all(test, unix))]
 mod tests {
     use std::future::pending;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::*;
     use crate::output::CapturedOutput;
