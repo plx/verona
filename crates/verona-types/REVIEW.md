@@ -35,6 +35,10 @@ to `verona-types`.
   markers and stored tool results hold, and its parser still takes the bare
   digest the model may write back. A change to any form or to what a parser
   accepts shows that stored values still read. (#760)
+- A fingerprint in `src/fingerprint.rs` keeps the text form its values were
+  stored in before it was typed, and its tests read a value in that form back
+  to the same text and reject malformed ones. `McpDescriptionId` stays bare
+  hex: settings files, journals and preambles hold it. (#761)
 - A secret type here derives no `Debug`, and neither its `Debug` nor its
   `Display` shows the value. Neither macro is for secrets: both derive `Debug`
   and display the value. ([crate docs](src/lib.rs), #755)

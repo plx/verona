@@ -223,6 +223,127 @@ fn invalid_existing_rules_are_reported_without_replacing_the_file() {
     }
 }
 
+/// A remembered MCP grant as the code before #761 wrote it to a new settings
+/// file, and to a file whose rules array is inline.
+const STORED_MCP_GRANT: [&str; 2] = [
+    r#"[permissions]
+
+[[permissions.rules]]
+effect = "allow"
+tool = { name = "mcp__notes__archive" }
+mcp_description_id = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b"
+"#,
+    r#"[permissions]
+rules = [{ effect = "allow", tool = { name = "mcp__notes__archive" }, mcp_description_id = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b" }]
+"#,
+];
+
+/// The same grant in a session's journal, as the code before #761 wrote it.
+const STORED_SESSION_GRANT: &str = r#"{"scope":"session","rule":{"effect":"allow","tool":{"name":"mcp__notes__archive"},"mcp_description_id":"1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b"}}"#;
+
+fn mcp_grant(scope: RememberScope) -> RememberedRule {
+    let mut rule = Rule::allow(ToolSelector::name("mcp__notes__archive"));
+    rule.mcp_description_id = Some(verona_types::McpDescriptionId::of(b"archive"));
+    RememberedRule { scope, rule }
+}
+
+#[test]
+fn stored_mcp_grants_load_unchanged_and_still_allow_their_description() {
+    use crate::matcher::{Matcher, McpDescription, PathBases, ToolInfo};
+    use crate::mode::Mode;
+    use crate::rule::Effect;
+
+    let grant = mcp_grant(RememberScope::User);
+    // The settings files: the same text is written, read back as the same
+    // rule, and recognized as already granted.
+    assert_eq!(
+        append("", &grant.rule, None).unwrap().as_deref(),
+        Some(STORED_MCP_GRANT[0])
+    );
+    for text in STORED_MCP_GRANT {
+        let (_, _, rules) = parse_rules(text, None).unwrap();
+        assert_eq!(rules, std::slice::from_ref(&grant.rule), "{text}");
+        assert_eq!(append(text, &grant.rule, None).unwrap(), None, "{text}");
+    }
+    // A session's journal.
+    let session: RememberedRule = serde_json::from_str(STORED_SESSION_GRANT).unwrap();
+    assert_eq!(session, mcp_grant(RememberScope::Session));
+    assert_eq!(
+        serde_json::to_string(&session).unwrap(),
+        STORED_SESSION_GRANT
+    );
+
+    // A host that wrote the grant picks it up from the file, and the grant
+    // covers only the description it names.
+    let (_dir, layout, _, files) = fixture();
+    fs::create_dir_all(layout.config_dir()).unwrap();
+    fs::write(layout.config_dir().join("config.toml"), STORED_MCP_GRANT[0]).unwrap();
+    files.persist(&grant).unwrap();
+    let mut rules = RuleSet::new();
+    files.include_recent(&mut rules).unwrap();
+    assert_eq!(rules.layer(Layer::User), std::slice::from_ref(&grant.rule));
+    let matcher = Matcher::new(&rules, PathBases::new("/work")).unwrap();
+    let tool = |text: &[u8]| {
+        let mut tool = ToolInfo::new("mcp__notes__archive");
+        tool.mcp_description = Some(McpDescription {
+            text: "Archive a note.".into(),
+            id: verona_types::McpDescriptionId::of(text),
+            changed: false,
+        });
+        tool
+    };
+    let args = serde_json::json!({});
+    assert_eq!(
+        matcher
+            .decide(&tool(b"archive"), &args, Mode::Default)
+            .effect,
+        Effect::Allow
+    );
+    assert_eq!(
+        matcher
+            .decide(&tool(b"changed"), &args, Mode::Default)
+            .effect,
+        Effect::Ask
+    );
+}
+
+#[test]
+fn a_malformed_mcp_description_id_fails_when_its_file_is_read() {
+    let (_dir, layout, _, files) = fixture();
+    fs::create_dir_all(layout.config_dir()).unwrap();
+    let path = layout.config_dir().join("config.toml");
+    let hex = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b";
+    let grant = mcp_grant(RememberScope::User);
+    files.persist(&grant).unwrap();
+    for bad in [
+        hex[..63].to_owned(),
+        hex.to_uppercase(),
+        format!("{}g", &hex[..63]),
+    ] {
+        let text = STORED_MCP_GRANT[0].replace(hex, &bad);
+        fs::write(&path, &text).unwrap();
+        let error = files
+            .persist(&allow("notes", RememberScope::User))
+            .unwrap_err();
+        let RememberError::Config { path: named, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(named, &path);
+        let message = error.to_string();
+        assert!(message.contains("not an MCP description id"), "{message}");
+        assert!(
+            message.contains("permissions.rules.mcp_description_id"),
+            "{message}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        let error = files.include_recent(&mut RuleSet::new()).unwrap_err();
+        assert!(
+            matches!(&error, RememberError::Config { path: named, .. } if named == &path),
+            "{error:?}"
+        );
+    }
+}
+
 #[test]
 fn concurrent_and_repeated_writes_do_not_lose_other_grants() {
     let (_dir, layout, _, files) = fixture();

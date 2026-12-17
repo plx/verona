@@ -7773,7 +7773,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "blake3",
  "futures",
  "http",
  "jsonschema",
@@ -7792,6 +7791,7 @@ dependencies = [
  "verona-roles",
  "verona-tools",
  "verona-tools-session",
+ "verona-types",
  "wiremock",
 ]
 
@@ -7826,6 +7826,7 @@ dependencies = [
  "verona-config",
  "verona-content",
  "verona-syntax",
+ "verona-types",
 ]
 
 [[package]]
@@ -8184,6 +8185,7 @@ dependencies = [
  "tokio",
  "verona-catalog",
  "verona-content",
+ "verona-types",
 ]
 
 [[package]]

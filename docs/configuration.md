@@ -143,6 +143,8 @@ Verona marks server descriptions and results as untrusted. A selected descriptio
 
 When you remember a tool approval, Verona binds it to that qualified name and description version. A new version needs explicit approval, even if a broader rule would normally allow the call. The approval prompt shows the changed description. Deny it if you cannot verify the change. Unattended sessions refuse the call. A change during approval prevents dispatch until the catalogue can be checked again.
 
+The saved rule records the version as `mcp_description_id`, 64 lowercase hexadecimal digits. Only an `allow` rule for one exact MCP tool name, with no `args`, can carry it. Verona refuses to load configuration whose `mcp_description_id` is not in that form, and the error names the file and the `permissions.rules` key.
+
 Existing name-only rules remain general policies. They have no saved description to compare across sessions. Within an epoch Verona also checks for changes against the frozen declaration. A description-only update can be approved without rewriting that declaration. Open a new session to show the updated definition to the model.
 
 ### Answering an MCP form

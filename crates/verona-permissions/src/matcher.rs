@@ -73,6 +73,7 @@ use globset::{GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use verona_syntax::shell::{self, CommandLine, SimpleCommand};
+use verona_types::McpDescriptionId;
 
 use crate::mode::Mode;
 use crate::provenance::Observations;
@@ -112,7 +113,7 @@ pub struct McpDescription {
     /// Bounded, labelled description for display in an approval request.
     pub text: String,
     /// Fingerprint of the complete MCP tool description before capping it.
-    pub id: String,
+    pub id: McpDescriptionId,
     /// The live description differs from the one in the frozen epoch.
     pub changed: bool,
 }
@@ -189,7 +190,9 @@ impl PathBases {
 /// Why a [`RuleSet`] could not be compiled.
 #[derive(Debug, thiserror::Error)]
 pub enum MatcherError {
-    /// Only an unconditional exact-name MCP allowance can remember a version.
+    /// Only an unconditional exact-name MCP allowance can remember a version:
+    /// the rule allows, has no argument patterns and names one `mcp__` tool.
+    /// The id's own form is checked when the rule is read.
     #[error("rule {index} of the {layer} rules has an invalid MCP description binding")]
     InvalidMcpDescription {
         /// The rule's layer.
@@ -825,14 +828,10 @@ fn compile_rule(
     if rule.when_untrusted && rule.effect == Effect::Allow {
         return Err(MatcherError::UntrustedAllow { layer, index });
     }
-    if let Some(id) = &rule.mcp_description_id
+    if rule.mcp_description_id.is_some()
         && (rule.effect != Effect::Allow
             || !rule.args.is_empty()
-            || !matches!(&rule.tool, ToolSelector::Name(name) if name.starts_with("mcp__"))
-            || id.len() != 64
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+            || !matches!(&rule.tool, ToolSelector::Name(name) if name.starts_with("mcp__")))
     {
         return Err(MatcherError::InvalidMcpDescription { layer, index });
     }
@@ -2074,6 +2073,43 @@ mod tests {
         assert_eq!(json["mode"], "default");
         let back: Decision = serde_json::from_value(json).unwrap();
         assert_eq!(back, decision);
+    }
+
+    #[test]
+    fn only_an_unconditional_exact_mcp_allowance_remembers_a_description() {
+        let id = McpDescriptionId::of(b"archive");
+        let remembered = |rule: Rule| Rule {
+            mcp_description_id: Some(id),
+            ..rule
+        };
+        let compile = |rule: Rule| {
+            Matcher::new(
+                &RuleSet::new()
+                    .with(Layer::User, Rule::allow(named("Read")))
+                    .with(Layer::User, remembered(rule)),
+                PathBases::new(WORKSPACE),
+            )
+        };
+        assert!(compile(Rule::allow(named("mcp__notes__archive"))).is_ok());
+        for rule in [
+            Rule::ask(named("mcp__notes__archive")),
+            Rule::deny(named("mcp__notes__archive")),
+            Rule::allow(named("mcp__notes__archive")).with_arg(ArgPattern::field("note", "a")),
+            Rule::allow(ToolSelector::glob("mcp__notes__*")),
+            Rule::allow(named("Read")),
+        ] {
+            let shown = remembered(rule.clone()).to_string();
+            assert!(
+                matches!(
+                    compile(rule),
+                    Err(MatcherError::InvalidMcpDescription {
+                        layer: Layer::User,
+                        index: 1,
+                    })
+                ),
+                "{shown}"
+            );
+        }
     }
 
     #[test]

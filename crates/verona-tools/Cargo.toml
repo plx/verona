@@ -12,6 +12,7 @@ publish.workspace = true
 verona-catalog = { workspace = true }
 tokio = { workspace = true }
 verona-content = { workspace = true }
+verona-types = { workspace = true }
 async-trait = { workspace = true }
 schemars = { workspace = true }
 jsonschema = { workspace = true }

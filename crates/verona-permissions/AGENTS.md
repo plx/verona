@@ -40,8 +40,8 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
 ## Types
 
 - Use `ApprovalId`, `ApprovalRequest`, `ApprovalSource`, `RememberedRule`,
-  `RememberScope` and `CheckedPath`. The MCP description id is a hex
-  `String` until #761.
+  `RememberScope`, `CheckedPath` and, for the MCP description id,
+  `McpDescriptionId`.
 
 ## Tests
 

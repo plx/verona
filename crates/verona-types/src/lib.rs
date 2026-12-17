@@ -63,8 +63,12 @@
 //!   text forms ([`digest`]).
 //! - [`SpillHandle`], the `spill:` form of a stored digest that the model
 //!   reads spilled tool output with ([`digest`]).
+//! - [`McpDescriptionId`], the fingerprint of an MCP tool description that a
+//!   remembered approval is pinned to ([`fingerprint`]).
 
 pub mod digest;
+pub mod fingerprint;
 mod newtype;
 
 pub use digest::{Blake3Digest, ParseDigestError, ParseSpillHandleError, SpillHandle};
+pub use fingerprint::McpDescriptionId;

@@ -94,6 +94,7 @@ use verona_tools::{
     tool::ToolVariant,
 };
 use verona_tools_patch::selection::{EditPolicy, EditStyle};
+use verona_types::McpDescriptionId;
 
 mod counts;
 mod pdf;
@@ -151,7 +152,7 @@ pub struct RequestPreamble {
     // Keep inline MCP approval identities outside provider schemas. Deferred
     // tools already carry theirs. Earlier epochs retain their exact bytes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) mcp_descriptions: BTreeMap<String, String>,
+    pub(crate) mcp_descriptions: BTreeMap<String, McpDescriptionId>,
     // Earlier epochs must keep their exact tool-result prefixes for signed
     // provider content (§4.5). This affects display only, never permission.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -343,11 +344,11 @@ impl RequestPreamble {
         &self.deferred_tools
     }
 
-    pub(crate) fn mcp_description_id(&self, name: &str) -> Option<&str> {
+    pub(crate) fn mcp_description_id(&self, name: &str) -> Option<McpDescriptionId> {
         self.mcp_descriptions
             .get(name)
-            .map(String::as_str)
-            .or_else(|| self.deferred_tools.get(name)?.mcp_description_id.as_deref())
+            .copied()
+            .or_else(|| self.deferred_tools.get(name)?.mcp_description_id)
     }
 
     /// The bytes the preamble is stored as.
@@ -1856,6 +1857,33 @@ mod tests {
 
     fn scripted() -> ScriptedProvider {
         ScriptedProvider::new(Script::new().turn(Turn::new().text("Done.")))
+    }
+
+    #[test]
+    fn stored_mcp_description_ids_read_back_as_written() {
+        let hex = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b";
+        // A preamble as the code before #761 stored it: its MCP descriptions
+        // map each tool name to the id's bare hex.
+        let stored = |id: &str| {
+            format!(
+                r#"{{"mcp_descriptions":{{"mcp__notes__archive":"{id}"}},"label_tool_results":true}}"#
+            )
+            .into_bytes()
+        };
+        let bytes = stored(hex);
+        let preamble: RequestPreamble = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            preamble.mcp_description_id("mcp__notes__archive"),
+            Some(McpDescriptionId::of(b"archive"))
+        );
+        assert_eq!(preamble.mcp_description_id("mcp__notes__other"), None);
+        assert_eq!(preamble.to_bytes().unwrap(), bytes);
+        for bad in [&hex[1..], &hex.to_uppercase(), &format!("{}q", &hex[1..])] {
+            assert!(
+                serde_json::from_slice::<RequestPreamble>(&stored(bad)).is_err(),
+                "{bad:?} read"
+            );
+        }
     }
 
     #[test]

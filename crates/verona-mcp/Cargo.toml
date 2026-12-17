@@ -10,7 +10,6 @@ publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
-blake3 = { workspace = true }
 serde = { workspace = true }
 verona-config = { workspace = true }
 async-trait = { workspace = true }
@@ -28,6 +27,7 @@ verona-credentials = { workspace = true }
 verona-roles = { workspace = true }
 verona-tools = { workspace = true }
 verona-tools-session = { workspace = true }
+verona-types = { workspace = true }
 
 [dev-dependencies]
 verona-credentials = { workspace = true, features = ["test-support"] }

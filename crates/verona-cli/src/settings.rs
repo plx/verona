@@ -149,11 +149,12 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
             Layer::Local => RuleLayer::Local,
             Layer::Env | Layer::Flags => RuleLayer::Flags,
         };
-        let mut entries: Vec<Rule> = KeyPath::new(["permissions", "rules"])
+        let key = KeyPath::new(["permissions", "rules"]);
+        let mut entries: Vec<Rule> = key
             .lookup(layer.values())
             .map(|raw| raw.clone().try_into())
             .transpose()
-            .context("reading permissions.rules")?
+            .with_context(|| format!("reading {key} from {}", layer.source_of(&key)))?
             .unwrap_or_default();
         let anchors = if layer.layer() == Layer::User {
             SettingsSource::User
@@ -184,6 +185,56 @@ pub(crate) fn rules(config: &Config) -> Result<RuleSet> {
         }
     }
     Ok(rules)
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+    use verona_config::{layer::LayerData, schema::Schema};
+
+    /// A remembered MCP grant as the code before #761 wrote it.
+    const STORED: &str = r#"[permissions]
+
+[[permissions.rules]]
+effect = "allow"
+tool = { name = "mcp__notes__archive" }
+mcp_description_id = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b"
+"#;
+
+    fn read(text: &str) -> Result<RuleSet> {
+        let layer = LayerData::from_toml(Layer::User, "config.toml", text).unwrap();
+        rules(&Config::from_layers(Schema::builtin(), vec![layer]).unwrap())
+    }
+
+    #[test]
+    fn a_stored_mcp_grant_loads_with_its_description_id() {
+        let rules = read(STORED).unwrap();
+        let [rule] = rules.layer(RuleLayer::User) else {
+            panic!("{rules:?}");
+        };
+        assert_eq!(
+            rule.mcp_description_id.map(|id| id.to_string()).as_deref(),
+            Some("1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b")
+        );
+    }
+
+    #[test]
+    fn a_malformed_mcp_description_id_fails_when_the_configuration_is_read() {
+        let hex = "1ff28929422717d74e648482a67b31b423e83858609e2ae1aef3ab9f77066c5b";
+        for bad in [&hex[1..], &hex.to_uppercase(), &format!("{}x", &hex[1..])] {
+            let error = read(&STORED.replace(hex, bad)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "reading permissions.rules from config.toml:3:15 (user layer)"
+            );
+            assert!(
+                format!("{error:#}").contains(&format!(
+                    "not an MCP description id: invalid digest {bad:?}"
+                )),
+                "{error:#}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

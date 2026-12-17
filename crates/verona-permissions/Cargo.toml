@@ -20,6 +20,7 @@ toml_edit = { workspace = true, features = ["serde"] }
 url = { workspace = true }
 verona-config = { workspace = true }
 verona-content = { workspace = true }
+verona-types = { workspace = true }
 
 verona-syntax = { workspace = true, features = ["bash"] }
 

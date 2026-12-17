@@ -54,10 +54,12 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
   text. `Observations` says whether a request holds any. A rule with
   `when_untrusted` applies only then, and must ask or deny.
 - **MCP description id**: `Rule.mcp_description_id` and `McpDescription.id`, a
-  `String` of 64 lowercase hex digits naming one MCP tool description and
-  schema (computed in `crates/verona-mcp/src/catalog.rs`). A remembered MCP
-  allow covers only that id. A changed description always asks. Rules check
-  its format only when they compile; #761 types it.
+  `McpDescriptionId` (`crates/verona-types/src/fingerprint.rs`) naming one MCP
+  tool description and schema (computed in `crates/verona-mcp/src/catalog.rs`)
+  and written as 64 lowercase hex digits. A remembered MCP allow covers only
+  that id. A changed description always asks. Reading a rule rejects a
+  malformed id; compiling it rejects an id on anything but an unconditional
+  allow of one `mcp__` tool.
 - **Path policy**: `PathPolicy` (`crates/verona-permissions/src/paths.rs`)
   checks the canonical path against the workspace, extra roots (`RootAccess`)
   and `ProtectedPath` patterns (`Protection`: `WriteOnly` or `ReadWrite`).
