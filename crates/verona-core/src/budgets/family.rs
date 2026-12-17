@@ -13,6 +13,7 @@ use verona_model::{
     session::SessionChildOf,
 };
 use verona_store::objects::Digest;
+use verona_types::Usd;
 
 use super::{Limits, Meter, Metric, Quota, Spend};
 use crate::{
@@ -24,7 +25,7 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Totals {
     tokens: Option<u64>,
-    usd: Option<f64>,
+    usd: Option<Usd>,
     iterations: u64,
 }
 
@@ -32,7 +33,7 @@ impl Default for Totals {
     fn default() -> Self {
         Self {
             tokens: Some(0),
-            usd: Some(0.0),
+            usd: Some(Usd::ZERO),
             iterations: 0,
         }
     }
@@ -52,18 +53,14 @@ impl Totals {
             .tokens
             .zip(other.tokens)
             .map(|(a, b)| a.saturating_add(b));
-        self.usd = self
-            .usd
-            .zip(other.usd)
-            .map(|(a, b)| a + b)
-            .filter(|v| v.is_finite());
+        self.usd = self.usd.zip(other.usd).and_then(|(a, b)| a.checked_add(b));
         self.iterations = self.iterations.saturating_add(other.iterations);
     }
 
     pub(super) fn value(self, metric: Metric, age: u64) -> Option<u64> {
         match metric {
             Metric::Tokens => self.tokens,
-            Metric::CostMicrousd => self.usd.map(super::microusd),
+            Metric::CostMicrousd => self.usd.map(|usd| usd.floor_micro_usd().get()),
             Metric::Iterations => Some(self.iterations),
             Metric::ElapsedMs => Some(age),
         }

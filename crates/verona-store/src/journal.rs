@@ -54,6 +54,10 @@ impl UnixMillis {
     /// A clock set before the epoch gives a negative value, and one beyond
     /// the range of `i64` milliseconds saturates.
     #[must_use]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#762 retires UnixMillis and stamps events from an injected clock"
+    )]
     pub fn now() -> Self {
         Self::from(SystemTime::now())
     }
@@ -466,20 +470,6 @@ impl SqliteJournal {
         Ok(Self::from_prepared(schema::open_in_memory(
             &StoreOptions::default(),
         )?))
-    }
-
-    /// Wraps an existing connection, preparing it with [`schema::prepare`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`JournalError::Schema`] if the database cannot be configured
-    /// or migrated.
-    pub fn from_connection(
-        mut conn: Connection,
-        options: &StoreOptions,
-    ) -> Result<Self, JournalError> {
-        schema::prepare(&mut conn, options)?;
-        Ok(Self::from_prepared(conn))
     }
 
     fn from_prepared(conn: Connection) -> Self {

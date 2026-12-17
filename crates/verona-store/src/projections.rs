@@ -337,12 +337,6 @@ impl Projector {
         self.states().get(session).cloned()
     }
 
-    /// Forgets the cached state of every session. The next append for each
-    /// replays its journal.
-    pub fn clear_cache(&self) {
-        self.states().clear();
-    }
-
     /// Appends model events in their stored form (spec 3.2), as
     /// [`Journal::append_events`] does, and updates the session's
     /// projections in the same transaction.
@@ -1423,8 +1417,8 @@ impl<'c> Projections<'c> {
             table = table.name(),
         ))?;
         let session = SqlText(session);
-        let params = std::iter::once(&session as &dyn ToSql)
-            .chain(values.iter().map(|value| value as &dyn ToSql));
+        let params = std::iter::once::<&dyn ToSql>(&session)
+            .chain(values.iter().map(|value| -> &dyn ToSql { value }));
         let rows = stmt
             .query_map(rusqlite::params_from_iter(params), |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
