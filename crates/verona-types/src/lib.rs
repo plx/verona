@@ -58,13 +58,24 @@
 //! for secrets: both derive `Debug`, and both display the value. The
 //! workspace's secret type arrives with #755.
 //!
-//! # Types
+//! # Money
 //!
-//! - [`ByteSize`], a count of bytes. `Display` writes it exactly, such as
-//!   `32 KiB` or `1500 bytes`, and [`ByteSize::approximate`] writes a
-//!   measured size to one decimal, such as `1.5 KiB`.
+//! [`Usd`] is an amount of US dollars and [`UsdPerMTok`] a price in US
+//! dollars per million tokens. Each holds an `f64` that is finite and not
+//! negative, checked wherever one is built or read, and serializes as the
+//! bare number. [`MicroUsd`] is a whole number of millionths of a US dollar,
+//! the unit budgets count in. [`UsdPerMTok::cost`] prices a token count and
+//! [`Usd::floor_micro_usd`] rounds an amount down to [`MicroUsd`].
+//!
+//! # Byte sizes
+//!
+//! [`ByteSize`] is a count of bytes. `Display` writes it exactly, such as
+//! `32 KiB` or `1500 bytes`, and [`ByteSize::approximate`] writes a
+//! measured size to one decimal, such as `1.5 KiB`.
 
 mod byte_size;
+mod money;
 mod newtype;
 
 pub use byte_size::{ApproximateByteSize, ByteSize};
+pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};

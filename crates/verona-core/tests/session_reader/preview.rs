@@ -88,10 +88,7 @@ fn an_empty_session_and_an_invalid_tool_choice_fail_without_writes() {
         Err(PreviewError::NoContext)
     ));
     let mut preamble = RequestPreamble::default();
-    preamble
-        .base
-        .system
-        .push(SystemBlock::new("policy", "Recorded instructions."));
+    preamble.push_system(SystemBlock::new("policy", "Recorded instructions."));
     writer.start_epoch(&preamble).unwrap();
     writer
         .receive_user_message(&Item::text(Role::User, "Hello"))

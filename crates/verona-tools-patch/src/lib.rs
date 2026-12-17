@@ -10,7 +10,10 @@ use std::{
 };
 
 use verona_exec::env::{EnvError, Environment, FileKind};
-use verona_tools_fs::state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck};
+use verona_tools_fs::{
+    state::{FileSnapshot, FileStateTracker, ReadRange, WriteCheck},
+    text::{self, DecodeError, Decoded, EncodeError},
+};
 use verona_types::ByteSize;
 
 pub mod selection;
@@ -143,6 +146,11 @@ impl Patch {
     /// again when used. Existing files must match the last recorded read.
     /// A whole-file overwrite or deletion requires a full read. A contextual
     /// update preserves the extent of a partial read.
+    ///
+    /// An update decodes the file as the edit tool does and writes it back in
+    /// the same encoding and byte order mark, including when it moves the
+    /// file. Lines the patch does not change keep their bytes. An added file
+    /// is UTF-8.
     ///
     /// # Errors
     /// Returns the failing operation and every completed mutation. Files are
@@ -379,9 +387,15 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                         .contents
                         .as_deref()
                         .ok_or_else(|| format!("{} does not exist", path.display()))?;
-                    let text = std::str::from_utf8(bytes)
-                        .map_err(|_| format!("{} is not UTF-8", path.display()))?;
-                    let updated = file_update::updated_text(&path.to_string_lossy(), text, chunks)?;
+                    let decoded = decode_for_update(path, bytes)?;
+                    let updated =
+                        file_update::updated_text(&path.to_string_lossy(), &decoded.text, chunks)?;
+                    // Unchanged lines keep their own endings, so encode the
+                    // text as it is. A moved file keeps the source's encoding.
+                    let updated = decoded
+                        .format
+                        .encode_verbatim(&updated)
+                        .map_err(|error| encode_error(path, &error))?;
                     if let Some(dest) = move_path {
                         let target = self.current(dest, true).await?;
                         if target.path != source.path && target.physical == source.physical {
@@ -389,7 +403,7 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                         }
                         self.write(
                             &target,
-                            updated.as_bytes(),
+                            &updated,
                             source.seen,
                             (target.path != source.path).then_some(&source),
                         )
@@ -398,14 +412,47 @@ impl<F: Fn(&Path, &Path) -> bool> Applier<'_, F> {
                             self.remove(&source).await?;
                         }
                     } else {
-                        self.write(&source, updated.as_bytes(), source.seen, None)
-                            .await?;
+                        self.write(&source, &updated, source.seen, None).await?;
                     }
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Decodes the file an update hunk changes, as the edit tool does.
+///
+/// Binary content, an unsupported encoding and a lossy decode are refused
+/// with the edit tool's messages, so the model gets the same answer from
+/// either tool.
+fn decode_for_update(given: &Path, bytes: &[u8]) -> Result<Decoded, String> {
+    let display = given.display();
+    let decoded = text::decode(bytes).map_err(|error| match error {
+        DecodeError::Binary(info) => {
+            format!("{display} is a binary file ({info}), so it cannot be edited as text.")
+        }
+        DecodeError::UnsupportedEncoding(encoding) => {
+            format!("{display} is encoded as {encoding}, which the edit tools cannot write.")
+        }
+        other => format!("{display} cannot be edited as text: {other}."),
+    })?;
+    if decoded.lossy {
+        return Err(format!(
+            "{display} has bytes that are not valid {}, and editing it as text would change them. Change it another way, such as with a shell command.",
+            decoded.format.encoding
+        ));
+    }
+    Ok(decoded)
+}
+
+/// Refuses an update whose text the file's encoding cannot hold, with the
+/// message the edit and write tools give.
+fn encode_error(given: &Path, error: &EncodeError) -> String {
+    format!(
+        "{} was not changed: {error}. The file keeps its encoding when it is written, so use only characters that encoding has.",
+        given.display()
+    )
 }
 
 #[cfg(test)]
