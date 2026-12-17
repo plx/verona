@@ -58,6 +58,15 @@
 //! for secrets: both derive `Debug`, and both display the value. The
 //! workspace's secret type arrives with #755.
 //!
+//! # Money
+//!
+//! [`Usd`] is an amount of US dollars and [`UsdPerMTok`] a price in US
+//! dollars per million tokens. Each holds an `f64` that is finite and not
+//! negative, checked wherever one is built or read, and serializes as the
+//! bare number. [`MicroUsd`] is a whole number of millionths of a US dollar,
+//! the unit budgets count in. [`UsdPerMTok::cost`] prices a token count and
+//! [`Usd::floor_micro_usd`] rounds an amount down to [`MicroUsd`].
+//!
 //! # Token counts
 //!
 //! A token count is one of two kinds.
@@ -96,7 +105,9 @@
 //!   the same amount, so a difference is the same number in either kind. A
 //!   whole request is not a difference: it also carries the overhead.
 
+mod money;
 mod newtype;
 mod tokens;
 
+pub use money::{MicroUsd, MoneyError, Usd, UsdPerMTok};
 pub use tokens::{BaselineTokens, BilledTokens};

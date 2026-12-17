@@ -7,24 +7,14 @@ and the Types table are in the [root glossary](../../GLOSSARY.md).
 
 ## Terms
 
-- **Entry cost and path account**: `Accountant`
-  (`crates/verona-context/src/accounting.rs`) counts each context entry
-  with a `TokenEstimator`, so its costs are `BaselineTokens`, cached by
-  content digest and tokenizer family. `PathAccount` sums them per attempt,
-  per scope and for the path. No code outside that file uses either:
-  `verona-core` counts the built request with its own `RequestCosts`
-  (`crates/verona-core/src/prepare.rs`) and uses only `ModelLimits` from
-  here.
-- **Model limits and input budget**: `ModelLimits`, the catalog's
+- **Model limits and input budget**: `ModelLimits`
+  (`crates/verona-context/src/accounting.rs`), the catalog's
   `context_window`, `input_limit` and `output_limit` as `BilledTokens`.
   `ModelLimits::input_budget` is the window less the reserved output,
   capped by the input limit. `ModelLimits::thresholds` starts the soft
-  pressure tier at a percentage of that budget.
-- **Headroom**: `Headroom`, a request size against a budget, both
-  `BilledTokens`. `PathAccount::headroom` fills its `estimated_tokens` with
-  the baseline total taken as billed, uncalibrated
-  (`BaselineTokens::as_uncalibrated_billed`), not with an estimate in the
-  root glossary's sense.
+  pressure tier at a percentage of that budget. This crate counts no
+  tokens: `verona-core` counts the built request with its own
+  `RequestCosts` (`crates/verona-core/src/prepare.rs`).
 - **Spill**: `Spiller` (`crates/verona-context/src/spill.rs`) stores a
   tool's text output whole in the object store when it exceeds
   `SpillLimits`: `max_bytes` or `max_tokens` (baseline tokens), 32 KiB and

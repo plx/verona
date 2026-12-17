@@ -1,7 +1,5 @@
 //! Event mapping, command process boundaries and decision precedence (#276).
 
-use std::time::Duration;
-
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use verona_content::{

@@ -64,7 +64,7 @@ fn transitions_need_no_content_objects_and_do_not_change_the_journal() {
         assert!(!view.to_string().contains(private));
     }
     assert!(!objects.exists());
-    assert_eq!(store.head(&id).unwrap(), head);
+    assert_eq!(store.head(&s.id()).unwrap(), head);
     assert_eq!(store.read_events(&s.id(), Seq::ZERO).unwrap(), events);
 }
 
@@ -203,5 +203,5 @@ fn a_compound_unwind_keeps_one_row_and_both_policy_identities() {
     );
     assert_eq!(row["policy_id"], "pol_scope@3");
     assert_eq!(row["cost"]["tokens_billed_again"], 19);
-    super::decisions::check_unwind(&fixture, row, raiser, receiver);
+    decisions::check_unwind(&fixture, row, raiser, receiver);
 }

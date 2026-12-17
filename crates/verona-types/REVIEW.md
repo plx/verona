@@ -29,6 +29,11 @@ to `verona-types`.
   `$crate`), so they expand in any crate whatever it imports. A calling
   crate needs only a `serde` dependency. Callers use the two public
   macros, not the hidden `__string_newtype_common!`.
+- A money type serializes exactly as the `f64` or `u64` it replaced, so
+  frozen catalogs, budgets and decision records keep their bytes. `Usd` and
+  `UsdPerMTok` check finite and non-negative in `new`, `TryFrom` and serde,
+  and each operation on them says what it does on overflow
+  (`src/money.rs`, #787).
 - `BaselineTokens` and `BilledTokens` stay apart: neither gains `Add`,
   `Sub` or a `From` to the other, and no new operation takes one kind and
   returns the other. Each sum and difference names its overflow rule. The

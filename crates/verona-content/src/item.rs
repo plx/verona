@@ -121,7 +121,7 @@ impl Item {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::{ReasoningBlock, ToolResultBlock};
+    use crate::block::ReasoningBlock;
     use serde_json::json;
 
     #[test]
