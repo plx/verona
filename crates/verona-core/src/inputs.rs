@@ -24,6 +24,7 @@ use verona_protocol::{
     event::{ErrorInfo, ErrorKind},
 };
 use verona_store::objects::Digest;
+use verona_types::{LineNumber, LineRange};
 
 /// Resolve the content from a recorded user receipt, even after a carry.
 /// Notices and peer messages can also be rendered in the user role (#665, #666).
@@ -135,15 +136,12 @@ impl Incoming {
                     let mention = match lines {
                         None => Mention::Path { path },
                         Some(lines) => {
-                            let line = |n: u64| {
-                                usize::try_from(n)
-                                    .map_err(|_| invalid(AttachmentError::Range.to_string()))
-                            };
-                            Mention::Selection {
-                                path,
-                                start: line(lines.start())?,
-                                end: line(lines.end())?,
-                            }
+                            let lines = LineNumber::new(lines.start())
+                                .ok()
+                                .zip(LineNumber::new(lines.end()).ok())
+                                .and_then(|(start, end)| LineRange::new(start, end).ok())
+                                .ok_or_else(|| invalid(AttachmentError::Range.to_string()))?;
+                            Mention::Selection { path, lines }
                         }
                     };
                     (env, mention)
@@ -255,7 +253,6 @@ mod tests {
     use super::*;
     use verona_exec::local::LocalEnvironment;
     use verona_prompt::attachments::Origin;
-    use verona_types::{LineNumber, LineRange};
 
     fn text(incoming: &Incoming) -> String {
         incoming
@@ -339,7 +336,7 @@ mod tests {
         };
         let literal = |path: &str, start, end| InputPart::AttachmentPath {
             path: path.into(),
-            lines: LineRange::new(start, end),
+            lines: verona_protocol::command::LineRange::new(start, end),
         };
 
         let parts = vec![literal("notes", 2, 3)];
@@ -366,12 +363,12 @@ mod tests {
 
         // The range applies to the file the literal path names.
         let named = attach(vec![literal("notes#L12", 2, 2)]).await.unwrap();
+        let two = LineNumber::new(2).expect("2 is a line number");
         assert_eq!(
             named.attachments[0].mention,
             Mention::Selection {
                 path: "notes#L12".into(),
-                start: 2,
-                end: 2
+                lines: LineRange::new(two, two).expect("a one-line range is in order"),
             }
         );
         let shown = text(&named);
