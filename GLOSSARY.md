@@ -18,12 +18,12 @@ session model; this file points to it instead of repeating it.
 - An entry says what the code does today. Where that is not the intended
   rule, it names the issue that changes it. Until that issue lands, use the
   type the code uses now.
-- Shared vocabulary types belong in `verona-types`. It defines the time
-  types (`Timestamp` and `Clock`), the [money](#money) types, `ByteSize` and
-  two macros: `string_id!` for a tagging name and `validated_string!` for a
-  validated string. Its crate documentation (`crates/verona-types/src/lib.rs`)
-  defines both shapes. The issues in the Planned change column move types
-  there.
+- Shared vocabulary types belong in `verona-types`. Each one's row in the
+  [Types](#types) table names its file. The crate documentation
+  (`crates/verona-types/src/lib.rs`) defines the two shapes of string
+  newtype, which `string_id!` (a tagging name) and `validated_string!` (a
+  validated string) generate. The issues in the Planned change column move
+  types there.
 - The generated ids that spec section 2 names are defined by `define_id!` in
   `verona_model::id` and stay there.
 - When a concept is missing, and it crosses crates or shares a word with
@@ -603,9 +603,9 @@ forms, and keeps stored forms byte-identical.
 
 A crate with words of its own defines them in `crates/<crate>/GLOSSARY.md`.
 Each one links back here and does not redefine a term from this file.
-`verona-types` and `verona-syntax` have none: the first defines only the
-two macros above, and the second's few terms are defined once, in its
-module docs.
+`verona-types` and `verona-syntax` have none: the first's words are
+shared vocabulary, defined in this file, and the second's few terms are
+defined once, in its module docs.
 
 - [`verona-model`](crates/verona-model/GLOSSARY.md): event forms, reducer,
   path, copy, retention and carry, scope markers, legal cut, transition
