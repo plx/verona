@@ -143,7 +143,7 @@ fn assert_covers(effect: Effect, rule: &str, path: &str, covered: &[&str]) {
         matcher(import_rules(effect, SettingsSource::Workspace, [rule]).expect("supported rule"));
     let args = json!({"path": path, "paths": [path]});
     for tool in FILE_TOOLS {
-        let decision = m.decide(&file_tool(tool), &args, Mode::Default);
+        let decision = m.decide(&file_tool(tool), &args, PermissionMode::Default);
         let applies = decision.matched_rule().is_some();
         assert_eq!(applies, covered.contains(&tool), "{effect} {rule} {tool}");
         if applies {
