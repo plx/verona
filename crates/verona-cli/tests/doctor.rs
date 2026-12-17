@@ -640,6 +640,87 @@ fn harness_home_overrides_select_the_matching_configuration_and_instruction_file
     }
 }
 
+/// The account's home directory from the user database, looked up by name so
+/// that `HOME` plays no part.
+#[cfg(unix)]
+fn account_home() -> String {
+    let output = Command::new("sh")
+        .args(["-c", r#"eval "printf %s ~$(id -un)""#])
+        .env_remove("HOME")
+        .output()
+        .expect("look up the account's home directory");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).expect("UTF-8 home directory")
+}
+
+/// Runs doctor with `HOME` set to `home`, or removed for `None`, and without
+/// `VERONA_HOME` or the XDG variables, so the storage roots come from the
+/// home directory. A working directory that does not exist stops doctor
+/// after the home and storage checks, before it reads configuration or
+/// credentials under the account's real home.
+#[cfg(unix)]
+fn doctor_with_home(home: Option<&str>) -> Vec<Value> {
+    let missing = std::env::temp_dir().join(format!(
+        "verona-doctor-missing-{}",
+        SystemIdGen.next_id::<SessionId>()
+    ));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_verona"));
+    command
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .arg("doctor")
+        .arg("-C")
+        .arg(missing);
+    if let Some(home) = home {
+        command.env("HOME", home);
+    }
+    report(&mut command, 1)
+}
+
+#[cfg(unix)]
+#[test]
+fn storage_roots_and_the_permission_home_agree_when_home_is_unset_or_empty() {
+    let account = account_home();
+    assert!(std::path::Path::new(&account).is_absolute(), "{account:?}");
+    for home in [None, Some("")] {
+        let checks = doctor_with_home(home);
+        let reported = check(&checks, "home");
+        assert_eq!(reported["status"], "ok", "HOME={home:?}: {reported}");
+        assert_eq!(reported["message"], account.as_str(), "HOME={home:?}");
+        for root in ["config", "data", "state", "cache", "logs"] {
+            let message = check(&checks, &format!("storage.{root}"))["message"]
+                .as_str()
+                .expect("storage message");
+            assert!(
+                std::path::Path::new(message).starts_with(&account),
+                "HOME={home:?}: storage.{root} is {message:?}, outside {account:?}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_home_gives_neither_storage_roots_nor_a_permission_home() {
+    let checks = doctor_with_home(Some("relative/home"));
+    assert_eq!(check(&checks, "home")["status"], "warning");
+    let storage = check(&checks, "storage");
+    assert_eq!(storage["status"], "failed");
+    assert!(
+        storage["message"]
+            .as_str()
+            .expect("storage message")
+            .contains("absolute home directory"),
+        "{storage}"
+    );
+    assert!(
+        !checks
+            .iter()
+            .any(|c| c["name"].as_str().unwrap().starts_with("storage.")),
+        "{checks:?}"
+    );
+}
+
 // The CLI accepts these handlers but cannot end a session to run them (#795).
 #[test]
 fn session_end_hooks_are_a_warning_and_invalid_hook_settings_still_fail() {

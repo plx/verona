@@ -104,15 +104,12 @@ pub(super) struct Turn<S> {
     _guard: PromptLease,
     cancelled: tokio::sync::watch::Receiver<bool>,
     parts: Vec<InputPart>,
-    events: Events,
-    start: super::Position,
-    feed: futures::stream::BoxStream<
-        'static,
-        std::result::Result<FeedItem, verona_protocol::event::ErrorInfo>,
-    >,
 }
 
 impl<H: SessionHost> Project<H> {
+    /// Claims the session's prompt slot in receive order. This runs on the
+    /// connection's reader, so it reads no journal: [`Self::finish_prompt`]
+    /// reads the start position.
     pub(super) fn reserve_prompt(&self, request: Prompt) -> Result<Turn<H::Session>> {
         let session = self.get(&request.session_id)?;
         let handle = &session.handle;
@@ -124,16 +121,33 @@ impl<H: SessionHost> Project<H> {
         *active = Some(signal);
         drop(active);
         let guard = PromptLease(session.active_prompt.clone());
-        let id = handle.id();
         let parts = request
             .prompt
             .into_iter()
             .map(input)
             .collect::<Result<Vec<_>>>()?;
+        Ok(Turn {
+            handle: handle.clone(),
+            _guard: guard,
+            cancelled,
+            parts,
+        })
+    }
+
+    pub(super) async fn finish_prompt(&self, turn: Turn<H::Session>, peer: &Peer) -> Result<Value> {
+        let Turn {
+            handle,
+            _guard,
+            mut cancelled,
+            parts,
+        } = turn;
+        let id = handle.id();
+        // Follow the session from here before the prompt is accepted, so the
+        // feed carries the whole turn.
+        let start = self.host.position(&handle).await.map_err(engine_error)?;
         let mut events = Events::default();
-        let start = self.host.position(handle).map_err(engine_error)?;
         events.after = start.after;
-        let feed = self
+        let mut feed = self
             .host
             .subscribe(
                 Subscribe {
@@ -144,28 +158,6 @@ impl<H: SessionHost> Project<H> {
             )
             .map_err(engine_error)?
             .feed;
-        Ok(Turn {
-            handle: handle.clone(),
-            _guard: guard,
-            cancelled,
-            parts,
-            events,
-            start,
-            feed,
-        })
-    }
-
-    pub(super) async fn finish_prompt(&self, turn: Turn<H::Session>, peer: &Peer) -> Result<Value> {
-        let Turn {
-            handle,
-            _guard,
-            mut cancelled,
-            parts,
-            mut events,
-            start,
-            mut feed,
-        } = turn;
-        let id = handle.id();
         if !self
             .host
             .accept_prompt(&handle, parts, cancelled.clone())
@@ -228,7 +220,7 @@ impl<H: SessionHost> Project<H> {
         // Cancel outstanding dialogs before publishing committed terminal updates.
         drop(answers);
         self.replay(peer, &handle, &mut events, false).await?;
-        let finished = self.host.position(&handle).map_err(engine_error)?;
+        let finished = self.host.position(&handle).await.map_err(engine_error)?;
         if finished.revision != start.revision {
             super::send_revision(peer, id, finished.revision).await?;
         }
