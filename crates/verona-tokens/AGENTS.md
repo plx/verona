@@ -18,8 +18,9 @@ The [root AGENTS.md](../../AGENTS.md) applies first and wins on any conflict.
   `FAMILIES` and `ENCODINGS` spell out the pinned `ctok-rs` and
   `tiktoken-rs` versions, so a PR that bumps a pin renames them.
 - Convert `BaselineTokens` to `BilledTokens` only through
-  `InputEstimate::at_baseline` or a conversion the `verona-types` docs list,
-  never through `get()` and `new()`. Keep `adjusted` private.
+  `InputEstimate::at_baseline` or a conversion that
+  `crates/verona-types/src/tokens.rs` lists, never through `get()` and
+  `new()`. Keep `adjusted` private.
 - `InputEstimate` and `Reconciliation` keep a serde form older journals
   read; `verona-core` drops calibration it cannot parse.
 - Every estimator counts `""` as zero, and `HeuristicEstimator` over-counts
