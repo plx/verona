@@ -249,10 +249,6 @@ impl Manager {
         })
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#750 spawns language servers through verona-exec"
-    )]
     async fn instance(&mut self, key: Key) -> Result<&mut Instance, Error> {
         let def = &self.registry.definitions[&key.server];
         let root = key.root.clone();
@@ -328,10 +324,6 @@ fn file_uri(path: &Path) -> Result<Uri, Error> {
         .ok_or_else(|| Error::Unmanaged(path.to_owned()))
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#750 runs the installer through verona-exec"
-)]
 async fn executable(
     def: &Definition,
     search: &[PathBuf],

@@ -83,6 +83,10 @@ impl BuiltinProvider {
     }
 
     /// Build this provider's transport, honoring its base-URL variable.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#752 reads the base URLs from verona-config's environment snapshot"
+    )]
     pub(crate) fn adapter(self) -> Result<Arc<dyn ProviderAdapter>> {
         let var = self.base_url_var();
         let base = std::env::var_os(var)
@@ -129,10 +133,6 @@ pub(crate) const SUPPORTED: [&str; BuiltinProvider::ALL.len()] = {
     ids
 };
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "#752 reads the base URLs from verona-config's environment snapshot"
-)]
 pub(crate) fn adapter(provider: &str) -> Result<Arc<dyn ProviderAdapter>> {
     BuiltinProvider::from_id(provider)
         .context("no headless transport registered for this provider")?
